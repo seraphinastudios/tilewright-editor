@@ -17,6 +17,7 @@ use tilewright_editor_ui::{
     tools::{PortalStep, ToolError, ToolMode, ToolState, ZoneChoice, ZoneDraft},
 };
 use tilewright_source::World;
+use unicode_segmentation::UnicodeSegmentation;
 
 /// Everything but the revision numbers, which each opening counts afresh.
 fn comparable(mut snapshot: TextInputSnapshot) -> TextInputSnapshot {
@@ -767,5 +768,266 @@ fn every_typed_inspector_field_opens_on_the_shared_field_and_ends_an_open_portal
             };
             assert_eq!(opened[0].committed, expected, "{scalar:?}");
         }
+    }
+}
+
+/// A small deterministic generator (xorshift64*), so each run replays.
+struct Seeded(u64);
+
+impl Seeded {
+    fn below(&mut self, bound: usize) -> usize {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        let value = self.0.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 33;
+        usize::try_from(value).unwrap() % bound
+    }
+}
+
+/// Text typed, pasted or composed, refused characters and an over-budget
+/// paste included.
+const PIECES: [&str; 13] = [
+    "a", "é", "青", "e\u{301}", "\u{301}", "😀", "עב", "0", " ", "\n", "\u{2028}", "x\u{1b}y",
+    "1,2",
+];
+
+/// Every refusal an edit of a text draft may give, in the editor's words.
+const EDIT_REFUSALS: [&str; 8] = [
+    "Input exceeds byte budget or contains control characters or line breaks",
+    "Input exceeds byte budget",
+    "Finish or cancel composition first",
+    "Input presentation is stale",
+    "Cursor is not an extended grapheme boundary",
+    "Invalid composition selection",
+    "Composition selection is out of bounds",
+    "Input revision exhausted",
+];
+
+/// One random edit through the tool state: text, deletion, selection (with
+/// the current or a stale presentation, on or off a grapheme boundary),
+/// composition and an over-budget paste.
+fn random_edit(
+    tools: &mut ToolState,
+    random: &mut Seeded,
+    stale: TextRevision,
+) -> Result<(), ToolError> {
+    let piece = PIECES[random.below(PIECES.len())];
+    let text = tools.draft_text().unwrap_or_default().to_owned();
+    let mut boundaries: Vec<usize> = text.grapheme_indices(true).map(|(byte, _)| byte).collect();
+    boundaries.push(text.len());
+    let boundary =
+        |random: &mut Seeded| TextCursor::new(boundaries[random.below(boundaries.len())]);
+    let current = tools.input_revision().unwrap();
+    match random.below(10) {
+        0 | 1 => tools.input(piece),
+        2 => {
+            tools.backspace();
+            Ok(())
+        }
+        3 => tools.delete(),
+        4 => tools.select_all(),
+        5 => {
+            let selection = TextSelection {
+                anchor: boundary(random),
+                focus: boundary(random),
+            };
+            tools.set_selection(selection, current)
+        }
+        6 => {
+            let byte = random.below(text.len() + 2);
+            tools.set_selection(TextSelection::caret(TextCursor::new(byte)), current)
+        }
+        7 => {
+            let selection = TextSelection::caret(boundary(random));
+            tools.set_selection(selection, stale)
+        }
+        8 => {
+            let start = i32::try_from(random.below(4)).unwrap() - 1;
+            let length = i32::try_from(random.below(3)).unwrap() - 1;
+            if random.below(4) == 0 {
+                tools.cancel_preedit()
+            } else {
+                tools.update_preedit(piece, start, length)
+            }
+        }
+        _ => tools.input(&"ab".repeat(3000)),
+    }
+}
+
+/// A seeded run of `steps` random edits on the open draft, checking after
+/// each one: a result is `Ok` or one of the editor's refusals; a refusal
+/// leaves the snapshot and the revision as they were; the revision moves
+/// exactly when the snapshot changes; both ends of the selection lie on
+/// grapheme boundaries of the draft; and `review`, unless composing, sees
+/// the draft exactly (`review` returns `Err` for a refusal it accepts).
+fn check_invariants(
+    tools: &mut ToolState,
+    seed: u64,
+    steps: usize,
+    case: &str,
+    review: &dyn Fn(&ToolState, &str) -> Result<(), String>,
+) {
+    let mut random = Seeded(seed);
+    let mut stale = tools.input_revision().unwrap();
+    for step in 0..steps {
+        let before = (
+            tools.draft_snapshot().unwrap(),
+            tools.input_revision().unwrap(),
+        );
+        let result = random_edit(tools, &mut random, stale);
+        let after = (
+            tools.draft_snapshot().unwrap(),
+            tools.input_revision().unwrap(),
+        );
+        let context = format!("{case} step {step}: {result:?}");
+        match &result {
+            Ok(()) => assert_eq!(
+                after.1 != before.1,
+                comparable(after.0.clone()) != comparable(before.0.clone()),
+                "{context}: the revision moves exactly when the snapshot changes"
+            ),
+            Err(ToolError(wording)) => {
+                assert!(EDIT_REFUSALS.contains(wording), "{context}");
+                assert_eq!(after, before, "{context}: a refusal changes nothing");
+            }
+        }
+        let text = tools.draft_text().unwrap().to_owned();
+        let selection = after.0.selection;
+        for end in [selection.anchor.byte, selection.focus.byte] {
+            assert!(
+                end == text.len()
+                    || text.is_char_boundary(end)
+                        && text.grapheme_indices(true).any(|(byte, _)| byte == end),
+                "{context}: {end} in {text:?}"
+            );
+        }
+        if !tools.is_composing() {
+            review(tools, &text).unwrap_or_else(|refusal| {
+                assert!(!refusal.is_empty(), "{context}");
+            });
+        }
+        if random.below(16) == 0 {
+            stale = after.1;
+        }
+    }
+}
+
+/// One seeded run per draft family, checked by [`check_invariants`]: the
+/// string field (review sets exactly the draft), both zone drafts, the
+/// palette filter (it holds exactly the draft), the coordinates, a new
+/// anchor's id and a typed location, and the four typed inspector fields.
+#[test]
+#[allow(clippy::too_many_lines)] // One run per draft family, listed inline.
+fn seeded_edits_keep_every_draft_family_consistent() {
+    const STEPS: usize = 600;
+    let sample = Sample::new();
+    let marker = Sample::marker();
+    let view = inspect(
+        sample.document.world(),
+        &sample.catalog,
+        Some(&marker),
+        4,
+        sample.document.revision(),
+    );
+    // The string field: review sets exactly the draft's text.
+    let mut tools = ToolState::default();
+    tools.begin_field(&view, "label", false).unwrap();
+    check_invariants(
+        &mut tools,
+        0x5eed_0001,
+        STEPS,
+        "label",
+        &|tools, text| match tools.build_action(&view, false) {
+            Ok(Action::SetField { value, .. }) => {
+                assert_eq!(value, serde_json::json!(text));
+                Ok(())
+            }
+            Ok(other) => panic!("{other:?}"),
+            Err(ToolError(refusal)) => Err(refusal.to_owned()),
+        },
+    );
+    // Both zone drafts.
+    let dir = tempfile::tempdir().unwrap();
+    zone_world(dir.path(), Some("Quiet meadow"));
+    let document = WorldDocument::open(dir.path()).unwrap();
+    let (catalog, _) = loader::load(
+        document.source(),
+        document.world(),
+        PreviewLimits::default(),
+    )
+    .unwrap();
+    for (seed, draft) in [
+        (0x5eed_0002, ZoneDraft::Name),
+        (0x5eed_0003, ZoneDraft::Create),
+    ] {
+        let mut tools = zone_tools(document.world(), &catalog);
+        begin_zone(
+            &mut tools,
+            document.world(),
+            &catalog,
+            draft,
+            document.revision(),
+        )
+        .unwrap();
+        check_invariants(
+            &mut tools,
+            seed,
+            STEPS,
+            &format!("{draft:?}"),
+            &|tools, _| {
+                tools
+                    .zone_action(document.world(), &catalog, false)
+                    .map(drop)
+                    .map_err(|ToolError(refusal)| refusal.to_owned())
+            },
+        );
+    }
+    // The palette filter: it holds exactly the draft.
+    let mut tools = ToolState::default();
+    tools.set_mode(ToolMode::Place);
+    tools.focus_filter().unwrap();
+    check_invariants(&mut tools, 0x5eed_0004, STEPS, "filter", &|tools, text| {
+        assert_eq!(tools.palette_filter(), text);
+        Ok(())
+    });
+    // The coordinates, a new anchor's id and a typed location.
+    for (seed, typed) in [
+        (0x5eed_0005, Typed::Move),
+        (0x5eed_0006, Typed::Anchor),
+        (0x5eed_0007, Typed::Location),
+    ] {
+        let mut tools = ToolState::default();
+        sample.begin(&mut tools, typed).unwrap();
+        check_invariants(
+            &mut tools,
+            seed,
+            STEPS,
+            &format!("{typed:?}"),
+            &|tools, _| {
+                sample
+                    .review(tools, typed)
+                    .map(drop)
+                    .map_err(|ToolError(refusal)| refusal.to_owned())
+            },
+        );
+    }
+    // The typed inspector fields.
+    let typed = TypedSample::new(None);
+    let view = typed.view();
+    for (seed, scalar) in (0x5eed_0010..).zip(Scalar::ALL) {
+        let mut tools = ToolState::default();
+        tools.begin_field(&view, scalar.name(), false).unwrap();
+        check_invariants(
+            &mut tools,
+            seed,
+            STEPS,
+            &format!("{scalar:?}"),
+            &|tools, _| {
+                tools
+                    .build_action(&view, false)
+                    .map(drop)
+                    .map_err(|ToolError(refusal)| refusal.to_owned())
+            },
+        );
     }
 }
