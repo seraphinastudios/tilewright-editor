@@ -2,10 +2,22 @@
 // SPDX-License-Identifier: MIT
 
 use tilewright_editor_ui::{
-    field_input::FieldInput,
+    field_input::{FieldInput, cursor, shared_cursor},
     inspector::MAX_INPUT_BYTES,
     text_input::{TextAffinity, TextCursor, TextSelection, scalar_selection_bytes},
 };
+
+/// A displayed position mapped back to stored text by the shared field's own
+/// `committed_cursor`, the mapping the editor's caret and pointer paths use.
+fn shared_committed(input: &FieldInput, byte: usize) -> Result<TextCursor, String> {
+    input
+        .shared()
+        .snapshot()
+        .composer
+        .committed_cursor(shared_cursor(TextCursor::new(byte)))
+        .map(cursor)
+        .map_err(|error| format!("{error:?}"))
+}
 
 fn select(input: &mut FieldInput, anchor: usize, focus: usize) {
     input
@@ -125,11 +137,8 @@ fn ime_is_a_virtual_splice_then_one_commit_over_original_selection() {
     assert_eq!(composition.display_range, 1..10);
     assert_eq!(snapshot.display_selection.anchor.byte, 3);
     assert_eq!(snapshot.display_selection.focus.byte, 7);
-    assert_eq!(
-        snapshot.committed_cursor(TextCursor::new(10)).unwrap().byte,
-        4
-    );
-    assert!(snapshot.committed_cursor(TextCursor::new(3)).is_err());
+    assert_eq!(shared_committed(&input, 10).unwrap().byte, 4);
+    assert!(shared_committed(&input, 3).is_err());
     input.update_preedit("אב", -1, -1).unwrap();
     assert_eq!(input.snapshot().composition.unwrap().replacement, 1..4);
     let before = input.clone();

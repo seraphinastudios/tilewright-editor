@@ -99,7 +99,7 @@ fn stored_breaks_show_as_markers_on_one_line_in_the_row_and_the_draft() {
     assert_eq!(geometry.snapshot.display_text, shown());
     assert_eq!(geometry.layout.text(), shown());
     assert!(geometry.layout.missing_glyphs().is_empty());
-    // Both fields draw their text at the editor's field size.
+    // The field draws its text at the editor's field size.
     let size = crate::workspace_render::text_size(crate::workspace_render::FIELD_ROW_HEIGHT);
     let plain = app.text.layout("Trail", size, None).unwrap();
     assert_eq!(

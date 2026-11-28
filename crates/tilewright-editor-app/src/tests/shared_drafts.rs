@@ -4,7 +4,7 @@
 //! The shared field on the coordinates, a new anchor's id and a portal's
 //! typed location: the frame budget, the road fence, the pause, the portal
 //! pick step and the hand test's steps.
-use super::shared_string_field::{field_drawn, raster_samples, route};
+use super::shared_string_field::{arrows_walk_the_draft, field_drawn, raster_samples, route};
 use super::{acknowledge_ui, input_key};
 use crate::prototype::Application;
 use crate::shared_field::SHARED_FIRST_SEMANTIC;
@@ -394,4 +394,21 @@ fn the_hand_test_steps_give_their_hints_refusals_and_reviews() {
     ));
     enter(&mut app);
     assert!(app.session.history().pending().is_none(), "accepted");
+}
+
+/// The coordinates, a new anchor's id and a typed location step their
+/// caret with the arrows, Home and End.
+#[test]
+fn the_typed_drafts_move_on_every_press() {
+    for (typed, text) in [
+        (Typed::Move, "12,34"),
+        (Typed::Anchor, "camp_2"),
+        (Typed::Location, "main 0 5 5"),
+    ] {
+        let (_temporary, mut app) = drafted((960, 640), 1, typed);
+        app.tools.select_all().unwrap();
+        app.tools.input(text).unwrap();
+        arrows_walk_the_draft(&mut app, text, &format!("{typed:?}"));
+        assert_eq!(open(&app), typed.name(), "{typed:?}");
+    }
 }

@@ -6,13 +6,16 @@
 //! and caret steps, for the inspector's string field, both zone name drafts
 //! and the palette filter (the coordinates, anchor ids and typed portal
 //! locations are in `shared_drafts.rs`).
-use super::{acknowledge_ui, application_with_source, input_key};
+use super::{acknowledge_ui, application_with_source, input_key, modified_input_key};
 use crate::prototype::Application;
 use crate::shared_field::{
     RESERVED_RESOURCES, SHARED_ATLAS_RESOURCE, SHARED_FIRST_SEMANTIC, SHARED_SOLID_RESOURCE,
 };
 use crate::workspace_ui::{Control, WorkspaceUi};
-use sdl3::{event::Event, keyboard::Keycode};
+use sdl3::{
+    event::Event,
+    keyboard::{Keycode, Mod},
+};
 use std::fs;
 use tilewright_editor_ui::tools::{ZoneChoice, ZoneDraft};
 
@@ -175,6 +178,316 @@ pub(super) fn route(
         } => crate::prototype::native_key(app, *key),
         _ => Ok(()),
     })
+}
+
+pub(super) fn text(value: &str) -> Event {
+    Event::TextInput {
+        timestamp: 0,
+        window_id: 7,
+        text: value.into(),
+    }
+}
+
+pub(super) fn preedit(value: &str, start: i32, length: i32) -> Event {
+    Event::TextEditing {
+        timestamp: 0,
+        window_id: 7,
+        text: value.into(),
+        start,
+        length,
+    }
+}
+
+/// The SDL event sequences of the string field's hand test: typing at
+/// either end, deleting, copy, cut and paste, a composition, refused
+/// separators and pastes, and arrows with Shift.
+fn hand_sequences() -> Vec<Vec<Event>> {
+    let key = |code| input_key(7, code, false);
+    let shift = |code| modified_input_key(code, false, Mod::LSHIFTMOD);
+    let command = |code| modified_input_key(code, false, Mod::LCTRLMOD);
+    vec![
+        vec![
+            key(Keycode::Home),
+            text("« "),
+            key(Keycode::End),
+            text(" »"),
+        ],
+        vec![
+            key(Keycode::Left),
+            key(Keycode::Left),
+            key(Keycode::Backspace),
+            key(Keycode::Delete),
+            text("青"),
+        ],
+        vec![
+            shift(Keycode::Left),
+            shift(Keycode::Left),
+            command(Keycode::C),
+            key(Keycode::Home),
+            command(Keycode::V),
+            command(Keycode::A),
+            command(Keycode::X),
+            command(Keycode::V),
+        ],
+        vec![
+            preedit("に", 1, 0),
+            preedit("にほ", 2, 0),
+            key(Keycode::Left),
+            text("にほん"),
+            key(Keycode::Home),
+            preedit("x", 1, 0),
+            key(Keycode::Escape),
+            text("y"),
+        ],
+        vec![
+            text("a\nb"),
+            text("\u{2028}"),
+            preedit("\u{2029}", 1, 0),
+            text("x".repeat(5000).as_str()),
+            command(Keycode::A),
+            text("עברית 12"),
+            key(Keycode::Home),
+            key(Keycode::Right),
+            shift(Keycode::End),
+            key(Keycode::Backspace),
+        ],
+        vec![
+            key(Keycode::Home),
+            key(Keycode::Right),
+            key(Keycode::Right),
+            key(Keycode::Right),
+            key(Keycode::Right),
+            key(Keycode::Right),
+            key(Keycode::Right),
+            key(Keycode::Backspace),
+            key(Keycode::Right),
+            key(Keycode::Delete),
+        ],
+    ]
+}
+
+/// The stored labels the hand sequences start from.
+const HAND_STORED: [&str; 5] = [
+    "Trail marker",
+    "Trail\nmar\u{2028}ker\u{2029}",
+    "e\u{301} 👨\u{200d}👩\u{200d}👧 \r\n\t",
+    "A\n\u{301}B",
+    "",
+];
+
+/// What each hand sequence leaves, from each stored label: the refused
+/// events (by their place in the sequence), the draft, the clipboard, Enter's
+/// refusal if any, and the label the pending change sets after Enter
+/// (`None`: nothing pending). Recorded from the shared field, which the
+/// editor's own field agreed with event for event before it was removed.
+/// Sequences 3 and 4 end inside an SDL composition (a preedit no empty one
+/// followed), so their Enter does not review, as Enter while composing
+/// never does.
+type HandOutcome = (
+    &'static [usize],
+    &'static str,
+    &'static str,
+    Option<&'static str>,
+    Option<&'static str>,
+);
+const HAND_GOLDEN: [[HandOutcome; 6]; 5] = [
+    [
+        (&[], "« Trail marker »", "", None, Some("« Trail marker »")),
+        (&[], "Trail mar青r", "", None, Some("Trail mar青r")),
+        (
+            &[],
+            "erTrail marker",
+            "erTrail marker",
+            None,
+            Some("erTrail marker"),
+        ),
+        (&[], "yTrail markerにほん", "", None, None),
+        (&[0, 1, 2, 3], "2", "", None, None),
+        (&[], "Trailmrker", "", None, Some("Trailmrker")),
+    ],
+    [
+        (
+            &[],
+            "« Trail\nmar\u{2028}ker\u{2029} »",
+            "",
+            None,
+            Some("« Trail\nmar\u{2028}ker\u{2029} »"),
+        ),
+        (
+            &[],
+            "Trail\nmar\u{2028}k青\u{2029}",
+            "",
+            None,
+            Some("Trail\nmar\u{2028}k青\u{2029}"),
+        ),
+        (&[4, 7], "", "Trail\nmar\u{2028}ker\u{2029}", None, Some("")),
+        (&[], "yTrail\nmar\u{2028}ker\u{2029}にほん", "", None, None),
+        (&[0, 1, 2, 3], "2", "", None, None),
+        (
+            &[],
+            "Trailmr\u{2028}ker\u{2029}",
+            "",
+            None,
+            Some("Trailmr\u{2028}ker\u{2029}"),
+        ),
+    ],
+    [
+        (
+            &[],
+            "« e\u{301} 👨\u{200d}👩\u{200d}👧 \r\n\t »",
+            "",
+            None,
+            Some("« e\u{301} 👨\u{200d}👩\u{200d}👧 \r\n\t »"),
+        ),
+        (
+            &[],
+            "e\u{301} 👨\u{200d}👩\u{200d}👧青\t",
+            "",
+            None,
+            Some("e\u{301} 👨\u{200d}👩\u{200d}👧青\t"),
+        ),
+        (
+            &[4, 7],
+            "",
+            "e\u{301} 👨\u{200d}👩\u{200d}👧 \r\n\t",
+            None,
+            Some(""),
+        ),
+        (
+            &[],
+            "ye\u{301} 👨\u{200d}👩\u{200d}👧 \r\n\tにほん",
+            "",
+            None,
+            None,
+        ),
+        (&[0, 1, 2, 3], "2", "", None, None),
+        (
+            &[],
+            "e\u{301} 👨\u{200d}👩\u{200d}👧 \r\n",
+            "",
+            None,
+            Some("e\u{301} 👨\u{200d}👩\u{200d}👧 \r\n"),
+        ),
+    ],
+    [
+        (&[], "« A\n\u{301}B »", "", None, Some("« A\n\u{301}B »")),
+        (&[], "青\u{301}B", "", None, Some("青\u{301}B")),
+        (&[4, 7], "", "A\n\u{301}B", None, Some("")),
+        (&[], "yA\n\u{301}Bにほん", "", None, None),
+        (&[0, 1, 2, 3], "2", "", None, None),
+        (&[], "A\n\u{301}", "", None, Some("A\n\u{301}")),
+    ],
+    [
+        (&[], "«  »", "", None, Some("«  »")),
+        (&[], "青", "", None, Some("青")),
+        (&[], "", "", None, Some("")),
+        (&[], "yにほん", "", None, None),
+        (&[0, 1, 2, 3], "2", "", None, None),
+        (&[], "", "", None, Some("")),
+    ],
+];
+
+/// The label's value in the World the pending change would leave.
+fn pending_label(app: &Application) -> Option<String> {
+    app.session.history().pending()?;
+    let marker = app.session.world().object("marker_1").unwrap();
+    match &marker
+        .fields
+        .iter()
+        .find(|(name, _)| name == "label")
+        .unwrap()
+        .1
+    {
+        tilewright_source::FieldValue::String(value) => Some(value.clone()),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The string field's hand sequences through the editor's SDL routing, from
+/// each stored label: which events are refused, the draft, the clipboard
+/// (copy and cut) and the change Enter prepares.
+#[test]
+fn the_hand_sequences_give_the_recorded_drafts_clipboards_and_reviews() {
+    let sequences = hand_sequences();
+    for (row, stored) in HAND_STORED.into_iter().enumerate() {
+        let (_temporary, mut app) = labelled(stored, (960, 640));
+        let mut outcomes = Vec::new();
+        for sequence in &sequences {
+            let mut input = crate::native_input::NativeInput::new(7);
+            let mut clipboard = String::new();
+            app.select_visible_object(crate::prototype::Capability::Field)
+                .unwrap();
+            app.control(Control::Field("label".into())).unwrap();
+            acknowledge_ui(&mut app);
+            assert!(app.tools.shared_draft().is_some());
+            let mut refused = Vec::new();
+            for (index, event) in sequence.iter().enumerate() {
+                if route(&mut app, &mut input, event, &mut clipboard).is_err() {
+                    refused.push(index);
+                }
+            }
+            let draft = app.tools.draft_text().unwrap().to_owned();
+            acknowledge_ui(&mut app);
+            let enter = route(
+                &mut app,
+                &mut input,
+                &input_key(7, Keycode::Return, false),
+                &mut clipboard,
+            );
+            let pending = pending_label(&app);
+            // A pending change sets exactly the draft's text.
+            if let Some(pending) = &pending {
+                assert_eq!(pending, &draft, "{stored:?}");
+                app.action(tilewright_editor_ui::Action::Cancel).unwrap();
+            }
+            outcomes.push((refused, draft, clipboard, enter.err(), pending));
+        }
+        if std::env::var_os("PRINT_HAND_GOLDEN").is_some() {
+            eprintln!("GOLDEN {outcomes:?}");
+            continue;
+        }
+        for (column, outcome) in outcomes.iter().enumerate() {
+            let (refused, draft, clipboard, enter, pending) = HAND_GOLDEN[row][column];
+            let case = format!("{stored:?} sequence {column}");
+            assert_eq!(outcome.0.as_slice(), refused, "{case}");
+            assert_eq!(outcome.1, draft, "{case}");
+            assert_eq!(outcome.2, clipboard, "{case}");
+            assert_eq!(outcome.3.as_deref(), enter, "{case}");
+            assert_eq!(outcome.4.as_deref(), pending, "{case}");
+        }
+    }
+}
+
+/// Ctrl+X cuts the selection: the clipboard holds exactly the cut text, the
+/// draft keeps the rest, and Ctrl+V puts it back where the caret is.
+#[test]
+fn cut_moves_the_selection_to_the_clipboard_and_paste_puts_it_back() {
+    let (_temporary, mut app) = labelled("Trail marker", (960, 640));
+    app.control(Control::Field("label".into())).unwrap();
+    acknowledge_ui(&mut app);
+    let mut input = crate::native_input::NativeInput::new(7);
+    let mut clipboard = String::new();
+    let shift = |code| modified_input_key(code, false, Mod::LSHIFTMOD);
+    let command = |code| modified_input_key(code, false, Mod::LCTRLMOD);
+    for event in [
+        shift(Keycode::Left),
+        shift(Keycode::Left),
+        command(Keycode::X),
+    ] {
+        route(&mut app, &mut input, &event, &mut clipboard).unwrap();
+        acknowledge_ui(&mut app);
+    }
+    assert_eq!(clipboard, "er");
+    assert_eq!(app.tools.draft_text(), Some("Trail mark"));
+    let caret = app.tools.draft_snapshot().unwrap().selection;
+    assert_eq!(caret.anchor, caret.focus, "the selection is gone");
+    for event in [input_key(7, Keycode::Home, false), command(Keycode::V)] {
+        route(&mut app, &mut input, &event, &mut clipboard).unwrap();
+        acknowledge_ui(&mut app);
+    }
+    assert_eq!(app.tools.draft_text(), Some("erTrail mark"));
+    assert_eq!(app.tools.draft_snapshot().unwrap().selection.focus.byte, 2);
+    assert_eq!(clipboard, "er", "paste leaves the clipboard");
 }
 
 /// The caret after each of `presses` presses of `arrow`, from `from`.
@@ -372,7 +685,7 @@ pub(super) fn raster_samples(
 
 /// The caret's position and its x in the drawn field, after each of
 /// `presses` presses of `arrow` from `from`, then from where it ends.
-fn visual_presses(
+pub(super) fn visual_presses(
     app: &mut Application,
     from: Keycode,
     arrow: Keycode,
@@ -398,6 +711,141 @@ fn visual_presses(
         stops.push((byte, geometry.origin[0] + caret.x));
     }
     stops
+}
+
+/// Home then Right to the end, and End then Left to the start, in an open
+/// draft holding left-to-right `text` of single-byte characters: every
+/// press moves the drawn caret the pressed way, one character.
+pub(super) fn arrows_walk_the_draft(app: &mut Application, text: &str, case: &str) {
+    assert_eq!(app.tools.draft_text(), Some(text), "{case}");
+    let length = text.len();
+    let rights = visual_presses(app, Keycode::Home, Keycode::Right, length);
+    let bytes: Vec<_> = rights.iter().map(|stop| stop.0).collect();
+    assert_eq!(bytes, (0..=length).collect::<Vec<_>>(), "{case}");
+    assert!(
+        rights.windows(2).all(|pair| pair[1].1 > pair[0].1),
+        "{case}: {rights:?}"
+    );
+    let lefts = visual_presses(app, Keycode::End, Keycode::Left, length);
+    let bytes: Vec<_> = lefts.iter().map(|stop| stop.0).collect();
+    assert_eq!(bytes, (0..=length).rev().collect::<Vec<_>>(), "{case}");
+    assert!(
+        lefts.windows(2).all(|pair| pair[1].1 < pair[0].1),
+        "{case}: {lefts:?}"
+    );
+}
+
+/// The palette filter steps its caret as the string field does: Home and
+/// Right over mixed-direction text stop at each place once, every press
+/// moving, and the arrows walk a plain filter both ways.
+#[test]
+fn the_palette_filter_moves_on_every_press() {
+    let (_temporary, mut app) = filtering((960, 640), 1, |app| {
+        app.tools.input("\u{5d0}abb\u{5d0} ").unwrap();
+    });
+    let stops = visual_presses(&mut app, Keycode::Home, Keycode::Right, 6);
+    let bytes: Vec<_> = stops.iter().map(|stop| stop.0).collect();
+    assert_eq!(bytes, [8, 7, 2, 3, 4, 2, 0], "{stops:?}");
+    assert!(
+        stops
+            .windows(2)
+            .all(|pair| (pair[1].1 - pair[0].1).abs() > 0.5),
+        "{stops:?}"
+    );
+    assert!(app.tools.filter_focused());
+    let (_temporary, mut app) = filtering((960, 640), 1, |app| {
+        app.tools.input("lamp").unwrap();
+    });
+    arrows_walk_the_draft(&mut app, "lamp", "the filter");
+    assert!(app.tools.filter_focused());
+}
+
+/// Both zone name drafts step their caret with the arrows, Home and End.
+#[test]
+fn the_zone_drafts_move_on_every_press() {
+    for draft in [ZoneDraft::Name, ZoneDraft::Create] {
+        let (_temporary, mut app) = zoned(Some("Quiet meadow"), (960, 640), 1, draft);
+        app.tools.select_all().unwrap();
+        app.tools.input("grove Old").unwrap();
+        arrows_walk_the_draft(&mut app, "grove Old", &format!("{draft:?}"));
+        assert_eq!(app.tools.zone_draft(), Some(draft));
+    }
+}
+
+/// Left or Right with a selection in mixed-direction text collapses it to
+/// the end drawn on that side; the next Rights then move on every press.
+#[test]
+fn a_selection_collapses_to_its_drawn_side_then_arrows_move() {
+    let stored = "\u{5d0}abb\u{5d0} ";
+    let shift = |code| modified_input_key(code, false, Mod::LSHIFTMOD);
+    for key in [Keycode::Left, Keycode::Right] {
+        let (_temporary, mut app) = labelled(stored, (960, 640));
+        app.control(Control::Field("label".into())).unwrap();
+        acknowledge_ui(&mut app);
+        let mut input = crate::native_input::NativeInput::new(7);
+        let mut clipboard = String::new();
+        for event in [
+            input_key(7, Keycode::Home, false),
+            shift(Keycode::Right),
+            shift(Keycode::Right),
+        ] {
+            route(&mut app, &mut input, &event, &mut clipboard).unwrap();
+            acknowledge_ui(&mut app);
+        }
+        let geometry = app.displayed_text.as_ref().unwrap();
+        let selection = geometry.snapshot.selection;
+        assert_ne!(selection.anchor.byte, selection.focus.byte);
+        let drawn = |cursor| {
+            let caret = geometry
+                .layout
+                .caret(crate::workspace_render::renderer_cursor(cursor))
+                .unwrap();
+            [caret.x, caret.y]
+        };
+        let display = geometry.snapshot.display_selection;
+        let (a, f) = (drawn(display.anchor), drawn(display.focus));
+        assert!((a[0] - f[0]).abs() > 0.5, "the ends are drawn apart");
+        let anchor_first =
+            a[1].total_cmp(&f[1]).then(a[0].total_cmp(&f[0])) != std::cmp::Ordering::Greater;
+        let expected = if anchor_first == (key == Keycode::Left) {
+            selection.anchor
+        } else {
+            selection.focus
+        };
+        route(
+            &mut app,
+            &mut input,
+            &input_key(7, key, false),
+            &mut clipboard,
+        )
+        .unwrap();
+        let collapsed = app.tools.draft_snapshot().unwrap().selection;
+        assert_eq!(collapsed.anchor, collapsed.focus, "{key:?}");
+        assert_eq!(collapsed.focus.byte, expected.byte, "{key:?}");
+        let caret_x = |app: &mut Application| {
+            acknowledge_ui(app);
+            let geometry = app.displayed_text.as_ref().unwrap();
+            let focus = geometry.snapshot.display_selection.focus;
+            geometry
+                .layout
+                .caret(crate::workspace_render::renderer_cursor(focus))
+                .unwrap()
+                .x
+        };
+        let mut at = caret_x(&mut app);
+        for _ in 0..2 {
+            route(
+                &mut app,
+                &mut input,
+                &input_key(7, Keycode::Right, false),
+                &mut clipboard,
+            )
+            .unwrap();
+            let now = caret_x(&mut app);
+            assert!((now - at).abs() > 0.5, "{key:?} then Right did not move");
+            at = now;
+        }
+    }
 }
 
 /// At the 18 px field text the renderer gives display position 7 of this

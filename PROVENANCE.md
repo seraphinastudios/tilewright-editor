@@ -103,8 +103,8 @@ match the crates.io index and the `SHA256SUMS` of the
 `2cb928ec3581777c2a64e633aa2b21764b53c999`. They are
 dependencies, not reused source: no file of them is copied into this
 repository. Their text editing was itself adapted from this repository's
-`text_input.rs` (the editor's own text field, since removed; their own
-`PROVENANCE.md` records it). They pin renderer 0.7.2, the editor's own, so
+`text_input.rs` `TextInput` (the editor's own text field, since removed; their
+own `PROVENANCE.md` records it). They pin renderer 0.7.2, the editor's own, so
 the lock holds one renderer.
 
 The editor's own text field, its drawing and its caret stepping have been

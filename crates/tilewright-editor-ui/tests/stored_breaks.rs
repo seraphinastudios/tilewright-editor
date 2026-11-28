@@ -5,12 +5,24 @@
 //! never changed by being shown.
 use std::collections::BTreeSet;
 
-use tilewright_editor_ui::field_input::FieldInput;
+use tilewright_editor_ui::field_input::{FieldInput, cursor, shared_cursor};
 use tilewright_editor_ui::text_input::{
     CONTROL_MARKER, LINE_BREAK_MARKER, PARAGRAPH_MARKER, TAB_MARKER, TextCursor, TextSelection,
     mark_stored_breaks, stored_break_hint,
 };
 use unicode_segmentation::UnicodeSegmentation;
+
+/// A displayed position mapped back to stored text by the shared field's own
+/// `committed_cursor`, the mapping the editor's caret and pointer paths use.
+fn shared_committed(input: &FieldInput, byte: usize) -> Result<TextCursor, String> {
+    input
+        .shared()
+        .snapshot()
+        .composer
+        .committed_cursor(shared_cursor(TextCursor::new(byte)))
+        .map(cursor)
+        .map_err(|error| format!("{error:?}"))
+}
 
 fn caret(input: &mut FieldInput, byte: usize) {
     input
@@ -164,10 +176,7 @@ fn check_round_trip(value: &str) {
         let shown = probe.snapshot().display_selection.focus.byte;
         assert!(display.contains(&shown), "{value:?} {byte} -> {shown}");
         assert_eq!(
-            snapshot
-                .committed_cursor(TextCursor::new(shown))
-                .unwrap()
-                .byte,
+            shared_committed(&input, shown).unwrap().byte,
             byte,
             "{value:?}"
         );
@@ -179,10 +188,7 @@ fn check_round_trip(value: &str) {
             .iter()
             .find(|unit| unit.display.start < byte && byte < unit.display.end)
             .unwrap_or_else(|| panic!("{value:?}: stray boundary {byte}"));
-        let back = snapshot
-            .committed_cursor(TextCursor::new(byte))
-            .unwrap()
-            .byte;
+        let back = shared_committed(&input, byte).unwrap().byte;
         let expected = if byte <= unit.glyph.start {
             unit.source.start
         } else {
@@ -260,10 +266,7 @@ fn positions_around_a_preedit_map_back_exactly_with_markers_on_either_side() {
     assert_eq!(range, 12..13);
     for (shown, committed) in [(0, 0), (3, 1), (12, 4), (13, 4), (14, 5), (15, 6)] {
         assert_eq!(
-            snapshot
-                .committed_cursor(TextCursor::new(shown))
-                .unwrap()
-                .byte,
+            shared_committed(&input, shown).unwrap().byte,
             committed,
             "display {shown}"
         );
@@ -287,15 +290,12 @@ fn positions_around_a_preedit_map_back_exactly_with_markers_on_either_side() {
     );
     for (shown, committed) in [(1, 1), (4, 2), (6, 6), (7, 7), (10, 8), (11, 9)] {
         assert_eq!(
-            snapshot
-                .committed_cursor(TextCursor::new(shown))
-                .unwrap()
-                .byte,
+            shared_committed(&input, shown).unwrap().byte,
             committed,
             "display {shown}"
         );
     }
-    assert!(snapshot.committed_cursor(TextCursor::new(5)).is_err());
+    assert!(shared_committed(&input, 5).is_err());
     // A seeded sample: stored values from the pieces, a selection on
     // committed boundaries and a plain preedit, every display boundary
     // outside the preedit checked against the independent mapping.
@@ -341,9 +341,7 @@ fn positions_around_a_preedit_map_back_exactly_with_markers_on_either_side() {
                 expected_committed(&snapshot, shown)
             };
             assert_eq!(
-                snapshot
-                    .committed_cursor(TextCursor::new(shown))
-                    .map(|cursor| cursor.byte),
+                shared_committed(&input, shown).map(|cursor| cursor.byte),
                 Ok(expected),
                 "{value:?} {a}..{b} {preedit:?} display {shown}"
             );
@@ -445,16 +443,12 @@ fn composition_beside_a_marker_maps_both_ways() {
     );
     // Before the preedit maps to its committed replacement start.
     assert_eq!(
-        snapshot
-            .committed_cursor(TextCursor::new(composition.display_range.start))
+        shared_committed(&input, composition.display_range.start)
             .unwrap()
             .byte,
         2
     );
-    assert_eq!(
-        snapshot.committed_cursor(TextCursor::new(1)).unwrap().byte,
-        1
-    );
+    assert_eq!(shared_committed(&input, 1).unwrap().byte, 1);
     input.input("\u{301}x").unwrap();
     assert_eq!(input.text(), "A\n\u{301}xB");
     assert!(input.snapshot().markers[0].display.len() > LINE_BREAK_MARKER.len_utf8());

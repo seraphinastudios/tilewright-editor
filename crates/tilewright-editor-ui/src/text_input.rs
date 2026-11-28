@@ -97,43 +97,6 @@ pub struct TextInputSnapshot {
     pub revision: TextRevision,
 }
 
-impl TextInputSnapshot {
-    /// Map a displayed cursor back to committed text. Interior preedit positions
-    /// have no committed counterpart; callers must cancel composition first.
-    /// A position inside a marker unit (beside its zero-width guard) maps to
-    /// the edge of the stored character on the same side of the glyph.
-    pub fn committed_cursor(&self, cursor: TextCursor) -> Result<TextCursor, ToolError> {
-        validate_cursor(&self.display_text, cursor)?;
-        let cursor = TextCursor {
-            byte: unmarked_byte(&self.markers, cursor.byte),
-            ..cursor
-        };
-        let byte = if let Some(composition) = &self.composition {
-            // Compare in unmarked coordinates, as the cursor now is.
-            let display = unmarked_byte(&self.markers, composition.display_range.start)
-                ..unmarked_byte(&self.markers, composition.display_range.end);
-            if cursor.byte < display.start {
-                cursor.byte
-            } else if cursor.byte == display.start {
-                composition.replacement.start
-            } else if cursor.byte < display.end {
-                return Err(ToolError("Cursor is inside transient composition"));
-            } else {
-                composition
-                    .replacement
-                    .end
-                    .checked_add(cursor.byte - display.end)
-                    .ok_or(ToolError("Invalid composition mapping"))?
-            }
-        } else {
-            cursor.byte
-        };
-        let result = TextCursor { byte, ..cursor };
-        validate_cursor(&self.committed, result)?;
-        Ok(result)
-    }
-}
-
 /// SDL reports Unicode scalar counts, never UTF-8 bytes or UTF-16 units.
 pub fn scalar_selection_bytes(
     text: &str,
@@ -169,10 +132,10 @@ pub fn scalar_selection_bytes(
     Ok(Some(byte_at(start)?..byte_at(end)?))
 }
 
-/// Characters a single-line field never accepts as new input. Text layout
-/// breaks lines at every control line break (LF, CR, VT, FF, NEL) and also at
-/// U+2028 LINE SEPARATOR and U+2029 PARAGRAPH SEPARATOR, which are not
-/// controls.
+/// The characters a stored value shows as markers (the ones the shared field
+/// refuses as new input). Text layout breaks lines at every control line
+/// break (LF, CR, VT, FF, NEL) and also at U+2028 LINE SEPARATOR and U+2029
+/// PARAGRAPH SEPARATOR, which are not controls.
 fn breaks_single_line(character: char) -> bool {
     character.is_control() || matches!(character, '\u{2028}' | '\u{2029}')
 }
@@ -286,36 +249,5 @@ pub fn stored_break_hint(text: &str) -> Option<String> {
             count(breaks, "line break"),
             count(controls, "control character")
         )),
-    }
-}
-
-/// A position in the marked text to its position before marking. Inside a
-/// marker unit (next to a guard) it maps to the stored character's edge on
-/// the same side of the glyph; the guard has no width, so that is also where
-/// the caret is drawn.
-fn unmarked_byte(markers: &[DisplayMarker], byte: usize) -> usize {
-    let index = markers.partition_point(|marker| marker.display.start < byte);
-    match index.checked_sub(1).map(|index| &markers[index]) {
-        Some(marker) if byte < marker.display.end => {
-            if byte <= marker.glyph.start {
-                marker.source.start
-            } else {
-                marker.source.end
-            }
-        }
-        Some(marker) => marker.source.end + (byte - marker.display.end),
-        None => byte,
-    }
-}
-
-fn validate_cursor(text: &str, cursor: TextCursor) -> Result<(), ToolError> {
-    if cursor.byte == text.len()
-        || text
-            .grapheme_indices(true)
-            .any(|(byte, _)| byte == cursor.byte)
-    {
-        Ok(())
-    } else {
-        Err(ToolError("Cursor is not an extended grapheme boundary"))
     }
 }

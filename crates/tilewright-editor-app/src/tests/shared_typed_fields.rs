@@ -5,7 +5,7 @@
 //! reference fields, in a copy of the sample that grants them (the hand
 //! test's lines): the frame budget, the road fence, the pause and the hand
 //! test's steps.
-use super::shared_string_field::{field_drawn, raster_samples, route};
+use super::shared_string_field::{arrows_walk_the_draft, field_drawn, raster_samples, route};
 use super::{acknowledge_ui, application_with_source, input_key, modified_input_key};
 use crate::prototype::Application;
 use crate::shared_field::SHARED_FIRST_SEMANTIC;
@@ -482,4 +482,20 @@ fn the_hand_test_typed_fields_give_their_hints_refusals_and_reviews() {
         assert!(app.session.history().pending().is_none(), "{round}");
     }
     assert_eq!(fs::read(&chunk).unwrap(), original);
+}
+
+/// The inspector's typed fields step their caret with the arrows, Home and
+/// End.
+#[test]
+fn the_typed_fields_move_on_every_press() {
+    for (scalar, text) in [
+        (Scalar::Flag, "true"),
+        (Scalar::Count, "-12"),
+        (Scalar::Weight, "1.25"),
+        (Scalar::Kind, "stone"),
+    ] {
+        let (_temporary, mut app) = drafted((960, 640), 1, scalar);
+        app.tools.input(text).unwrap();
+        arrows_walk_the_draft(&mut app, text, &format!("{scalar:?}"));
+    }
 }

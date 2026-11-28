@@ -889,6 +889,9 @@ fn long_utf8_draft_shows_working_tail_and_caret_while_full_value_reaches_review(
     let (temporary, mut app) = application();
     app.select_visible_object(super::Capability::Field).unwrap();
     app.ui = WorkspaceUi::new((960, 640), (960, 640));
+    app.view.camera.width = 960;
+    app.view.camera.height = 640;
+    app.reflow().unwrap();
     app.control(Control::Field("label".into())).unwrap();
     while app.tools.draft_text().is_some_and(|text| !text.is_empty()) {
         app.tools.backspace();
@@ -901,14 +904,38 @@ fn long_utf8_draft_shows_working_tail_and_caret_while_full_value_reaches_review(
     .unwrap();
     let prefix = "existing text ".repeat(3);
     let full = format!("{prefix}NEW-éà");
+    // The drawn field scrolls so the caret at the end, after the newest
+    // letters, stays inside the row.
+    let caret_shown = |app: &mut Application| {
+        acknowledge_ui(app);
+        let presentation = super::workspace_presentation(app).unwrap();
+        let geometry = presentation.editable.unwrap();
+        let caret = geometry
+            .layout
+            .caret(crate::workspace_render::renderer_cursor(
+                geometry.snapshot.display_selection.focus,
+            ))
+            .unwrap();
+        let x = geometry.origin[0] + caret.x;
+        assert!(
+            geometry.origin[0] < geometry.clip.x,
+            "{:?}",
+            geometry.origin
+        );
+        assert!(
+            geometry.clip.x <= x && x + caret.width <= geometry.clip.x + geometry.clip.width,
+            "{x} {:?}",
+            geometry.clip
+        );
+        geometry.snapshot.display_text
+    };
     app.tools.input(&full).unwrap();
     app.refresh_ui();
-    let display = app.tools.draft_snapshot().unwrap().display_text;
-    assert_eq!(display, full);
+    assert_eq!(caret_shown(&mut app), full);
     assert_eq!(app.tools.draft_text(), Some(full.as_str()));
     super::native_key(&mut app, sdl3::keyboard::Keycode::Backspace).unwrap();
     app.refresh_ui();
-    let display = app.tools.draft_snapshot().unwrap().display_text;
+    let display = caret_shown(&mut app);
     assert!(display.ends_with("NEW-é"), "{display}");
     app.tools.input("à").unwrap();
     app.refresh_ui();

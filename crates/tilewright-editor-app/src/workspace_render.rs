@@ -783,8 +783,8 @@ pub fn text_size(height: u32) -> f32 {
 }
 
 /// The look of the text field row, in logical pixels: the shared text field
-/// is styled from these values (`shared_field::layout_options`), so it
-/// matches the editor's other rows.
+/// is styled from these values (`shared_field::layout_options`), so it keeps
+/// the editor's text inset, sizes and colours.
 ///
 /// The open draft's field row height; its text is `text_size` of it.
 pub const FIELD_ROW_HEIGHT: u32 = 30;
