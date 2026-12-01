@@ -24,16 +24,21 @@
 //!   reaches so is not bounded. Paths through unchanged tiles are not
 //!   counted: the edges between them are the ground's own, and a cliff the
 //!   edit does not touch would otherwise bound cells far from it.
+//! - The interval is also met with the heights from the cell's height
+//!   before to the rule's new height: an edit is reduced, never reversed
+//!   (a raise never lowers a cell, a lower never raises one, a smooth
+//!   moves a cell only toward its smoothed height).
 //! - A cell whose interval is empty is held: left at its height and
-//!   counted in `U`, and the bounds are worked out again. Of the cells with
-//!   an empty interval, those whose own unchanged side neighbours already
-//!   leave no height, and those at a steep edge of the committed ground (a
-//!   side neighbour more than `k` away), are held first, as holding them
+//!   counted in `U`, and the bounds are worked out again. Cells whose own
+//!   unchanged side neighbours already leave no height are held at once,
+//!   and then those beside them that this pins in turn. Of the other cells
+//!   with an empty interval, those at a steep edge of the committed ground
+//!   (a side neighbour more than `k` away) are held first, as holding them
 //!   can make room for the cells behind them; only when there are none are
-//!   all the cells with an empty interval held. Once no interval is empty, two changed side neighbours
-//!   whose clamped heights still differ by more than `k` are both held,
-//!   and the bounds worked out again. Each round holds at least one more
-//!   cell, so this ends.
+//!   all the cells with an empty interval held. Once no interval is empty,
+//!   both cells of every pair of changed side neighbours whose clamped
+//!   heights still differ by more than `k` are held, and the bounds worked
+//!   out again. Each round holds at least one more cell, so this ends.
 //! - Cells the clamp leaves at their old height are left out, as the
 //!   tool's own rule leaves out cells it does not change.
 //!
@@ -162,11 +167,40 @@ impl Grid {
     }
 }
 
+/// The part of the active view `bounds` a keep reads: the changed cells
+/// `cells` and their side neighbours, as `[min_x, min_y, width, height]`;
+/// `None` without a cell in the view.
+fn reach_bounds(bounds: [i64; 4], cells: &[[i64; 2]]) -> Option<[i64; 4]> {
+    let [view_x, view_y, width, height] = bounds;
+    let (view_right, view_bottom) = (
+        view_x.checked_add(width)?.checked_sub(1)?,
+        view_y.checked_add(height)?.checked_sub(1)?,
+    );
+    let (mut low, mut high) = ([i64::MAX; 2], [i64::MIN; 2]);
+    for &[x, y] in cells {
+        low = [low[0].min(x), low[1].min(y)];
+        high = [high[0].max(x), high[1].max(y)];
+    }
+    let left = low[0].saturating_sub(1).max(view_x);
+    let top = low[1].saturating_sub(1).max(view_y);
+    let right = high[0].saturating_add(1).min(view_right);
+    let bottom = high[1].saturating_add(1).min(view_bottom);
+    (left <= right && top <= bottom).then(|| {
+        [
+            left,
+            top,
+            right.saturating_sub(left).saturating_add(1),
+            bottom.saturating_sub(top).saturating_add(1),
+        ]
+    })
+}
+
 /// `changes`, the cells a height edit's own rule changes on `layer` of
 /// `plane` (each with its height before and the rule's new height, all in
 /// the active view of `catalog` and in chunks that exist), kept walkable
 /// under `movement` and within `grant` (the module's rule): the cells it
-/// still changes, with their clamped heights, in the same order.
+/// still changes, with their clamped heights, in the same order. A cell is
+/// only ever moved part of the way the rule moves it, never the other way.
 #[must_use]
 pub fn keep(
     plane: &Plane,
@@ -178,35 +212,47 @@ pub fn keep(
 ) -> Vec<HeightChange> {
     let step = i64::from(movement.max_step);
     let cells: Vec<[i64; 2]> = changes.iter().map(|(at, _, _)| *at).collect();
-    let Some(grid) = Grid::of(plane, layer, catalog.view().2, &cells) else {
+    // Only the changed cells and their side neighbours are ever read.
+    let Some(grid) = reach_bounds(catalog.view().2, &cells)
+        .and_then(|bounds| Grid::of(plane, layer, bounds, &cells))
+    else {
         return Vec::new();
     };
-    // Each change's tile index and whether it is still changed (not held).
+    let (min, max) = (i64::from(grant.min), i64::from(grant.max));
+    // Each change's tile index, and per tile whether it is still changed
+    // (not held) and the heights the rule allows it: in the range, from
+    // its height before to the rule's new height.
     let mut indices = Vec::with_capacity(changes.len());
     let mut moving = vec![false; grid.heights.len()];
-    for (at, _, _) in changes {
+    let mut allowed = vec![(min, max); grid.heights.len()];
+    for &(at, before, after) in changes {
         // Every change is a cell of the view in a chunk that exists, and
         // its chunk is touched, so considered; a change that were not would
         // be held.
         let index = grid
-            .index(*at)
+            .index(at)
             .filter(|index| grid.heights[*index].is_some());
         if let Some(index) = index {
             moving[index] = true;
+            let (before, after) = (i64::from(before), i64::from(after));
+            allowed[index] = (min.max(before.min(after)), max.min(before.max(after)));
         }
         indices.push(index);
     }
-    let (min, max) = (i64::from(grant.min), i64::from(grant.max));
     loop {
-        let sources: Vec<(usize, i64)> = grid
-            .heights
-            .iter()
-            .enumerate()
-            .filter(|(index, _)| !moving[*index])
-            .filter_map(|(index, height)| height.map(|height| (index, height)))
+        hold_pinned(&grid, &mut moving, &allowed, step);
+        // Only unchanged tiles beside a changed one can bound anything.
+        let sources: Vec<(usize, i64)> = (0..grid.heights.len())
+            .filter(|index| moving[*index])
+            .flat_map(|index| grid.neighbours(index))
+            .filter(|next| !moving[*next])
+            .filter_map(|next| grid.heights[next].map(|height| (next, height)))
             .collect();
         let low = grid.reach(&sources, step, &moving);
-        let negated: Vec<(usize, i64)> = sources.iter().map(|&(i, h)| (i, -h)).collect();
+        let negated: Vec<(usize, i64)> = sources
+            .iter()
+            .map(|&(index, height)| (index, height.saturating_neg()))
+            .collect();
         let high = grid.reach(&negated, step, &moving);
         // Each changed tile's clamped height, or `None` when its interval is
         // empty.
@@ -216,8 +262,9 @@ pub fn keep(
             if !moving[index] {
                 continue;
             }
-            let lowest = low[index].map_or(min, |bound| bound.max(min));
-            let highest = high[index].map_or(max, |bound| (-bound).min(max));
+            let (least, most) = allowed[index];
+            let lowest = low[index].map_or(least, |bound| bound.max(least));
+            let highest = high[index].map_or(most, |bound| bound.saturating_neg().min(most));
             clamped.insert(
                 index,
                 (lowest <= highest).then(|| i64::from(*after).clamp(lowest, highest)),
@@ -228,19 +275,20 @@ pub fn keep(
             .filter(|(_, height)| height.is_none())
             .map(|(index, _)| *index)
             .collect();
-        // Held first, of the cells with an empty interval: those whose own
-        // unchanged neighbours already leave no height, and those at a
-        // steep edge of the ground as it is (a cliff's edge). Holding them
-        // can make room for the cells behind them, whose intervals were
-        // empty only through them. Only when there are none are all the
-        // cells with an empty interval held.
+        // Held first, of the cells with an empty interval: those at a steep
+        // edge of the ground as it is (a cliff's edge). Holding them can
+        // make room for the cells behind them, whose intervals were empty
+        // only through them. Only when there are none are all the cells
+        // with an empty interval held. (Cells whose own unchanged
+        // neighbours already leave no height were held above.)
         let first: Vec<usize> = empty
             .iter()
             .copied()
-            .filter(|&index| stuck(&grid, &moving, index, step, [min, max]))
+            .filter(|&index| at_cliff(&grid, index, step))
             .collect();
         let mut held = if first.is_empty() { empty } else { first };
-        // Once no interval is empty, changed neighbours are compared.
+        // Once no interval is empty, both cells of every pair of changed
+        // side neighbours still more than `k` apart are held.
         if held.is_empty() {
             for (&index, height) in &clamped {
                 let Some(height) = *height else { continue };
@@ -272,28 +320,41 @@ pub fn keep(
     }
 }
 
-/// Whether changed tile `index` cannot move or must wait: its unchanged
-/// side neighbours alone leave no height within `step` of each of them in
-/// `[min, max]`, or it is at a steep edge of the committed ground (a side
-/// neighbour whose height differs from its own by more than `step`).
-fn stuck(grid: &Grid, moving: &[bool], index: usize, step: i64, [min, max]: [i64; 2]) -> bool {
+/// Holds every changed tile that its unchanged side neighbours alone pin:
+/// no height its rule `allowed` it is within `step` of each of them. A held
+/// tile counts as unchanged, so its changed neighbours are looked at again,
+/// until none is pinned. Each tile is held once, so this is linear.
+fn hold_pinned(grid: &Grid, moving: &mut [bool], allowed: &[(i64, i64)], step: i64) {
+    let mut waiting: Vec<usize> = (0..grid.heights.len())
+        .filter(|index| moving[*index])
+        .collect();
+    while let Some(index) = waiting.pop() {
+        if !moving[index] {
+            continue;
+        }
+        let (mut lowest, mut highest) = allowed[index];
+        for next in grid.neighbours(index).filter(|next| !moving[*next]) {
+            if let Some(height) = grid.heights[next] {
+                lowest = lowest.max(height.saturating_sub(step));
+                highest = highest.min(height.saturating_add(step));
+            }
+        }
+        if lowest > highest {
+            moving[index] = false;
+            waiting.extend(grid.neighbours(index).filter(|next| moving[*next]));
+        }
+    }
+}
+
+/// Whether tile `index` stands at a steep edge of the committed ground: a
+/// side neighbour whose height differs from its own by more than `step`.
+fn at_cliff(grid: &Grid, index: usize, step: i64) -> bool {
     let Some(own) = grid.heights[index] else {
         return true;
     };
-    let (mut lowest, mut highest) = (min, max);
-    for next in grid.neighbours(index) {
-        let Some(height) = grid.heights[next] else {
-            continue;
-        };
-        if (height - own).abs() > step {
-            return true;
-        }
-        if !moving[next] {
-            lowest = lowest.max(height - step);
-            highest = highest.min(height + step);
-        }
-    }
-    lowest > highest
+    grid.neighbours(index).any(|next| {
+        grid.heights[next].is_some_and(|height| (height - own).unsigned_abs() > step.unsigned_abs())
+    })
 }
 
 /// How keeping an edit walkable changed what its own rule would do:

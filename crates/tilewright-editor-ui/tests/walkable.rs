@@ -277,8 +277,9 @@ fn a_flatten_down_is_a_ramp_too() {
 
 #[test]
 fn each_tool_keeps_its_own_plan_walkable() {
-    // Rough generated ground, -6 to 6, under max step 3.
-    let rough = |[x, y]: [i64; 2]| i32::try_from((x * 5 + y * 3) % 13).unwrap() - 6;
+    // Rough generated ground, -2 to 2, under max step 3: steep only
+    // where y wraps (a drop of 4).
+    let rough = |[x, y]: [i64; 2]| i32::try_from((x * 2 + y) % 5).unwrap() - 2;
     let (_dir, session) = fixture(rough, Some(3));
     let world = session.world();
     let catalog = session.catalog();
@@ -317,7 +318,11 @@ fn each_tool_keeps_its_own_plan_walkable() {
             Vec::new(),
             "tool {tool}"
         );
-        assert_ne!(kept, plain, "tool {tool}: the clamp binds here");
+        // The raise and the flatten are clamped here; this smooth already
+        // keeps every step (the cliff test below clamps one).
+        if tool < 2 {
+            assert_ne!(kept, plain, "tool {tool}: the clamp binds here");
+        }
     }
 }
 
@@ -524,6 +529,7 @@ fn catalog() -> PreviewCatalog {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn every_edge_a_walkable_edit_touches_is_a_step_on_generated_planes() {
     let catalog = catalog();
     let template = open_template();
@@ -594,6 +600,11 @@ fn every_edge_a_walkable_edit_touches_is_a_step_on_generated_planes() {
             assert_eq!(wished[&at].0, before, "case {case}");
             assert_ne!(after, before, "case {case}");
             assert!(grant.contains(after), "case {case}");
+            assert!(
+                toward(before, wished[&at].1, after),
+                "case {case}: ({before} -> {}) became {after}",
+                wished[&at].1
+            );
             let position = changes.iter().position(|(c, _, _)| *c == at).unwrap();
             assert!(last < Some(position), "case {case}: order kept");
             last = Some(position);
@@ -816,4 +827,281 @@ fn tiles_outside_the_view_are_never_read() {
         walkable::keep(&plane, &narrow, 0, grant, movement, &all),
         all
     );
+}
+
+/// Whether `kept` lies from `before` to `wished`: part of the way the rule
+/// moves a cell, never the other way.
+fn toward(before: i32, wished: i32, kept: i32) -> bool {
+    (before.min(wished)..=before.max(wished)).contains(&kept)
+}
+
+/// A plane of chunks of `size` tiles around `view`, two chunks past each
+/// side, holding `present(tile)` where it is `Some` (a chunk where it is
+/// `None` everywhere is missing).
+fn shaped_plane(
+    template: &Plane,
+    size: u16,
+    view: [i64; 4],
+    present: &dyn Fn([i64; 2]) -> Option<i32>,
+) -> Plane {
+    let mut plane = template.clone();
+    plane.chunk_size = size;
+    plane.chunks = BTreeMap::new();
+    let across = i64::from(size);
+    let [min_x, min_y, width, height] = view;
+    let mut keys = BTreeSet::new();
+    for x in min_x - 2 * across..min_x + width + 2 * across {
+        for y in min_y - 2 * across..min_y + height + 2 * across {
+            keys.insert((x.div_euclid(across), y.div_euclid(across)));
+        }
+    }
+    let tiles = usize::try_from(across * across).unwrap();
+    for (cx, cy) in keys {
+        let found: Vec<Option<i32>> = (0..across * across)
+            .map(|index| present([cx * across + index % across, cy * across + index / across]))
+            .collect();
+        if found.iter().all(Option::is_none) {
+            continue;
+        }
+        plane.chunks.insert(
+            (0, cx, cy),
+            Chunk {
+                path: String::new(),
+                ground: Vec::new(),
+                heights: found.iter().map(|height| height.unwrap_or(0)).collect(),
+                zones: Grid {
+                    palette: vec!["meadow".into()],
+                    cells: vec![1; tiles],
+                },
+                objects: Vec::new(),
+            },
+        );
+    }
+    plane
+}
+
+#[test]
+fn an_edit_is_reduced_never_reversed() {
+    let template = open_template();
+    let view = [0, 0, 32, 32];
+    let catalog = catalog()
+        .with_view_bounds(view, PreviewLimits::default())
+        .unwrap();
+    let movement = Movement {
+        max_step: 4,
+        fall_unit: 3,
+    };
+    let grant = HeightGrant {
+        min: -500,
+        max: 500,
+    };
+    // A spike of 20 among tiles at 0: raising it by 8 cannot keep its
+    // steps, and lowering it would reverse the raise, so it is held.
+    let spike = shaped_plane(&template, 32, view, &|at| {
+        Some(if at == [20, 20] { 20 } else { 0 })
+    });
+    assert_eq!(
+        walkable::keep(&spike, &catalog, 0, grant, movement, &[([20, 20], 20, 28)]),
+        Vec::new()
+    );
+    // A ridge one tile wide at 20: raising it is held the same way.
+    let ridge = shaped_plane(&template, 32, view, &|[x, _]| {
+        Some(if x == 10 { 20 } else { 0 })
+    });
+    let along: Vec<HeightChange> = (0..32).map(|y| ([10, y], 20, 28)).collect();
+    assert_eq!(
+        walkable::keep(&ridge, &catalog, 0, grant, movement, &along),
+        Vec::new()
+    );
+    // A pit at -20: lowering it never raises it.
+    let pit = shaped_plane(&template, 32, view, &|at| {
+        Some(if at == [5, 5] { -20 } else { 0 })
+    });
+    assert_eq!(
+        walkable::keep(&pit, &catalog, 0, grant, movement, &[([5, 5], -20, -28)]),
+        Vec::new()
+    );
+    // A smooth moves a cell only toward its smoothed height: the spike
+    // smoothed to 6 would have to go on down to 4, past it, so it is held;
+    // smoothed to -6 it stops at -4, part of the way.
+    let smoothed = walkable::keep(&spike, &catalog, 0, grant, movement, &[([20, 20], 20, 6)]);
+    assert_eq!(smoothed, Vec::new());
+    let smoothed = walkable::keep(&spike, &catalog, 0, grant, movement, &[([20, 20], 20, -6)]);
+    assert_eq!(smoothed, vec![([20, 20], 20, -4)]);
+}
+
+#[test]
+fn both_cells_of_a_too_steep_changed_pair_are_held() {
+    // A 1-tile pit at 0 in ground at 10, under a 3 x 3 raise by 8 with
+    // max_step 4: the ring may rise to 14 at most, the pit to 8, and the
+    // pit and its four side neighbours are then 6 apart, so all five are
+    // held; the corners rise to 14. The pit survives.
+    let template = open_template();
+    let view = [0, 0, 32, 32];
+    let catalog = catalog()
+        .with_view_bounds(view, PreviewLimits::default())
+        .unwrap();
+    let movement = Movement {
+        max_step: 4,
+        fall_unit: 3,
+    };
+    let grant = HeightGrant {
+        min: -500,
+        max: 500,
+    };
+    let plane = shaped_plane(&template, 32, view, &|at| {
+        Some(if at == [20, 20] { 0 } else { 10 })
+    });
+    let block: Vec<HeightChange> = (19..22)
+        .flat_map(|x| (19..22).map(move |y| [x, y]))
+        .map(|at| {
+            let before = if at == [20, 20] { 0 } else { 10 };
+            (at, before, before + 8)
+        })
+        .collect();
+    assert_eq!(
+        walkable::keep(&plane, &catalog, 0, grant, movement, &block),
+        vec![
+            ([19, 19], 10, 14),
+            ([19, 21], 10, 14),
+            ([21, 19], 10, 14),
+            ([21, 21], 10, 14)
+        ]
+    );
+}
+
+/// Generated planes of chunks of 1 to 5 tiles under a view offset inside
+/// them, so the view's edges cross the plane, with World's
+/// `Movement::edges` as the oracle and every change toward the rule's.
+#[test]
+#[allow(clippy::too_many_lines)]
+fn every_edge_is_a_step_under_views_inside_the_plane() {
+    let template = open_template();
+    let mut random = Random(0xdead_beef_1234_5678);
+    let mut kept_total = 0usize;
+    for case in 0..1500 {
+        let size = [1_u16, 2, 3, 4, 5][usize::try_from(random.below(5)).unwrap()];
+        let across = i64::from(size);
+        let view = [
+            i64::from(random.between(-3, 3)),
+            i64::from(random.between(-3, 3)),
+            4 + i64::from(random.between(0, 10)),
+            4 + i64::from(random.between(0, 10)),
+        ];
+        let catalog = catalog()
+            .with_view_bounds(view, PreviewLimits::default())
+            .unwrap();
+        // Chunk kinds: missing (0), empty (1), filled.
+        let mut kinds: BTreeMap<(i64, i64), u64> = BTreeMap::new();
+        let mut kind_random = Random(random.next() | 1);
+        let base = random.between(-30, 30);
+        let noise = random.between(0, 8);
+        let cliff_x = i64::from(random.between(-2, 14));
+        let cliff = random.between(-60, 60);
+        let mut height_random = Random(random.next() | 1);
+        let mut heights: BTreeMap<[i64; 2], i32> = BTreeMap::new();
+        for x in view[0] - 2 * across - 2..view[0] + view[2] + 2 * across + 2 {
+            for y in view[1] - 2 * across - 2..view[1] + view[3] + 2 * across + 2 {
+                let kind = *kinds
+                    .entry((x.div_euclid(across), y.div_euclid(across)))
+                    .or_insert_with(|| kind_random.below(8));
+                if kind == 0 {
+                    continue;
+                }
+                let height = if kind == 1 {
+                    0
+                } else {
+                    base + i32::try_from((x + 2 * y).rem_euclid(7)).unwrap()
+                        + height_random.between(0, noise)
+                        + if x >= cliff_x { cliff } else { 0 }
+                };
+                heights.insert([x, y], height);
+            }
+        }
+        let mut plane = template.clone();
+        plane.chunk_size = size;
+        plane.chunks = BTreeMap::new();
+        let tiles = usize::try_from(across * across).unwrap();
+        for (&(cx, cy), &kind) in &kinds {
+            if kind == 0 {
+                continue;
+            }
+            plane.chunks.insert(
+                (0, cx, cy),
+                Chunk {
+                    path: String::new(),
+                    ground: Vec::new(),
+                    heights: (0..across * across)
+                        .map(|index| {
+                            heights
+                                .get(&[cx * across + index % across, cy * across + index / across])
+                                .copied()
+                                .unwrap_or(0)
+                        })
+                        .collect(),
+                    zones: Grid {
+                        palette: vec!["meadow".into()],
+                        cells: vec![u16::from(kind != 1); tiles],
+                    },
+                    objects: Vec::new(),
+                },
+            );
+        }
+        let max_step = [0_u32, 1, 2, 3, 5, 12][usize::try_from(random.below(6)).unwrap()];
+        let movement = Movement {
+            max_step,
+            fall_unit: 3,
+        };
+        let grant = HeightGrant {
+            min: random.between(-50, -5),
+            max: random.between(5, 50),
+        };
+        let wish_kind = random.below(3);
+        let target = random.between(grant.min, grant.max);
+        let amount = random.between(-20, 20);
+        let density = random.below(4) + 1;
+        let mut changes: Vec<HeightChange> = Vec::new();
+        for x in view[0]..view[0] + view[2] {
+            for y in view[1]..view[1] + view[3] {
+                if random.below(density + 1) == 0 {
+                    continue;
+                }
+                let Some(before) = tilewright_editor_ui::heights::cell_height(&plane, 0, x, y)
+                else {
+                    continue;
+                };
+                let after = match wish_kind {
+                    0 => target,
+                    1 => (before + amount).clamp(grant.min, grant.max),
+                    _ => random.between(grant.min, grant.max),
+                };
+                if after != before {
+                    changes.push(([x, y], before, after));
+                }
+            }
+        }
+        let kept = walkable::keep(&plane, &catalog, 0, grant, movement, &changes);
+        let wished: BTreeMap<[i64; 2], i32> =
+            changes.iter().map(|&(at, _, after)| (at, after)).collect();
+        let mut after = plane.clone();
+        for &([x, y], before, height) in &kept {
+            assert!(toward(before, wished[&[x, y]], height), "case {case}");
+            assert!(grant.contains(height), "case {case}");
+            let chunk = after
+                .chunks
+                .get_mut(&(0, x.div_euclid(across), y.div_euclid(across)))
+                .unwrap();
+            chunk.heights
+                [usize::try_from(y.rem_euclid(across) * across + x.rem_euclid(across)).unwrap()] =
+                height;
+        }
+        let touched: BTreeSet<[i64; 2]> = kept.iter().map(|(at, _, _)| *at).collect();
+        assert_eq!(
+            steep_edges(movement, &after, view, &touched),
+            Vec::new(),
+            "case {case}: size {size}, view {view:?}, max_step {max_step}"
+        );
+        kept_total += kept.len();
+    }
+    assert!(kept_total > 10_000, "{kept_total}");
 }

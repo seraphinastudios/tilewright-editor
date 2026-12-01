@@ -275,6 +275,25 @@ struct SculptPreview {
     plan: std::result::Result<SculptCounts, String>,
 }
 
+/// One cached plan of a height stroke: everything the engine's answer
+/// depends on, and the answer.
+struct StrokePlan {
+    /// The session generation (it moves with every prepared, cancelled or
+    /// accepted change), the committed revision, the active view and the
+    /// height range.
+    generation: u64,
+    revision: [u8; 32],
+    view: (String, i32, [i64; 4]),
+    heights: Option<tilewright_editor_preview::HeightGrant>,
+    /// The stroke: where, what, whether kept walkable, and its cells.
+    plane: String,
+    layer: i32,
+    target: StrokeTarget,
+    walkable: bool,
+    cells: Vec<[i64; 2]>,
+    changes: std::result::Result<Vec<[i64; 2]>, tilewright_editor_ui::SessionError>,
+}
+
 /// What a sculpt stroke records: a raise or lower's signed amount, a
 /// flatten's target, sampled at the press, or a smooth's kernel.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -544,6 +563,9 @@ struct Application {
     /// The pointer over the map in Terrain mode, and with the Fill or
     /// Replace rule what it previews.
     hover: Hover,
+    /// The engine's plans of the running height stroke, kept while nothing
+    /// they depend on changes ([`Application::stroke_plan`]).
+    stroke_plans: std::cell::RefCell<Vec<StrokePlan>>,
     /// How many times the World scene has been prepared. Pointer samples
     /// during a stroke never prepare it; presses, dispatched actions (a
     /// release among them) and view changes do.
@@ -662,6 +684,7 @@ pub fn run(arguments: &[String]) -> Result<()> {
         presented_text_revision: None,
         stroke_mask: None,
         hover: Hover::default(),
+        stroke_plans: std::cell::RefCell::new(Vec::new()),
         prepared_scenes: 1,
         preview_omitted: false,
         highlight_omitted: false,
@@ -2133,6 +2156,65 @@ impl Application {
         Some(record)
     }
 
+    /// [`Session::stroke_changes`] for `stroke`, from a cache for height
+    /// strokes: a live preview asks for the same plan several times a
+    /// frame (marks, status, details, evidence), and keeping it walkable
+    /// plans it twice. Kept for the last two strokes asked for (with and
+    /// without walkable) while the session generation, the committed
+    /// revision, the view and the range stay the same.
+    fn stroke_plan(
+        &self,
+        stroke: &tilewright_editor_ui::brush::Stroke,
+    ) -> std::result::Result<Vec<[i64; 2]>, tilewright_editor_ui::SessionError> {
+        if !matches!(
+            stroke.target(),
+            StrokeTarget::Heights { .. }
+                | StrokeTarget::Flatten { .. }
+                | StrokeTarget::Smooth { .. }
+        ) {
+            return self.session.stroke_changes(stroke);
+        }
+        let generation = self.session.generation();
+        let revision = self.session.history().document().revision();
+        let (plane, layer, bounds) = self.session.catalog().view();
+        let heights = self.session.catalog().editing().heights;
+        let same = |plan: &StrokePlan| {
+            plan.generation == generation
+                && plan.revision == revision
+                && plan.view.0 == plane
+                && plan.view.1 == layer
+                && plan.view.2 == bounds
+                && plan.heights == heights
+                && plan.plane == stroke.plane()
+                && plan.layer == stroke.layer()
+                && &plan.target == stroke.target()
+                && plan.walkable == stroke.walkable()
+                && plan.cells.len() == stroke.len()
+                && plan.cells.iter().copied().eq(stroke.cells())
+        };
+        if let Some(plan) = self.stroke_plans.borrow().iter().find(|plan| same(plan)) {
+            return plan.changes.clone();
+        }
+        let changes = self.session.stroke_changes(stroke);
+        let mut plans = self.stroke_plans.borrow_mut();
+        if plans.len() >= 2 {
+            plans.remove(0);
+        }
+        plans.push(StrokePlan {
+            generation,
+            revision,
+            view: (plane.to_owned(), layer, bounds),
+            heights,
+            plane: stroke.plane().to_owned(),
+            layer: stroke.layer(),
+            target: stroke.target().clone(),
+            walkable: stroke.walkable(),
+            cells: stroke.cells().collect(),
+            changes: changes.clone(),
+        });
+        changes
+    }
+
     /// What the running stroke's release would do, when it is a sculpt
     /// stroke of the current frame: the cells the engine's plan changes (the
     /// preview marks exactly these) and those it leaves out, or its refusal.
@@ -2149,13 +2231,10 @@ impl Application {
         let unclamped = stroke.walkable().then(|| {
             let mut plain = stroke.clone();
             plain.set_walkable(false);
-            self.session
-                .stroke_changes(&plain)
-                .map_or(0, |cells| cells.len())
+            self.stroke_plan(&plain).map_or(0, |cells| cells.len())
         });
         let plan = self
-            .session
-            .stroke_changes(stroke)
+            .stroke_plan(stroke)
             .map(|changes| {
                 let world = self.session.history().document().world();
                 let missing = world.planes().get(stroke.plane()).map_or(0, |plane| {
@@ -4678,10 +4757,7 @@ impl Application {
             );
         }
         if let Some(stroke) = self.tools.stroke() {
-            let changes = self
-                .session
-                .stroke_changes(stroke)
-                .map_or(0, |cells| cells.len());
+            let changes = self.stroke_plan(stroke).map_or(0, |cells| cells.len());
             let target = match stroke.target() {
                 StrokeTarget::Terrain(proto) => format!("with {proto}"),
                 StrokeTarget::Zone(Some(zone)) => format!("into zone {zone}"),
@@ -7752,7 +7828,7 @@ fn stroke_changes(app: &Application) -> Option<Vec<[i64; 2]>> {
     {
         return None;
     }
-    app.session.stroke_changes(stroke).ok()
+    app.stroke_plan(stroke).ok()
 }
 
 /// The live preview of the running brush stroke, drawn on the cached

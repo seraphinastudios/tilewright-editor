@@ -464,7 +464,12 @@ after the tool's own rule and its checks:
    height and `d(c, u)` the 4-neighbour distance from `c` to `u` along
    changed cells (every tile of the path but `u` is one the edit changes),
    clamps each cell the rule changes into `[max over u of (h(u) − k·d),
-   min over u of (h(u) + k·d)]`, met with the granted range. A cell no
+   min over u of (h(u) + k·d)]`, met with the granted range and with the
+   heights from the cell's height before to the rule's new height: an edit
+   is reduced, never reversed. A raise never lowers a cell, a lower never
+   raises one, and a smooth moves a cell only part of the way toward its
+   smoothed height (a raise of a spike of 20 among tiles at 0 is held,
+   not lowered to 4). A cell no
    tile of `U` reaches so is not bounded. The bounds are a multi-source
    search from `U` in 64-bit integers. Paths through unchanged tiles do
    not count: the edges between them are the ground's own, and counting
@@ -473,14 +478,18 @@ after the tool's own rule and its checks:
    4);
 4. holds cells, leaving them at their committed height and counting them
    in `U`, and works the bounds out again, until no cell is held:
-   - of the cells whose interval is empty, first those whose own unchanged
-     side neighbours already leave no height, and those at a steep edge of
-     the committed ground (a side neighbour more than `k` away, a cliff's
-     edge): holding them can make room for the cells behind them. Only
-     when there are none, every cell whose interval is empty;
+   - at once, every cell whose own unchanged side neighbours already leave
+     no height it may take, then those beside it that this pins in turn;
+   - of the other cells whose interval is empty, first those at a steep
+     edge of the committed ground (a side neighbour more than `k` away, a
+     cliff's edge): holding them can make room for the cells behind them.
+     Only when there are none, every cell whose interval is empty;
    - once no interval is empty, both cells of every pair of changed side
      neighbours whose clamped heights still differ by more than `k` (where
-     no tile of `U` reaches, or the rule's own result jumps).
+     no tile of `U` reaches, or the rule's own result jumps). Both are
+     held, never one: a 1-tile pit at 0 in ground at 10 under a 3 × 3
+     raise by 8 with `max_step` 4 keeps the pit and its four side
+     neighbours, and only the corners rise, to 14.
 
    Each round holds at least one more cell, so it ends;
 5. leaves out cells the clamp leaves at their committed height, as the

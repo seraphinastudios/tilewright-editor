@@ -51,9 +51,12 @@ them.
   4. The edges between unchanged tiles are the ground's own, so the bound
   from `u` follows paths whose every tile but `u` is changed. It counts
   fewer paths, so it is never tighter than the brief's bound, and it is
-  still enough to make every edge the edit touches a step. Measured in
-  release on a 64 x 64 view (4,096 tiles) with a cliff of 400 and noise:
-  0.6 to 1.5 ms for strokes of 189 to 4,096 cells.
+  still enough to make every edge the edit touches a step. Only the
+  changed cells and their side neighbours are read, and only unchanged
+  tiles beside a changed cell seed the search. Measured in release: a
+  1-cell stroke 0.4 µs, a 25-cell one 3.6 µs, a band of 1,088 cells across
+  a cliff 0.3 ms, a whole 64 x 64 view 1.2 to 1.6 ms. The desktop keeps the
+  last plans of a running stroke, so a frame plans it once.
 - **A cell that cannot meet its bounds is held, not refused.** When the
   clamp interval and the range do not meet (a band between a cliff's foot
   and top that is too narrow to ramp), the cell keeps its height and
@@ -64,15 +67,30 @@ them.
   steep edge of the ground as it is (a cliff's edge) are held first:
   holding them can make room for the cells behind them, whose intervals
   were empty only through them, so a band across a cliff keeps the cliff
-  and grades the ground on either side. Only when there are none are all
+  and grades the ground on either side. Cells that their unchanged
+  neighbours alone pin are held at once, before any bound is worked out,
+  and so in turn those that this pins: a corridor that can only be held
+  is held in one pass rather than one tile a round. Only when there are none are all
   the cells with an empty interval held. Only when every cell is held is
   the edit refused, with change.none.
+- **An edit is reduced, never reversed.** The interval is also met with
+  the heights from the cell's height before to the rule's new height, so
+  a raise never lowers a cell, a lower never raises one, and a smooth
+  moves a cell only part of the way toward its smoothed height. Without
+  it a raise of 8 on a spike of 20 among tiles at 0 (`max_step` 4) wrote
+  4: the edit said "raise" and lowered the cell by 16. Such a cell now has
+  an empty interval and is held.
 - **Changed neighbours are checked too.** The clamp bounds each cell by
   the unchanged tiles only, so where none reach (the edit covers a whole
   island of the view) or the rule's own heights jump (a raise across a
   cliff inside the brush, a smooth's rounding next to a missing chunk),
-  two changed neighbours could still differ by more than `max_step`. Both
-  are then held, and the bounds worked out again. With this the
+  two changed neighbours could still differ by more than `max_step`.
+  **Both cells of such a pair are held**, never one, and the bounds
+  worked out again: choosing one would need a rule of its own, with edge
+  cases of its own, and holding both is safe. For example, a 1-tile pit at
+  0 in ground at 10 under a 3 × 3 raise by 8 (`max_step` 4) survives: the
+  pit and its four side neighbours keep their heights and the corners
+  rise to 14. With this the
   guarantee holds for any ground, not only ground whose unchanged edges
   were steps: every judged edge between two tiles of the view that
   touches a changed cell is a step both ways. A cliff the edit runs into

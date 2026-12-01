@@ -1342,8 +1342,10 @@ While it is on, every stroke (Raise, Lower, Flatten and Smooth) records
 ([docs/ENGINE.md](ENGINE.md#keep-walkable)): each changed cell may differ
 from an unchanged tile around it by at most `max_step` per tile of
 distance through the changed cells, inside the view, so every side step
-the edit touches stays a step. A cell that cannot meet every bound is held
-at its height, the cells at a cliff's edge first. So a raise of 8 on flat
+the edit touches stays a step. The clamp only ever takes part of a tool's
+move away, never turns it around: a raise never lowers a cell. A cell that
+cannot meet every bound is held at its height, the cells at a cliff's edge
+first. So a raise of 8 on flat
 ground with a 3 × 3 brush and `max_step` 2 comes out 2 on the ring and 4
 in the centre, and a stroke across a cliff keeps the cliff, holding the
 cells at its edge, and grades the ground on either side. The marks show the clamped plan, and the status line
