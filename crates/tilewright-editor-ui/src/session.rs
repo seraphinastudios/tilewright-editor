@@ -455,6 +455,11 @@ enum Preparing {
 type TerrainChange<'w> = ([i64; 2], Option<&'w str>);
 use crate::scatter::ScatterChange;
 
+/// Why an edit is refused while the active view lies outside the catalog's
+/// edit area (`editing.area`).
+pub const VIEW_ONLY: &str =
+    "outside the edit area: this view only shows the world; pan back to edit";
+
 pub struct Session {
     history: History,
     catalog: PreviewCatalog,
@@ -568,6 +573,37 @@ impl Session {
     pub fn resources(&self) -> &ReadyResources {
         &self.resources
     }
+    /// Moves the active view to `bounds` on the catalog's plane and layer
+    /// (the moving view window, [`PreviewCatalog::with_view_bounds`]):
+    /// every later edit, grant and selection is scoped to it. A selected
+    /// cell outside it is no longer selected. Refused while a change is
+    /// pending, whose review was prepared under the view it has.
+    ///
+    /// # Errors
+    /// [`RefusalCode::PendingExists`] while a change is pending;
+    /// [`RefusalCode::InputBudget`] for bounds the cell budget refuses.
+    pub fn move_view(&mut self, bounds: [i64; 4]) -> Result<(), SessionError> {
+        if self.history.pending().is_some() {
+            return Err(refuse(
+                RefusalCode::PendingExists,
+                "the view stays while a change is pending",
+            ));
+        }
+        self.catalog = self
+            .catalog
+            .with_view_bounds(bounds, PreviewLimits::default())
+            .map_err(|e| SessionError::new(RefusalCode::InputBudget, e.to_string()))?;
+        self.revalidate_selection();
+        Ok(())
+    }
+    /// Puts back `selection` (as it was before a view move that was then
+    /// refused), when it is valid in the current view.
+    pub fn restore_selection(&mut self, selection: Option<SelectionKey>) {
+        if selection.is_some() {
+            self.selection = selection;
+            self.revalidate_selection();
+        }
+    }
     pub fn generation(&self) -> u64 {
         self.generation
     }
@@ -576,6 +612,12 @@ impl Session {
     }
     pub fn status(&self) -> &SessionStatus {
         &self.status
+    }
+    /// Whether an edit may be prepared: [`Self::can_prepare`], and the
+    /// active view lies in the catalog's edit area. Undo and Redo need only
+    /// [`Self::can_prepare`].
+    pub fn can_edit(&self) -> bool {
+        self.can_prepare() && self.catalog.editable()
     }
     /// Whether a new edit or history preview may be prepared. Dispatch still
     /// checks the catalog and the action author's original source revision.
@@ -873,6 +915,9 @@ impl Session {
     /// computed: the session could prepare it now, and `expected` is the
     /// committed revision.
     fn previewable(&self, expected: [u8; 32]) -> Result<(), SessionError> {
+        if self.can_prepare() && !self.catalog.editable() {
+            return Err(refuse(RefusalCode::ScopeOutsideView, VIEW_ONLY));
+        }
         if !self.can_prepare() {
             // The message predates the code; a blocked session says so by code.
             let code = if self.status.phase == SessionPhase::Blocked || self.history.needs_reload()
@@ -1472,6 +1517,23 @@ impl Session {
         }
         if !matches!(action, Action::Cancel | Action::ClearSelection) {
             self.verify_catalog()?;
+        }
+        // One rule for the desktop and the sandbox: a change is prepared only
+        // while the active view lies in the catalog's edit area. Undo and Redo
+        // only reverse accepted steps.
+        if !self.catalog.editable()
+            && !matches!(
+                action,
+                Action::Select { .. }
+                    | Action::ClearSelection
+                    | Action::Accept
+                    | Action::Cancel
+                    | Action::Undo
+                    | Action::Redo
+                    | Action::Reopen
+            )
+        {
+            return Err(refuse(RefusalCode::ScopeOutsideView, VIEW_ONLY));
         }
         match action {
             Action::ClearSelection => {

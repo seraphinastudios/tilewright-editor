@@ -2731,7 +2731,12 @@ fn the_stored_reading_never_differs_from_a_fresh_settle() {
                 "seed {seed}: {words:?} not in {laid:?}"
             );
             let ready = twin.app.blocked.is_none() && twin.app.session.can_prepare();
-            let expected_control = twin.app.proposal.as_ref().unwrap().control(fresh, ready);
+            let expected_control = twin
+                .app
+                .proposal
+                .as_ref()
+                .unwrap()
+                .control(fresh, ready, true);
             assert_eq!(
                 control(&mut twin.app),
                 expected_control,

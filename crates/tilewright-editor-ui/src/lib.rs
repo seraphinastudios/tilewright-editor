@@ -142,7 +142,7 @@ mod session;
 pub use actor::Actor;
 pub use session::{
     Action, AppliedStep, PortalTarget, RefusalCode, Session, SessionError, SessionPhase,
-    SessionStatus, StepOrigin,
+    SessionStatus, StepOrigin, VIEW_ONLY,
 };
 pub use tilewright_editor_preview::SelectionKey;
 

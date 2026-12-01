@@ -1296,3 +1296,135 @@ fn a_stamp_step_reads_as_words_and_applies_through_the_panel() {
         "Place 1 object (lamp 1) anchored at (2, 9) on main/0"
     );
 }
+
+#[test]
+fn a_window_move_works_the_highlight_out_again() {
+    let mut twin = proposal_of(&[stroke]);
+    let app = &mut twin.app;
+    let all = expected_tints(&main0(&[
+        ("cell", [0, 1]),
+        ("cell", [1, 1]),
+        ("cell", [2, 1]),
+    ]));
+    assert_eq!(drawn(app), all);
+    for _ in 0..4 {
+        route(app, &key(Keycode::D)).unwrap();
+    }
+    assert_eq!(app.view.bounds, [8, 0, 8, 6]);
+    let highlight = app.proposal.as_ref().unwrap().highlight.as_ref().unwrap();
+    assert!(highlight.tiles.iter().all(|tile| !tile.in_view));
+    assert!(drawn(app).is_empty());
+    for _ in 0..4 {
+        route(app, &key(Keycode::A)).unwrap();
+    }
+    assert_eq!(app.view.bounds, [0, 0, 8, 6]);
+    assert_eq!(drawn(app), all);
+}
+
+#[test]
+fn a_step_refused_as_outside_the_view_is_offered_again_when_the_view_moves() {
+    // Both catalogs let every window edit, so a step can be refused by its
+    // tiles rather than by the edit area. The window from 16 cannot be drawn
+    // at zoom 7.45.
+    let plane = |root: &std::path::Path| {
+        edit_json(root, "preview.jsonc", |catalog| {
+            catalog["editing"]["area"] = json!("plane");
+        });
+        super::view_window::steep_at(root, 16);
+    };
+    let agent_root = tempfile::tempdir_in(scratch()).unwrap();
+    let world = agent_root.path().join("world");
+    copy_private(&fixture_world("prototype-neutral"), &world);
+    plane(&world);
+    let mut session = open_session(&world, AGENT);
+    let expected = revision(&session);
+    accept(&mut session, stroke(expected));
+    let proposal = Proposal::from_session(
+        &session,
+        crate::build_version::EDITOR_VERSION,
+        RECEIPT,
+        None,
+    )
+    .unwrap();
+    let (person, app) = person_application(plane);
+    let mut twin = Twin {
+        person,
+        agent: agent_root,
+        app,
+        proposal,
+    };
+    open(&mut twin);
+    let app = &mut twin.app;
+    for _ in 0..9 {
+        route(app, &key(Keycode::Equals)).unwrap();
+    }
+    for _ in 0..4 {
+        route(app, &key(Keycode::D)).unwrap();
+    }
+    assert_eq!(app.view.bounds, [8, 0, 8, 6]);
+    assert!(app.proposal_control().is_err());
+    assert!(matches!(state(app), State::Refused { step: 0, .. }));
+    // A refused pan leaves the view, and the refusal, as they were.
+    for _ in 0..8 {
+        route(app, &key(Keycode::D)).unwrap();
+    }
+    assert_eq!(app.view.bounds, [8, 0, 8, 6]);
+    assert_eq!(app.status_label(), crate::prototype::PAN_REFUSED);
+    assert!(matches!(state(app), State::Refused { step: 0, .. }));
+    // Back over the catalog's view: the refusal is gone, the step offered.
+    for _ in 0..8 {
+        route(app, &key(Keycode::A)).unwrap();
+    }
+    assert_eq!(app.view.bounds, [0, 0, 8, 6]);
+    assert_eq!(state(app), State::Ready { step: 0 });
+}
+
+#[test]
+fn a_pan_that_moves_the_view_and_ends_a_pause_offers_a_refused_step_again() {
+    let plane = |root: &std::path::Path| {
+        edit_json(root, "preview.jsonc", |catalog| {
+            catalog["editing"]["area"] = json!("plane");
+        });
+    };
+    let agent_root = tempfile::tempdir_in(scratch()).unwrap();
+    let world = agent_root.path().join("world");
+    copy_private(&fixture_world("prototype-neutral"), &world);
+    plane(&world);
+    let mut session = open_session(&world, AGENT);
+    let expected = revision(&session);
+    accept(&mut session, stroke(expected));
+    let proposal = Proposal::from_session(
+        &session,
+        crate::build_version::EDITOR_VERSION,
+        RECEIPT,
+        None,
+    )
+    .unwrap();
+    let (person, app) = person_application(plane);
+    let mut twin = Twin {
+        person,
+        agent: agent_root,
+        app,
+        proposal,
+    };
+    open(&mut twin);
+    let catalog = twin.person.path().join("world/preview.jsonc");
+    let app = &mut twin.app;
+    for _ in 0..4 {
+        route(app, &key(Keycode::D)).unwrap();
+    }
+    assert!(app.proposal_control().is_err());
+    assert!(matches!(state(app), State::Refused { step: 0, .. }));
+    // The catalog changes on disk: a zoom pauses editing.
+    let original = std::fs::read(&catalog).unwrap();
+    std::fs::write(&catalog, [original.as_slice(), b"\n"].concat()).unwrap();
+    assert!(route(app, &key(Keycode::Equals)).is_err());
+    assert!(app.blocked.is_some());
+    // Put back, a pan that moves the view ends the pause and offers the
+    // step again.
+    std::fs::write(&catalog, &original).unwrap();
+    route(app, &key(Keycode::A)).unwrap();
+    assert!(app.blocked.is_none());
+    assert_eq!(app.view.bounds, [0, 0, 8, 6]);
+    assert_eq!(state(app), State::Ready { step: 0 });
+}

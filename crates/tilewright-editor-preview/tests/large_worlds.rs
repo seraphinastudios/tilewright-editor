@@ -314,3 +314,141 @@ fn peak_resident_megabytes() -> Option<u64> {
     let kilobytes: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
     Some(kilobytes / 1024)
 }
+
+#[test]
+fn the_window_is_the_tile_of_a_grid_anchored_at_the_catalog_view() {
+    use tilewright_editor_preview::follow_camera;
+    let home = [0, 0, 8, 6];
+    // Every tile of the catalog's view gives the catalog's view.
+    for center in [[4.0, 3.0], [0.0, 0.0], [7.99, 5.99]] {
+        assert_eq!(follow_camera(home, center), home);
+    }
+    assert_eq!(follow_camera(home, [8.0, 3.0]), [8, 0, 8, 6]);
+    assert_eq!(follow_camera(home, [-0.5, 6.0]), [-8, 6, 8, 6]);
+    assert_eq!(follow_camera(home, [100.25, -40.0]), [96, -42, 8, 6]);
+    // Odd sizes and an offset view.
+    assert_eq!(follow_camera([1, 1, 5, 3], [6.0, 4.0]), [6, 4, 5, 3]);
+    assert_eq!(follow_camera([1, 1, 5, 3], [0.9, 0.9]), [-4, -2, 5, 3]);
+    // A one-tile view is the tile itself.
+    assert_eq!(follow_camera([3, 3, 1, 1], [10.5, -2.2]), [10, -3, 1, 1]);
+    // Not a tile within ±2^53: the catalog's view.
+    for center in [[f64::NAN, 3.0], [f64::INFINITY, 3.0], [4.0, 1e300]] {
+        assert_eq!(follow_camera(home, center), home);
+    }
+    // A catalog view far from the centre: its grid still holds the tile.
+    assert_eq!(
+        follow_camera([i64::MAX - 8, 0, 8, 6], [0.0, 3.0]),
+        [-1, 0, 8, 6]
+    );
+    // Arithmetic that would overflow: the catalog's view.
+    let edge = [i64::MIN, 0, 8, 6];
+    assert_eq!(follow_camera(edge, [4.0, 3.0]), edge);
+}
+
+/// The scene and picks of `catalog` at its view, as comparable values.
+fn shown(
+    document: &WorldDocument,
+    catalog: &tilewright_editor_preview::PreviewCatalog,
+    resources: &tilewright_editor_preview::ReadyResources,
+) -> (String, String) {
+    let limits = PreviewLimits::default();
+    let view = catalog.default_view(document.world(), 2048, 2048, 1);
+    let prepared = prepare(document.world(), catalog, resources, &view, limits).unwrap();
+    (
+        format!("{:?}", prepared.scene.quads()),
+        format!("{:?} {:?}", prepared.picks, prepared.cell_picks),
+    )
+}
+
+/// Makes the generated world isometric (32 x 16 diamonds).
+fn isometric(root: &Path) {
+    let path = root.join("profile/profile.jsonc");
+    let mut profile: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    profile["projection"] =
+        serde_json::json!({"kind": "isometric", "tile_width": 32, "tile_height": 16});
+    fs::write(&path, serde_json::to_string_pretty(&profile).unwrap()).unwrap();
+}
+
+#[test]
+fn a_moved_view_shows_what_a_catalog_with_those_bounds_shows() {
+    for iso in [false, true] {
+        let (_directory, root) = generated(4, 40);
+        if iso {
+            isometric(&root);
+        }
+        let limits = PreviewLimits::default();
+        // Across the border of chunks [0..1] x [0..1].
+        let bounds = [16, 16, 32, 32];
+        let document = WorldDocument::open_prototype(&root).unwrap();
+        let (catalog, resources) =
+            loader::load(document.source(), document.world(), limits).unwrap();
+        assert!(catalog.with_view_bounds([0, 0, 65, 64], limits).is_err());
+        assert!(catalog.with_view_bounds([0, 0, 0, 1], limits).is_err());
+        let moved = catalog.with_view_bounds(bounds, limits).unwrap();
+        assert_eq!(moved.revision(), catalog.revision());
+        assert_eq!(moved.home_bounds(), VIEW);
+        loader::revalidate(document.source(), &moved, &resources, limits).unwrap();
+        let text = fs::read_to_string(root.join("preview.jsonc")).unwrap();
+        fs::write(
+            root.join("preview.jsonc"),
+            large_world_catalog(&text, bounds),
+        )
+        .unwrap();
+        let (fresh, fresh_resources) =
+            loader::load(document.source(), document.world(), limits).unwrap();
+        let shown_moved = shown(&document, &moved, &resources);
+        assert_eq!(
+            shown_moved,
+            shown(&document, &fresh, &fresh_resources),
+            "{iso}"
+        );
+        // Generated objects of the three chunks under the view that the
+        // generator wrote; chunk [0, 0] is the sample's own.
+        let shows = |prefix: &str| shown_moved.1.contains(prefix);
+        assert!(shows("o_0_1_") && shows("o_1_0_") && shows("o_1_1_"));
+        assert!(!shows("o_0_0_"));
+    }
+}
+
+#[test]
+fn the_edit_area_decides_which_windows_edit() {
+    let (_directory, root) = generated(2, 0);
+    let limits = PreviewLimits::default();
+    let document = WorldDocument::open_prototype(&root).unwrap();
+    let catalog_with = |area: Option<serde_json::Value>| {
+        let path = root.join("preview.jsonc");
+        let mut catalog: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        catalog["view"]["bounds"] = serde_json::json!([0, 0, 8, 6]);
+        match area {
+            Some(area) => catalog["editing"]["area"] = area,
+            None => {
+                catalog["editing"].as_object_mut().unwrap().remove("area");
+            }
+        }
+        fs::write(&path, serde_json::to_string_pretty(&catalog).unwrap()).unwrap();
+        loader::load(document.source(), document.world(), limits).map(|loaded| loaded.0)
+    };
+    let editable = |catalog: &tilewright_editor_preview::PreviewCatalog, bounds| {
+        catalog.with_view_bounds(bounds, limits).unwrap().editable()
+    };
+    // Absent: the catalog's own view only.
+    let view = catalog_with(None).unwrap();
+    assert!(view.editable() && !editable(&view, [8, 0, 8, 6]));
+    let plane = catalog_with(Some(serde_json::json!("plane"))).unwrap();
+    assert!(editable(&plane, [-800, 96, 8, 6]));
+    let rectangle = catalog_with(Some(serde_json::json!([0, 0, 16, 12]))).unwrap();
+    assert!(editable(&rectangle, [8, 6, 8, 6]) && !editable(&rectangle, [16, 0, 8, 6]));
+    // Refused: a rectangle not holding the view, an empty one, another word.
+    for bad in [
+        serde_json::json!([1, 0, 16, 12]),
+        serde_json::json!([0, 0, 12, 6]),
+        serde_json::json!([-4, 0, 16, 6]),
+        serde_json::json!([0, 0, 0, 6]),
+        serde_json::json!([0, 0, 8]),
+        serde_json::json!("world"),
+    ] {
+        assert!(catalog_with(Some(bad.clone())).is_err(), "{bad}");
+    }
+}
