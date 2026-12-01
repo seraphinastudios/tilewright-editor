@@ -1119,3 +1119,19 @@ fn a_copy_area_drag_holds_the_view_window() {
     assert_eq!(app.view.bounds, [0, 0, 8, 6]);
     assert!(app.capture_dragging());
 }
+
+#[test]
+fn a_view_only_window_can_be_copied_from() {
+    // Copying prepares nothing, so a window outside the edit area allows it.
+    let (_temporary, mut app) = stamp_application();
+    for _ in 0..4 {
+        route(&mut app, &key(Keycode::D)).unwrap();
+    }
+    assert_eq!(app.view.bounds, [8, 0, 8, 6]);
+    assert!(!app.session.catalog().editable());
+    press(&mut app, Keycode::C).unwrap();
+    acknowledge_ui(&mut app);
+    let start = cell_pixel(&mut app, 9, 1);
+    route(&mut app, &button(true, start)).unwrap();
+    assert!(app.capture_dragging());
+}

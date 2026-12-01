@@ -410,6 +410,9 @@ enum ViewNote {
     /// The road being drawn was dropped, by Esc or by a change of mode,
     /// rule or grid; the status line says which. The input did apply.
     RoadDropped(&'static str),
+    /// A pan stopped at the edge of a held view window; the status line
+    /// says what holds it.
+    Held(&'static str),
 }
 
 /// The status line after a rebuild ended a rendering block.
@@ -420,6 +423,13 @@ const VIEW_RESUMED: &str = "The view can be drawn again. Editing is possible aga
 const ZOOM_IN_REFUSED: &str = "Cannot zoom in: this view cannot be drawn.";
 const ZOOM_OUT_REFUSED: &str = "Cannot zoom out: this view cannot be drawn.";
 const PAN_REFUSED: &str = "Cannot pan there: this view cannot be drawn.";
+/// The status lines of a pan stopped at the edge of a held view window.
+pub(super) const HELD_PENDING: &str =
+    "The view stays here while a change is pending: Accept or Cancel to move on.";
+pub(super) const HELD_ROAD: &str =
+    "The view stays here while a road is drawn: Enter reviews it, Esc drops it.";
+pub(super) const HELD_COPY: &str =
+    "The view stays here while an area is copied: release the drag to move on.";
 /// The status line while the view window lies outside the catalog's edit
 /// area.
 pub(super) const VIEW_ONLY_STATUS: &str =
@@ -881,10 +891,11 @@ impl Application {
         change(&mut self.view.camera);
         // While the window is held the camera's centre stays over it, so the
         // camera and the window never part.
-        if self.view_held() {
-            self.clamp_to_window(previous.center);
-        }
+        let held = self
+            .held_by()
+            .filter(|_| self.clamp_to_window(previous.center));
         self.follow_camera();
+        let moved = self.view.bounds != bounds;
         if self.blocked.is_some() {
             return self.rebuild();
         }
@@ -903,19 +914,54 @@ impl Application {
             });
             return Ok(());
         }
-        self.view_note = None;
+        if moved {
+            self.clear_outside_view_refusal();
+        }
+        self.view_note = held.map(ViewNote::Held);
         Ok(())
+    }
+
+    /// A proposal step refused as outside the view is offered afresh once
+    /// the view has moved: only after the move's frame was prepared, so a
+    /// refused pan keeps the refusal.
+    fn clear_outside_view_refusal(&mut self) {
+        if let Some(open) = self.proposal.as_mut()
+            && matches!(
+                open.last,
+                proposal_view::Last::Refused {
+                    engine: Some(tilewright_editor_ui::RefusalCode::ScopeOutsideView),
+                    ..
+                } | proposal_view::Last::Refused {
+                    code: tilewright_editor_ui::RefusalCode::ScopeOutsideView,
+                    ..
+                }
+            )
+        {
+            open.last = proposal_view::Last::Nothing;
+            self.refresh_highlight();
+        }
     }
 
     /// Whether the view window stays where it is: while a change is
     /// pending (its review was prepared under this view), a road is drawn
-    /// or a Copy area is dragged. The camera then pans inside it, as it
-    /// always did. A rebuild has already ended a stroke, a draft or a
-    /// portal step, as a pan always did.
+    /// or a Copy area is dragged. A pan then moves the camera only up to
+    /// the window's edge ([`Self::clamp_to_window`]). A pan ends a stroke,
+    /// a draft or a portal step itself, so they do not hold it.
     fn view_held(&self) -> bool {
-        self.session.history().pending().is_some()
-            || self.tools.road().is_some()
-            || self.capture_dragging()
+        self.held_by().is_some()
+    }
+
+    /// What holds the view window, as the status line says it.
+    fn held_by(&self) -> Option<&'static str> {
+        if self.session.history().pending().is_some() {
+            Some(HELD_PENDING)
+        } else if self.tools.road().is_some() {
+            Some(HELD_ROAD)
+        } else if self.capture_dragging() {
+            Some(HELD_COPY)
+        } else {
+            None
+        }
     }
 
     /// The moving view window: of the windows the size of the catalog's
@@ -937,9 +983,10 @@ impl Application {
     }
 
     /// Keeps the camera's centre over the window: on an axis where it
-    /// left, it goes back to `previous`.
-    fn clamp_to_window(&mut self, previous: [f64; 2]) {
+    /// left, it goes back to `previous`. Whether it had to.
+    fn clamp_to_window(&mut self, previous: [f64; 2]) -> bool {
         let bounds = self.view.bounds;
+        let mut clamped = false;
         for axis in 0..2 {
             let tile = self.view.camera.center[axis].floor();
             #[allow(clippy::cast_precision_loss)]
@@ -947,8 +994,10 @@ impl Application {
                 tile >= bounds[axis] as f64 && tile < bounds[axis] as f64 + bounds[axis + 2] as f64;
             if !inside {
                 self.view.camera.center[axis] = previous[axis];
+                clamped = true;
             }
         }
+        clamped
     }
 
     /// Takes the session's moved view as the frame's, and works out an
@@ -958,19 +1007,6 @@ impl Application {
         self.view.bounds = bounds;
         if let Some(open) = self.proposal.as_mut() {
             open.highlight = None;
-            // A step refused as outside the view is offered afresh.
-            if matches!(
-                open.last,
-                proposal_view::Last::Refused {
-                    engine: Some(tilewright_editor_ui::RefusalCode::ScopeOutsideView),
-                    ..
-                } | proposal_view::Last::Refused {
-                    code: tilewright_editor_ui::RefusalCode::ScopeOutsideView,
-                    ..
-                }
-            ) {
-                open.last = proposal_view::Last::Nothing;
-            }
         }
         self.refresh_highlight();
     }
@@ -4556,7 +4592,11 @@ impl Application {
             return "Input not applied. Details below.".into();
         }
         match &self.view_note {
-            Some(ViewNote::Refused { status, .. } | ViewNote::RoadDropped(status)) => {
+            Some(
+                ViewNote::Refused { status, .. }
+                | ViewNote::RoadDropped(status)
+                | ViewNote::Held(status),
+            ) => {
                 return (*status).into();
             }
             Some(ViewNote::Resumed) => return VIEW_RESUMED.into(),

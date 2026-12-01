@@ -55,8 +55,9 @@ them.
   management and anchor deletion still apply to the whole plane.
 - **When the window stays.** It does not move while a change is pending, a
   road is drawn or a Copy area is dragged. A pan then moves the camera only
-  as far as the window's edge: its centre stays over the window, so the
-  camera and the window never part, and only a pan ever moves the window.
+  as far as the window's edge (the status line says what holds it): its
+  centre stays over the window, so the camera and the window never part,
+  and only a pan ever moves the window.
   A pan ends a stroke, a draft or a portal step, as it always did, and the
   window then moves. A zoom keeps the camera's centre, so it keeps the
   window. A pan whose window cannot be drawn is refused whole: the camera,

@@ -58,12 +58,19 @@ fn area(value: serde_json::Value) -> impl FnOnce(&std::path::Path) {
 /// sample leaves those tiles empty, and heights bend art only where there is
 /// some): the catalog's window draws at zoom 7.45, the next one does not.
 fn steep_beside(root: &std::path::Path) {
-    steep(root, [9, 2], 512);
+    steep_at(root, 8);
+}
+
+/// Steep heights under ground art in the window that starts at column
+/// `column` (8 or 16), tiles `column + 1` to `column + 3` of rows 2 to 4:
+/// at zoom 7.45 that window cannot be drawn, its neighbours can.
+pub(super) fn steep_at(root: &std::path::Path, column: usize) {
+    steep(root, [column + 1, 2], 512);
     edit_json(root, "planes/main/layers/0/0_0.jsonc", |chunk| {
         let rows = chunk["terrain"]["floor"]["rows"].as_array_mut().unwrap();
         for row in &mut rows[1..6] {
             let mut text: Vec<char> = row.as_str().unwrap().chars().collect();
-            text[8..13].fill('g');
+            text[column..column + 5].fill('g');
             *row = json!(text.into_iter().collect::<String>());
         }
     });
@@ -267,4 +274,25 @@ fn a_held_window_clamps_the_pan_so_later_pans_and_zooms_never_pause() {
     route(&mut app, &key(Keycode::Minus)).unwrap();
     assert!(app.blocked.is_none());
     paint(&mut app, 3, 1).unwrap();
+}
+
+#[test]
+fn a_held_pan_at_the_window_edge_says_why() {
+    let (_temporary, mut app) = zone_application(|_| {});
+    paint(&mut app, 2, 1).unwrap();
+    pan(&mut app, Keycode::D, 3);
+    assert!(app.view_note.is_none());
+    route(&mut app, &key(Keycode::D)).unwrap();
+    assert_eq!(app.status_label(), crate::prototype::HELD_PENDING);
+    // An Undo pending holds it the same way.
+    app.action(Action::Accept).unwrap();
+    app.action(Action::Undo).unwrap();
+    assert!(app.session.history().pending().is_some());
+    pan(&mut app, Keycode::D, 3);
+    assert_eq!(app.view.bounds, HOME);
+    assert_eq!(app.view.camera.center, [7.0, 3.0]);
+    assert_eq!(app.status_label(), crate::prototype::HELD_PENDING);
+    app.action(Action::Cancel).unwrap();
+    pan(&mut app, Keycode::D, 1);
+    assert_eq!(app.view.bounds, [8, 0, 8, 6]);
 }

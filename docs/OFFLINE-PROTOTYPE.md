@@ -2060,10 +2060,15 @@ catalog's view carry a `view` member (plane, layer, bounds, `editable`).
 review was prepared under it), while a road is drawn or while a Copy area
 is dragged; a pan then moves the camera only up to the window's edge, so
 the camera's centre is always over the window and only a pan moves it. A
+pan stopped there says why: "The view stays here while a change is
+pending: Accept or Cancel to move on." (or while a road is drawn, or an
+area is copied). A
 pan ends a stroke, a draft or a portal step, as it always did, and then the
 window moves. A zoom keeps it. A pan whose window cannot be drawn is
 refused whole: the camera, the window as it was before the pan and the
-selection go back, and every other pan and zoom still works. Copy area
+selection go back, and every other pan and zoom still works. A proposal
+step refused as outside the view is offered again once a pan has moved the
+view; a refused pan keeps the refusal. Copy area
 works in a view-only window too: copying prepares nothing. A
 proposal step is prepared under the window at the time: a step outside it is
 refused as outside the view, and a fill recorded under the catalog's view
