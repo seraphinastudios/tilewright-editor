@@ -1,6 +1,6 @@
 # Offline editing prototype
 
-The prototype targets World 0.2.2 and renderer 0.7.2. Release builds require
+The prototype targets World 0.2.4 and renderer 0.7.2. Release builds require
 the exact published registry dependencies; local source candidates do not
 establish released-consumer acceptance. The generic
 editor opens ordinary World data and its strict `preview.jsonc` catalog. A
