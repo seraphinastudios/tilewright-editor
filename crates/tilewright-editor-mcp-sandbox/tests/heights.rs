@@ -178,7 +178,17 @@ fn an_agent_keeps_a_raise_walkable_when_it_asks() {
     };
     let layout = Layout::new(flat_and_walkable);
     let mut client = layout.open(None);
-    let cells = json!([[1, 1], [1, 2], [1, 3], [2, 1], [2, 2], [2, 3], [3, 1], [3, 2], [3, 3]]);
+    let cells = json!([
+        [1, 1],
+        [1, 2],
+        [1, 3],
+        [2, 1],
+        [2, 2],
+        [2, 3],
+        [3, 1],
+        [3, 2],
+        [3, 3]
+    ]);
     // false is the rule alone, the same as leaving it out.
     client
         .edit(json!({"kind": "adjust_heights", "plane": "main", "layer": 0, "cells": cells, "amount": 4, "walkable": false}))

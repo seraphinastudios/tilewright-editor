@@ -245,7 +245,7 @@ stroke too.
 
 ## Raise and lower
 
-`AdjustHeights { plane, layer, cells, amount, expected }` records a raise
+`AdjustHeights { plane, layer, cells, amount, walkable, expected }` records a raise
 (`amount > 0`) or a lower (`amount < 0`) as it was meant: the covered cells
 and a flat amount, not the heights it writes. It needs the catalog's
 `editing.heights {min, max}` range (see
@@ -288,7 +288,10 @@ World then creates; World removes it again when all its heights return to
 0). No refusal code is new. The amount applies once per cell however often
 a brush passes over it: a stroke's cells are a set. The rule above is part
 of what a recorded `adjust_heights` step means and is frozen for that kind;
-a different rule (a falloff, or a flatten) needs a new kind.
+a different rule (a falloff, or a flatten) needs a new kind. With
+`walkable` (false when absent, as every step recorded before it was) the
+result is then [kept walkable](#keep-walkable); without it, it is exactly
+the rule above.
 
 The range is named by the grant, not copied into the action. A recorded
 adjustment prepared again under another range can stop at another end and
@@ -303,7 +306,7 @@ dragged (`Session::stroke_changes`) and releases the stroke as one
 
 ## Flatten
 
-`FlattenHeights { plane, layer, cells, target, expected }` records a
+`FlattenHeights { plane, layer, cells, target, walkable, expected }` records a
 flatten as it was meant: the covered cells and the height to set them to,
 not the heights it writes. The target is recorded; the engine never
 samples it (the desktop reads it from the tile under the pointer when a
@@ -347,7 +350,7 @@ tool marks them while a stroke is dragged and releases the stroke as one
 
 ## Smooth
 
-`SmoothHeights { plane, layer, cells, kernel, expected }` records a smooth
+`SmoothHeights { plane, layer, cells, kernel, walkable, expected }` records a smooth
 as it was meant: the covered cells and the version of the averaging rule,
 not the heights it writes. Only kernel 1 exists; it is frozen, and a
 different rule would be a new version
@@ -433,6 +436,65 @@ same code; a proposal step's words count them, and the desktop's
 [Sculpt mode](OFFLINE-PROTOTYPE.md#sculpt-mode) Smooth tool marks them
 while a stroke is dragged and releases the stroke as one
 `SmoothHeights` with kernel 1.
+
+## Keep walkable
+
+`walkable` on `AdjustHeights`, `FlattenHeights` and `SmoothHeights`
+(`false` by default, and on every step recorded before it existed) keeps
+the edit walkable under the World profile's movement limits: World's
+reference rule (FORMAT.md section 5.1), which judges each side edge
+between two tiles of chunks with content on one plane and layer, a step
+when the heights differ by at most `max_step`. It is part of what the
+recorded step means ([ADR 0012](../decisions/0012-keep-walkable.md)). With
+`walkable: false` nothing below runs and the edit is byte for byte what it
+was before. With `walkable: true` the engine (`tilewright_editor_ui::walkable`),
+after the tool's own rule and its checks:
+
+1. refuses without `movement` in the profile (target.unsupported, "keep
+   walkable refused: the World profile has no movement limits", checked
+   after the range and before the view);
+2. considers the tiles of the active view on the edit's plane and layer
+   whose chunk holds content (World's `Chunk::has_content`: an object, a
+   ground or zone cell, or a height other than 0), or holds a cell the
+   rule changes: such a chunk may hold content afterwards even if it held
+   none, so it is read as present. A missing chunk, or an empty one the
+   edit does not touch, breaks every path, as it leaves its edges
+   unjudged;
+3. with `k = max_step`, `U` the considered tiles the edit leaves at their
+   height and `d` the 4-neighbour distance through considered tiles,
+   clamps each cell the rule changes into `[max over u of (h(u) − k·d),
+   min over u of (h(u) + k·d)]`, met with the granted range. A cell no
+   tile of `U` reaches is not bounded. The bounds are a multi-source search
+   from `U` in 64-bit integers;
+4. holds a cell, leaving it at its committed height and counting it in
+   `U`, when that interval is empty, or when its clamped height still
+   differs by more than `k` from a changed side neighbour's; the bounds are
+   then worked out again, until no cell is held. Each round holds at least
+   one more cell, so it ends;
+5. leaves out cells the clamp leaves at their committed height, as the
+   rule leaves out cells it does not change, refuses with
+   target.unsupported a clamped height that would stack past 32 bits, and
+   refuses with change.none when no cell is left ("keeping it walkable
+   leaves no cell to change: each of the N cells the edit would change is
+   held at its height").
+
+So every judged side edge between two tiles of the view that touches a
+changed cell is a step both ways, whatever the ground held before: a cliff
+the edit runs into is not graded away, its cells are held. A raise of 8 on
+flat ground with `max_step` 2 becomes a ramp, 2 on a 3 × 3 block's ring and
+4 in its centre. The clamp reads nothing outside the active view, so an
+edge from a changed cell on the view's edge to the tile beyond it is not
+considered and may be steep, as smooth reads nothing beyond it; the view
+is therefore an input, and a recorded walkable step prepared under another
+view, range or `max_step` may prepare another transaction and diverge.
+Whether a chunk holds content decides whether its edges are judged: an
+edit that gives an empty chunk content makes its edges judged, including
+edges between tiles the edit leaves alone (whose heights the clamp did
+not choose), and one that empties a chunk removes them. Review notes how
+keeping walkable changed the rule's result ("Kept walkable (steps of at
+most 2): 5 cells eased, 1 cell held at its height."), and a proposal step's
+words say "kept walkable". `walkable` with a `max_step` of 4,294,967,295
+changes nothing: every edge is a step.
 
 ## Stamps
 

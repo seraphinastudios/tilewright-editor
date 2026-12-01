@@ -67,7 +67,9 @@ Revisions and digests are 64 lowercase hexadecimal digits.
 ### Actions
 
 An action is an object with a `kind` and exactly the members of that kind,
-each always present; an absent option is `null`. `expected` is the revision
+each always present; an absent option is `null`. The one exception is a
+height edit's `walkable`, which is written only as `true` and left out
+otherwise (see below). `expected` is the revision
 its author saw. Coordinates are integers within ±(2^53 − 1), the World
 format's range; layers fit 32 bits; strings are at most 4,096 bytes and
 hold no NUL.
@@ -80,9 +82,9 @@ hold no NUL.
 | `paint_stroke` | `plane`, `layer`, `grid`, `cells` (1 to 4,096 `[x, y]` pairs, distinct and in increasing order, the engine's own rule for a stroke), `proto` |
 | `fill_terrain` | `plane`, `layer`, `grid`, `x`, `y`, `proto`, `contiguous` (`true` or `false`) |
 | `scatter_terrain` | `plane`, `layer`, `grid`, `cells` (as for `paint_stroke`), `palette` (a catalog palette's name), `seed` (an integer from 0 to 4,294,967,295) |
-| `adjust_heights` | `plane`, `layer`, `cells` (as for `paint_stroke`), `amount` (an integer from -1,024 to 1,024, not 0) |
-| `flatten_heights` | `plane`, `layer`, `cells` (as for `paint_stroke`), `target` (an integer from -1,024 to 1,024) |
-| `smooth_heights` | `plane`, `layer`, `cells` (as for `paint_stroke`), `kernel` (the integer 1) |
+| `adjust_heights` | `plane`, `layer`, `cells` (as for `paint_stroke`), `amount` (an integer from -1,024 to 1,024, not 0); optionally `walkable` (`true`) |
+| `flatten_heights` | `plane`, `layer`, `cells` (as for `paint_stroke`), `target` (an integer from -1,024 to 1,024); optionally `walkable` (`true`) |
+| `smooth_heights` | `plane`, `layer`, `cells` (as for `paint_stroke`), `kernel` (the integer 1); optionally `walkable` (`true`) |
 | `paint_zones` | `plane`, `layer`, `cells` (as for `paint_stroke`), `zone` (string or `null`) |
 | `remove` | `uid` |
 | `place` | `plane`, `layer`, `x`, `y`, `proto` |
@@ -171,6 +173,23 @@ proposal is read, as an unknown action kind is: the reader cannot know
 what another version means. An editor from before `smooth_heights`
 (1.61.0 and earlier) refuses a whole proposal that holds one with
 `proposal.invalid`.
+
+A height step with `"walkable": true` (an `adjust_heights`,
+`flatten_heights` or `smooth_heights`) records that the edit was kept
+walkable: the engine applies the step's own rule and then the ramp clamp
+of [docs/ENGINE.md](ENGINE.md#keep-walkable), under the profile's
+`movement.max_step`, each time the step is prepared. The member is written
+only as `true`; a step without it is exactly the step recorded before the
+member existed and keeps its meaning, and `"walkable": false`, or the
+member on any other kind, is `proposal.invalid` when the proposal is read
+(each step has one form). The clamp reads the profile's `max_step`, the
+range and the view, so under another of any of them the step may prepare
+another transaction and diverge, as a smooth does under another view;
+under a World without `movement` it is refused with
+`proposal.step_refused` and the engine's target.unsupported. Its words say
+"kept walkable". An editor from before `walkable` refuses a whole proposal
+that holds one with `proposal.invalid` (a member its kind does not have),
+before anything is prepared, rather than replay it without the clamp.
 
 A `place_objects` step is a stamp ([docs/ENGINE.md](ENGINE.md#stamps),
 [ADR 0009](../decisions/0009-place-objects.md)): its objects are copied
