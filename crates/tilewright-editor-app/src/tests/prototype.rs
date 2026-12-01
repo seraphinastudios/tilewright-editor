@@ -108,6 +108,7 @@ fn application_with_source(prepare: impl FnOnce(&Path)) -> (tempfile::TempDir, A
         presented_text_revision: None,
         stroke_mask: None,
         hover: super::Hover::default(),
+        stroke_plans: std::cell::RefCell::new(Vec::new()),
         prepared_scenes: 1,
         preview_omitted: false,
         highlight_omitted: false,

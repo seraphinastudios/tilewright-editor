@@ -2196,11 +2196,11 @@ impl Application {
             return plan.changes.clone();
         }
         let changes = self.session.stroke_changes(stroke);
-        let mut plans = self.stroke_plans.borrow_mut();
-        if plans.len() >= 2 {
-            plans.remove(0);
+        let mut cached = self.stroke_plans.borrow_mut();
+        if cached.len() >= 2 {
+            cached.remove(0);
         }
-        plans.push(StrokePlan {
+        cached.push(StrokePlan {
             generation,
             revision,
             view: (plane.to_owned(), layer, bounds),
