@@ -2064,7 +2064,7 @@ side of at most 8,192 pixels; 16 MiB (16,777,216 bytes) per file, the
 2,048 image, 12 bytes over, is refused; 2,048 × 2,047 fits); 64 MiB of
 resource files and 1,024 resources per catalog; a catalog of at
 most 1 MiB. The provisioning helpers copy the whole world, `preview-assets/`
-included, within their own limits (4,096 entries, 64 MiB, depth 32), so
+included, within their own limits (65,536 entries, 160 MiB, depth 32), so
 uncompressed art reaches them sooner than compressed files would. Each
 prototype is drawn with one whole resource, anchored `ground` or `standing`,
 on one tile: there are no atlas frames, anchor offsets or multi-tile

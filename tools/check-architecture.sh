@@ -7,13 +7,16 @@ cargo metadata --locked --offline --format-version 1 >"${metadata}"
 
 jq -e '
   def deps($name): [.packages[] | select(.name == $name) | .dependencies[].name] | sort;
+  def deps($name; $kind): [.packages[] | select(.name == $name) | .dependencies[] | select(.kind == $kind) | .name] | sort;
   deps("tilewright-editor-project") == [] and
   deps("tilewright-editor-document") == ["tilewright-editor-testkit","tilewright-source"] and
   deps("tilewright-editor-commands") == ["tempfile","tilewright-edit","tilewright-editor-document","tilewright-editor-testkit","tilewright-source"] and
   deps("tilewright-editor-ui") == ["getrandom","serde_json","tempfile","tilewright-edit","tilewright-editor-commands","tilewright-editor-document","tilewright-editor-preview","tilewright-editor-project","tilewright-editor-testkit","tilewright-jsonc","tilewright-source","tilewright-ui","unicode-segmentation"] and
   deps("tilewright-editor-observe") == ["serde_json","tempfile","tilewright-editor-document","tilewright-editor-preview","tilewright-editor-testkit","tilewright-editor-ui","tilewright-source"] and
   deps("tilewright-editor-mcp") == ["serde_json","tempfile","tilewright-editor-document","tilewright-editor-observe","tilewright-editor-preview","tilewright-editor-testkit","tilewright-jsonc","tilewright-source"] and
-  deps("tilewright-editor-preview") == ["serde_json","sha2","tempfile","tilewright-jsonc","tilewright-render-api","tilewright-render-resources","tilewright-render-testkit","tilewright-render-world","tilewright-scene","tilewright-source"] and
+  deps("tilewright-editor-preview"; null) == ["sha2","tilewright-jsonc","tilewright-render-api","tilewright-render-resources","tilewright-render-testkit","tilewright-render-world","tilewright-scene","tilewright-source"] and
+  deps("tilewright-editor-preview"; "dev") == ["pollster","serde_json","tempfile","tilewright-edit","tilewright-editor-commands","tilewright-editor-document","tilewright-editor-testkit","tilewright-render-wgpu"] and
+  deps("tilewright-editor-preview"; "build") == [] and
   deps("tilewright-editor-testkit") == ["serde_json","sha2","tilewright-editor-project","tilewright-source"] and
   deps("tilewright-editor-proposal") == ["serde_json","tempfile","tilewright-edit","tilewright-editor-commands","tilewright-editor-document","tilewright-editor-preview","tilewright-editor-testkit","tilewright-editor-ui","tilewright-jsonc","tilewright-source"] and
   deps("tilewright-editor-sandbox") == ["serde_json","tempfile","tilewright-editor-commands","tilewright-editor-document","tilewright-editor-observe","tilewright-editor-preview","tilewright-editor-proposal","tilewright-editor-recovery","tilewright-editor-testkit","tilewright-editor-ui","tilewright-jsonc","tilewright-source"] and
