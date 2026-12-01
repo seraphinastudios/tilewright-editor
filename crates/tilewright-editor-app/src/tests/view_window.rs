@@ -102,16 +102,20 @@ fn with_the_whole_plane_as_edit_area_every_window_edits_and_a_pending_change_kee
     pan(&mut app, Keycode::D, 4);
     assert_eq!(app.view.bounds, [8, 0, 8, 6]);
     paint(&mut app, 9, 1).unwrap();
-    // While it is pending, the view stays and the camera pans inside it.
-    let center = app.view.camera.center;
+    // While it is pending, the view stays and the camera pans inside it:
+    // from (8, 3) to (15, 3), and no further.
     pan(&mut app, Keycode::D, 8);
     assert_eq!(app.view.bounds, [8, 0, 8, 6]);
-    assert_eq!(app.view.camera.center, [center[0] + 8.0, center[1]]);
-    // Cancel rebuilds, and the window follows the camera at once; a zoom
-    // then keeps it.
+    assert_eq!(app.view.camera.center, [15.0, 3.0]);
+    pan(&mut app, Keycode::S, 5);
+    assert_eq!(app.view.camera.center, [15.0, 5.0]);
+    // Camera and window never parted: Cancel and a zoom keep the window,
+    // and the next pan moves it.
     app.action(Action::Cancel).unwrap();
-    assert_eq!(app.view.bounds, [16, 0, 8, 6]);
+    assert_eq!(app.view.bounds, [8, 0, 8, 6]);
     route(&mut app, &key(Keycode::Minus)).unwrap();
+    assert_eq!(app.view.bounds, [8, 0, 8, 6]);
+    pan(&mut app, Keycode::D, 1);
     assert_eq!(app.view.bounds, [16, 0, 8, 6]);
 }
 
@@ -159,6 +163,15 @@ fn a_pan_into_a_window_that_cannot_be_drawn_is_refused_whole() {
     assert_eq!(app.session.catalog().view().2, HOME);
     assert_eq!(app.session.selection(), Some(&key_of));
     assert_eq!(app.status_label(), crate::prototype::PAN_REFUSED);
+    // Nothing is trapped: every other pan and a zoom work from here.
+    pan(&mut app, Keycode::W, 1);
+    pan(&mut app, Keycode::S, 1);
+    pan(&mut app, Keycode::A, 8);
+    assert_eq!(app.view.bounds, [-8, 0, 8, 6]);
+    pan(&mut app, Keycode::D, 1);
+    assert_eq!(app.view.bounds, HOME);
+    route(&mut app, &key(Keycode::Minus)).unwrap();
+    assert!(app.blocked.is_none() && app.view_note.is_none());
 }
 
 #[test]
@@ -226,7 +239,7 @@ fn a_road_being_drawn_holds_the_window() {
 }
 
 #[test]
-fn a_rebuild_that_would_move_into_a_window_that_cannot_be_drawn_keeps_its_window() {
+fn a_held_window_clamps_the_pan_so_later_pans_and_zooms_never_pause() {
     let (_temporary, mut app) = zone_application(|root| {
         area(json!("plane"))(root);
         steep_beside(root);
@@ -234,14 +247,24 @@ fn a_rebuild_that_would_move_into_a_window_that_cannot_be_drawn_keeps_its_window
     for _ in 0..9 {
         route(&mut app, &key(Keycode::Equals)).unwrap();
     }
-    // A change pending at home holds the window while the camera pans on.
+    // A change pending at home: the camera pans inside the window, up to
+    // its edge, and never over the window that cannot be drawn.
     paint(&mut app, 2, 1).unwrap();
     pan(&mut app, Keycode::D, 4);
+    assert_eq!(app.view.camera.center, [7.0, 3.0]);
     assert_eq!(app.view.bounds, HOME);
-    // Cancel's rebuild would move to the camera's window, which cannot be
-    // drawn: it keeps the catalog's, and editing goes on.
     app.action(Action::Cancel).unwrap();
     assert_eq!(app.view.bounds, HOME);
+    assert!(app.blocked.is_none());
+    // The pan into that window is refused; the others and a zoom work.
+    route(&mut app, &key(Keycode::D)).unwrap();
+    assert_eq!(app.status_label(), crate::prototype::PAN_REFUSED);
+    assert_eq!(app.view.camera.center, [7.0, 3.0]);
+    pan(&mut app, Keycode::A, 8);
+    assert_eq!(app.view.bounds, [-8, 0, 8, 6]);
+    pan(&mut app, Keycode::D, 1);
+    assert_eq!(app.view.bounds, HOME);
+    route(&mut app, &key(Keycode::Minus)).unwrap();
     assert!(app.blocked.is_none());
     paint(&mut app, 3, 1).unwrap();
 }

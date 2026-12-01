@@ -2058,13 +2058,13 @@ catalog's view carry a `view` member (plane, layer, bounds, `editable`).
 
 **When it stays.** The window does not move while a change is pending (its
 review was prepared under it), while a road is drawn or while a Copy area
-is dragged; the camera then pans inside it. A pan ends a stroke, a draft or
-a portal step, as it always did, and then the window moves. Every rebuild
-places it, so after Accept or Cancel it moves to the camera at once, and a
-zoom keeps it. A pan whose window cannot be drawn is refused whole: the
-camera, the window and the selection go back. When another rebuild (an
-Accept, a Cancel, an edit) would move the window to one that cannot be
-drawn, the window stays where it was and editing goes on. A
+is dragged; a pan then moves the camera only up to the window's edge, so
+the camera's centre is always over the window and only a pan moves it. A
+pan ends a stroke, a draft or a portal step, as it always did, and then the
+window moves. A zoom keeps it. A pan whose window cannot be drawn is
+refused whole: the camera, the window as it was before the pan and the
+selection go back, and every other pan and zoom still works. Copy area
+works in a view-only window too: copying prepares nothing. A
 proposal step is prepared under the window at the time: a step outside it is
 refused as outside the view, and a fill recorded under the catalog's view
 diverges elsewhere ([PROPOSALS.md](PROPOSALS.md#applying-in-the-desktop));

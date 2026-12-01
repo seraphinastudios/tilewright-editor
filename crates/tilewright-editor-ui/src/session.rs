@@ -613,14 +613,14 @@ impl Session {
     pub fn status(&self) -> &SessionStatus {
         &self.status
     }
-    /// Whether a new edit or history preview may be prepared. Dispatch still
-    /// checks the catalog and the action author's original source revision.
     /// Whether an edit may be prepared: [`Self::can_prepare`], and the
     /// active view lies in the catalog's edit area. Undo and Redo need only
     /// [`Self::can_prepare`].
     pub fn can_edit(&self) -> bool {
         self.can_prepare() && self.catalog.editable()
     }
+    /// Whether a new edit or history preview may be prepared. Dispatch still
+    /// checks the catalog and the action author's original source revision.
     pub fn can_prepare(&self) -> bool {
         self.status.phase == SessionPhase::Ready
             && !self.history.needs_reload()

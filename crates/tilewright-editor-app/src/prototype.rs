@@ -844,7 +844,7 @@ impl Application {
     /// a zoom, a pan or a Cancel) ends the block and says so. This is the
     /// one place a rendering block ends.
     fn rebuild(&mut self) -> Result<()> {
-        if let Err(blocked) = self.rebuild_inner(true) {
+        if let Err(blocked) = self.rebuild_inner() {
             let reason = blocked.reason.clone();
             self.blocked = Some(blocked);
             return Err(reason);
@@ -876,16 +876,25 @@ impl Application {
         // The newest input: an earlier refusal's notice no longer applies.
         self.notice = None;
         let previous = self.view.camera;
+        let bounds = self.view.bounds;
         let selection = self.session.selection().cloned();
         change(&mut self.view.camera);
+        // While the window is held the camera's centre stays over it, so the
+        // camera and the window never part.
+        if self.view_held() {
+            self.clamp_to_window(previous.center);
+        }
+        self.follow_camera();
         if self.blocked.is_some() {
             return self.rebuild();
         }
-        if let Err(blocked) = self.rebuild_inner(false) {
-            // The rebuild places the window from the camera again, so the
-            // view goes back with it; a selection the moved window dropped
-            // comes back too.
+        if let Err(blocked) = self.rebuild_inner() {
+            // The camera, the window and a selection the moved window
+            // dropped go back to what they were before the pan.
             self.view.camera = previous;
+            if self.view.bounds != bounds && self.session.move_view(bounds).is_ok() {
+                self.set_view_bounds(bounds);
+            }
             self.rebuild()?;
             self.session.restore_selection(selection);
             self.view_note = Some(ViewNote::Refused {
@@ -911,25 +920,35 @@ impl Application {
 
     /// The moving view window: of the windows the size of the catalog's
     /// view that tile the plane from it, the one under the camera's centre
-    /// ([`tilewright_editor_preview::follow_camera`]). Every rebuild places
-    /// it, so it follows after Accept or Cancel too, and a zoom, which keeps
-    /// the centre, keeps it.
-    ///
-    /// Returns the window it left, if it moved.
-    fn follow_camera(&mut self) -> Option<[i64; 4]> {
+    /// ([`tilewright_editor_preview::follow_camera`]). Only a pan moves it:
+    /// the camera's centre is always over the window (a held window clamps
+    /// the pan), so nothing else needs to.
+    fn follow_camera(&mut self) {
         if self.view_held() {
-            return None;
+            return;
         }
         let bounds = tilewright_editor_preview::follow_camera(
             self.session.catalog().home_bounds(),
             self.view.camera.center,
         );
-        let previous = self.view.bounds;
-        if bounds != previous && self.session.move_view(bounds).is_ok() {
+        if bounds != self.view.bounds && self.session.move_view(bounds).is_ok() {
             self.set_view_bounds(bounds);
-            return Some(previous);
         }
-        None
+    }
+
+    /// Keeps the camera's centre over the window: on an axis where it
+    /// left, it goes back to `previous`.
+    fn clamp_to_window(&mut self, previous: [f64; 2]) {
+        let bounds = self.view.bounds;
+        for axis in 0..2 {
+            let tile = self.view.camera.center[axis].floor();
+            #[allow(clippy::cast_precision_loss)]
+            let inside =
+                tile >= bounds[axis] as f64 && tile < bounds[axis] as f64 + bounds[axis + 2] as f64;
+            if !inside {
+                self.view.camera.center[axis] = previous[axis];
+            }
+        }
     }
 
     /// Takes the session's moved view as the frame's, and works out an
@@ -956,18 +975,13 @@ impl Application {
         self.refresh_highlight();
     }
 
-    /// `keep_window`: when the window this rebuild moved to cannot be
-    /// prepared, go back to the window it left rather than fail. A pan
-    /// passes `false`: its refusal takes the camera back with the window.
-    fn rebuild_inner(&mut self, keep_window: bool) -> std::result::Result<(), Blocked> {
+    fn rebuild_inner(&mut self) -> std::result::Result<(), Blocked> {
         let view = |error: String| Blocked::new(BlockCause::View, error);
         self.presented_generation = None;
         self.interrupt_stroke();
         self.hover.cell = None;
         self.hover.mask = None;
         self.tools.cancel();
-        let selection = self.session.selection().cloned();
-        let left = self.follow_camera();
         self.session
             .invalidate_frame()
             .map_err(|error| view(error.to_string()))?;
@@ -992,16 +1006,7 @@ impl Application {
         self.tools
             .revalidate_anchors(self.session.world(), self.session.catalog());
         self.anchor_view = Some(AnchorView::of(self.session.world(), self.session.catalog()));
-        match (self.prepare_scene(), left) {
-            (Err(_), Some(previous)) if keep_window && self.session.move_view(previous).is_ok() => {
-                self.set_view_bounds(previous);
-                self.session.restore_selection(selection);
-                self.anchor_view =
-                    Some(AnchorView::of(self.session.world(), self.session.catalog()));
-                self.prepare_scene().map_err(view)
-            }
-            (result, _) => result.map_err(view),
-        }
+        self.prepare_scene().map_err(view)
     }
 
     /// The one place the interactive World scene is prepared.

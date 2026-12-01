@@ -54,13 +54,17 @@ them.
   field edit still applies to its object wherever it is, and zone
   management and anchor deletion still apply to the whole plane.
 - **When the window stays.** It does not move while a change is pending, a
-  road is drawn or a Copy area is dragged; the camera then pans inside it.
+  road is drawn or a Copy area is dragged. A pan then moves the camera only
+  as far as the window's edge: its centre stays over the window, so the
+  camera and the window never part, and only a pan ever moves the window.
   A pan ends a stroke, a draft or a portal step, as it always did, and the
-  window then moves. Every rebuild places it, so it follows at once after
-  Accept or Cancel, and a zoom, which keeps the camera's centre, keeps it.
-  A pan whose window cannot be drawn is refused whole: the camera, the
-  window and the selection go back. Any other rebuild whose window cannot
-  be drawn keeps the window it was on, rather than pausing editing.
+  window then moves. A zoom keeps the camera's centre, so it keeps the
+  window. A pan whose window cannot be drawn is refused whole: the camera,
+  the window (as it was before the pan) and the selection go back, and
+  every other pan and zoom still works from there.
+- **Copy area in a view-only window.** Copying prepares nothing, so it is
+  allowed there; stamping the copy is an edit, made where the window may
+  edit.
 - **Evidence.** A frame record whose window is not the catalog's view has a
   `view` member (plane, layer, bounds, `editable`); other records are as
   before.
