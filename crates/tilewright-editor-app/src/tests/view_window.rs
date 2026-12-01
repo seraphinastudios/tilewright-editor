@@ -114,7 +114,19 @@ fn a_rectangle_edit_area_allows_the_windows_inside_it() {
 fn a_pan_into_a_window_that_cannot_be_drawn_is_refused_whole() {
     // Steep heights just right of the catalog's view: its own window
     // draws at zoom 7.45, the next one does not.
-    let (_temporary, mut app) = zone_application(|root| steep(root, [10, 1], 512));
+    let (_temporary, mut app) = zone_application(|root| {
+        steep(root, [9, 2], 512);
+        // Ground art on those tiles, which the sample leaves empty: the
+        // heights bend art only where there is some.
+        edit_json(root, "planes/main/layers/0/0_0.jsonc", |chunk| {
+            let rows = chunk["terrain"]["floor"]["rows"].as_array_mut().unwrap();
+            for row in &mut rows[1..6] {
+                let mut text: Vec<char> = row.as_str().unwrap().chars().collect();
+                text[8..13].fill('g');
+                *row = json!(text.into_iter().collect::<String>());
+            }
+        });
+    });
     for _ in 0..9 {
         route(&mut app, &key(Keycode::Equals)).unwrap();
     }
