@@ -156,6 +156,7 @@ pub mod grants;
 pub mod heights;
 mod insertion;
 pub mod inspector;
+pub mod movement;
 pub mod portals;
 mod removal;
 pub mod road;

@@ -1,6 +1,6 @@
 # Offline editing prototype
 
-The prototype targets World 0.2.2 and renderer 0.7.2. Release builds require
+The prototype targets World 0.2.4 and renderer 0.7.2. Release builds require
 the exact published registry dependencies; local source candidates do not
 establish released-consumer acceptance. The generic
 editor opens ordinary World data and its strict `preview.jsonc` catalog. A
@@ -1021,10 +1021,59 @@ stored height and the layer's base: "Height: 39 (7 + base 32)" (layer ×
 the line with "..." after the stacked height). A
 tile of a chunk that does not exist reads "Height: none, no chunk here". The
 desktop writes heights only in [Sculpt mode](#sculpt-mode), under a
-[height range](#height-range) (agents and proposals can too), and nothing
-marks a slope "too steep": the profile's
-movement limits are only reported as stored (`overview`'s
-`profile.movement`), because the format does not define what they mean.
+[height range](#height-range) (agents and proposals can too).
+
+#### Slope and fall marks
+
+With the tint (and only with it: there is no separate overlay) the view
+shows where the profile's movement limits stop or drop a move. The rule is
+World's reference rule for `movement` (`max_step`, `fall_unit`;
+tilewright-world `docs/spec/FORMAT.md` section 5.1), and every edge is
+judged by World's own `Movement::edges` (World 0.2.4), never by the editor:
+each tile has an edge to its four side neighbours on the same plane and
+layer, compared by stored height; a climb of more than `max_step` is
+blocked, a drop of more than `max_step` is a fall that counts
+`ceil(drop / fall_unit)` falls, and anything else is a step. So an edge is
+either a step both ways, unmarked, or a fall from its higher tile and
+blocked from its lower one. An edge with a tile in a missing chunk, or in
+an empty one (no objects, no cell set, every height 0), is not judged. A
+game may move differently; the marks are for reading the terrain.
+
+Each marked side gets a strip inside its tile along that side, as the tile
+is drawn: light where the move across it is a fall (the higher tile), dark
+where it is blocked (the lower one), the badges' two tones, so each marked
+edge has a light strip on its high tile and a dark one on its low tile over
+any height band. Each strip follows its own tile's drawn edge: a top-down
+tile shifts up by its height, and an isometric tile next to a different
+height is drawn bent, so the two strips of one edge part where the two
+tiles do. The edge is found on the drawn tile itself (the corners and
+centre of its cell art where the renderer drew them, through its bent mesh
+when it is bent), not on a shape guessed from its bounds. The side toward
+`x + 1` is a top-down tile's right edge and an isometric tile's lower right
+edge (`y + 1`: bottom, lower left). The strips are at most 2 scene pixels
+wide (less on small tiles), above every tile and object; sculpt marks, road
+points and badges draw over them. Edges to tiles just outside the view are
+judged too, so a tile on the view's border shows its edge to the tile
+beyond it. A tile the view does not draw has none.
+
+Under the tint's legend the sidebar adds the rule's numbers, "Max step 12,
+fall unit 50", then, while any side in view is blocked or a fall, "Edge
+light: fall; dark: blocked" with both tones as swatches, and "Largest fall
+in view: 3" while a fall is in view (a tile on the view's border can be
+blocked toward a fall just beyond it); with nothing marked, "No blocked
+edges or falls in view". A profile without `movement` has no marks, and the
+legend says so once: "No marks: no profile movement". The inspector of a
+selected tile, after its height line, gives each side: "Moves x+1 step, x-1
+fall 2" and "Moves y+1 blocked, y-1 none" (`none`: the edge is not judged),
+or "Moves: none judged here" for a tile of a missing or empty chunk;
+nothing without `movement`.
+
+The marks, like the tint, are recomputed from the shown World (the pending
+one during Review) whenever a frame or the sidebar is built, from the
+chunks the view touches and those one tile beyond it, so an edit shows at
+once: in the edited chunk, along its borders, and when a chunk becomes
+empty (its last raised tile back to 0 with nothing else in it) or gains
+content again. The cost is that of those few chunks, never of the plane.
 
 Hand test (the sample has no heights, so use a copy):
 
@@ -1039,6 +1088,14 @@ Hand test (the sample has no heights, so use a copy):
    tints draw over it; O again hides them.
 3. Click tile (3, 2): the inspector reads "Height: 7". Press H again: the tint
    and legend go, and the frame is the one before the first H.
+4. For the slope and fall marks, add `"movement": {"max_step": 2, "fall_unit":
+   3}` to the copy's `profile/profile.jsonc` and reopen it. Press H: every
+   edge along x (a climb of 3) is marked, dark (blocked) on each tile's
+   right side and light (a fall) on the next tile's left, and the legend reads "Max step 2, fall
+   unit 3" and "Largest fall in view: 1"; edges along y (a step of 1) are
+   not marked. Click tile (3, 2): "Moves x+1 blocked, x-1 fall 1" and
+   "Moves y+1 step, y-1 step". Without the `movement` member the legend
+   reads "No marks: no profile movement" and nothing is marked.
 
 The World pixels of the existing demonstration captures are unchanged, since
 the tint is off by default; their interface changed: the sidebar has the

@@ -19,7 +19,7 @@
 //! that fails if anything is at the stage name (a file, a link, a
 //! directory, made however recently) and never removes what was at the
 //! name before the call. A stage already there blocks that proposal until
-//! a person removes it. World 0.2.2 has no rename that refuses to replace,
+//! a person removes it. World 0.2.4 has no rename that refuses to replace,
 //! so the stage is renamed only after the final name is found free.
 //!
 //! Two windows remain, both open only to a process of the same user that

@@ -137,10 +137,13 @@ other worlds are unchanged. Every report with a `catalog` member has it:
   portal), and the zone and anchor flags.
   `profile.movement` is `{"max_step": N, "fall_unit": N}`, the profile's
   numbers as stored; the member is absent when the profile has none, so
-  reports of other worlds are unchanged. The World format stores these
-  limits but does not yet define what they mean (which neighbours, which
-  direction, what a fall unit is), so the editor reports them and does not
-  interpret them: no report, lint finding or overlay judges a slope by them.
+  reports of other worlds are unchanged. World's reference rule (FORMAT.md
+  section 5.1, World 0.2.4) says what they mean: side neighbours on one
+  layer, a climb of more than `max_step` blocked, a larger drop a fall of
+  `ceil(drop / fall_unit)`. The read-only tools report the numbers only and
+  judge no edge; the desktop's height tint marks blocked edges and falls by
+  that rule ([OFFLINE-PROTOTYPE.md](OFFLINE-PROTOTYPE.md#slope-and-fall-marks)),
+  and no lint finding uses it yet.
 - `tilewright.editor-tile/1`: `tile`, `chunk` (path and chunk coordinates, or
   null), `ground` per grid, `height` (the tile's stored height, relative to
   its layer; 0 in a chunk without a height grid, null when the chunk does
@@ -194,7 +197,8 @@ other worlds are unchanged. Every report with a `catalog` member has it:
 
 Lint reports what the editor's existing checks find, nothing more. World's
 own diagnostics come with a world that does not load. Reachability is not
-checked: the profile cannot yet say what blocks movement.
+checked: World's movement rule judges steps and falls between side
+neighbours, not where anything can stand or go, which is the game's.
 
 Severities are defined by the desktop editor's entry points:
 

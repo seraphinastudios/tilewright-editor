@@ -5,7 +5,9 @@ repository are MIT work by Seraphina Studios. No outside implementation, tests,
 configuration, or fixtures are copied or adapted. Two adaptations of Seraphina
 Studios' own MIT code from sibling projects are recorded: the MCP port under
 [MCP server](#mcp-server), and the own text field's caret stepping under
-[Shared UI field](#shared-ui-field). Dependency font data retains its own license as
+[Shared UI field](#shared-ui-field). World's movement test vectors are a
+verbatim copy of its own MIT fixture ([Movement test
+vectors](#movement-test-vectors)). Dependency font data retains its own license as
 recorded below.
 
 Independent implementation remains the default. Before any outside source is
@@ -88,6 +90,24 @@ ports nothing further.
   protocol facts (message shapes, method, field and `_meta` key names,
   error codes) are used; no specification text, schema file or SDK code is
   copied or adapted.
+
+## Movement test vectors
+
+`crates/tilewright-editor-ui/tests/fixtures/movement/vectors.json` is copied
+verbatim from Seraphina Studios' own MIT
+<https://github.com/seraphinastudios/tilewright-world>, file
+`fixtures/movement/vectors.json` at revision
+`567702f58b05508d27805d8d8a5f6e26b84ff830` (2026-12-01, the source of the
+`tilewright-source` 0.2.4 crate the editor pins; the crate does not package
+the file). SHA-256
+`542e94d9fe7314eefe8dbfa814e85d88889af7c1e3aa20528bd04c2be4675777`. It holds
+the test vectors of World's reference movement rule (FORMAT.md section 5.1,
+format `tilewright.movement-vectors/1`), generated there by its
+`fixtures/movement/generate.py`. Transformation: none; the editor's own
+`tests/movement_vectors.rs` runs its plane vectors through the editor's mark
+builder. Refresh it from World, never edit it, when the pinned World
+release changes the file. Same owner and licence: no notice beyond this
+record is needed.
 
 ## Shared UI field
 

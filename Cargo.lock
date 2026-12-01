@@ -1433,9 +1433,9 @@ dependencies = [
 
 [[package]]
 name = "tilewright-edit"
-version = "0.2.2"
+version = "0.2.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7b5f5ef338f3ed929fae1a15c802926f673e6952008b2a826ac5b2a8c3467237"
+checksum = "3fc54438dcbaa7b00fbfe0fdca6ddd0f988baeb014a83a753493ac53dd76fba8"
 dependencies = [
  "sha2",
  "tempfile",
@@ -1648,9 +1648,9 @@ dependencies = [
 
 [[package]]
 name = "tilewright-jsonc"
-version = "0.2.2"
+version = "0.2.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fd46d736f8c4d629bf3d19b720d99115817e38e4214481d292b42cc597ff96fa"
+checksum = "1ce3e74424129dede62b30140fe4d5b3245c02fa9444e70f2611bb2ee9b83ab5"
 
 [[package]]
 name = "tilewright-render-api"
@@ -1746,9 +1746,9 @@ checksum = "eea3ad0ddfd97df90a5dacd9025b2b98c5f362bb23ce7cee3e894df8d22e3b83"
 
 [[package]]
 name = "tilewright-source"
-version = "0.2.2"
+version = "0.2.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "998ce939074a0794d4be73b09b737c29283b3b8def73f3e26901a61b49b94729"
+checksum = "bf81c424b19e98f7555c84af6be2a0699012335b8a0ee11e82c98ec8122f1426"
 dependencies = [
  "rustix",
  "sha2",
