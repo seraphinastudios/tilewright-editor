@@ -126,11 +126,15 @@ pub enum Action {
     /// end it moves toward, or in chunks that do not exist, are left out;
     /// every other cell expects its committed height. `amount` is not 0 and
     /// at most [`crate::sculpt::MAXIMUM_AMOUNT`] either way.
+    /// With `walkable`, the result is then kept walkable under the
+    /// profile's movement limits ([`crate::walkable`]), and the action is
+    /// refused without them; `false` is the rule alone.
     AdjustHeights {
         plane: String,
         layer: i32,
         cells: Vec<[i64; 2]>,
         amount: i32,
+        walkable: bool,
         expected: [u8; 32],
     },
     /// Flatten the tile heights of the covered cells of the active view to
@@ -140,11 +144,15 @@ pub enum Action {
     /// already at it, or in chunks that do not exist, are left out; every
     /// other cell expects its committed height. `target` is recorded, never
     /// sampled, and at most [`crate::sculpt::MAXIMUM_TARGET`] either way.
+    /// With `walkable`, the result is then kept walkable under the
+    /// profile's movement limits ([`crate::walkable`]), and the action is
+    /// refused without them; `false` is the rule alone.
     FlattenHeights {
         plane: String,
         layer: i32,
         cells: Vec<[i64; 2]>,
         target: i32,
+        walkable: bool,
         expected: [u8; 32],
     },
     /// Smooth the tile heights of the covered cells of the active view with
@@ -156,11 +164,15 @@ pub enum Action {
     /// and in a chunk that exists. Cells already even, or in chunks
     /// that do not exist, are left out; every other cell expects its
     /// committed height. Only [`crate::sculpt::SMOOTH_KERNEL`] exists.
+    /// With `walkable`, the result is then kept walkable under the
+    /// profile's movement limits ([`crate::walkable`]), and the action is
+    /// refused without them; `false` is the rule alone.
     SmoothHeights {
         plane: String,
         layer: i32,
         cells: Vec<[i64; 2]>,
         kernel: u32,
+        walkable: bool,
         expected: [u8; 32],
     },
     /// One zone brush gesture: every covered cell of the active view gets
@@ -982,6 +994,7 @@ impl Session {
                     stroke.layer(),
                     &cells,
                     *amount,
+                    stroke.walkable(),
                 )?
                 .into_iter()
                 .map(|(at, _, _)| at)
@@ -995,6 +1008,7 @@ impl Session {
                     stroke.layer(),
                     &cells,
                     *target,
+                    stroke.walkable(),
                 )?
                 .into_iter()
                 .map(|(at, _, _)| at)
@@ -1008,6 +1022,7 @@ impl Session {
                     stroke.layer(),
                     &cells,
                     *kernel,
+                    stroke.walkable(),
                 )?
                 .0
                 .into_iter()
@@ -1450,6 +1465,13 @@ impl Session {
                 },
                 _ => Vec::new(),
             };
+            if let Some(Preparing::Edit(origin)) = &self.preparing {
+                lines.extend(crate::walkable::note(
+                    committed,
+                    &self.catalog,
+                    origin.action(),
+                ));
+            }
             lines.extend(crate::insertion::notes(committed, pending.sealed()));
             lines.extend(crate::zones::notes(committed, pending.sealed()));
             lines.extend(crate::zones::definition_notes(committed, pending.world()));
@@ -1758,6 +1780,7 @@ impl Session {
                 layer,
                 cells,
                 amount,
+                walkable,
                 expected,
             } => {
                 let cells: Vec<Value> = crate::sculpt::plan(
@@ -1767,6 +1790,7 @@ impl Session {
                     layer,
                     &cells,
                     amount,
+                    walkable,
                 )?
                 .into_iter()
                 .map(|(at, before, after)| json!({"at":at,"value":after,"expect":before}))
@@ -1782,6 +1806,7 @@ impl Session {
                 layer,
                 cells,
                 target,
+                walkable,
                 expected,
             } => {
                 let cells: Vec<Value> = crate::sculpt::flatten_plan(
@@ -1791,6 +1816,7 @@ impl Session {
                     layer,
                     &cells,
                     target,
+                    walkable,
                 )?
                 .into_iter()
                 .map(|(at, before, after)| json!({"at":at,"value":after,"expect":before}))
@@ -1805,6 +1831,7 @@ impl Session {
                 layer,
                 cells,
                 kernel,
+                walkable,
                 expected,
             } => {
                 let cells: Vec<Value> = crate::sculpt::smooth_plan(
@@ -1814,6 +1841,7 @@ impl Session {
                     layer,
                     &cells,
                     kernel,
+                    walkable,
                 )?
                 .0
                 .into_iter()

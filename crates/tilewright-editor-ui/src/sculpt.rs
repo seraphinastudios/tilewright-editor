@@ -20,7 +20,7 @@
 //! applies once per stroke: a stroke's cells are a set, so a cell is
 //! changed once however often the brush passed over it.
 use tilewright_editor_preview::{HeightGrant, PreviewCatalog};
-use tilewright_source::{Plane, World};
+use tilewright_source::{Movement, Plane, World};
 
 use crate::session::refusal::refuse;
 use crate::{RefusalCode, SessionError};
@@ -125,10 +125,12 @@ pub fn plan(
     layer: i32,
     cells: &[[i64; 2]],
     amount: i32,
+    walkable: bool,
 ) -> Result<Vec<HeightChange>, SessionError> {
     crate::session::stroke_cells(cells)?;
     check_amount(amount)?;
     let grant = granted(catalog)?;
+    let movement = walking(world, walkable)?;
     let (found, base) = located(world, catalog, plane, layer, cells)?;
     let (mut at_end, mut missing) = (0usize, 0usize);
     let mut changes = Vec::new();
@@ -177,7 +179,7 @@ pub fn plan(
             ),
         ));
     }
-    Ok(changes)
+    kept(found, catalog, layer, grant, movement, base, changes)
 }
 
 /// The catalog's `editing.heights` range.
@@ -328,6 +330,7 @@ pub fn flatten_plan(
     layer: i32,
     cells: &[[i64; 2]],
     target: i32,
+    walkable: bool,
 ) -> Result<Vec<HeightChange>, SessionError> {
     crate::session::stroke_cells(cells)?;
     check_target(target)?;
@@ -339,6 +342,7 @@ pub fn flatten_plan(
             &format!("flatten target {target} is outside the granted height range {low} to {high}"),
         ));
     }
+    let movement = walking(world, walkable)?;
     let (found, base) = located(world, catalog, plane, layer, cells)?;
     let (mut there, mut missing) = (0usize, 0usize);
     let mut changes = Vec::new();
@@ -363,7 +367,7 @@ pub fn flatten_plan(
             ),
         ));
     }
-    Ok(changes)
+    kept(found, catalog, layer, grant, movement, base, changes)
 }
 
 /// The only smooth kernel version this editor knows: the rule of
@@ -486,10 +490,12 @@ pub fn smooth_plan(
     layer: i32,
     cells: &[[i64; 2]],
     kernel: u32,
+    walkable: bool,
 ) -> Result<(Vec<HeightChange>, SmoothCounts), SessionError> {
     crate::session::stroke_cells(cells)?;
     check_kernel(kernel)?;
     let grant = granted(catalog)?;
+    let movement = walking(world, walkable)?;
     let (found, base) = located(world, catalog, plane, layer, cells)?;
     let read = |x: i64, y: i64, [dx, dy]: [i64; 2]| {
         let (x, y) = (x.checked_add(dx)?, y.checked_add(dy)?);
@@ -523,7 +529,56 @@ pub fn smooth_plan(
             ),
         ));
     }
-    Ok((changes, counts))
+    Ok((
+        kept(found, catalog, layer, grant, movement, base, changes)?,
+        counts,
+    ))
+}
+
+/// The profile's movement limits when the edit is `walkable`, else `None`.
+///
+/// # Errors
+/// [`crate::walkable::movement`]'s refusal without `movement`.
+fn walking(world: &World, walkable: bool) -> Result<Option<Movement>, SessionError> {
+    walkable
+        .then(|| crate::walkable::movement(world))
+        .transpose()
+}
+
+/// `changes` kept walkable under `movement` ([`crate::walkable::keep`]),
+/// or as they are without it.
+///
+/// # Errors
+/// [`RefusalCode::TargetUnsupported`] when a clamped height would stack
+/// past the 32-bit range on this layer; [`RefusalCode::ChangeNone`] when
+/// the clamp holds every cell at its height.
+fn kept(
+    found: &Plane,
+    catalog: &PreviewCatalog,
+    layer: i32,
+    grant: HeightGrant,
+    movement: Option<Movement>,
+    base: i64,
+    changes: Vec<HeightChange>,
+) -> Result<Vec<HeightChange>, SessionError> {
+    let Some(movement) = movement else {
+        return Ok(changes);
+    };
+    let kept = crate::walkable::keep(found, catalog, layer, grant, movement, &changes);
+    for &(at, _, after) in &kept {
+        stacks(base, after, at, layer)?;
+    }
+    if kept.is_empty() {
+        let step = movement.max_step;
+        return Err(refuse(
+            RefusalCode::ChangeNone,
+            &format!(
+                "kept walkable, the edit changes no cell: each of the {} cells it would change is held at its height, as any new height there would make a side step of more than {step} (the profile's movement.max_step) with a neighbour",
+                changes.len()
+            ),
+        ));
+    }
+    Ok(kept)
 }
 
 #[cfg(test)]

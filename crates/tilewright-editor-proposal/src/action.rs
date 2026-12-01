@@ -3,7 +3,9 @@
 
 //! The typed JSON form of the edit [`Action`]s: an object with a `kind`
 //! and exactly the members of that kind, each always present (`null` for
-//! an absent option). Revisions are 64 lowercase hexadecimal digits;
+//! an absent option), except a height edit's `walkable`, which is written
+//! only as `true` and left out for `false` (so steps recorded before it
+//! existed keep their form). Revisions are 64 lowercase hexadecimal digits;
 //! coordinates and layers are integers within their types and the World
 //! format's integer range. Selection, review, history and reopen actions
 //! have no form: they never appear in a proposal.
@@ -92,25 +94,37 @@ pub fn encode_action(action: &Action) -> Result<Value, ProposalError> {
             layer,
             cells,
             amount,
+            walkable,
             expected,
-        } => json!({"kind": "adjust_heights", "plane": text(plane)?, "layer": layer,
-            "cells": encode_cells(cells)?, "amount": height_amount(i64::from(*amount))?, "expected": hex(expected)}),
+        } => walkable_member(
+            json!({"kind": "adjust_heights", "plane": text(plane)?, "layer": layer,
+                "cells": encode_cells(cells)?, "amount": height_amount(i64::from(*amount))?, "expected": hex(expected)}),
+            *walkable,
+        ),
         Action::FlattenHeights {
             plane,
             layer,
             cells,
             target,
+            walkable,
             expected,
-        } => json!({"kind": "flatten_heights", "plane": text(plane)?, "layer": layer,
-            "cells": encode_cells(cells)?, "target": height_target(i64::from(*target))?, "expected": hex(expected)}),
+        } => walkable_member(
+            json!({"kind": "flatten_heights", "plane": text(plane)?, "layer": layer,
+                "cells": encode_cells(cells)?, "target": height_target(i64::from(*target))?, "expected": hex(expected)}),
+            *walkable,
+        ),
         Action::SmoothHeights {
             plane,
             layer,
             cells,
             kernel,
+            walkable,
             expected,
-        } => json!({"kind": "smooth_heights", "plane": text(plane)?, "layer": layer,
-            "cells": encode_cells(cells)?, "kernel": smooth_kernel(i64::from(*kernel))?, "expected": hex(expected)}),
+        } => walkable_member(
+            json!({"kind": "smooth_heights", "plane": text(plane)?, "layer": layer,
+                "cells": encode_cells(cells)?, "kernel": smooth_kernel(i64::from(*kernel))?, "expected": hex(expected)}),
+            *walkable,
+        ),
         Action::PaintZones {
             plane,
             layer,
@@ -260,7 +274,27 @@ pub fn decode_action(value: &jsonc::Value) -> Result<Action, ProposalError> {
         "set_portal" => &["uid", "target"],
         _ => return Err(invalid("unknown action kind")),
     };
-    let fields = Fields::of(value, members, &["kind", "expected"])?;
+    // A height edit may also hold `walkable`, only as `true`.
+    let walkable = matches!(
+        kind,
+        "adjust_heights" | "flatten_heights" | "smooth_heights"
+    ) && value.get("walkable").is_some();
+    let common: &[&str] = if walkable {
+        &["kind", "expected", "walkable"]
+    } else {
+        &["kind", "expected"]
+    };
+    let fields = Fields::of(value, members, common)?;
+    if walkable
+        && !matches!(
+            fields.get("walkable"),
+            jsonc::Value::Bool { value: true, .. }
+        )
+    {
+        return Err(invalid(
+            "action member walkable is written only as true: leave it out for false",
+        ));
+    }
     let expected = fields.revision("expected")?;
     let action = match kind {
         "move" => Action::Move {
@@ -320,6 +354,7 @@ pub fn decode_action(value: &jsonc::Value) -> Result<Action, ProposalError> {
             layer: fields.layer("layer")?,
             cells: fields.cells("cells")?,
             amount: height_amount(fields.integer("amount")?)?,
+            walkable,
             expected,
         },
         "flatten_heights" => Action::FlattenHeights {
@@ -327,6 +362,7 @@ pub fn decode_action(value: &jsonc::Value) -> Result<Action, ProposalError> {
             layer: fields.layer("layer")?,
             cells: fields.cells("cells")?,
             target: height_target(fields.integer("target")?)?,
+            walkable,
             expected,
         },
         "smooth_heights" => Action::SmoothHeights {
@@ -334,6 +370,7 @@ pub fn decode_action(value: &jsonc::Value) -> Result<Action, ProposalError> {
             layer: fields.layer("layer")?,
             cells: fields.cells("cells")?,
             kernel: smooth_kernel(fields.integer("kernel")?)?,
+            walkable,
             expected,
         },
         "paint_zones" => Action::PaintZones {
@@ -413,6 +450,16 @@ pub fn decode_action(value: &jsonc::Value) -> Result<Action, ProposalError> {
         },
     };
     Ok(action)
+}
+
+/// A height edit's form with `"walkable": true` when it keeps the edit
+/// walkable; without the member otherwise, so a step recorded before the
+/// member existed keeps its exact form and meaning.
+fn walkable_member(mut value: Value, walkable: bool) -> Value {
+    if walkable && let Value::Object(members) = &mut value {
+        members.insert("walkable".into(), Value::Bool(true));
+    }
+    value
 }
 
 fn portal_target(value: &jsonc::Value) -> Result<Option<PortalTarget>, ProposalError> {

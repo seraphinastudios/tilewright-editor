@@ -36,6 +36,9 @@ pub enum Control {
     SculptTool(tilewright_editor_ui::tools::SculptTool),
     /// Sculpt mode: how far one stroke raises or lowers (1 or 8).
     SculptStep(u16),
+    /// Sculpt mode and Grade road: turn Keep walkable on or off; offered
+    /// only when the World profile has movement limits.
+    KeepWalkable,
     /// A row of the zone palette: paint this zone, or the default zone.
     ZonePalette(tilewright_editor_ui::tools::ZoneChoice),
     /// Edit the chosen zone's display name in the text draft.

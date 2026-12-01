@@ -57,6 +57,10 @@ const ROAD_IN_PROGRESS: &str = "Finish the road with Enter or drop it with Esc f
 /// accepted change, Undo or Redo.
 pub(crate) const GRADE_NO_ROAD: &str = "Grade road needs a road accepted since the last other change, Undo or Redo: draw one with the Road rule, review it and accept it.";
 pub(crate) const GRADE_NO_ROAD_ROW: &str = "Grading: no road since last edit";
+/// Why Keep walkable is unavailable without movement limits, and its row
+/// then.
+pub(crate) const WALKABLE_UNAVAILABLE: &str = "Keep walkable needs movement limits in the World profile (movement.max_step): without them there is no step to keep.";
+pub(crate) const WALKABLE_UNAVAILABLE_ROW: &str = "Keep walkable: no movement limits";
 const ROAD_OFF_VIEW: &str =
     "Road points are tiles of the view: no tile under the pointer, so no point was added.";
 
@@ -264,6 +268,9 @@ struct SculptPreview {
     goal: SculptGoal,
     /// How many cells the stroke covers.
     covered: usize,
+    /// Whether the release keeps the edit walkable (the stroke's action's
+    /// `walkable`), so the plan is the clamped one.
+    walkable: bool,
     /// The cells the release changes, or the engine's refusal.
     plan: std::result::Result<SculptCounts, String>,
 }
@@ -286,6 +293,9 @@ struct SculptCounts {
     changes: Vec<[i64; 2]>,
     at_end: usize,
     missing: usize,
+    /// Cells the tool's own rule changes that keeping the edit walkable
+    /// holds at their height; 0 without it.
+    held: usize,
     /// The changes whose tiles this view does not draw, so no mark shows
     /// them (a height far outside the range); Accept writes them too.
     undrawn: Vec<[i64; 2]>,
@@ -296,7 +306,7 @@ impl SculptPreview {
     /// the engine's refusal in its own words.
     fn status(&self) -> String {
         let cells = if self.covered == 1 { "cell" } else { "cells" };
-        let (head, end) = match self.goal {
+        let (mut head, end) = match self.goal {
             SculptGoal::Amount(amount) => (
                 format!(
                     "{} {} {cells} by {}",
@@ -319,14 +329,21 @@ impl SculptPreview {
                 "already even",
             ),
         };
+        if self.walkable {
+            head.push_str(", kept walkable");
+        }
         match &self.plan {
             Err(reason) => format!("{head} refused: {reason}"),
             Ok(counts) => {
-                let left: Vec<String> = [(counts.at_end, end), (counts.missing, "without a chunk")]
-                    .into_iter()
-                    .filter(|(count, _)| *count > 0)
-                    .map(|(count, what)| format!(", {count} {what}"))
-                    .collect();
+                let left: Vec<String> = [
+                    (counts.at_end, end),
+                    (counts.missing, "without a chunk"),
+                    (counts.held, "held to keep it walkable"),
+                ]
+                .into_iter()
+                .filter(|(count, _)| *count > 0)
+                .map(|(count, what)| format!(", {count} {what}"))
+                .collect();
                 let left = left.concat();
                 let undrawn = match counts.undrawn.len() {
                     0 => String::new(),
@@ -1996,6 +2013,8 @@ impl Application {
             self.session.history().document().world(),
             self.session.catalog(),
             self.session.history().document().revision(),
+            self.tools
+                .walkable_in(self.session.history().document().world()),
         )?;
         self.roads.stage(road);
         let result = self.advised_action(action, grade_advice(grade));
@@ -2125,6 +2144,15 @@ impl Application {
             StrokeTarget::Smooth { kernel } => SculptGoal::Kernel(kernel),
             _ => return None,
         };
+        // Kept walkable, the cells the tool's own rule would change too, so
+        // that those the clamp holds are counted as held, not at the end.
+        let unclamped = stroke.walkable().then(|| {
+            let mut plain = stroke.clone();
+            plain.set_walkable(false);
+            self.session
+                .stroke_changes(&plain)
+                .map_or(0, |cells| cells.len())
+        });
         let plan = self
             .session
             .stroke_changes(stroke)
@@ -2138,8 +2166,10 @@ impl Application {
                         })
                         .count()
                 });
+                let ruled = unclamped.unwrap_or(changes.len()).max(changes.len());
                 SculptCounts {
-                    at_end: stroke.len() - changes.len() - missing,
+                    at_end: stroke.len() - ruled - missing,
+                    held: ruled - changes.len(),
                     undrawn: crate::workspace_render::undrawn_cells(&self.prepared, &changes),
                     changes,
                     missing,
@@ -2149,6 +2179,7 @@ impl Application {
         Some(SculptPreview {
             goal,
             covered: stroke.len(),
+            walkable: stroke.walkable(),
             plan,
         })
     }
@@ -2590,6 +2621,51 @@ impl Application {
                 self.tools.sculpt_step() == step,
             ));
         }
+        self.walkable_row(rows);
+    }
+
+    /// The Keep walkable toggle of Sculpt mode and Grade road: on or off,
+    /// or unavailable, saying why, when the World profile has no movement
+    /// limits.
+    fn walkable_row(&self, rows: &mut UiRows) {
+        if self.walkable_unavailable() {
+            rows.push((WALKABLE_UNAVAILABLE_ROW.into(), None, false, false));
+            return;
+        }
+        let on = self.tools.keep_walkable();
+        rows.push((
+            format!("Keep walkable: {}  J", if on { "on" } else { "off" }),
+            Some(Control::KeepWalkable),
+            true,
+            on,
+        ));
+    }
+
+    /// Whether Keep walkable is unavailable: the committed World's profile
+    /// has no movement limits.
+    fn walkable_unavailable(&self) -> bool {
+        self.session
+            .history()
+            .document()
+            .world()
+            .profile()
+            .movement
+            .is_none()
+    }
+
+    /// Keep walkable's control and key: turn it on or off. Refused, saying
+    /// why, without a height grant or movement limits.
+    fn toggle_keep_walkable(&mut self) -> Result<()> {
+        if self.session.catalog().editing().heights.is_none() {
+            return Err(
+                "Keep walkable needs editing.heights: the catalog grants no height edits.".into(),
+            );
+        }
+        if self.walkable_unavailable() {
+            return Err(WALKABLE_UNAVAILABLE.into());
+        }
+        self.tools.set_keep_walkable(!self.tools.keep_walkable());
+        Ok(())
     }
 
     /// The height tint's legend rows ([`heights::legend`]), with the line
@@ -3558,6 +3634,11 @@ impl Application {
                 unavailable.is_none(),
                 false,
             ));
+        }
+        // Only with a height grant, so the rows without one stay as they
+        // were.
+        if self.session.catalog().editing().heights.is_some() {
+            self.walkable_row(rows);
         }
     }
 
@@ -4921,6 +5002,7 @@ impl Application {
                 self.tools.toggle_heights();
                 Ok(())
             }
+            Control::KeepWalkable => self.toggle_keep_walkable(),
             Control::ZoneOverlay
             | Control::ZonePalette(_)
             | Control::ZoneName
@@ -5531,6 +5613,12 @@ impl Application {
                 record["changes"] = counts.changes.len().into();
                 record[kept] = counts.at_end.into();
                 record["missing"] = counts.missing.into();
+                // Only when kept walkable, so every other record keeps its
+                // shape.
+                if preview.walkable {
+                    record["walkable"] = true.into();
+                    record["held"] = counts.held.into();
+                }
                 record["first"] = counts
                     .changes
                     .iter()
@@ -7369,6 +7457,9 @@ fn native_key(app: &mut Application, key: Keycode) -> Result<()> {
         {
             Ok(())
         }
+        Keycode::J if matches!(app.tools.mode(), ToolMode::Sculpt | ToolMode::Terrain) => {
+            app.control(Control::KeepWalkable)
+        }
         Keycode::_1 if app.tools.mode() == ToolMode::Sculpt => app.control(Control::SculptStep(1)),
         Keycode::_8 if app.tools.mode() == ToolMode::Sculpt => app.control(Control::SculptStep(8)),
         Keycode::Slash | Keycode::KpDivide if app.tools.mode() == ToolMode::Place => {
@@ -7464,6 +7555,7 @@ fn road_allows(control: &Control) -> bool {
             | Control::Sculpt
             | Control::SculptTool(_)
             | Control::SculptStep(_)
+            | Control::KeepWalkable
             | Control::ZoneOverlay
             | Control::HeightOverlay
             | Control::BrushSize(_)

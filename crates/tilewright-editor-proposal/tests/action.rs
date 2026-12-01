@@ -115,6 +115,7 @@ fn every_edit_kind_round_trips_exactly_with_edge_values() {
             layer: i32::MIN,
             cells: vec![[-MAX, MAX]],
             amount: -limits::HEIGHT_AMOUNT,
+            walkable: false,
             expected: [0xff; 32],
         },
         Action::AdjustHeights {
@@ -124,6 +125,7 @@ fn every_edit_kind_round_trips_exactly_with_edge_values() {
                 .map(|x| [x, x])
                 .collect(),
             amount: limits::HEIGHT_AMOUNT,
+            walkable: true,
             expected: [0; 32],
         },
         Action::FlattenHeights {
@@ -131,6 +133,7 @@ fn every_edit_kind_round_trips_exactly_with_edge_values() {
             layer: i32::MIN,
             cells: vec![[-MAX, MAX]],
             target: -limits::HEIGHT_TARGET,
+            walkable: false,
             expected: [0xff; 32],
         },
         Action::FlattenHeights {
@@ -140,6 +143,7 @@ fn every_edit_kind_round_trips_exactly_with_edge_values() {
                 .map(|x| [x, x])
                 .collect(),
             target: limits::HEIGHT_TARGET,
+            walkable: true,
             expected: [0; 32],
         },
         Action::FlattenHeights {
@@ -147,6 +151,7 @@ fn every_edit_kind_round_trips_exactly_with_edge_values() {
             layer: 0,
             cells: vec![[0, 0]],
             target: 0,
+            walkable: false,
             expected: [0; 32],
         },
         Action::SmoothHeights {
@@ -154,6 +159,7 @@ fn every_edit_kind_round_trips_exactly_with_edge_values() {
             layer: i32::MIN,
             cells: vec![[-MAX, MAX]],
             kernel: limits::SMOOTH_KERNEL,
+            walkable: false,
             expected: [0xff; 32],
         },
         Action::SmoothHeights {
@@ -163,6 +169,7 @@ fn every_edit_kind_round_trips_exactly_with_edge_values() {
                 .map(|x| [x, x])
                 .collect(),
             kernel: 1,
+            walkable: true,
             expected: [0; 32],
         },
         Action::PaintZones {
@@ -279,6 +286,7 @@ fn values_outside_the_bounds_are_refused_when_writing() {
         layer: 0,
         cells: vec![[0, 0]],
         amount,
+        walkable: false,
         expected: revision,
     };
     let flattened = |target: i32| Action::FlattenHeights {
@@ -286,6 +294,7 @@ fn values_outside_the_bounds_are_refused_when_writing() {
         layer: 0,
         cells: vec![[0, 0]],
         target,
+        walkable: false,
         expected: revision,
     };
     let smoothed = |kernel: u32| Action::SmoothHeights {
@@ -293,6 +302,7 @@ fn values_outside_the_bounds_are_refused_when_writing() {
         layer: 0,
         cells: vec![[0, 0]],
         kernel,
+        walkable: false,
         expected: revision,
     };
     let mut deep = json!(1);

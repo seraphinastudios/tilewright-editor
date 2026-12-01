@@ -38,6 +38,7 @@ fn a_height_step_is_said_and_highlighted_by_its_cells() {
         layer: 0,
         cells,
         amount,
+        walkable: false,
         expected,
     };
     let words = |action: &Action| action_words(action, app.session.world(), app.session.catalog());
@@ -80,6 +81,7 @@ fn a_height_step_under_a_catalog_without_the_range_says_so() {
         layer: 0,
         cells: vec![[0, 0], [1, 0]],
         amount: 8,
+        walkable: false,
         expected,
     };
     assert_eq!(
@@ -97,6 +99,7 @@ fn a_flatten_step_is_said_and_highlighted_by_its_cells() {
         layer: 0,
         cells,
         target,
+        walkable: false,
         expected,
     };
     let words = |action: &Action| action_words(action, app.session.world(), app.session.catalog());
@@ -151,6 +154,7 @@ fn a_smooth_step_is_said_and_highlighted_by_its_cells() {
         layer: 0,
         cells,
         kernel: 1,
+        walkable: false,
         expected,
     };
     let words = |action: &Action| action_words(action, app.session.world(), app.session.catalog());
@@ -199,6 +203,7 @@ fn the_advice_for_an_undrawable_smooth_is_to_zoom_out() {
         layer: 0,
         cells: vec![[0, 0]],
         kernel: 1,
+        walkable: false,
         expected: [0; 32],
     };
     // A person's own smooth has no amount to lessen; a proposal step's
@@ -253,6 +258,7 @@ fn a_change_that_cannot_be_drawn_at_this_zoom_is_cancelled_not_blocking() {
         layer: 0,
         cells: high.clone(),
         amount: 512,
+        walkable: false,
         expected: super::proposal::revision(&app.session),
     };
     // Drawable at zoom 8 before the change.
@@ -301,6 +307,7 @@ fn a_flatten_that_cannot_be_drawn_at_this_zoom_says_to_flatten_nearer() {
         layer: 0,
         cells: high.clone(),
         target: 512,
+        walkable: false,
         expected: super::proposal::revision(&app.session),
     };
     app.view.camera.zoom = 8.0;
@@ -428,6 +435,7 @@ fn an_undrawable_raise_step_says_only_to_zoom_out() {
         layer: 0,
         cells: steep_high(),
         amount: 512,
+        walkable: false,
         expected,
     });
 }
@@ -439,6 +447,7 @@ fn an_undrawable_flatten_step_says_only_to_zoom_out() {
         layer: 0,
         cells: steep_high(),
         target: 512,
+        walkable: false,
         expected,
     });
 }

@@ -99,6 +99,7 @@ fn flatten(session: &Session, cells: Vec<[i64; 2]>, target: i32) -> Action {
         layer: 0,
         cells,
         target,
+        walkable: false,
         expected: revision(session),
     }
 }
@@ -114,6 +115,7 @@ fn plan(
         0,
         cells,
         target,
+        false,
     )
     .map_err(|error| error.code())
 }
@@ -262,6 +264,7 @@ fn cells_outside_the_range_are_flattened_into_it_whatever_their_distance() {
                 layer: 0,
                 cells: vec![[2, 0]],
                 amount: -1024,
+                walkable: false,
                 expected: revision(&session),
             },
             &mut records,
@@ -439,6 +442,7 @@ fn far_layer(far: i32, fits: i32, past: i32) {
         layer: far,
         cells: vec![[0, 0]],
         target,
+        walkable: false,
         expected,
     };
     session.dispatch(to(fits), &mut records).unwrap();
@@ -465,6 +469,7 @@ fn refusals_carry_their_codes_and_messages_and_leave_nothing_pending() {
             layer,
             cells,
             target,
+            walkable: false,
             expected,
         };
     let cases = [
@@ -527,6 +532,7 @@ fn refusals_carry_their_codes_and_messages_and_leave_nothing_pending() {
                 layer: 0,
                 cells: vec![[0, 1]],
                 target: 1,
+                walkable: false,
                 expected: [9; 32],
             },
             RefusalCode::RevisionStale,
