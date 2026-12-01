@@ -12,6 +12,7 @@ import sys
 import tempfile
 import tomllib
 import unittest
+from unittest import mock
 
 SCRIPT = Path(__file__).with_name('provision-prototype.py')
 spec = importlib.util.spec_from_file_location('prototype_provision', SCRIPT)
@@ -99,6 +100,31 @@ class ProvisionTests(unittest.TestCase):
                 os.close(fd)
             self.assertEqual(outside.read_bytes(), b'outside')
             self.assertEqual(list(destination.iterdir()), [])
+
+    def test_copy_refuses_past_its_entry_file_and_byte_bounds(self):
+        def copy(names, sizes):
+            with tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                source = root/'source'
+                source.mkdir()
+                for name, size in zip(names, sizes):
+                    (source/name).write_bytes(b'x' * size)
+                destination = root/'destination'
+                destination.mkdir(mode=0o700)
+                fd = provision.directory(destination)
+                try:
+                    provision.copy_tree(source, fd)
+                finally:
+                    os.close(fd)
+                return sorted(path.name for path in destination.iterdir())
+
+        with mock.patch.object(provision, 'MAX_FILES', 3), mock.patch.object(provision, 'MAX_BYTES', 10):
+            # At the bounds: copied.
+            self.assertEqual(copy('abc', [4, 3, 3]), ['a', 'b', 'c'])
+            with self.assertRaisesRegex(ValueError, 'entry bound'):
+                copy('abcd', [1, 1, 1, 1])
+            with self.assertRaisesRegex(ValueError, 'provisioning bounds'):
+                copy('ab', [6, 5])
 
 
 NAME = 'proposal-' + '0123456789abcdef' * 4 + '.json'

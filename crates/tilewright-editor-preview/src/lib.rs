@@ -44,7 +44,7 @@ pub mod mark;
 mod prepare;
 pub use bend::{BendLimit, LARGEST_ZOOM, bend_limit};
 pub use catalog::{
-    AnchorGrant, EditingCapabilities, FORMAT_1, FORMAT_2, HeightGrant, MAXIMUM_HEIGHT,
+    AnchorGrant, EditArea, EditingCapabilities, FORMAT_1, FORMAT_2, HeightGrant, MAXIMUM_HEIGHT,
     MAXIMUM_PALETTE_ENTRIES, MAXIMUM_PALETTE_NAME_BYTES, MAXIMUM_PALETTE_WEIGHT, MAXIMUM_PALETTES,
     MAXIMUM_STAMP_MEMBER_OFFSET, MAXIMUM_STAMP_MEMBERS, MAXIMUM_STAMP_NAME_BYTES, MAXIMUM_STAMPS,
     ObjectGrant, Palette, PreviewCatalog, Stamp, StampMember, ZoneGrant,
@@ -356,40 +356,38 @@ impl PickMask {
 }
 
 /// The view window for a camera centred on `center` (plane tile
-/// coordinates, as [`Camera::center`]): `bounds` while the tile under the
-/// centre is inside them, otherwise a window of the same size around that
-/// tile, placed as [`PreviewCatalog::default_view`] centres the camera on
-/// a catalog's view. `bounds` when the centre is not a finite tile or the
-/// moved window would overflow. Pure: the caller checks the cell budget
+/// coordinates, as [`Camera::center`]): of the tiling of the plane by
+/// windows the size of `home` (the catalog's own view bounds) placed from
+/// it, the one that holds the tile under the centre. `home` itself while
+/// that tile is inside it, so panning back always returns to it exactly.
+/// A pure function of `home` and the tile: the path the camera took plays no
+/// part. `home` when the centre is not a finite tile within ±2^53 or the
+/// window would overflow. Pure: the caller checks the cell budget
 /// ([`PreviewCatalog::with_view_bounds`]).
 #[must_use]
 #[allow(clippy::cast_possible_truncation)]
-pub fn follow_camera(bounds: [i64; 4], center: [f64; 2]) -> [i64; 4] {
+pub fn follow_camera(home: [i64; 4], center: [f64; 2]) -> [i64; 4] {
     // Within ±2^53 every tile is an exact f64.
     const LIMIT: f64 = 9_007_199_254_740_992.0;
-    let mut moved = bounds;
+    let mut window = home;
     for axis in 0..2 {
         let at = center[axis].floor();
         if !at.is_finite() || at.abs() > LIMIT {
-            return bounds;
+            return home;
         }
-        let tile = at as i64;
-        let (start, size) = (bounds[axis], bounds[axis + 2]);
-        if tile
+        let (start, size) = (home[axis], home[axis + 2]);
+        let moved = (at as i64)
             .checked_sub(start)
-            .is_some_and(|offset| offset >= 0 && offset < size)
-        {
-            continue;
-        }
-        match tile
-            .checked_sub(size / 2)
-            .filter(|start| start.checked_add(size).is_some())
-        {
-            Some(start) => moved[axis] = start,
-            None => return bounds,
+            .map(|offset| offset.div_euclid(size))
+            .and_then(|step| step.checked_mul(size))
+            .and_then(|offset| start.checked_add(offset))
+            .filter(|start| start.checked_add(size).is_some());
+        match moved {
+            Some(start) => window[axis] = start,
+            None => return home,
         }
     }
-    moved
+    window
 }
 
 pub(crate) fn validate_bounds(bounds: [i64; 4], limits: PreviewLimits) -> Result<(), PreviewError> {

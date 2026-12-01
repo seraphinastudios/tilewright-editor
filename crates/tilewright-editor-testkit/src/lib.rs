@@ -93,7 +93,7 @@ const LARGE_WORLD_OBJECTS: [&str; 4] = ["stone", "bush", "crate", "lamp"];
 /// large world: `side` × `side` chunks of plane `main`, layer 0, chunk
 /// coordinates `0..side` on both axes, each 32 × 32 floor tiles of the
 /// sample's `grass` and `sand` in a fixed diagonal pattern and holding
-/// `objects_per_chunk` (at most 32) of the sample's standing objects on
+/// `objects_per_chunk` (at most 1,024) of the sample's standing objects on
 /// distinct tiles. The sample's own chunk `[0, 0]` is kept, so it is not
 /// among the files; its other chunks stay as they are. Deterministic: the
 /// same arguments always give the same paths and bytes. Pure: the caller
@@ -101,10 +101,10 @@ const LARGE_WORLD_OBJECTS: [&str; 4] = ["stone", "bush", "crate", "lamp"];
 /// view with [`large_world_catalog`]. The art is the sample's MIT art.
 ///
 /// # Panics
-/// When `objects_per_chunk` is over 32.
+/// When `objects_per_chunk` is over 1,024, the tiles of a chunk.
 #[must_use]
 pub fn large_world_chunks(side: u32, objects_per_chunk: u32) -> Vec<(String, String)> {
-    assert!(objects_per_chunk <= 32, "at most one object per row");
+    assert!(objects_per_chunk <= 1024, "at most one object per tile");
     let mut files = Vec::new();
     for cy in 0..side {
         for cx in 0..side {
@@ -124,12 +124,14 @@ pub fn large_world_chunks(side: u32, objects_per_chunk: u32) -> Vec<(String, Str
                         .collect()
                 })
                 .collect();
-            // 7 and 13 are odd, so the tiles of one chunk's objects differ.
+            // 37 is odd, so n -> 37n is one-to-one modulo 1,024: the tiles
+            // of one chunk's objects differ.
+            let tile = |n: u32| (n * 37 + cx * 7 + cy * 13) % 1024;
             let objects: Vec<serde_json::Value> = (0..objects_per_chunk)
                 .map(|n| {
                     serde_json::json!({
                         "uid": format!("o_{cx}_{cy}_{n}"),
-                        "at": [(n * 7 + cx) % 32, (n * 13 + cy) % 32],
+                        "at": [tile(n) % 32, tile(n) / 32],
                         "proto": LARGE_WORLD_OBJECTS[n as usize % LARGE_WORLD_OBJECTS.len()],
                         "layer": "item",
                     })

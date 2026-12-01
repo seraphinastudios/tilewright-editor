@@ -1296,3 +1296,27 @@ fn a_stamp_step_reads_as_words_and_applies_through_the_panel() {
         "Place 1 object (lamp 1) anchored at (2, 9) on main/0"
     );
 }
+
+#[test]
+fn a_window_move_works_the_highlight_out_again() {
+    let mut twin = proposal_of(&[stroke]);
+    let app = &mut twin.app;
+    let all = expected_tints(&main0(&[
+        ("cell", [0, 1]),
+        ("cell", [1, 1]),
+        ("cell", [2, 1]),
+    ]));
+    assert_eq!(drawn(app), all);
+    for _ in 0..4 {
+        route(app, &key(Keycode::D)).unwrap();
+    }
+    assert_eq!(app.view.bounds, [8, 0, 8, 6]);
+    let highlight = app.proposal.as_ref().unwrap().highlight.as_ref().unwrap();
+    assert!(highlight.tiles.iter().all(|tile| !tile.in_view));
+    assert!(drawn(app).is_empty());
+    for _ in 0..4 {
+        route(app, &key(Keycode::A)).unwrap();
+    }
+    assert_eq!(app.view.bounds, [0, 0, 8, 6]);
+    assert_eq!(drawn(app), all);
+}

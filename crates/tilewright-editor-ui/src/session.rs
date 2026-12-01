@@ -591,6 +591,14 @@ impl Session {
         self.revalidate_selection();
         Ok(())
     }
+    /// Puts back `selection` (as it was before a view move that was then
+    /// refused), when it is valid in the current view.
+    pub fn restore_selection(&mut self, selection: Option<SelectionKey>) {
+        if selection.is_some() {
+            self.selection = selection;
+            self.revalidate_selection();
+        }
+    }
     pub fn generation(&self) -> u64 {
         self.generation
     }
@@ -1495,6 +1503,26 @@ impl Session {
         }
         if !matches!(action, Action::Cancel | Action::ClearSelection) {
             self.verify_catalog()?;
+        }
+        // One rule for the desktop and the sandbox: a change is prepared only
+        // while the active view lies in the catalog's edit area. Undo and Redo
+        // only reverse accepted steps.
+        if !self.catalog.editable()
+            && !matches!(
+                action,
+                Action::Select { .. }
+                    | Action::ClearSelection
+                    | Action::Accept
+                    | Action::Cancel
+                    | Action::Undo
+                    | Action::Redo
+                    | Action::Reopen
+            )
+        {
+            return Err(refuse(
+                RefusalCode::ScopeOutsideView,
+                "outside the edit area: this view only shows the world; pan back to edit",
+            ));
         }
         match action {
             Action::ClearSelection => {

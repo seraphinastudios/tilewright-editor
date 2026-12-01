@@ -31,6 +31,23 @@ pub struct EditingCapabilities {
     /// Optional `editing.stamps`: named groups of objects that Place mode
     /// puts down as one edit, keyed by name. Absent, there are none.
     pub stamps: BTreeMap<String, Stamp>,
+    /// Optional `editing.area`: where edits may be made. Absent, the
+    /// catalog's `view.bounds` alone.
+    pub area: EditArea,
+}
+
+/// Where a catalog lets edits be made (`editing.area`). The active view is
+/// editable when it lies inside the area; elsewhere the desktop's moving
+/// view window only shows the world.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum EditArea {
+    /// The catalog's own `view.bounds` (absent `editing.area`).
+    #[default]
+    View,
+    /// `"plane"`: the whole plane of the view, on its spatial layer.
+    Plane,
+    /// `[x, y, width, height]`: a rectangle holding the catalog's view.
+    Bounds([i64; 4]),
 }
 
 /// The editor's hard bound on a granted height: `editing.heights` must lie
@@ -183,6 +200,9 @@ pub struct PreviewCatalog {
     pub(crate) plane: String,
     pub(crate) layer: i32,
     pub(crate) bounds: [i64; 4],
+    /// The catalog's own `view.bounds`, where every view window is placed
+    /// from ([`crate::follow_camera`]).
+    pub(crate) home: [i64; 4],
     pub(crate) presentation: String,
     pub(crate) resources: BTreeMap<String, ResourceSpec>,
     pub(crate) prototypes: BTreeMap<String, (String, Anchor)>,
@@ -198,6 +218,22 @@ impl PreviewCatalog {
     }
     pub fn view(&self) -> (&str, i32, [i64; 4]) {
         (&self.plane, self.layer, self.bounds)
+    }
+    /// The catalog's own `view.bounds`, where a session starts and every
+    /// view window is placed from.
+    pub const fn home_bounds(&self) -> [i64; 4] {
+        self.home
+    }
+    /// Whether the active view may be edited: it lies inside the catalog's
+    /// edit area (`editing.area`, by default the catalog's own view). The
+    /// desktop and the sandbox read this one rule; outside the area the
+    /// desktop's moving view window only shows the world.
+    pub fn editable(&self) -> bool {
+        match self.editing.area {
+            EditArea::View => self.bounds == self.home,
+            EditArea::Plane => true,
+            EditArea::Bounds(area) => contains(area, self.bounds),
+        }
     }
     /// This catalog with its active view moved to `bounds` on the same
     /// plane and layer: the moving view window. Everything else, the
@@ -390,6 +426,43 @@ pub(crate) fn projection(world: &World) -> Projection {
     }
 }
 
+/// `editing.area`: `"plane"`, or a rectangle `[x, y, width, height]` that
+/// holds the catalog's view `bounds`.
+fn edit_area(value: &Value, bounds: [i64; 4]) -> Result<EditArea, PreviewError> {
+    if let Some(text) = value.as_str() {
+        return if text == "plane" {
+            Ok(EditArea::Plane)
+        } else {
+            Err(failure("editing.area is \"plane\" or a rectangle"))
+        };
+    }
+    let area: [i64; 4] = array(value)?
+        .iter()
+        .map(integer)
+        .collect::<Result<Vec<_>, _>>()?
+        .try_into()
+        .map_err(|_| failure("editing.area needs four integers"))?;
+    if area[2] <= 0
+        || area[3] <= 0
+        || area[0].checked_add(area[2]).is_none()
+        || area[1].checked_add(area[3]).is_none()
+        || !contains(area, bounds)
+    {
+        return Err(failure(
+            "editing.area must be a rectangle holding the view's bounds",
+        ));
+    }
+    Ok(EditArea::Bounds(area))
+}
+
+/// Whether rectangle `outer` holds rectangle `inner` (both checked).
+fn contains(outer: [i64; 4], inner: [i64; 4]) -> bool {
+    inner[0] >= outer[0]
+        && inner[1] >= outer[1]
+        && inner[0] + inner[2] <= outer[0] + outer[2]
+        && inner[1] + inner[3] <= outer[1] + outer[3]
+}
+
 fn closed(value: &Value, keys: &[&str]) -> Result<(), PreviewError> {
     let members = value
         .as_object()
@@ -552,7 +625,10 @@ pub(crate) fn decode(
     }
     let resources = resource_specs(member(root, "resources")?, limits, format == FORMAT_2)?;
     let prototypes = prototype_specs(member(root, "prototypes")?, world, &resources)?;
-    let editing = editing_specs(&document, member(root, "editing")?, world, &prototypes)?;
+    let mut editing = editing_specs(&document, member(root, "editing")?, world, &prototypes)?;
+    if let Some(area) = member(root, "editing")?.get("area") {
+        editing.area = edit_area(area, bounds)?;
+    }
     Ok(PreviewCatalog {
         revision: crate::hash(document.source().as_bytes()),
         format,
@@ -560,6 +636,7 @@ pub(crate) fn decode(
         plane,
         layer,
         bounds,
+        home: bounds,
         presentation,
         resources,
         prototypes,
@@ -651,7 +728,7 @@ fn editing_specs(
         e,
         &["movable_uids", "terrain", "fields"],
         &[
-            "objects", "zones", "anchors", "palettes", "heights", "stamps",
+            "objects", "zones", "anchors", "palettes", "heights", "stamps", "area",
         ],
     )?;
     let mut editing = EditingCapabilities::default();

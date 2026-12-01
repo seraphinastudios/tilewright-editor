@@ -543,7 +543,7 @@ samples, so each pointer sample costs no extra render.
 The brush stamps its footprint at every sample and along the straight cell
 line from the previous sample, so a fast drag leaves no gaps; a single jump
 of more than 4,096 cells stamps only where it lands. Footprint cells outside
-the catalog's editable view bounds are dropped. Samples over panels or map
+the active view's bounds are dropped. Samples over panels or map
 background add nothing, and the next cell hit joins the line from the last
 covered cell, as the earlier brush prototype did.
 
@@ -897,11 +897,13 @@ its cells are still what it covers:
 - accepting any other change forgets it, and so does accepting an Undo or
   a Redo of any step, including the road's own Undo; a Redo never brings it
   back;
-- any change of the committed World or of the active view (plane, layer,
-  bounds) that did not come from its grade forgets it; a World or catalog
+- any change of the committed World that did not come from its grade
+  forgets it, and so does the next edit or history action made while the
+  active view (plane, layer, bounds) differs from the road's: a pan that
+  moves the [view window](#moving-view-window) only hides it until the view
+  comes back; a World or catalog
   changed on disk pauses or blocks every edit, grades included;
-- leaving Terrain mode, zooms and pans that keep the
-  [view window](#moving-view-window), a Reopen (also during the road's
+- leaving Terrain mode, zooms and pans, a Reopen (also during the road's
   or a grade's Review: the change accepted after it is remembered as
   usual), drawing another road (until that one is accepted) and dropping
   it keep it.
@@ -974,7 +976,7 @@ lighter than the band below it (tested). A translucent tint let the ground
 decide part of a tile's lightness, and neighbouring bands then swapped over
 light and dark ground. So the order reads without telling hues apart, and
 both ends are darker and lighter than any zone tint. The range is the lowest
-and highest stored height among the view's tiles: the catalog view's bounds,
+and highest stored height among the view's tiles: the active view's bounds,
 including tiles drawn outside the window (panned or zoomed away, or lifted
 out of the frame); tiles of chunks that do not exist are neither tinted nor
 counted. It is taken in the shown World (the pending one while a change is
@@ -2020,23 +2022,44 @@ for its manifest/stale-source/unsupported-edit rejection contract.
 ### Moving view window
 
 The catalog's `view.bounds` is where a session starts: the active view, of
-at most 4,096 tiles, that is drawn, picked and edited. WASD pans the camera
-one tile; while the tile under the camera's centre stays inside the view,
-nothing else changes. When a pan takes it outside, the view moves with the
-camera: a view of the same size around that tile, on the same plane and
-spatial layer, as a new session centres its camera on the catalog's view.
-Everything scoped to the active view (drawing, picking, every edit and grant,
-selection, the overlays and a proposal's highlight) then follows the moved
-view, so a world larger than one view can be panned and edited all over. A
-selected tile outside the moved view is no longer selected. While a change
-is pending the view stays where its review was prepared, and the camera pans
-inside it as before. A pan whose moved view cannot be drawn is refused like
-any other: the camera and the view go back. A proposal step is prepared
-under the view at the time: a step outside it is refused as outside the
-view, and a fill recorded under another view diverges
-([PROPOSALS.md](PROPOSALS.md#applying-in-the-desktop)); pan back to where
-it was recorded. The scripted demonstration does not pan, so its frames do
-not change.
+at most 4,096 tiles, that is drawn, picked and edited. Windows of that size
+tile the plane from it, and the one under the camera's centre is the active
+view ([ADR 0011](../decisions/0011-view-window-and-edit-area.md)). WASD pans
+the camera one tile; while the centre's tile stays in the window nothing
+else changes, and when it crosses into the next window the view moves there.
+The placement depends only on where the camera is, so panning back over the
+catalog's view always shows exactly that view again. Everything scoped to
+the active view (drawing, picking, grants, selection, the overlays and a
+proposal's highlight and step words) follows it; a selected tile outside the
+new window is no longer selected.
+
+**Edit area.** Changes are prepared only while the window lies in the
+catalog's edit area: by default the catalog's own `view.bounds`, so a
+catalog without the setting edits exactly where it always did, and every
+other window only shows the world. The optional `editing.area` member
+widens it: `"plane"` lets every window of the view's plane and spatial
+layer edit, and a rectangle `[x, y, width, height]`, which must hold the
+catalog's view, lets the windows that lie wholly inside it edit (align it to
+the window grid to use all of it). Outside the area every action that would
+prepare a change is refused ("outside the edit area: this view only shows
+the world; pan back to edit"); selection, Accept, Cancel, Undo, Redo and
+Reopen still work. The member is the same in catalog formats 1 and 2:
+optional members may be added within a version, and an editor from before it
+refuses a catalog that has it. The sandbox's view is always the catalog's,
+so agents edit under the same rule. Frame records of a window other than the
+catalog's view carry a `view` member (plane, layer, bounds, `editable`).
+
+**When it stays.** The window does not move while a change is pending (its
+review was prepared under it), while a stroke, a road or a Copy area drag is
+in progress, or while a draft or a portal step is open; the camera then pans
+inside it. Every rebuild places it, so after Accept or Cancel it moves to
+the camera at once, and a zoom keeps it. A pan whose window cannot be drawn
+is refused whole: the camera, the window and the selection go back. A
+proposal step is prepared under the window at the time: a step outside it is
+refused as outside the view, and a fill recorded under the catalog's view
+diverges elsewhere ([PROPOSALS.md](PROPOSALS.md#applying-in-the-desktop));
+pan back over the catalog's view to apply it. The scripted demonstration
+does not pan, so its frames do not change.
 
 ## Project art
 
@@ -2086,7 +2109,7 @@ side of at most 8,192 pixels; 16 MiB (16,777,216 bytes) per file, the
 2,048 image, 12 bytes over, is refused; 2,048 × 2,047 fits); 64 MiB of
 resource files and 1,024 resources per catalog; a catalog of at
 most 1 MiB. The provisioning helpers copy the whole world, `preview-assets/`
-included, within their own limits (4,096 entries, 64 MiB, depth 32), so
+included, within their own limits (65,536 entries, 128 MiB, depth 32), so
 uncompressed art reaches them sooner than compressed files would. Each
 prototype is drawn with one whole resource, anchored `ground` or `standing`,
 on one tile: there are no atlas frames, anchor offsets or multi-tile

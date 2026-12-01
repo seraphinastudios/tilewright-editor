@@ -149,7 +149,8 @@ other worlds are unchanged. Every report with a `catalog` member has it:
   on the tile in source order (uid, prototype, render layer, sub-layer, z,
   field overrides with their kind, portal target, direct inventory entries,
   carried objects at any depth, whether it has `custom` data, and `allowed`:
-  what the catalog lets the author do in the active view: move, delete,
+  what the catalog lets the author do in the catalog's view (the edit area's
+  default, [ADR 0011](../decisions/0011-view-window-and-edit-area.md)): move, delete,
   portal and the editable field names), `anchors` on the tile with how many
   portals name each, and `arrivals`: objects anywhere whose portal leads to
   the tile, by location or through an anchor on it.
@@ -203,12 +204,12 @@ Severities are defined by the desktop editor's entry points:
 - The editing entry point, `prototype`, which the provisioning helper
   starts on a private copy, opens the world with the prototype load budget
   (`tilewright_editor_document::prototype_load_options`: at most 16,384
-  files, 32,768 directory entries and 256 MiB read, 1 MiB per document;
+  files, 32,768 directory entries and 64 MiB read, 1 MiB per document;
   the repository's `docs/LARGE-WORLDS.md` gives the reasons), then requires
   `preview.jsonc` to load and the catalog's view to be prepared.
 - Before that, the provisioning helper (`tools/provision-prototype.py`)
   copies the whole tree with limits of its own: at most 65,536 directory
-  entries and 65,536 regular files, 512 MiB in total and a directory depth of
+  entries and 65,536 regular files, 128 MiB in total and a directory depth of
   32, and it refuses links and special files. Lint does not check these:
   these commands read only through the World loader, which sees World's
   files and none of the helper's tree walk.

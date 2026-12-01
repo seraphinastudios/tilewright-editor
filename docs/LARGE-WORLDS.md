@@ -8,12 +8,13 @@ why the native app's load budget is what it is.
 `tilewright_editor_testkit::large_world_chunks(side, objects_per_chunk)` grows
 a copy of the neutral sample (`fixture_world("prototype-neutral")`) to
 `side` × `side` chunks of plane `main`, layer 0: 32 × 32 floor tiles of the
-sample's `grass` and `sand` in a fixed pattern, and up to 32 of the sample's
-standing objects (`stone`, `bush`, `crate`, `lamp`) per chunk on distinct
-tiles. The sample's own chunks stay. `large_world_catalog` sets the
+sample's `grass` and `sand` in a fixed pattern, and up to 1,024 of the
+sample's standing objects (`stone`, `bush`, `crate`, `lamp`) per chunk on
+distinct tiles. The sample's own chunks stay. `large_world_catalog` sets the
 catalog's view. Both are pure and deterministic: the caller copies the
-sample and writes the files. The art is the sample's MIT art; nothing else
-enters the world.
+sample and writes the files, and a test pins the SHA-256 of a small world's
+files, so a change to the generator is deliberate. The art is the sample's
+MIT art; nothing else enters the world.
 
 ## The benchmark
 
@@ -23,11 +24,13 @@ runs with the workspace's tests (the app's budget opens and shows a
 ignored by default. Run the benchmark in release:
 
 ```sh
-cargo test --release -p tilewright-editor-preview --test large_worlds \
-  -- --ignored --nocapture large_world_benchmark
+TMPDIR=/path/on/a/disk cargo test --release -p tilewright-editor-preview \
+  --test large_worlds -- --ignored --nocapture large_world_benchmark
 ```
 
-For each size it generates a world in a temporary directory and prints:
+For each size it generates a world in a temporary directory under `TMPDIR`
+(set it to a directory on the disk you want to measure, not a tmpfs) and
+prints the world's files and source bytes, then:
 
 | Field | What is timed |
 |---|---|
@@ -37,81 +40,98 @@ For each size it generates a world in a temporary directory and prints:
 | `catalog_load_ms` | `loader::load` of the catalog and its resources (median of 3) |
 | `scene_build_ms` | `prepare` of the catalog's 64 × 64 view: the World and cell-pick scenes (median of 9) |
 | `quads`, `cell_quads` | the World scene's and the cell-pick scene's quads |
+| `peak_rss_mb` | the benchmark process's peak resident memory so far (`VmHWM`, Linux): run one size alone for its own |
 | `draw_submit_ms`, `draw_finish_ms` | with `TILEWRIGHT_BENCH_GPU`: the shared renderer's offscreen `draw` of the World scene, and `draw` plus `finish` (median of 9 after 5 warm-up frames; no UI or overlays) |
 
 `TILEWRIGHT_BENCH_SIDES` (default `13,45,90`), `TILEWRIGHT_BENCH_OBJECTS`
 (default 32) and `TILEWRIGHT_BENCH_SIZE` (default `2048x2048`, which shows the
 whole view at zoom 1) change the sizes. `VK_ICD_FILENAMES` picks the Vulkan
-driver; the benchmark prints the adapter it got.
+driver; the benchmark prints the adapter, backend, device type and driver
+name it got. wgpu gives no driver version: the versions below come from
+`vulkaninfo --summary`. Every open is warm-cache, since the files were just
+written.
 
 ## Measurements
 
-2026-11-28, release build, renderer 0.7.2, World 0.2.2, 32 objects per chunk,
-64 × 64 view, 2048 × 2048 target, Linux 7.0, Ryzen 9 9950X3D.
+2026-11-30, release build, renderer 0.7.2, World 0.2.2, 64 × 64 view,
+2048 × 2048 target, Linux 7.0, Ryzen 9 9950X3D, worlds on ext4 (NVMe RAID).
+32 objects per chunk:
 
-| Chunks | Files | Open | Edit preview | Commit | Scene build | Quads |
-|---|---|---|---|---|---|---|
-| 170 | 228 | 10 ms | 18 ms | 32 ms | 4.9 ms | 3,661 |
-| 2,026 | 2,084 | 131 ms | 263 ms | 424 ms | 7.0 ms | 3,661 |
-| 8,101 | 8,159 | 579 ms | 1,180 ms | 1,860 ms | 8.0 ms | 3,661 |
+| Chunks | Files | Source | Open | Edit preview | Commit | Scene build | Quads | Peak memory |
+|---|---|---|---|---|---|---|---|---|
+| 170 | 228 | 0.7 MB | 11 ms | 19 ms | 32 ms | 5.0 ms | 3,661 | |
+| 2,026 | 2,084 | 6.8 MB | 142 ms | 288 ms | 454 ms | 7.8 ms | 3,661 | |
+| 8,101 | 8,159 | 26.8 MB | 611 ms | 1,286 ms | 1,977 ms | 8.3 ms | 3,661 | 1.2 GB |
 
-These are the RADV run; the other two drivers' runs are within about 20%
-except the scene build on lavapipe (up to 10 ms). Draw of the same scene:
+These are the RADV run; the other two drivers' runs are within about 10%,
+except the scene build on lavapipe (up to 12 ms). Draw of the same scene:
 
 | Adapter | Backend, driver | Draw + submit | Draw + finish |
 |---|---|---|---|
-| NVIDIA GeForce RTX 3090 | Vulkan, NVIDIA 595.99.02 | 0.9-2.4 ms | 1.0-3.6 ms |
-| AMD Ryzen 9 9950X3D iGPU (RADV RAPHAEL_MENDOCINO) | Vulkan, Mesa 26.0.8 RADV | 0.8 ms | 3.0 ms |
-| llvmpipe (LLVM 21.1.8, 256 bits) | Vulkan, Mesa 26.0.8 lavapipe | 0.8-1.4 ms | 5.9-8.0 ms |
+| NVIDIA GeForce RTX 3090 | Vulkan, NVIDIA 595.99.02 | 0.8-0.9 ms | 0.9-1.3 ms |
+| AMD Ryzen 9 9950X3D iGPU (RADV RAPHAEL_MENDOCINO) | Vulkan, Mesa 26.0.8 RADV | 0.8 ms | 3.1 ms |
+| llvmpipe (LLVM 21.1.8, 256 bits) | Vulkan, Mesa 26.0.8 lavapipe | 0.8-1.4 ms | 6.4-7.2 ms |
+
+The worst case is set by bytes, not files: dense chunks. 180 objects per
+chunk, run alone:
+
+| Chunks | Files | Source | Open | Edit preview | Commit | Scene build | Peak memory |
+|---|---|---|---|---|---|---|---|
+| 4,901 | 4,959 | 62.8 MB | 1.6 s | 3.5 s | 5.7 s | 14.8 ms | 3.1 GB |
+| 8,101 | 8,159 | 103 MB | refused: `source.budget` (over 64 MiB) | | | | |
 
 What this says:
 
-- Open, edit preview and commit grow with the whole world, about 70 µs,
-  145 µs and 230 µs a chunk: every one loads the whole tree, an edit preview
-  twice and a commit three times. Accepting a one-tile paint at 8,100 chunks
-  takes about 3 s. That is World's work (seraphinastudios/tilewright-world#48),
-  not the editor's or the renderer's.
-- Scene build and draw do not grow with the world: the view is at most
-  4,096 cells. Scene build grows slowly (a scan of every chunk for objects).
+- Open, edit preview and commit grow with the world's source bytes: every
+  one loads the whole tree, an edit preview twice and a commit three times.
+  Accepting a one-tile paint (edit preview, then commit) takes about 3 s at
+  8,100 generated chunks and about 9 s at the 64 MiB bound, and the app is
+  busy meanwhile. That is World's work
+  (seraphinastudios/tilewright-world#48), not the editor's or the renderer's.
+- Scene build and draw barely grow with the world: the view is at most
+  4,096 cells.
 
 ## The native app's load budget
 
 `tilewright_editor_document::prototype_load_options`, used by the native app
 (`prototype`), the sandbox runner and lint's budget check, allows 16,384
-files, 32,768 directory entries and 256 MiB (1 MiB, 65,536 values and 65,536
-array items per document). One chunk is one file, so the old 256 files
-refused worlds over about 200 chunks. The new budget:
+files, 32,768 directory entries and 64 MiB (1 MiB, 65,536 values and 65,536
+array items per document). One chunk is one file, so the old 256 files and
+8 MiB refused worlds over about 200 chunks. The new budget:
 
-- holds two planes at the preview's plane budget of 8,192 chunks, or one and
-  its definitions;
-- opens such a world in about 1.2 s (twice the 8,100-chunk row) and keeps
-  the worst edit within a few seconds;
-- reads at most 256 MiB, 16 KiB a file on average; the 8,100-chunk world is
-  27 MB;
+- holds one plane at the preview's plane budget of 8,192 chunks and its
+  definitions, or almost two such planes (the world's other files need
+  room too);
+- bounds the cost by bytes: at 64 MiB the worst accepted edit takes about
+  9 s and the benchmark peaks at about 3 GB; the 8,100-chunk generated world
+  is 27 MB;
 - is still a bound: past it, World refuses the load with `source.budget`,
   and `lint` reports `world.over_editor_budget`.
 
 The provisioning helper (`tools/provision-prototype.py`) copies a world with
 room for that budget plus the catalog's resources (64 MiB): 65,536 entries
-and files, 512 MiB.
+and files, 128 MiB. It syncs every file: copying the 8,159-file world took
+9.4 s here, so a session start or a proposal's second copy of a world at the
+file budget takes about 20 s.
 
 The preview's plane chunk budget (`PreviewLimits::maximum_chunks`, 8,192) is
-unchanged: the scene build stays under 10 ms at 8,100 chunks, and a plane
+unchanged: the scene build stays under 15 ms at 8,100 chunks, and a plane
 past it is refused before any work.
 
 ## Larger than one view
 
 The native app's view starts at the catalog's `view.bounds` and follows the
-camera: when a pan takes the camera's centre past the view's edge, a view of
-the same size moves to it ([OFFLINE-PROTOTYPE.md](OFFLINE-PROTOTYPE.md#moving-view-window)),
-so the cell budget, and with it the scene build and draw above, stays the
-same however large the world is.
+camera over a grid of windows of that size
+([OFFLINE-PROTOTYPE.md](OFFLINE-PROTOTYPE.md#moving-view-window)), so the
+cell budget, and with it the scene build and draw above, stays the same
+however large the world is. Edits outside the catalog's view need its
+`editing.area` ([ADR 0011](../decisions/0011-view-window-and-edit-area.md)).
 
-`prepare` looks up the chunks under the view by their key instead of
-scanning the plane's chunks for objects. Its share of the scene build was
-already small: on the 8,100-chunk world, placed objects take about 0.05 ms
-of 6.3 ms, the terrain about 1.5 ms and the World and cell-pick compiles
-the rest. Caching each chunk's object inputs by chunk digest would save
-less than that, so `prepare` does not; the shared compile runs on the whole
-view each time, as isometric depth order crosses chunks.
-
+`prepare` now looks up the chunks under the view by their key; it no longer
+scans the plane's chunks for objects. That scan was never the cost: the
+scene build is the same before and after (7.7-7.9 ms at 8,100 chunks). Of
+its 6.3 ms on the 8,100-chunk world, placed objects take about 0.05 ms, the
+terrain about 1.5 ms and the World and cell-pick compiles the rest. Caching
+each chunk's object inputs by chunk digest would save less than that, so
+`prepare` does not; the shared compile runs on the whole view each time, as
+isometric depth order crosses chunks.

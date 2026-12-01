@@ -872,18 +872,18 @@ impl Application {
         // The newest input: an earlier refusal's notice no longer applies.
         self.notice = None;
         let previous = self.view.camera;
-        let bounds = self.view.bounds;
+        let selection = self.session.selection().cloned();
         change(&mut self.view.camera);
-        self.follow_camera();
         if self.blocked.is_some() {
             return self.rebuild();
         }
         if let Err(blocked) = self.rebuild_inner() {
+            // The rebuild places the window from the camera again, so the
+            // view goes back with it; a selection the moved window dropped
+            // comes back too.
             self.view.camera = previous;
-            if self.view.bounds != bounds && self.session.move_view(bounds).is_ok() {
-                self.set_view_bounds(bounds);
-            }
             self.rebuild()?;
+            self.session.restore_selection(selection);
             self.view_note = Some(ViewNote::Refused {
                 status: refused,
                 reason: blocked.reason,
@@ -894,14 +894,36 @@ impl Application {
         Ok(())
     }
 
-    /// The moving view window: when the camera's centre leaves the view,
-    /// the view moves with it, keeping its size
-    /// ([`tilewright_editor_preview::follow_camera`]). It stays while a
-    /// change is pending, whose review was prepared under it; the camera
-    /// then pans inside it, as it always did.
+    /// Whether the view window stays where it is: while a change is
+    /// pending (its review was prepared under this view), or a stroke, a
+    /// road, a Copy area drag, an open draft or a portal step is in
+    /// progress. The camera then pans inside it, as it always did.
+    fn view_held(&self) -> bool {
+        self.session.history().pending().is_some()
+            || self.tools.stroke().is_some()
+            || self.tools.road().is_some()
+            || self.capture_dragging()
+            || self.tools.draft_text().is_some()
+            || self.tools.shared_draft().is_some()
+            || self.tools.zone_draft().is_some()
+            || self.tools.anchor_draft().is_some()
+            || self.tools.portal_draft().is_some()
+            || self.tools.portal_step().is_some()
+    }
+
+    /// The moving view window: of the windows the size of the catalog's
+    /// view that tile the plane from it, the one under the camera's centre
+    /// ([`tilewright_editor_preview::follow_camera`]). Every rebuild places
+    /// it, so it follows after Accept or Cancel too, and a zoom, which keeps
+    /// the centre, keeps it.
     fn follow_camera(&mut self) {
-        let bounds =
-            tilewright_editor_preview::follow_camera(self.view.bounds, self.view.camera.center);
+        if self.view_held() {
+            return;
+        }
+        let bounds = tilewright_editor_preview::follow_camera(
+            self.session.catalog().home_bounds(),
+            self.view.camera.center,
+        );
         if bounds != self.view.bounds && self.session.move_view(bounds).is_ok() {
             self.set_view_bounds(bounds);
         }
@@ -914,6 +936,19 @@ impl Application {
         self.view.bounds = bounds;
         if let Some(open) = self.proposal.as_mut() {
             open.highlight = None;
+            // A step refused as outside the view is offered afresh.
+            if matches!(
+                open.last,
+                proposal_view::Last::Refused {
+                    engine: Some(tilewright_editor_ui::RefusalCode::ScopeOutsideView),
+                    ..
+                } | proposal_view::Last::Refused {
+                    code: tilewright_editor_ui::RefusalCode::ScopeOutsideView,
+                    ..
+                }
+            ) {
+                open.last = proposal_view::Last::Nothing;
+            }
         }
         self.refresh_highlight();
     }
@@ -925,6 +960,7 @@ impl Application {
         self.hover.cell = None;
         self.hover.mask = None;
         self.tools.cancel();
+        self.follow_camera();
         self.session
             .invalidate_frame()
             .map_err(|error| view(error.to_string()))?;
@@ -5276,6 +5312,16 @@ impl Application {
         // Only while a sculpt stroke runs, so other frames are unchanged.
         if let (Some(preview), Some(record)) = (self.sculpt_frame(), frame_record.as_object_mut()) {
             record.insert("sculpt_preview".into(), preview);
+        }
+        // Only while the view window is away from the catalog's view, so
+        // other frames are unchanged.
+        let home = self.session.catalog().home_bounds();
+        if let (true, Some(record)) = (self.view.bounds != home, frame_record.as_object_mut()) {
+            let (plane, layer, bounds) = self.session.catalog().view();
+            record.insert(
+                "view".into(),
+                serde_json::json!({"plane": plane, "layer": layer, "bounds": bounds, "editable": self.session.catalog().editable()}),
+            );
         }
         // Only while a proposal is open, so other frames are unchanged.
         if let (Some(proposal), Some(record)) =

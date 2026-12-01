@@ -66,6 +66,19 @@ fn files(root: &Path) -> usize {
     count
 }
 
+fn bytes(root: &Path) -> u64 {
+    let mut total = 0;
+    for entry in fs::read_dir(root).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_type().unwrap().is_dir() {
+            total += bytes(&entry.path());
+        } else {
+            total += entry.metadata().unwrap().len();
+        }
+    }
+    total
+}
+
 fn view(document: &WorldDocument, width: u32, height: u32) -> (ViewSpec, PreparedPreview) {
     let limits = PreviewLimits::default();
     let (catalog, resources) =
@@ -77,8 +90,26 @@ fn view(document: &WorldDocument, width: u32, height: u32) -> (ViewSpec, Prepare
 
 #[test]
 fn the_generator_is_deterministic() {
-    assert_eq!(large_world_chunks(3, 5), large_world_chunks(3, 5));
+    use sha2::{Digest, Sha256};
+    use std::fmt::Write as _;
     let chunks = large_world_chunks(3, 5);
+    // The bytes are pinned, so benchmark rows stay comparable across
+    // releases: a change to the generator is a deliberate update here.
+    let mut digest = Sha256::new();
+    for (path, text) in &chunks {
+        digest.update(path.as_bytes());
+        digest.update([0]);
+        digest.update(text.as_bytes());
+        digest.update([0]);
+    }
+    let mut hex = String::new();
+    for byte in digest.finalize() {
+        write!(hex, "{byte:02x}").unwrap();
+    }
+    assert_eq!(
+        hex,
+        "b36e1bac0c26cbadb6feca8b27357268d15ae12e83e168fff4e750e5471fe421"
+    );
     // Every chunk but the sample's own [0, 0].
     assert_eq!(chunks.len(), 8);
     assert_eq!(chunks[0].0, "planes/main/layers/0/1_0.jsonc");
@@ -124,14 +155,15 @@ fn environment(name: &str) -> Option<String> {
 ///
 /// - `TILEWRIGHT_BENCH_SIDES`: chunks per side, comma separated (default
 ///   `13,45,90`: about 170, 2,000 and 8,100 chunks);
-/// - `TILEWRIGHT_BENCH_OBJECTS`: objects per chunk (default 32);
+/// - `TILEWRIGHT_BENCH_OBJECTS`: objects per chunk (default 32, at most
+///   1,024);
 /// - `TILEWRIGHT_BENCH_GPU`: when set, also draws the prepared World scene
 ///   offscreen with the shared renderer and names its adapter;
 /// - `TILEWRIGHT_BENCH_SIZE`: the camera's `WIDTHxHEIGHT` (default
 ///   `2048x2048`, which shows the whole view at zoom 1).
 #[test]
 #[ignore = "a benchmark: run it in release with --ignored (docs/LARGE-WORLDS.md)"]
-#[allow(clippy::too_many_lines)]
+#[allow(clippy::too_many_lines, clippy::cast_precision_loss)]
 fn large_world_benchmark() {
     let sides: Vec<u32> = environment("TILEWRIGHT_BENCH_SIDES")
         .unwrap_or_else(|| "13,45,90".into())
@@ -155,6 +187,8 @@ fn large_world_benchmark() {
     });
     if let Some(renderer) = &renderer {
         let adapter = renderer.adapter();
+        // wgpu names the driver but gives no version: the doc takes it
+        // from `vulkaninfo --summary`.
         println!(
             "adapter: {} ({}, {}), driver {}",
             adapter.name, adapter.backend, adapter.device_type, adapter.driver
@@ -163,7 +197,7 @@ fn large_world_benchmark() {
     println!("camera {width}x{height}, view {VIEW:?}, {objects} objects per chunk");
     for side in sides {
         let (_directory, root) = generated(side, objects);
-        let source_files = files(&root);
+        let (source_files, source_bytes) = (files(&root), bytes(&root));
         let mut document = None;
         let open = median(
             (0..3)
@@ -236,7 +270,8 @@ fn large_world_benchmark() {
         );
         let prepared = prepared.unwrap();
         print!(
-            "chunks={chunks} files={source_files} open_ms={open:.1} edit_preview_ms={edit:.1} commit_ms={commit:.1} catalog_load_ms={catalog_load:.2} scene_build_ms={build:.2} quads={} cell_quads={}",
+            "chunks={chunks} files={source_files} source_mb={:.1} open_ms={open:.1} edit_preview_ms={edit:.1} commit_ms={commit:.1} catalog_load_ms={catalog_load:.2} scene_build_ms={build:.2} quads={} cell_quads={}",
+            source_bytes as f64 / 1e6,
             prepared.scene.quads().len(),
             prepared.cell_scene.quads().len(),
         );
@@ -264,60 +299,157 @@ fn large_world_benchmark() {
                 median(finished)
             );
         }
-        println!();
+        // The process's peak so far: run one size alone for its own.
+        match peak_resident_megabytes() {
+            Some(peak) => println!(" peak_rss_mb={peak}"),
+            None => println!(),
+        }
     }
 }
 
+/// The process's peak resident set (`VmHWM`), on Linux.
+fn peak_resident_megabytes() -> Option<u64> {
+    let status = fs::read_to_string("/proc/self/status").ok()?;
+    let line = status.lines().find(|line| line.starts_with("VmHWM:"))?;
+    let kilobytes: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
+    Some(kilobytes / 1024)
+}
+
 #[test]
-fn the_view_follows_the_camera_only_past_its_edge() {
+fn the_window_is_the_tile_of_a_grid_anchored_at_the_catalog_view() {
     use tilewright_editor_preview::follow_camera;
-    let bounds = [0, 0, 8, 6];
-    // Inside, edges included: unchanged.
+    let home = [0, 0, 8, 6];
+    // Every tile of the catalog's view gives the catalog's view.
     for center in [[4.0, 3.0], [0.0, 0.0], [7.99, 5.99]] {
-        assert_eq!(follow_camera(bounds, center), bounds);
+        assert_eq!(follow_camera(home, center), home);
     }
-    // Past an edge: the same size around the centre's tile, per axis.
-    assert_eq!(follow_camera(bounds, [8.0, 3.0]), [4, 0, 8, 6]);
-    assert_eq!(follow_camera(bounds, [-0.5, 6.0]), [-5, 3, 8, 6]);
-    assert_eq!(follow_camera(bounds, [100.25, -40.0]), [96, -43, 8, 6]);
-    // Not a tile within ±2^53: unchanged.
+    assert_eq!(follow_camera(home, [8.0, 3.0]), [8, 0, 8, 6]);
+    assert_eq!(follow_camera(home, [-0.5, 6.0]), [-8, 6, 8, 6]);
+    assert_eq!(follow_camera(home, [100.25, -40.0]), [96, -42, 8, 6]);
+    // Odd sizes and an offset view.
+    assert_eq!(follow_camera([1, 1, 5, 3], [6.0, 4.0]), [6, 4, 5, 3]);
+    assert_eq!(follow_camera([1, 1, 5, 3], [0.9, 0.9]), [-4, -2, 5, 3]);
+    // A one-tile view is the tile itself.
+    assert_eq!(follow_camera([3, 3, 1, 1], [10.5, -2.2]), [10, -3, 1, 1]);
+    // Not a tile within ±2^53: the catalog's view.
     for center in [[f64::NAN, 3.0], [f64::INFINITY, 3.0], [4.0, 1e300]] {
-        assert_eq!(follow_camera(bounds, center), bounds);
+        assert_eq!(follow_camera(home, center), home);
     }
-    // Bounds far from the centre move like any others.
-    let far = [i64::MAX - 8, 0, 8, 6];
-    assert_eq!(follow_camera(far, [0.0, 3.0]), [-4, 0, 8, 6]);
+    // A catalog view far from the centre: its grid still holds the tile.
+    assert_eq!(
+        follow_camera([i64::MAX - 8, 0, 8, 6], [0.0, 3.0]),
+        [-1, 0, 8, 6]
+    );
+    // Arithmetic that would overflow: the catalog's view.
+    let edge = [i64::MIN, 0, 8, 6];
+    assert_eq!(follow_camera(edge, [4.0, 3.0]), edge);
+}
+
+/// The scene and picks of `catalog` at its view, as comparable values.
+fn shown(
+    document: &WorldDocument,
+    catalog: &tilewright_editor_preview::PreviewCatalog,
+    resources: &tilewright_editor_preview::ReadyResources,
+) -> (String, String) {
+    let limits = PreviewLimits::default();
+    let view = catalog.default_view(document.world(), 2048, 2048, 1);
+    let prepared = prepare(document.world(), catalog, resources, &view, limits).unwrap();
+    (
+        format!("{:?}", prepared.scene.quads()),
+        format!("{:?} {:?}", prepared.picks, prepared.cell_picks),
+    )
+}
+
+/// Makes the generated world isometric (32 x 16 diamonds).
+fn isometric(root: &Path) {
+    let path = root.join("profile/profile.jsonc");
+    let mut profile: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    profile["projection"] =
+        serde_json::json!({"kind": "isometric", "tile_width": 32, "tile_height": 16});
+    fs::write(&path, serde_json::to_string_pretty(&profile).unwrap()).unwrap();
 }
 
 #[test]
-fn a_moved_view_keeps_the_catalog_and_shows_and_picks_far_chunks() {
-    let (_directory, root) = generated(4, 8);
-    let document = WorldDocument::open_prototype(&root).unwrap();
+fn a_moved_view_shows_what_a_catalog_with_those_bounds_shows() {
+    for iso in [false, true] {
+        let (_directory, root) = generated(4, 40);
+        if iso {
+            isometric(&root);
+        }
+        let limits = PreviewLimits::default();
+        // Across the border of chunks [0..1] x [0..1].
+        let bounds = [16, 16, 32, 32];
+        let document = WorldDocument::open_prototype(&root).unwrap();
+        let (catalog, resources) =
+            loader::load(document.source(), document.world(), limits).unwrap();
+        assert!(catalog.with_view_bounds([0, 0, 65, 64], limits).is_err());
+        assert!(catalog.with_view_bounds([0, 0, 0, 1], limits).is_err());
+        let moved = catalog.with_view_bounds(bounds, limits).unwrap();
+        assert_eq!(moved.revision(), catalog.revision());
+        assert_eq!(moved.home_bounds(), VIEW);
+        loader::revalidate(document.source(), &moved, &resources, limits).unwrap();
+        let text = fs::read_to_string(root.join("preview.jsonc")).unwrap();
+        fs::write(
+            root.join("preview.jsonc"),
+            large_world_catalog(&text, bounds),
+        )
+        .unwrap();
+        let (fresh, fresh_resources) =
+            loader::load(document.source(), document.world(), limits).unwrap();
+        let shown_moved = shown(&document, &moved, &resources);
+        assert_eq!(
+            shown_moved,
+            shown(&document, &fresh, &fresh_resources),
+            "{iso}"
+        );
+        // Objects of all four chunks under the view.
+        for uid in ["o_0_1_", "o_1_0_", "o_1_1_", "o_0_0_"] {
+            assert_eq!(
+                shown_moved.1.contains(uid),
+                uid != "o_0_0_",
+                "{uid}: chunk [0, 0] is the sample's"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_edit_area_decides_which_windows_edit() {
+    let (_directory, root) = generated(2, 0);
     let limits = PreviewLimits::default();
-    let (catalog, resources) = loader::load(document.source(), document.world(), limits).unwrap();
-    // Past the cell budget: refused.
-    assert!(catalog.with_view_bounds([0, 0, 65, 64], limits).is_err());
-    assert!(catalog.with_view_bounds([0, 0, 0, 1], limits).is_err());
-    let moved = catalog.with_view_bounds([64, 64, 64, 64], limits).unwrap();
-    assert_eq!(moved.revision(), catalog.revision());
-    assert_eq!(moved.view(), ("main", 0, [64, 64, 64, 64]));
-    loader::revalidate(document.source(), &moved, &resources, limits).unwrap();
-    let view = moved.default_view(document.world(), 2048, 2048, 1);
-    let prepared = prepare(document.world(), &moved, &resources, &view, limits).unwrap();
-    // The objects of chunks [2, 2] to [3, 3], and none of chunk [0, 0].
-    let uids: Vec<&str> = prepared
-        .picks
-        .values()
-        .filter_map(|key| match key {
-            tilewright_editor_preview::SelectionKey::Object { uid } => Some(uid.as_str()),
-            tilewright_editor_preview::SelectionKey::Cell { .. } => None,
-        })
-        .collect();
-    assert_eq!(uids.len(), 4 * 8);
-    assert!(uids.contains(&"o_2_2_0") && uids.contains(&"o_3_3_7"));
-    assert!(
-        !uids
-            .iter()
-            .any(|uid| uid.starts_with("o_1_") || uid.ends_with("marker_1"))
-    );
+    let document = WorldDocument::open_prototype(&root).unwrap();
+    let catalog_with = |area: Option<serde_json::Value>| {
+        let path = root.join("preview.jsonc");
+        let mut catalog: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        catalog["view"]["bounds"] = serde_json::json!([0, 0, 8, 6]);
+        match area {
+            Some(area) => catalog["editing"]["area"] = area,
+            None => {
+                catalog["editing"].as_object_mut().unwrap().remove("area");
+            }
+        }
+        fs::write(&path, serde_json::to_string_pretty(&catalog).unwrap()).unwrap();
+        loader::load(document.source(), document.world(), limits).map(|loaded| loaded.0)
+    };
+    let editable = |catalog: &tilewright_editor_preview::PreviewCatalog, bounds| {
+        catalog.with_view_bounds(bounds, limits).unwrap().editable()
+    };
+    // Absent: the catalog's own view only.
+    let view = catalog_with(None).unwrap();
+    assert!(view.editable() && !editable(&view, [8, 0, 8, 6]));
+    let plane = catalog_with(Some(serde_json::json!("plane"))).unwrap();
+    assert!(editable(&plane, [-800, 96, 8, 6]));
+    let rectangle = catalog_with(Some(serde_json::json!([0, 0, 16, 12]))).unwrap();
+    assert!(editable(&rectangle, [8, 6, 8, 6]) && !editable(&rectangle, [16, 0, 8, 6]));
+    // Refused: a rectangle not holding the view, an empty one, another word.
+    for bad in [
+        serde_json::json!([1, 0, 16, 12]),
+        serde_json::json!([0, 0, 0, 6]),
+        serde_json::json!([0, 0, 8]),
+        serde_json::json!("world"),
+    ] {
+        assert!(catalog_with(Some(bad.clone())).is_err(), "{bad}");
+    }
 }
