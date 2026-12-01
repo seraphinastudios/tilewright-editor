@@ -97,7 +97,7 @@ ports nothing further.
 verbatim from Seraphina Studios' own MIT
 <https://github.com/seraphinastudios/tilewright-world>, file
 `fixtures/movement/vectors.json` at revision
-`567702f58b05508d27805d8d8a5f6e26b84ff830` (2026-11-28, the source of the
+`567702f58b05508d27805d8d8a5f6e26b84ff830` (2026-12-01, the source of the
 `tilewright-source` 0.2.4 crate the editor pins; the crate does not package
 the file). SHA-256
 `542e94d9fe7314eefe8dbfa814e85d88889af7c1e3aa20528bd04c2be4675777`. It holds

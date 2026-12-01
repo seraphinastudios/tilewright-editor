@@ -228,7 +228,9 @@ pub const NO_MARKS: &str = "No blocked edges or falls in view";
 
 /// The legend lines about the marks for the tiles in view with `sides`:
 /// [`NO_MOVEMENT`] without `movement`; otherwise the profile's limits, then
-/// [`MARK_KEY`] and the largest fall in view, or [`NO_MARKS`].
+/// [`MARK_KEY`] whenever a side in view is blocked or a fall (a blocked
+/// side can be on the view's border with its fall just beyond it), and the
+/// largest fall in view when one is; or [`NO_MARKS`].
 pub fn legend(movement: Option<Movement>, sides: &BTreeMap<[i64; 2], Sides>) -> Vec<String> {
     let Some(movement) = movement else {
         return vec![NO_MOVEMENT.into()];
@@ -237,12 +239,16 @@ pub fn legend(movement: Option<Movement>, sides: &BTreeMap<[i64; 2], Sides>) -> 
         "Max step {}, fall unit {}",
         movement.max_step, movement.fall_unit
     )];
-    match largest_fall(sides) {
-        Some(fall) => {
-            rows.push(MARK_KEY.into());
-            rows.push(format!("Largest fall in view: {fall}"));
-        }
-        None => rows.push(NO_MARKS.into()),
+    let marked = sides
+        .values()
+        .any(|judged| judged.iter().any(|side| is_mark(*side)));
+    if !marked {
+        rows.push(NO_MARKS.into());
+        return rows;
+    }
+    rows.push(MARK_KEY.into());
+    if let Some(fall) = largest_fall(sides) {
+        rows.push(format!("Largest fall in view: {fall}"));
     }
     rows
 }
@@ -380,6 +386,47 @@ mod tests {
             inspector_lines(Some(RULE), None),
             ["Moves: none judged here"]
         );
+    }
+
+    #[test]
+    fn a_blocked_side_on_the_border_keys_the_legend_without_a_fall() {
+        // Tile (5, 0) is 40 high, just beyond the view: (4, 0) is blocked
+        // toward it, and the fall is out of view.
+        let plane = plane(vec![((0, 0, 0), chunk(&[(5, 40)]))]);
+        let rule = Movement {
+            max_step: 12,
+            fall_unit: 10,
+        };
+        let sides = judged_sides(Some(rule), &plane, 0, [0, 0, 5, 4]);
+        assert_eq!(marks(&sides).len(), 1);
+        assert_eq!(sides[&[4, 0]][Side::PlusX.index()], Some(Move::Blocked));
+        assert_eq!(largest_fall(&sides), None);
+        assert_eq!(
+            legend(Some(rule), &sides),
+            ["Max step 12, fall unit 10", MARK_KEY]
+        );
+    }
+
+    #[test]
+    fn a_view_ending_on_a_chunk_border_judges_the_edge_to_the_next_chunk() {
+        // Tiles 32 and -33 are in the next chunks, raised; the views end at
+        // tile 31 or start at tile -32, the last and first tiles of theirs.
+        let plane = plane(vec![
+            ((0, 0, 0), chunk(&[(0, 40)])),
+            ((0, 0, 1), chunk(&[(0, 40)])),
+            ((0, 1, 0), chunk(&[(32, 40)])),
+            ((0, -1, 0), chunk(&[(5 * 32 + 5, 40)])),
+            ((0, -2, 0), chunk(&[(31, 40)])),
+        ]);
+        let sides = judged_sides(Some(RULE), &plane, 0, [24, 24, 8, 8]);
+        assert_eq!(sides[&[31, 31]][Side::PlusY.index()], Some(Move::Step));
+        assert_eq!(sides[&[31, 31]][Side::PlusX.index()], Some(Move::Step));
+        let along_x = judged_sides(Some(RULE), &plane, 0, [24, 0, 8, 2]);
+        assert_eq!(along_x[&[31, 1]][Side::PlusX.index()], Some(Move::Blocked));
+        let along_y = judged_sides(Some(RULE), &plane, 0, [0, 24, 2, 8]);
+        assert_eq!(along_y[&[0, 31]][Side::PlusY.index()], Some(Move::Blocked));
+        let before = judged_sides(Some(RULE), &plane, 0, [-32, 0, 4, 2]);
+        assert_eq!(before[&[-32, 0]][Side::MinusX.index()], Some(Move::Blocked));
     }
 
     #[test]

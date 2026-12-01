@@ -117,8 +117,9 @@ fn marks_show_with_the_tint_and_follow_the_rule() {
     assert_eq!(quads.iter().filter(|q| q.color == FALL_MARK).count(), 6);
     assert_eq!(quads.iter().filter(|q| q.color == BLOCKED_MARK).count(), 6);
     assert!(quads.iter().all(|quad| !quad.pickable));
-    // Each blocked strip lies along the right edge of its top-down tile,
-    // against the fall strip along the left edge of the next one.
+    // Each blocked strip lies along the right edge of its top-down tile, at
+    // the x of the fall strip along the left edge of the next one (which is
+    // drawn higher, shifted up by its height).
     let xs = |color| {
         let mut found: Vec<f32> = quads
             .iter()
@@ -330,58 +331,196 @@ fn edges_vanish_when_a_chunk_becomes_empty_and_return_with_its_content() {
     assert_eq!(sides(&app), before);
 }
 
-#[test]
-fn isometric_marks_lie_along_the_tiles_lower_and_upper_edges() {
-    let (_temporary, mut app) = zone_application(|root| {
-        cliff(root);
-        wide_isometric(root);
-    });
-    route(&mut app, &key(Keycode::H)).unwrap();
-    let quads = mark_quads(&mut app);
-    assert_eq!(quads.len(), 12);
+/// A block of height `h` at x >= 4, y >= 3 of the main chunk, under max
+/// step 12 and fall unit 10: in the 8 x 6 view, 14 marked sides of 13 tiles, along x
+/// and along y.
+fn block(root: &Path, h: i64) {
+    heights(root, -200, 200, |x, y| if x >= 4 && y >= 3 { h } else { 0 });
+    rule(root, 12, 10);
+}
+
+/// The drawn edges of tile `tile` in [`Side::ALL`] order, from its cell
+/// quads alone: a part vertex whose texture point is the corner (a bent
+/// isometric tile's mesh has one at every quarter of the art), or on a
+/// tile drawn as one quad, the point between its corners.
+fn drawn_edges(app: &Application, tile: [i64; 2], shape: CellShape) -> [[[f32; 2]; 2]; 4] {
+    let parts: Vec<&Quad> = app
+        .prepared
+        .cell_scene
+        .quads()
+        .iter()
+        .filter(|quad| {
+            matches!(
+                app.prepared.cell_picks.get(&quad.semantic_id),
+                Some(SelectionKey::Cell { x, y, .. }) if [*x, *y] == tile
+            )
+        })
+        .collect();
+    assert!(!parts.is_empty(), "{tile:?} is drawn");
+    let corner = |uv: [f32; 2]| -> [f32; 2] {
+        for part in &parts {
+            for (at, point) in part.uvs.iter().zip(part.positions) {
+                if (at[0] - uv[0]).abs() < 1e-6 && (at[1] - uv[1]).abs() < 1e-6 {
+                    return point;
+                }
+            }
+        }
+        assert_eq!(parts.len(), 1, "a mesh has the corner {uv:?} as a vertex");
+        // One quad drawn with the whole art (a whole zoom): halfway along
+        // its sides.
+        let [a, b, c, d] = parts[0].positions;
+        let mid = |p: [f32; 2], q: [f32; 2]| [f32::midpoint(p[0], q[0]), f32::midpoint(p[1], q[1])];
+        match uv {
+            [0.5, 0.0] => mid(a, b),
+            [1.0, 0.5] => mid(b, c),
+            [0.5, 1.0] => mid(c, d),
+            [0.0, 0.5] => mid(d, a),
+            _ => unreachable!("{uv:?}"),
+        }
+    };
+    let points = match shape {
+        CellShape::Square => [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+        CellShape::Diamond => [[0.5, 0.0], [1.0, 0.5], [0.5, 1.0], [0.0, 0.5]],
+    };
+    let [c0, c1, c2, c3] = points.map(corner);
+    // PlusX, MinusX, PlusY, MinusY.
+    [[c1, c2], [c3, c0], [c2, c3], [c0, c1]]
+}
+
+/// Every mark strip of the frame lies on the drawn edge of the side its
+/// tile's judgement marks (within half a pixel), in that side's tone, and
+/// every marked side has one.
+fn assert_strips_on_drawn_edges(app: &mut Application, shape: CellShape, label: &str) {
+    let quads = mark_quads(app);
+    let marks = marked(app);
+    let expected: usize = marks
+        .values()
+        .map(|sides| {
+            sides
+                .iter()
+                .filter(|side| tilewright_editor_ui::movement::is_mark(**side))
+                .count()
+        })
+        .sum();
+    assert_eq!(quads.len(), expected, "{label}");
+    let near = |p: [f32; 2], q: [f32; 2]| (p[0] - q[0]).hypot(p[1] - q[1]) <= 0.5;
     for quad in &quads {
-        // The outer edge runs down and to the right: from a diamond's
-        // right corner to its lower one (x + 1, blocked) or from its left
-        // corner to its upper one (x - 1, fall).
+        let Some(SelectionKey::Cell { x, y, .. }) = app.prepared.cell_picks.get(&quad.semantic_id)
+        else {
+            panic!("{label}: a strip of no cell");
+        };
+        let tile = [*x, *y];
+        let edges = drawn_edges(app, tile, shape);
         let [from, to, ..] = quad.positions;
-        let (dx, dy) = (to[0] - from[0], to[1] - from[1]);
-        if quad.color == BLOCKED_MARK {
-            assert!(dx < 0.0 && dy > 0.0, "{quad:?}");
-        } else {
-            assert!(dx > 0.0 && dy < 0.0, "{quad:?}");
+        let side = Side::ALL
+            .into_iter()
+            .find(|side| {
+                let [a, b] = edges[side.index()];
+                near(from, a) && near(to, b)
+            })
+            .unwrap_or_else(|| {
+                panic!("{label}: {tile:?} strip {from:?}-{to:?} on no edge {edges:?}")
+            });
+        let color = match marks[&tile][side.index()] {
+            Some(Move::Fall(_)) => FALL_MARK,
+            Some(Move::Blocked) => BLOCKED_MARK,
+            other => panic!("{label}: {tile:?} {side:?} is {other:?}"),
+        };
+        assert_eq!(quad.color, color, "{label}: {tile:?} {side:?}");
+    }
+}
+
+#[test]
+fn strips_lie_on_the_drawn_edges_of_flat_and_bent_tiles() {
+    type Projection = (&'static str, fn(&Path), CellShape);
+    let projections: [Projection; 2] = [
+        ("top-down", |_| {}, CellShape::Square),
+        ("isometric", wide_isometric, CellShape::Diamond),
+    ];
+    for (name, projection, shape) in projections {
+        for h in [13, 20, 60, 120] {
+            for zoom in [1.0_f32, 3.0] {
+                let (_temporary, mut app) = zone_application(|root| {
+                    block(root, h);
+                    projection(root);
+                });
+                app.view.camera.zoom = zoom;
+                app.rebuild().unwrap();
+                acknowledge_ui(&mut app);
+                route(&mut app, &key(Keycode::H)).unwrap();
+                assert_eq!(marked(&app).len(), 13, "{name} {h}: 14 sides of 13 tiles");
+                assert_strips_on_drawn_edges(&mut app, shape, &format!("{name} h {h} zoom {zoom}"));
+            }
         }
     }
 }
 
 #[test]
-fn strips_stay_inside_their_tile_and_keep_their_side() {
-    for shape in [CellShape::Square, CellShape::Diamond] {
-        for (bounds, width) in [
-            ([0.0, 0.0, 64.0, 32.0], 2.0_f32),
-            ([0.0, 0.0, 8.0, 4.0], 0.5),
-        ] {
-            let [left, top, right, bottom] = bounds;
-            for side in Side::ALL {
-                let strip = side_strip(bounds, side, shape).unwrap();
-                for [x, y] in strip {
-                    assert!((left..=right).contains(&x) && (top..=bottom).contains(&y));
-                }
-                // The inner edge is `width` from the outer, measured
-                // perpendicular to it.
-                let [from, to, inner, _] = strip;
-                let (dx, dy) = (to[0] - from[0], to[1] - from[1]);
-                let distance =
-                    ((inner[0] - from[0]) * dy - (inner[1] - from[1]) * dx).abs() / dx.hypot(dy);
-                let expected = match shape {
-                    CellShape::Square => width.min(2.0),
-                    CellShape::Diamond => {
-                        let (a, b) = ((right - left) / 2.0, (bottom - top) / 2.0);
-                        2.0_f32.min(a * b / a.hypot(b) / 4.0)
-                    }
-                };
-                assert!((distance - expected).abs() < 1e-4, "{shape:?} {side:?}");
+fn y_side_strips_lie_on_the_top_and_bottom_edges() {
+    // The raised (2, 2) of the raise test: its four fall strips on its own
+    // four edges, each neighbour's blocked strip on the edge toward it.
+    for (projection, shape) in [
+        ((|_| {}) as fn(&Path), CellShape::Square),
+        (wide_isometric, CellShape::Diamond),
+    ] {
+        let (_temporary, mut app) = zone_application(|root| {
+            heights(root, -64, 64, |x, y| if (x, y) == (2, 2) { 8 } else { 0 });
+            rule(root, 4, 4);
+            projection(root);
+        });
+        route(&mut app, &key(Keycode::H)).unwrap();
+        assert_strips_on_drawn_edges(&mut app, shape, &format!("{shape:?}"));
+        // In both projections the y - 1 edge of (2, 2) is drawn above its
+        // y + 1 edge, so a swap of the two sides cannot pass the check above.
+        let quads = mark_quads(&mut app);
+        let edges = drawn_edges(&app, [2, 2], shape);
+        let mid = |[a, b]: [[f32; 2]; 2]| f32::midpoint(a[1], b[1]);
+        assert!(mid(edges[Side::MinusY.index()]) < mid(edges[Side::PlusY.index()]));
+        assert_eq!(quads.len(), 8);
+    }
+}
+
+#[test]
+fn strips_keep_their_side_and_width() {
+    use crate::workspace_render::TileOutline;
+    // A 64 x 32 diamond and a 64 x 32 rectangle, and small ones.
+    for (corners, centre) in [
+        (
+            [[32.0, 0.0], [64.0, 16.0], [32.0, 32.0], [0.0, 16.0]],
+            [32.0, 16.0],
+        ),
+        (
+            [[0.0, 0.0], [64.0, 0.0], [64.0, 32.0], [0.0, 32.0]],
+            [32.0, 16.0],
+        ),
+        ([[0.0, 0.0], [8.0, 0.0], [8.0, 4.0], [0.0, 4.0]], [4.0, 2.0]),
+    ] {
+        let outline = TileOutline { corners, centre };
+        let edges = [
+            (Side::MinusY, corners[0], corners[1]),
+            (Side::PlusX, corners[1], corners[2]),
+            (Side::PlusY, corners[2], corners[3]),
+            (Side::MinusX, corners[3], corners[0]),
+        ];
+        for (side, a, b) in edges {
+            let strip = side_strip(outline, side).unwrap();
+            let [from, to, inner, inner_from] = strip;
+            assert_eq!([from, to], [a, b], "{side:?}");
+            // The inner edge is parallel to the side, `width` inside it
+            // (at most 2, a quarter of the centre's distance on small tiles).
+            let (dx, dy) = (to[0] - from[0], to[1] - from[1]);
+            let off = |p: [f32; 2]| ((p[0] - from[0]) * dy - (p[1] - from[1]) * dx) / dx.hypot(dy);
+            let into = off(centre).signum();
+            let expected = 2.0_f32.min(off(centre).abs() / 4.0);
+            for point in [inner, inner_from] {
+                let distance = off(point) * into;
+                assert!((distance - expected).abs() < 1e-4, "{side:?} {distance}");
             }
         }
-        assert!(side_strip([3.0, 3.0, 3.0, 9.0], Side::PlusX, shape).is_none());
+        let flat = TileOutline {
+            corners: [[3.0, 3.0], [3.0, 9.0], [3.0, 9.0], [3.0, 3.0]],
+            centre: [3.0, 6.0],
+        };
+        assert!(side_strip(flat, Side::PlusX).is_none());
     }
 }

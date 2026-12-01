@@ -238,7 +238,14 @@ fn a_view_inside_a_vector_keeps_its_edges_to_tiles_beyond_it() {
         let layer = i32::try_from(integer(&vector["layer"])).unwrap();
         let (plane, bounds) = plane(&vector["chunks"]);
         let whole = movement::judged_sides(movement, &plane, layer, bounds);
-        for view in [[-3, -2, 8, 6], [28, 0, 8, 6], [0, 29, 5, 5], [30, 30, 4, 4]] {
+        for view in [
+            [-3, -2, 8, 6],
+            [28, 0, 8, 6],
+            [0, 29, 5, 5],
+            [30, 30, 4, 4],
+            [24, 24, 8, 8],
+            [-8, -8, 8, 8],
+        ] {
             let cut = movement::judged_sides(movement, &plane, layer, view);
             let expected: BTreeMap<[i64; 2], Sides> = whole
                 .iter()
