@@ -11,7 +11,7 @@ use tilewright_editor_document::WorldDocument;
 use tilewright_editor_preview::{PreviewCatalog, PreviewLimits, loader};
 use tilewright_editor_testkit::fixture_world;
 use tilewright_editor_ui::{
-    Action, SelectionKey,
+    Action, PortalTarget, SelectionKey,
     inspector::inspect,
     text_input::{TextCursor, TextInputSnapshot, TextRevision, TextSelection},
     tools::{PortalStep, ToolError, ToolMode, ToolState, ZoneChoice, ZoneDraft},
@@ -860,16 +860,26 @@ fn random_edit(
 /// exactly when the snapshot changes; both ends of the selection lie on
 /// grapheme boundaries of the draft; and `review`, unless composing, sees
 /// the draft exactly (`review` returns `Err` for a refusal it accepts).
+/// Now and then, before a step, the draft is replaced by one of `valid`,
+/// texts its review accepts. The run must reach every kind of state: at
+/// least 200 accepted edits, 100 refused ones, 20 steps that leave a
+/// composition open and 20 reviews that hand the engine an action.
 fn check_invariants(
     tools: &mut ToolState,
     seed: u64,
     steps: usize,
     case: &str,
+    valid: &[&str],
     review: &dyn Fn(&ToolState, &str) -> Result<(), String>,
 ) {
     let mut random = Seeded(seed);
     let mut stale = tools.input_revision().unwrap();
+    let (mut accepted, mut refused, mut composing, mut reviewed) = (0, 0, 0, 0);
     for step in 0..steps {
+        if random.below(6) == 0 && !tools.is_composing() {
+            tools.select_all().unwrap();
+            tools.input(valid[random.below(valid.len())]).unwrap();
+        }
         let before = (
             tools.draft_snapshot().unwrap(),
             tools.input_revision().unwrap(),
@@ -881,12 +891,16 @@ fn check_invariants(
         );
         let context = format!("{case} step {step}: {result:?}");
         match &result {
-            Ok(()) => assert_eq!(
-                after.1 != before.1,
-                comparable(after.0.clone()) != comparable(before.0.clone()),
-                "{context}: the revision moves exactly when the snapshot changes"
-            ),
+            Ok(()) => {
+                accepted += 1;
+                assert_eq!(
+                    after.1 != before.1,
+                    comparable(after.0.clone()) != comparable(before.0.clone()),
+                    "{context}: the revision moves exactly when the snapshot changes"
+                );
+            }
             Err(ToolError(wording)) => {
+                refused += 1;
                 assert!(EDIT_REFUSALS.contains(wording), "{context}");
                 assert_eq!(after, before, "{context}: a refusal changes nothing");
             }
@@ -901,21 +915,84 @@ fn check_invariants(
                 "{context}: {end} in {text:?}"
             );
         }
-        if !tools.is_composing() {
-            review(tools, &text).unwrap_or_else(|refusal| {
-                assert!(!refusal.is_empty(), "{context}");
-            });
+        if tools.is_composing() {
+            composing += 1;
+        } else {
+            match review(tools, &text) {
+                Ok(()) => reviewed += 1,
+                Err(refusal) => assert!(!refusal.is_empty(), "{context}"),
+            }
         }
         if random.below(16) == 0 {
             stale = after.1;
         }
     }
+    assert!(
+        accepted >= 200 && refused >= 100 && composing >= 20 && reviewed >= 20,
+        "{case}: {accepted} accepted, {refused} refused, {composing} composing, {reviewed} reviewed"
+    );
 }
 
-/// One seeded run per draft family, checked by [`check_invariants`]: the
-/// string field (review sets exactly the draft), both zone drafts, the
-/// palette filter (it holds exactly the draft), the coordinates, a new
-/// anchor's id and a typed location, and the four typed inspector fields.
+/// The review of `typed` matches its draft `text`: the position the text
+/// names, the anchor id it is, or the location's layer, tile and plane.
+fn check_typed_review(typed: Typed, text: &str, action: &Action) {
+    let numbers = |text: &str| -> Vec<String> {
+        text.split([' ', ','])
+            .filter(|part| !part.is_empty())
+            .map(str::to_owned)
+            .collect()
+    };
+    match (typed, action) {
+        (Typed::Move, Action::Move { x, y, .. }) => {
+            let (a, b) = text.split_once(',').unwrap();
+            assert_eq!(
+                (a.trim().parse::<i64>(), b.trim().parse::<i64>()),
+                (Ok(*x), Ok(*y)),
+                "{text:?}"
+            );
+        }
+        (Typed::Anchor, Action::CreateAnchor { anchor, .. }) => assert_eq!(anchor, text),
+        (
+            Typed::Location,
+            Action::SetPortal {
+                target: Some(PortalTarget::Location { plane, layer, at }),
+                ..
+            },
+        ) => {
+            let parts = numbers(text);
+            let n = parts.len();
+            assert_eq!(
+                (
+                    parts[n - 3].parse::<i32>(),
+                    parts[n - 2].parse::<i64>(),
+                    parts[n - 1].parse::<i64>()
+                ),
+                (Ok(*layer), Ok(at[0]), Ok(at[1])),
+                "{text:?}"
+            );
+            if n == 4 {
+                assert_eq!(&parts[0], plane, "{text:?}");
+            }
+        }
+        other => panic!("{other:?} for {text:?}"),
+    }
+}
+
+/// The value review sets for `scalar` matches its draft `text`.
+fn check_scalar_review(scalar: Scalar, text: &str, value: &serde_json::Value) {
+    match scalar {
+        Scalar::Flag => assert_eq!(value, &serde_json::json!(text == "true"), "{text:?}"),
+        Scalar::Count => assert_eq!(value.as_i64(), text.trim().parse().ok(), "{text:?}"),
+        Scalar::Weight => assert_eq!(value.as_f64(), text.trim().parse().ok(), "{text:?}"),
+        Scalar::Kind => assert_eq!(value, &serde_json::json!(text), "{text:?}"),
+    }
+}
+
+/// One seeded run per draft family, checked by [`check_invariants`], with
+/// what review hands the engine matched against the draft: the string field
+/// (exactly the draft), both zone drafts, the palette filter (it holds
+/// exactly the draft), the coordinates, a new anchor's id and a typed
+/// location, and the four typed inspector fields.
 #[test]
 #[allow(clippy::too_many_lines)] // One run per draft family, listed inline.
 fn seeded_edits_keep_every_draft_family_consistent() {
@@ -937,6 +1014,7 @@ fn seeded_edits_keep_every_draft_family_consistent() {
         0x5eed_0001,
         STEPS,
         "label",
+        &["Trail", "Old marker", "e\u{301} 青"],
         &|tools, text| match tools.build_action(&view, false) {
             Ok(Action::SetField { value, .. }) => {
                 assert_eq!(value, serde_json::json!(text));
@@ -956,9 +1034,17 @@ fn seeded_edits_keep_every_draft_family_consistent() {
         PreviewLimits::default(),
     )
     .unwrap();
-    for (seed, draft) in [
-        (0x5eed_0002, ZoneDraft::Name),
-        (0x5eed_0003, ZoneDraft::Create),
+    for (seed, draft, valid) in [
+        (
+            0x5eed_0002,
+            ZoneDraft::Name,
+            &["Old bridge", "Meadow 2"][..],
+        ),
+        (
+            0x5eed_0003,
+            ZoneDraft::Create,
+            &["meadow.bridge Old bridge", "grove", "grove  Quiet "][..],
+        ),
     ] {
         let mut tools = zone_tools(document.world(), &catalog);
         begin_zone(
@@ -974,11 +1060,25 @@ fn seeded_edits_keep_every_draft_family_consistent() {
             seed,
             STEPS,
             &format!("{draft:?}"),
-            &|tools, _| {
-                tools
-                    .zone_action(document.world(), &catalog, false)
-                    .map(drop)
-                    .map_err(|ToolError(refusal)| refusal.to_owned())
+            valid,
+            &|tools, text| match tools.zone_action(document.world(), &catalog, false) {
+                // A display name is the draft exactly; empty is none.
+                Ok(Action::RenameZone { name, .. }) => {
+                    assert_eq!(draft, ZoneDraft::Name);
+                    assert_eq!(name.as_deref(), (!text.is_empty()).then_some(text));
+                    Ok(())
+                }
+                // A new zone is its id, then a space and its trimmed name.
+                Ok(Action::CreateZone { zone, name, .. }) => {
+                    assert_eq!(draft, ZoneDraft::Create);
+                    let (id, rest) = text.split_once(' ').unwrap_or((text, ""));
+                    assert_eq!(zone, id);
+                    let rest = rest.trim();
+                    assert_eq!(name.as_deref(), (!rest.is_empty()).then_some(rest));
+                    Ok(())
+                }
+                Ok(other) => panic!("{other:?}"),
+                Err(ToolError(refusal)) => Err(refusal.to_owned()),
             },
         );
     }
@@ -986,15 +1086,26 @@ fn seeded_edits_keep_every_draft_family_consistent() {
     let mut tools = ToolState::default();
     tools.set_mode(ToolMode::Place);
     tools.focus_filter().unwrap();
-    check_invariants(&mut tools, 0x5eed_0004, STEPS, "filter", &|tools, text| {
-        assert_eq!(tools.palette_filter(), text);
-        Ok(())
-    });
+    check_invariants(
+        &mut tools,
+        0x5eed_0004,
+        STEPS,
+        "filter",
+        &["lamp", "ma"],
+        &|tools, text| {
+            assert_eq!(tools.palette_filter(), text);
+            Ok(())
+        },
+    );
     // The coordinates, a new anchor's id and a typed location.
-    for (seed, typed) in [
-        (0x5eed_0005, Typed::Move),
-        (0x5eed_0006, Typed::Anchor),
-        (0x5eed_0007, Typed::Location),
+    for (seed, typed, valid) in [
+        (0x5eed_0005, Typed::Move, &["4,5", "-1,0", "12,3"][..]),
+        (0x5eed_0006, Typed::Anchor, &["camp", "camp_2"][..]),
+        (
+            0x5eed_0007,
+            Typed::Location,
+            &["main 0 5 5", "0 1 2", "main 0, 5, 5"][..],
+        ),
     ] {
         let mut tools = ToolState::default();
         sample.begin(&mut tools, typed).unwrap();
@@ -1003,18 +1114,26 @@ fn seeded_edits_keep_every_draft_family_consistent() {
             seed,
             STEPS,
             &format!("{typed:?}"),
-            &|tools, _| {
-                sample
-                    .review(tools, typed)
-                    .map(drop)
-                    .map_err(|ToolError(refusal)| refusal.to_owned())
+            valid,
+            &|tools, text| match sample.review(tools, typed) {
+                Ok(action) => {
+                    check_typed_review(typed, text, &action);
+                    Ok(())
+                }
+                Err(ToolError(refusal)) => Err(refusal.to_owned()),
             },
         );
     }
     // The typed inspector fields.
     let typed = TypedSample::new(None);
     let view = typed.view();
-    for (seed, scalar) in (0x5eed_0010..).zip(Scalar::ALL) {
+    let valid: [&[&str]; 4] = [
+        &["true", "false"],
+        &["-2", "3"],
+        &["1.5", "0.25"],
+        &["stone", "marker"],
+    ];
+    for ((seed, scalar), valid) in (0x5eed_0010..).zip(Scalar::ALL).zip(valid) {
         let mut tools = ToolState::default();
         tools.begin_field(&view, scalar.name(), false).unwrap();
         check_invariants(
@@ -1022,11 +1141,14 @@ fn seeded_edits_keep_every_draft_family_consistent() {
             seed,
             STEPS,
             &format!("{scalar:?}"),
-            &|tools, _| {
-                tools
-                    .build_action(&view, false)
-                    .map(drop)
-                    .map_err(|ToolError(refusal)| refusal.to_owned())
+            valid,
+            &|tools, text| match tools.build_action(&view, false) {
+                Ok(Action::SetField { value, .. }) => {
+                    check_scalar_review(scalar, text, &value);
+                    Ok(())
+                }
+                Ok(other) => panic!("{other:?}"),
+                Err(ToolError(refusal)) => Err(refusal.to_owned()),
             },
         );
     }

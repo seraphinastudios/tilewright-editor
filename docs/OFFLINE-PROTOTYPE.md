@@ -378,12 +378,11 @@ in the coordinates, a new anchor's id and a typed location, with step 15,
 and 2, 6, 9, 11 and 12 in the inspector's typed fields, with step 16.
 
 1. **Looks.** The row is 30 px high with a blue fill; the hint and the
-   Review and Discard buttons sit below it at the same place as before, and the text
-   starts at the same inset as the other rows' text. The caret is a thin
-   blue line drawn over the glyphs. There is no button of the field's own:
-   the text runs the width of the row. Every
-   row below stays reachable, in a 720×480 window too (scroll the sidebar
-   with the mouse wheel).
+   Review and Discard buttons sit directly below it, and the text starts
+   at the same inset as the other rows' text. The caret is a thin blue
+   line drawn over the glyphs. There is no button of the field's own: the
+   text runs the width of the row. Every row below stays reachable, in a
+   720×480 window too (scroll the sidebar with the mouse wheel).
 2. **Typing and paste.** Type, paste a short text and a long one. Pasting two
    lines is refused with "Input exceeds byte budget or contains control
    characters or line breaks" and leaves the field as it was.

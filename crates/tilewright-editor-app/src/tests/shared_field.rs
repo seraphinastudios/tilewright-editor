@@ -280,9 +280,10 @@ const HAND_STORED: [&str; 5] = [
 /// refusal if any, and the label the pending change sets after Enter
 /// (`None`: nothing pending). Recorded from the shared field, which the
 /// editor's own field agreed with event for event before it was removed.
-/// Sequences 3 and 4 end inside an SDL composition (a preedit no empty one
-/// followed), so their Enter does not review, as Enter while composing
-/// never does.
+/// Every SDL text-editing event, even a refused one, arms the Return fence
+/// (`NativeInput::text_activity`: a Return an input method used to commit
+/// must not also review), which only a Return release clears; the run
+/// releases Return before each Enter, as a person's key does.
 type HandOutcome = (
     &'static [usize],
     &'static str,
@@ -301,8 +302,14 @@ const HAND_GOLDEN: [[HandOutcome; 6]; 5] = [
             None,
             Some("erTrail marker"),
         ),
-        (&[], "yTrail markerにほん", "", None, None),
-        (&[0, 1, 2, 3], "2", "", None, None),
+        (
+            &[],
+            "yTrail markerにほん",
+            "",
+            None,
+            Some("yTrail markerにほん"),
+        ),
+        (&[0, 1, 2, 3], "2", "", None, Some("2")),
         (&[], "Trailmrker", "", None, Some("Trailmrker")),
     ],
     [
@@ -321,8 +328,14 @@ const HAND_GOLDEN: [[HandOutcome; 6]; 5] = [
             Some("Trail\nmar\u{2028}k青\u{2029}"),
         ),
         (&[4, 7], "", "Trail\nmar\u{2028}ker\u{2029}", None, Some("")),
-        (&[], "yTrail\nmar\u{2028}ker\u{2029}にほん", "", None, None),
-        (&[0, 1, 2, 3], "2", "", None, None),
+        (
+            &[],
+            "yTrail\nmar\u{2028}ker\u{2029}にほん",
+            "",
+            None,
+            Some("yTrail\nmar\u{2028}ker\u{2029}にほん"),
+        ),
+        (&[0, 1, 2, 3], "2", "", None, Some("2")),
         (
             &[],
             "Trailmr\u{2028}ker\u{2029}",
@@ -358,9 +371,9 @@ const HAND_GOLDEN: [[HandOutcome; 6]; 5] = [
             "ye\u{301} 👨\u{200d}👩\u{200d}👧 \r\n\tにほん",
             "",
             None,
-            None,
+            Some("ye\u{301} 👨\u{200d}👩\u{200d}👧 \r\n\tにほん"),
         ),
-        (&[0, 1, 2, 3], "2", "", None, None),
+        (&[0, 1, 2, 3], "2", "", None, Some("2")),
         (
             &[],
             "e\u{301} 👨\u{200d}👩\u{200d}👧 \r\n",
@@ -373,16 +386,22 @@ const HAND_GOLDEN: [[HandOutcome; 6]; 5] = [
         (&[], "« A\n\u{301}B »", "", None, Some("« A\n\u{301}B »")),
         (&[], "青\u{301}B", "", None, Some("青\u{301}B")),
         (&[4, 7], "", "A\n\u{301}B", None, Some("")),
-        (&[], "yA\n\u{301}Bにほん", "", None, None),
-        (&[0, 1, 2, 3], "2", "", None, None),
+        (
+            &[],
+            "yA\n\u{301}Bにほん",
+            "",
+            None,
+            Some("yA\n\u{301}Bにほん"),
+        ),
+        (&[0, 1, 2, 3], "2", "", None, Some("2")),
         (&[], "A\n\u{301}", "", None, Some("A\n\u{301}")),
     ],
     [
         (&[], "«  »", "", None, Some("«  »")),
         (&[], "青", "", None, Some("青")),
         (&[], "", "", None, Some("")),
-        (&[], "yにほん", "", None, None),
-        (&[0, 1, 2, 3], "2", "", None, None),
+        (&[], "yにほん", "", None, Some("yにほん")),
+        (&[0, 1, 2, 3], "2", "", None, Some("2")),
         (&[], "", "", None, Some("")),
     ],
 ];
@@ -428,6 +447,13 @@ fn the_hand_sequences_give_the_recorded_drafts_clipboards_and_reviews() {
             }
             let draft = app.tools.draft_text().unwrap().to_owned();
             acknowledge_ui(&mut app);
+            route(
+                &mut app,
+                &mut input,
+                &input_key(7, Keycode::Return, true),
+                &mut clipboard,
+            )
+            .unwrap();
             let enter = route(
                 &mut app,
                 &mut input,
