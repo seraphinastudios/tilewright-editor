@@ -204,6 +204,10 @@ impl Application {
     /// drag), a pause or a blocked session ends the drag copying nothing,
     /// so a copy is always of the committed World as shown.
     pub(super) fn finish_capture(&mut self) -> Result<()> {
+        // A pan stopped by the drag said so; the release ends that.
+        if matches!(self.view_note, Some(super::ViewNote::Held(_))) {
+            self.view_note = None;
+        }
         if self.capture_dragging() {
             let refusal = if self.session.status().phase == SessionPhase::Blocked {
                 self.tools.stop_capture();

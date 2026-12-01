@@ -897,7 +897,11 @@ impl Application {
         self.follow_camera();
         let moved = self.view.bounds != bounds;
         if self.blocked.is_some() {
-            return self.rebuild();
+            self.rebuild()?;
+            if moved {
+                self.clear_outside_view_refusal();
+            }
+            return Ok(());
         }
         if let Err(blocked) = self.rebuild_inner() {
             // The camera, the window and a selection the moved window
@@ -4592,12 +4596,16 @@ impl Application {
             return "Input not applied. Details below.".into();
         }
         match &self.view_note {
-            Some(
-                ViewNote::Refused { status, .. }
-                | ViewNote::RoadDropped(status)
-                | ViewNote::Held(status),
-            ) => {
+            Some(ViewNote::Refused { status, .. } | ViewNote::RoadDropped(status)) => {
                 return (*status).into();
+            }
+            // Below the road's and the copy's own status lines, which say
+            // more about what holds the view.
+            Some(ViewNote::Held(status)) => {
+                return self
+                    .road_status()
+                    .or_else(|| self.capture_status())
+                    .unwrap_or_else(|| (*status).into());
             }
             Some(ViewNote::Resumed) => return VIEW_RESUMED.into(),
             None => {}
