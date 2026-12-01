@@ -220,7 +220,7 @@ pub fn inspector_lines(movement: Option<Movement>, sides: Option<&Sides>) -> Vec
 
 /// Says the profile has no `movement`, so nothing is marked: shown once,
 /// in the height tint's legend.
-pub const NO_MOVEMENT: &str = "No slope marks: no profile movement";
+pub const NO_MOVEMENT: &str = "No marks: no profile movement";
 /// Says what the two marks mean.
 pub const MARK_KEY: &str = "Edge light: fall; dark: blocked";
 /// Says no edge in view is blocked or a fall.

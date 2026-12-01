@@ -2264,6 +2264,9 @@ mod zones;
 #[path = "heights.rs"]
 mod heights;
 
+#[path = "movement_marks.rs"]
+mod movement_marks;
+
 #[path = "zone_manage.rs"]
 mod zone_manage;
 

@@ -5,8 +5,8 @@
 //! diagnostics come with a world that does not load (see
 //! [`crate::world::load_failure`]); everything here is computed by the
 //! editor's existing checks and the shared renderer's own compile, with no
-//! analysis of its own. Reachability is deliberately left out until the
-//! profile can say what blocks movement.
+//! analysis of its own. Reachability is deliberately left out: World's
+//! movement rule judges steps and falls, not where anything can stand or go.
 use crate::limits::MAXIMUM_FINDINGS;
 use crate::node::{Bounded, Map, Node, Pager};
 use crate::world::{Catalog, Observed};

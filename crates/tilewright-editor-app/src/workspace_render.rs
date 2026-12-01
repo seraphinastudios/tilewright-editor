@@ -333,6 +333,153 @@ pub fn road_point_overlay(
     ringed_marks(prepared, points, shape, ROAD_POINT_MARK)
 }
 
+/// The slope and fall marks of the height tint: a strip along a tile's side
+/// in this tone where a move across it is a fall (the tile is the higher
+/// one), and in [`BLOCKED_MARK`] where it is blocked (the lower one). An
+/// edge is either a step both ways, unmarked, or a fall one way and blocked
+/// the other, so a marked edge between two drawn tiles shows a light strip
+/// on its high side against a dark strip on its low side, which reads on
+/// any height band. The tones are the badges' own.
+pub const FALL_MARK: [f32; 4] = BADGE_LIGHT;
+pub const BLOCKED_MARK: [f32; 4] = BADGE_DARK;
+/// Width of a slope or fall strip in scene pixels, at most: never more
+/// than a quarter of the tile's nearest-edge distance, so the strips of
+/// opposite sides never meet.
+pub const MOVEMENT_MARK_WIDTH: f32 = 2.0;
+
+/// The slope and fall marks ([`FALL_MARK`], [`BLOCKED_MARK`]) of every
+/// drawn tile of `marks` (by plane tile; each side as
+/// [`tilewright_editor_ui::movement::judged_sides`] judges it): for each
+/// side that is a fall or blocked, a strip inside the tile along that
+/// side of the tile's flat shape, made from the union bounds of its exact
+/// cell quads like a sculpt mark ([`sculpt_overlay`]). The side toward
+/// plane `x + 1` is the shape's right edge in a top-down view and its
+/// lower right edge in an isometric one (`y + 1`: bottom, lower left).
+/// They take the badges' place after the last World quad, above every tile
+/// and object; pass them before the sculpt marks and badges, which then
+/// draw over them. A tile the view does not draw gets none. Unpickable;
+/// they need no cell slots.
+pub fn movement_overlay(
+    prepared: &PreparedPreview,
+    marks: &BTreeMap<[i64; 2], tilewright_editor_ui::movement::Sides>,
+    shape: CellShape,
+) -> Vec<Quad> {
+    use tilewright_editor_ui::movement::Side;
+    use tilewright_source::Move;
+    if marks.is_empty() {
+        return Vec::new();
+    }
+    let (depth, painter_order) = above_world(prepared);
+    let mut tiles: BTreeMap<[i64; 2], Vec<&Quad>> = BTreeMap::new();
+    for quad in prepared.cell_scene.quads() {
+        if let Some(SelectionKey::Cell { x, y, .. }) = prepared.cell_picks.get(&quad.semantic_id)
+            && marks.contains_key(&[*x, *y])
+        {
+            tiles.entry([*x, *y]).or_default().push(quad);
+        }
+    }
+    let mut strips = Vec::new();
+    for (at, parts) in tiles {
+        let (Some(first), Some(bounds)) = (parts.first(), union_bounds(&parts)) else {
+            continue;
+        };
+        let sides = marks[&at];
+        for side in Side::ALL {
+            let color = match sides[side.index()] {
+                Some(Move::Fall(_)) => FALL_MARK,
+                Some(Move::Blocked) => BLOCKED_MARK,
+                Some(Move::Step) | None => continue,
+            };
+            let Some(positions) = side_strip(bounds, side, shape) else {
+                continue;
+            };
+            strips.push(Quad {
+                part: 0,
+                positions,
+                // The middle of the cell art, which is opaque white in
+                // either projection: the strip is solid `color`.
+                uvs: [[0.5, 0.5]; 4],
+                color,
+                grayscale: 0.0,
+                glow: None,
+                pickable: false,
+                layer: Layer::World,
+                depth,
+                painter_order,
+                ..**first
+            });
+        }
+    }
+    strips
+}
+
+/// The union bounds `[left, top, right, bottom]` of a tile's quads.
+fn union_bounds(parts: &[&Quad]) -> Option<[f32; 4]> {
+    let points = || parts.iter().flat_map(|quad| quad.positions);
+    Some([
+        points().map(|p| p[0]).reduce(f32::min)?,
+        points().map(|p| p[1]).reduce(f32::min)?,
+        points().map(|p| p[0]).reduce(f32::max)?,
+        points().map(|p| p[1]).reduce(f32::max)?,
+    ])
+}
+
+/// The corners, clockwise, of the strip along `side` inside a tile of
+/// union bounds `[left, top, right, bottom]` and shape `shape`, at most
+/// [`MOVEMENT_MARK_WIDTH`] wide measured perpendicular to the side. A
+/// square's sides are its bounds' own; a diamond's corners are the
+/// midpoints of its bounds' sides, and its strip is the side and the side
+/// moved toward the centre. `None` for a tile with no area.
+pub fn side_strip(
+    [left, top, right, bottom]: [f32; 4],
+    side: tilewright_editor_ui::movement::Side,
+    shape: CellShape,
+) -> Option<[[f32; 2]; 4]> {
+    use tilewright_editor_ui::movement::Side;
+    let nearest = nearest_edge((right - left) / 2.0, (bottom - top) / 2.0, shape);
+    if nearest.is_nan() || nearest <= f32::EPSILON {
+        return None;
+    }
+    let width = MOVEMENT_MARK_WIDTH.min(nearest / 4.0);
+    match shape {
+        CellShape::Square => {
+            let (from, to, inward) = match side {
+                Side::MinusY => ([left, top], [right, top], [0.0, 1.0]),
+                Side::PlusX => ([right, top], [right, bottom], [-1.0, 0.0]),
+                Side::PlusY => ([right, bottom], [left, bottom], [0.0, -1.0]),
+                Side::MinusX => ([left, bottom], [left, top], [1.0, 0.0]),
+            };
+            let inner = |[x, y]: [f32; 2]| [x + width * inward[0], y + width * inward[1]];
+            Some([from, to, inner(to), inner(from)])
+        }
+        CellShape::Diamond => {
+            let centre = [f32::midpoint(left, right), f32::midpoint(top, bottom)];
+            let (upper, right_corner, lower, left_corner) = (
+                [centre[0], top],
+                [right, centre[1]],
+                [centre[0], bottom],
+                [left, centre[1]],
+            );
+            let (from, to) = match side {
+                Side::MinusY => (upper, right_corner),
+                Side::PlusX => (right_corner, lower),
+                Side::PlusY => (lower, left_corner),
+                Side::MinusX => (left_corner, upper),
+            };
+            // Every side of the diamond is `nearest` from the centre:
+            // scaling about it by this factor moves a side `width` inward.
+            let factor = 1.0 - width / nearest;
+            let inner = |[x, y]: [f32; 2]| {
+                [
+                    centre[0] + factor * (x - centre[0]),
+                    centre[1] + factor * (y - centre[1]),
+                ]
+            };
+            Some([from, to, inner(to), inner(from)])
+        }
+    }
+}
+
 /// [`sculpt_overlay`]'s marks, the centre one in `color`.
 fn ringed_marks(
     prepared: &PreparedPreview,

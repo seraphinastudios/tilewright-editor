@@ -25,7 +25,7 @@ use tilewright_editor_ui::tools::{
     self, PortalStep, SculptTool, TerrainRule, ToolMode, ToolState, ZoneChoice,
 };
 use tilewright_editor_ui::{Action, Session, SessionPhase};
-use tilewright_editor_ui::{anchors, heights, portals, zones};
+use tilewright_editor_ui::{anchors, heights, movement, portals, zones};
 use tilewright_render_api::{
     BackendPreference, FrameOutput, RenderRequest, Renderer, TargetDescriptor, TargetKind,
 };
@@ -2361,6 +2361,17 @@ impl Application {
             true,
             false,
         ));
+        // How a move from the tile across each side is judged, by World's
+        // movement rule; nothing without `movement` in the profile.
+        let rule = world.profile().movement;
+        let sides = world
+            .planes()
+            .get(plane)
+            .map(|plane| movement::judged_sides(rule, plane, layer, [x, y, 1, 1]))
+            .unwrap_or_default();
+        for line in movement::inspector_lines(rule, sides.get(&[x, y])) {
+            rows.push((line, None, true, false));
+        }
     }
 
     /// The height tint toggle, in every mode after the zone toggle, and
@@ -2381,6 +2392,10 @@ impl Application {
         ));
         if shown {
             for (text, _) in self.height_legend() {
+                rows.push((text, None, true, false));
+            }
+            let (rule, sides) = self.movement_view();
+            for text in movement::legend(rule, &sides) {
                 rows.push((text, None, true, false));
             }
         }
@@ -2467,6 +2482,27 @@ impl Application {
             self.session.world(),
             self.session.catalog(),
         ))
+    }
+
+    /// The profile's movement limits and how World's movement rule judges
+    /// each side of the active view's tiles in the shown World (the pending
+    /// one while a change is reviewed), recomputed on every call like the
+    /// tint, so edits show at once: see [`movement::judged_sides`].
+    fn movement_view(
+        &self,
+    ) -> (
+        Option<tilewright_source::Movement>,
+        std::collections::BTreeMap<[i64; 2], movement::Sides>,
+    ) {
+        let world = self.session.world();
+        let rule = world.profile().movement;
+        let (plane, layer, bounds) = self.session.catalog().view();
+        let sides = world
+            .planes()
+            .get(plane)
+            .map(|plane| movement::judged_sides(rule, plane, layer, bounds))
+            .unwrap_or_default();
+        (rule, sides)
     }
 
     /// The selected tile's zone: its id (and whether it is the plane's
@@ -3965,6 +4001,10 @@ impl Application {
                 _ if legend.contains_key(&index) => {
                     (Some(heights::swatch_color(legend[&index])), None)
                 }
+                movement::MARK_KEY => (
+                    Some(crate::workspace_render::FALL_MARK),
+                    Some(crate::workspace_render::BLOCKED_MARK),
+                ),
                 ANCHOR_LEGEND => (
                     Some(crate::workspace_render::ANCHOR_BADGE),
                     Some(crate::workspace_render::PORTAL_BADGE),
@@ -7701,6 +7741,22 @@ fn height_overlay(app: &Application) -> Vec<tilewright_scene::Quad> {
     crate::workspace_render::zone_overlay(&app.prepared, &tints)
 }
 
+/// The height tint's slope and fall marks
+/// ([`crate::workspace_render::movement_overlay`]) on the in-view tiles
+/// with a blocked or fall side, above all World content. Empty unless the
+/// tint is shown, and without `movement` in the profile.
+fn movement_marks(app: &Application) -> Vec<tilewright_scene::Quad> {
+    if !app.tools.heights_visible() || app.prepared.frame_revision != app.view.frame_revision {
+        return Vec::new();
+    }
+    let (_, sides) = app.movement_view();
+    crate::workspace_render::movement_overlay(
+        &app.prepared,
+        &movement::marks(&sides),
+        cell_shape(app),
+    )
+}
+
 /// The open proposal's highlight of the tiles its current step concerns
 /// (`proposal_view::Highlight`): copies of their prepared cell quads in the
 /// highlight's tints, in the World's draw order like the zone tints, after
@@ -7852,6 +7908,9 @@ fn workspace_presentation(app: &mut Application) -> Result<crate::workspace_rend
     // the badges draw over them.
     let mut person = height_overlay(app);
     person.extend(zone_overlay(app));
+    // The tint's slope and fall marks take the slot above the World first,
+    // so sculpt marks, road points and badges draw over them.
+    person.extend(movement_marks(app));
     let mut stroke = stroke_overlay(app);
     // A stamp's hover preview is the person's own preview too; it is only
     // in Place mode, where no stroke runs.
