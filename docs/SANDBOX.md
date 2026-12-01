@@ -80,7 +80,7 @@ The helper:
    exactly the prototype helper's rules
    and limits (`tools/provision-prototype.py`: regular files and
    directories only, no links or special files, at most 65,536 entries and
-   512 MiB, files 0600, everything synced);
+   128 MiB, files 0600, everything synced);
 4. writes the receipt `provision.json` (0600, synced), then one line to
    standard error;
 5. checks the directories' identities and mounts again, and replaces itself
