@@ -208,7 +208,7 @@ Severities are defined by the desktop editor's entry points:
   `preview.jsonc` to load and the catalog's view to be prepared.
 - Before that, the provisioning helper (`tools/provision-prototype.py`)
   copies the whole tree with limits of its own: at most 65,536 directory
-  entries and 65,536 regular files, 128 MiB in total and a directory depth of
+  entries and 65,536 regular files, 160 MiB in total and a directory depth of
   32, and it refuses links and special files. Lint does not check these:
   these commands read only through the World loader, which sees World's
   files and none of the helper's tree walk.

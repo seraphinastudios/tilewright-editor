@@ -108,9 +108,10 @@ array items per document). One chunk is one file, so the old 256 files and
 - is still a bound: past it, World refuses the load with `source.budget`,
   and `lint` reports `world.over_editor_budget`.
 
-The provisioning helper (`tools/provision-prototype.py`) copies a world with
-room for that budget plus the catalog's resources (64 MiB): 65,536 entries
-and files, 128 MiB. It syncs every file: copying the 8,159-file world took
+The provisioning helper (`tools/provision-prototype.py`) copies the whole
+tree, so it has room for that budget, the catalog's resources (64 MiB) and
+the catalog (up to 1 MiB), with margin for assets the catalog does not name
+and files World does not read: 65,536 entries and files, 160 MiB. It syncs every file: copying the 8,159-file world took
 9.4 s here, so a session start or a proposal's second copy of a world at the
 file budget takes about 20 s.
 
