@@ -8,9 +8,11 @@
 // Camera centres move in whole tiles, so they compare exactly.
 #![allow(clippy::float_cmp)]
 use super::proposal::edit_json;
+use super::road::{click, enabled, points, road_application};
 use super::view_refusal::steep;
 use super::zones::{key, route, zone_application};
-use crate::prototype::Application;
+use crate::prototype::{Application, VIEW_ONLY_STATUS};
+use crate::workspace_ui::Control;
 use sdl3::keyboard::Keycode;
 use serde_json::json;
 use tilewright_editor_preview::SelectionKey;
@@ -50,6 +52,21 @@ fn area(value: serde_json::Value) -> impl FnOnce(&std::path::Path) {
             catalog["editing"]["area"] = value;
         });
     }
+}
+
+/// Steep heights just right of the catalog's view, under ground art (the
+/// sample leaves those tiles empty, and heights bend art only where there is
+/// some): the catalog's window draws at zoom 7.45, the next one does not.
+fn steep_beside(root: &std::path::Path) {
+    steep(root, [9, 2], 512);
+    edit_json(root, "planes/main/layers/0/0_0.jsonc", |chunk| {
+        let rows = chunk["terrain"]["floor"]["rows"].as_array_mut().unwrap();
+        for row in &mut rows[1..6] {
+            let mut text: Vec<char> = row.as_str().unwrap().chars().collect();
+            text[8..13].fill('g');
+            *row = json!(text.into_iter().collect::<String>());
+        }
+    });
 }
 
 #[test]
@@ -114,19 +131,7 @@ fn a_rectangle_edit_area_allows_the_windows_inside_it() {
 fn a_pan_into_a_window_that_cannot_be_drawn_is_refused_whole() {
     // Steep heights just right of the catalog's view: its own window
     // draws at zoom 7.45, the next one does not.
-    let (_temporary, mut app) = zone_application(|root| {
-        steep(root, [9, 2], 512);
-        // Ground art on those tiles, which the sample leaves empty: the
-        // heights bend art only where there is some.
-        edit_json(root, "planes/main/layers/0/0_0.jsonc", |chunk| {
-            let rows = chunk["terrain"]["floor"]["rows"].as_array_mut().unwrap();
-            for row in &mut rows[1..6] {
-                let mut text: Vec<char> = row.as_str().unwrap().chars().collect();
-                text[8..13].fill('g');
-                *row = json!(text.into_iter().collect::<String>());
-            }
-        });
-    });
+    let (_temporary, mut app) = zone_application(steep_beside);
     for _ in 0..9 {
         route(&mut app, &key(Keycode::Equals)).unwrap();
     }
@@ -154,4 +159,89 @@ fn a_pan_into_a_window_that_cannot_be_drawn_is_refused_whole() {
     assert_eq!(app.session.catalog().view().2, HOME);
     assert_eq!(app.session.selection(), Some(&key_of));
     assert_eq!(app.status_label(), crate::prototype::PAN_REFUSED);
+}
+
+#[test]
+fn a_view_only_window_says_so_disables_edits_and_keeps_history_and_selection() {
+    let (temporary, mut app) = zone_application(|_| {});
+    paint(&mut app, 2, 1).unwrap();
+    app.action(Action::Accept).unwrap();
+    app.capture("home").unwrap();
+    pan(&mut app, Keycode::D, 4);
+    assert!(!app.session.catalog().editable());
+    super::acknowledge_ui(&mut app);
+    assert_eq!(app.status_label(), VIEW_ONLY_STATUS);
+    assert_eq!(enabled(&mut app, &Control::Undo), Some(true));
+    assert!(!app.session.can_edit() && app.session.can_prepare());
+    // Selecting a tile of the window works; an edit is refused.
+    let key_of = SelectionKey::Cell {
+        plane: "main".into(),
+        layer: 0,
+        grid: "floor".into(),
+        x: 9,
+        y: 1,
+    };
+    app.action(Action::Select {
+        generation: app.session.generation(),
+        key: key_of.clone(),
+    })
+    .unwrap();
+    assert_eq!(app.session.selection(), Some(&key_of));
+    assert!(paint(&mut app, 9, 1).is_err());
+    // Undo and Redo of the step made at home work here.
+    app.action(Action::Undo).unwrap();
+    app.action(Action::Accept).unwrap();
+    assert_eq!(app.session.history().depths(), (0, 1));
+    app.action(Action::Redo).unwrap();
+    app.action(Action::Accept).unwrap();
+    assert_eq!(app.session.history().depths(), (1, 0));
+    // The frame record names the window only away from the catalog's view.
+    app.capture("away").unwrap();
+    let read = |name: &str| -> serde_json::Value {
+        serde_json::from_slice(
+            &std::fs::read(temporary.path().join(format!("evidence/{name}.json"))).unwrap(),
+        )
+        .unwrap()
+    };
+    assert!(read("home").get("view").is_none());
+    assert_eq!(
+        read("away")["view"],
+        json!({"plane": "main", "layer": 0, "bounds": [8, 0, 8, 6], "editable": false})
+    );
+}
+
+#[test]
+fn a_road_being_drawn_holds_the_window() {
+    let (_temporary, mut app) = road_application(1, |_| {});
+    click(&mut app, [0, 2]).unwrap();
+    click(&mut app, [5, 2]).unwrap();
+    pan(&mut app, Keycode::D, 4);
+    assert_eq!(app.view.bounds, HOME);
+    assert_eq!(points(&app), [[0, 2], [5, 2]]);
+    // Esc drops the road; the next pan places the window at the camera.
+    route(&mut app, &key(Keycode::Escape)).unwrap();
+    assert!(app.tools.road().is_none());
+    pan(&mut app, Keycode::D, 1);
+    assert_eq!(app.view.bounds, [8, 0, 8, 6]);
+}
+
+#[test]
+fn a_rebuild_that_would_move_into_a_window_that_cannot_be_drawn_keeps_its_window() {
+    let (_temporary, mut app) = zone_application(|root| {
+        area(json!("plane"))(root);
+        steep_beside(root);
+    });
+    for _ in 0..9 {
+        route(&mut app, &key(Keycode::Equals)).unwrap();
+    }
+    // A change pending at home holds the window while the camera pans on.
+    paint(&mut app, 2, 1).unwrap();
+    pan(&mut app, Keycode::D, 4);
+    assert_eq!(app.view.bounds, HOME);
+    // Cancel's rebuild would move to the camera's window, which cannot be
+    // drawn: it keeps the catalog's, and editing goes on.
+    app.action(Action::Cancel).unwrap();
+    assert_eq!(app.view.bounds, HOME);
+    assert!(app.blocked.is_none());
+    paint(&mut app, 3, 1).unwrap();
 }

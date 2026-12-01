@@ -898,7 +898,8 @@ its cells are still what it covers:
   a Redo of any step, including the road's own Undo; a Redo never brings it
   back;
 - any change of the committed World that did not come from its grade
-  forgets it, and so does the next edit or history action made while the
+  forgets it, and so does the next action (an edit, a history action, a
+  selection) made while the
   active view (plane, layer, bounds) differs from the road's: a pan that
   moves the [view window](#moving-view-window) only hides it until the view
   comes back; a World or catalog
@@ -2039,22 +2040,31 @@ catalog without the setting edits exactly where it always did, and every
 other window only shows the world. The optional `editing.area` member
 widens it: `"plane"` lets every window of the view's plane and spatial
 layer edit, and a rectangle `[x, y, width, height]`, which must hold the
-catalog's view, lets the windows that lie wholly inside it edit (align it to
-the window grid to use all of it). Outside the area every action that would
-prepare a change is refused ("outside the edit area: this view only shows
+catalog's view and lie on the window grid (its corner a whole number of
+views from the view's, its size whole views; otherwise the catalog is
+refused), lets the windows inside it edit. Outside the area the status line
+says "View only: outside the edit area. Pan back to edit; Undo and Redo
+still work.", the controls that would prepare a change are disabled, and
+such an action is refused ("outside the edit area: this view only shows
 the world; pan back to edit"); selection, Accept, Cancel, Undo, Redo and
-Reopen still work. The member is the same in catalog formats 1 and 2:
+Reopen still work. The area decides which windows may edit, not which
+targets: from an editable window, a per-uid field edit still reaches its
+object wherever it is, and zone management and anchor deletion the whole
+plane. The member is the same in catalog formats 1 and 2:
 optional members may be added within a version, and an editor from before it
 refuses a catalog that has it. The sandbox's view is always the catalog's,
 so agents edit under the same rule. Frame records of a window other than the
 catalog's view carry a `view` member (plane, layer, bounds, `editable`).
 
 **When it stays.** The window does not move while a change is pending (its
-review was prepared under it), while a stroke, a road or a Copy area drag is
-in progress, or while a draft or a portal step is open; the camera then pans
-inside it. Every rebuild places it, so after Accept or Cancel it moves to
-the camera at once, and a zoom keeps it. A pan whose window cannot be drawn
-is refused whole: the camera, the window and the selection go back. A
+review was prepared under it), while a road is drawn or while a Copy area
+is dragged; the camera then pans inside it. A pan ends a stroke, a draft or
+a portal step, as it always did, and then the window moves. Every rebuild
+places it, so after Accept or Cancel it moves to the camera at once, and a
+zoom keeps it. A pan whose window cannot be drawn is refused whole: the
+camera, the window and the selection go back. When another rebuild (an
+Accept, a Cancel, an edit) would move the window to one that cannot be
+drawn, the window stays where it was and editing goes on. A
 proposal step is prepared under the window at the time: a step outside it is
 refused as outside the view, and a fill recorded under the catalog's view
 diverges elsewhere ([PROPOSALS.md](PROPOSALS.md#applying-in-the-desktop));

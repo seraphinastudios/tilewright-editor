@@ -455,6 +455,11 @@ enum Preparing {
 type TerrainChange<'w> = ([i64; 2], Option<&'w str>);
 use crate::scatter::ScatterChange;
 
+/// Why an edit is refused while the active view lies outside the catalog's
+/// edit area (`editing.area`).
+pub const VIEW_ONLY: &str =
+    "outside the edit area: this view only shows the world; pan back to edit";
+
 pub struct Session {
     history: History,
     catalog: PreviewCatalog,
@@ -610,6 +615,12 @@ impl Session {
     }
     /// Whether a new edit or history preview may be prepared. Dispatch still
     /// checks the catalog and the action author's original source revision.
+    /// Whether an edit may be prepared: [`Self::can_prepare`], and the
+    /// active view lies in the catalog's edit area. Undo and Redo need only
+    /// [`Self::can_prepare`].
+    pub fn can_edit(&self) -> bool {
+        self.can_prepare() && self.catalog.editable()
+    }
     pub fn can_prepare(&self) -> bool {
         self.status.phase == SessionPhase::Ready
             && !self.history.needs_reload()
@@ -904,6 +915,9 @@ impl Session {
     /// computed: the session could prepare it now, and `expected` is the
     /// committed revision.
     fn previewable(&self, expected: [u8; 32]) -> Result<(), SessionError> {
+        if self.can_prepare() && !self.catalog.editable() {
+            return Err(refuse(RefusalCode::ScopeOutsideView, VIEW_ONLY));
+        }
         if !self.can_prepare() {
             // The message predates the code; a blocked session says so by code.
             let code = if self.status.phase == SessionPhase::Blocked || self.history.needs_reload()
@@ -1519,10 +1533,7 @@ impl Session {
                     | Action::Reopen
             )
         {
-            return Err(refuse(
-                RefusalCode::ScopeOutsideView,
-                "outside the edit area: this view only shows the world; pan back to edit",
-            ));
+            return Err(refuse(RefusalCode::ScopeOutsideView, VIEW_ONLY));
         }
         match action {
             Action::ClearSelection => {

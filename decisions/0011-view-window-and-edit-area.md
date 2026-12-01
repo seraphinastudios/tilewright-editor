@@ -36,23 +36,31 @@ them.
   grants, fills, strokes, the overlays, a proposal's highlight and step
   words) follows the window without a change of its own.
 - **Form.** An optional `editing.area` member: `"plane"`, or a rectangle
-  `[x, y, width, height]` that holds the catalog's `view.bounds` (a
-  rectangle that does not, or is empty, is refused when the catalog loads).
+  `[x, y, width, height]` that holds the catalog's `view.bounds` and lies on
+  the window grid: its corner a whole number of views from the view's, its
+  size whole views. A rectangle that does not, or is empty, is refused when
+  the catalog loads, so no part of an area is one no window can edit.
   Absent, the edit area is the catalog's `view.bounds`.
 - **Rule.** The active view is editable when it lies entirely inside the edit
   area. When it is not, the session refuses every action that would prepare
   a change, with `scope.outside_view` ("outside the edit area"); selection,
-  Accept, Cancel, Undo, Redo and Reopen still work. A window partly inside a
-  rectangular area is not editable: align the rectangle to the window grid
-  (multiples of the view's size from its corner) to use all of it. The
-  sandbox's view never moves, so it is always inside the area and edits as
-  before.
+  Accept, Cancel, Undo, Redo and Reopen still work. The desktop disables
+  the controls that would prepare a change there and says "View only:
+  outside the edit area" on its status line. The sandbox's view never
+  moves, so it is always inside the area and edits as before.
+- **Windows, not targets.** The area decides which windows may prepare
+  changes, not which tiles or objects a change may reach. Grants that are
+  not bounded by the view are unchanged: from an editable window, a per-uid
+  field edit still applies to its object wherever it is, and zone
+  management and anchor deletion still apply to the whole plane.
 - **When the window stays.** It does not move while a change is pending, a
-  stroke, a road or a Copy area drag is in progress, or a draft or portal
-  step is open; the camera then pans inside it. Every rebuild places it, so
-  it follows at once after Accept or Cancel, and a zoom, which keeps the
-  camera's centre, keeps it. A pan whose window cannot be drawn is refused
-  whole: the camera, the window and the selection go back.
+  road is drawn or a Copy area is dragged; the camera then pans inside it.
+  A pan ends a stroke, a draft or a portal step, as it always did, and the
+  window then moves. Every rebuild places it, so it follows at once after
+  Accept or Cancel, and a zoom, which keeps the camera's centre, keeps it.
+  A pan whose window cannot be drawn is refused whole: the camera, the
+  window and the selection go back. Any other rebuild whose window cannot
+  be drawn keeps the window it was on, rather than pausing editing.
 - **Evidence.** A frame record whose window is not the catalog's view has a
   `view` member (plane, layer, bounds, `editable`); other records are as
   before.

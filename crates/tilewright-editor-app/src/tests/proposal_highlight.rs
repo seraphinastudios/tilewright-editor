@@ -1320,3 +1320,49 @@ fn a_window_move_works_the_highlight_out_again() {
     assert_eq!(app.view.bounds, [0, 0, 8, 6]);
     assert_eq!(drawn(app), all);
 }
+
+#[test]
+fn a_step_refused_as_outside_the_view_is_offered_again_when_the_view_moves() {
+    // Both catalogs let every window edit, so a step can be refused by its
+    // tiles rather than by the edit area.
+    let plane = |root: &std::path::Path| {
+        edit_json(root, "preview.jsonc", |catalog| {
+            catalog["editing"]["area"] = json!("plane");
+        });
+    };
+    let agent_root = tempfile::tempdir_in(scratch()).unwrap();
+    let world = agent_root.path().join("world");
+    copy_private(&fixture_world("prototype-neutral"), &world);
+    plane(&world);
+    let mut session = open_session(&world, AGENT);
+    let expected = revision(&session);
+    accept(&mut session, stroke(expected));
+    let proposal = Proposal::from_session(
+        &session,
+        crate::build_version::EDITOR_VERSION,
+        RECEIPT,
+        None,
+    )
+    .unwrap();
+    let (person, app) = person_application(plane);
+    let mut twin = Twin {
+        person,
+        agent: agent_root,
+        app,
+        proposal,
+    };
+    open(&mut twin);
+    let app = &mut twin.app;
+    for _ in 0..4 {
+        route(app, &key(Keycode::D)).unwrap();
+    }
+    assert_eq!(app.view.bounds, [8, 0, 8, 6]);
+    assert!(app.proposal_control().is_err());
+    assert!(matches!(state(app), State::Refused { step: 0, .. }));
+    // Back over the catalog's view: the refusal is gone, the step offered.
+    for _ in 0..4 {
+        route(app, &key(Keycode::A)).unwrap();
+    }
+    assert_eq!(app.view.bounds, [0, 0, 8, 6]);
+    assert_eq!(state(app), State::Ready { step: 0 });
+}

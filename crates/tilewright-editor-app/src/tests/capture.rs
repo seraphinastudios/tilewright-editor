@@ -1104,3 +1104,18 @@ fn a_press_on_a_control_while_dragging_copies_and_does_what_the_control_does() {
     assert_eq!(app.tools.copy_choice().unwrap().objects().len(), 3);
     assert_eq!(app.tools.stamp_turn(), StampTurn::NONE.flipped());
 }
+
+#[test]
+fn a_copy_area_drag_holds_the_view_window() {
+    let (_temporary, mut app) = stamp_application();
+    press(&mut app, Keycode::C).unwrap();
+    acknowledge_ui(&mut app);
+    let start = cell_pixel(&mut app, 1, 1);
+    route(&mut app, &button(true, start)).unwrap();
+    assert!(app.capture_dragging());
+    for _ in 0..4 {
+        route(&mut app, &key(Keycode::D)).unwrap();
+    }
+    assert_eq!(app.view.bounds, [0, 0, 8, 6]);
+    assert!(app.capture_dragging());
+}

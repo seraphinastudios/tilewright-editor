@@ -443,6 +443,8 @@ fn the_edit_area_decides_which_windows_edit() {
     // Refused: a rectangle not holding the view, an empty one, another word.
     for bad in [
         serde_json::json!([1, 0, 16, 12]),
+        serde_json::json!([0, 0, 12, 6]),
+        serde_json::json!([-4, 0, 16, 6]),
         serde_json::json!([0, 0, 0, 6]),
         serde_json::json!([0, 0, 8]),
         serde_json::json!("world"),

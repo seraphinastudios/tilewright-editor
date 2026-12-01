@@ -159,7 +159,7 @@ impl Application {
     /// World as shown.
     pub(super) fn begin_capture(&mut self, x: u32, y: u32) -> Result<()> {
         self.refuse_while_paused()?;
-        if !self.session.can_prepare() {
+        if !self.session.can_edit() {
             return Err(CAPTURE_PENDING.into());
         }
         let cell = self
@@ -209,7 +209,7 @@ impl Application {
                 Some(CAPTURE_BLOCKED.to_owned())
             } else if let Err(reason) = self.refuse_while_paused() {
                 Some(format!("Nothing copied: {reason}"))
-            } else if !self.session.can_prepare() {
+            } else if !self.session.can_edit() {
                 Some(CAPTURE_BECAME_PENDING.to_owned())
             } else {
                 None

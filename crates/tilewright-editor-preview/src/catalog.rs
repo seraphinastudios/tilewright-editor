@@ -427,7 +427,7 @@ pub(crate) fn projection(world: &World) -> Projection {
 }
 
 /// `editing.area`: `"plane"`, or a rectangle `[x, y, width, height]` that
-/// holds the catalog's view `bounds`.
+/// holds the catalog's view `bounds` and lies on the view window grid.
 fn edit_area(value: &Value, bounds: [i64; 4]) -> Result<EditArea, PreviewError> {
     if let Some(text) = value.as_str() {
         return if text == "plane" {
@@ -451,6 +451,20 @@ fn edit_area(value: &Value, bounds: [i64; 4]) -> Result<EditArea, PreviewError> 
         return Err(failure(
             "editing.area must be a rectangle holding the view's bounds",
         ));
+    }
+    // On the window grid: every window is wholly inside or wholly outside,
+    // so no part of the area is one no window can edit.
+    let aligned = (0..2).all(|axis| {
+        bounds[axis]
+            .checked_sub(area[axis])
+            .is_some_and(|offset| offset % bounds[axis + 2] == 0)
+            && area[axis + 2] % bounds[axis + 2] == 0
+    });
+    if !aligned {
+        return Err(failure(format!(
+            "editing.area must lie on the view window grid: its corner a whole number of views ({} x {} tiles) from the view's and its size whole views",
+            bounds[2], bounds[3]
+        )));
     }
     Ok(EditArea::Bounds(area))
 }
