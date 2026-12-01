@@ -162,3 +162,48 @@ fn an_agent_smooths_heights_toward_their_neighbours() {
     let submitted = client.simple("submit");
     assert_eq!(submitted.ok()["proposal"]["steps"], 1);
 }
+
+#[test]
+fn an_agent_keeps_a_raise_walkable_when_it_asks() {
+    // Flat ground at 0 under steps of at most 2.
+    let flat_and_walkable = |world: &std::path::Path| {
+        hilly(world);
+        let rows = vec![vec![0_i64; 32]; 32];
+        edit_json(world, "planes/main/layers/0/0_0.jsonc", |chunk| {
+            chunk["terrain"]["height"] = json!({ "rows": rows });
+        });
+        edit_json(world, "profile/profile.jsonc", |profile| {
+            profile["movement"] = json!({"max_step": 2, "fall_unit": 4});
+        });
+    };
+    let layout = Layout::new(flat_and_walkable);
+    let mut client = layout.open(None);
+    let cells = json!([[1, 1], [1, 2], [1, 3], [2, 1], [2, 2], [2, 3], [3, 1], [3, 2], [3, 3]]);
+    // false is the rule alone, the same as leaving it out.
+    client
+        .edit(json!({"kind": "adjust_heights", "plane": "main", "layer": 0, "cells": cells, "amount": 4, "walkable": false}))
+        .ok();
+    client.simple("cancel").ok();
+    // true: a ramp, 2 on the ring and 4 in the centre.
+    client
+        .edit(json!({"kind": "adjust_heights", "plane": "main", "layer": 0, "cells": cells, "amount": 4, "walkable": true}))
+        .ok();
+    client.simple("accept").ok();
+    assert_eq!(tile_height(&mut client, 1, 1), 2);
+    assert_eq!(tile_height(&mut client, 2, 2), 4);
+    // Not a member of other kinds.
+    client
+        .edit(json!({"kind": "paint_stroke", "plane": "main", "layer": 0, "grid": "floor", "cells": [[0, 0]], "proto": "sand", "walkable": false}))
+        .refused("proposal.invalid");
+    let submitted = client.simple("submit");
+    assert_eq!(submitted.ok()["proposal"]["steps"], 1);
+}
+
+#[test]
+fn walkable_is_refused_without_movement_limits() {
+    let layout = Layout::new(hilly);
+    let mut client = layout.open(None);
+    client
+        .edit(json!({"kind": "smooth_heights", "plane": "main", "layer": 0, "cells": [[1, 1]], "kernel": 1, "walkable": true}))
+        .refused("target.unsupported");
+}

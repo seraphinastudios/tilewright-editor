@@ -60,7 +60,7 @@ pub(crate) const GRADE_NO_ROAD_ROW: &str = "Grading: no road since last edit";
 /// Why Keep walkable is unavailable without movement limits, and its row
 /// then.
 pub(crate) const WALKABLE_UNAVAILABLE: &str = "Keep walkable needs movement limits in the World profile (movement.max_step): without them there is no step to keep.";
-pub(crate) const WALKABLE_UNAVAILABLE_ROW: &str = "Keep walkable: no movement limits";
+pub(crate) const WALKABLE_UNAVAILABLE_ROW: &str = "Keep walkable: no movement";
 const ROAD_OFF_VIEW: &str =
     "Road points are tiles of the view: no tile under the pointer, so no point was added.";
 
@@ -330,7 +330,7 @@ impl SculptPreview {
             ),
         };
         if self.walkable {
-            head.push_str(", kept walkable");
+            head.push_str(" (kept walkable)");
         }
         match &self.plan {
             Err(reason) => format!("{head} refused: {reason}"),

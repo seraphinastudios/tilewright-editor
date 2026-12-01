@@ -500,6 +500,11 @@ fn reading_refuses_every_other_form() {
         changed[key] = value;
         changed.to_string()
     };
+    let with_value = |base: &Value, key: &str, value: Value| {
+        let mut changed = base.clone();
+        changed[key] = value;
+        changed
+    };
     let without = |base: &Value, key: &str| {
         let mut changed = base.clone();
         changed.as_object_mut().unwrap().remove(key);
@@ -619,6 +624,17 @@ fn reading_refuses_every_other_form() {
         with(&smooth, "cells", json!([])),
         with(&smooth, "cells", json!([[1, 0], [0, 0]])),
         with(&smooth, "kind", json!("smooth")),
+        // `walkable` is written only as true, and only on a height edit.
+        with(&heights, "walkable", json!(false)),
+        with(&flatten, "walkable", json!(false)),
+        with(&smooth, "walkable", json!(false)),
+        with(&heights, "walkable", json!(null)),
+        with(&heights, "walkable", json!(1)),
+        with(&heights, "walkable", json!("true")),
+        with(&paint, "walkable", json!(true)),
+        with(&scatter, "walkable", json!(true)),
+        with(&good, "walkable", json!(true)),
+        without(&with_value(&heights, "walkable", json!(true)), "amount"),
         "[]".into(),
         "\"move\"".into(),
     ];
@@ -810,4 +826,73 @@ fn a_stamp_round_trips_at_its_bounds_and_refuses_every_other_form() {
     let mut both = place.clone();
     both["objects"] = good["objects"].clone();
     assert_eq!(read(&both.to_string()), Err(RefusalCode::ProposalInvalid));
+}
+
+#[test]
+fn walkable_is_written_only_when_true_and_old_steps_read_as_before() {
+    let revision = [7; 32];
+    for kind in [18, 21, 19] {
+        let plain = common::edit(kind, revision);
+        // The form recorded before `walkable` existed: no such member.
+        let text = encode_action(&plain).unwrap().to_string();
+        assert!(!text.contains("walkable"), "{text}");
+        let read_back = read(&text).unwrap();
+        assert_eq!(read_back, plain);
+        // Kept walkable: the same form with "walkable": true, which reads
+        // back as itself.
+        let walkable = match plain {
+            Action::AdjustHeights {
+                plane,
+                layer,
+                cells,
+                amount,
+                expected,
+                ..
+            } => Action::AdjustHeights {
+                plane,
+                layer,
+                cells,
+                amount,
+                walkable: true,
+                expected,
+            },
+            Action::FlattenHeights {
+                plane,
+                layer,
+                cells,
+                target,
+                expected,
+                ..
+            } => Action::FlattenHeights {
+                plane,
+                layer,
+                cells,
+                target,
+                walkable: true,
+                expected,
+            },
+            Action::SmoothHeights {
+                plane,
+                layer,
+                cells,
+                kernel,
+                expected,
+                ..
+            } => Action::SmoothHeights {
+                plane,
+                layer,
+                cells,
+                kernel,
+                walkable: true,
+                expected,
+            },
+            other => panic!("not a height edit: {other:?}"),
+        };
+        let encoded = encode_action(&walkable).unwrap();
+        assert_eq!(encoded["walkable"], json!(true));
+        let mut without: Value = encoded.clone();
+        without.as_object_mut().unwrap().remove("walkable");
+        assert_eq!(without.to_string(), text);
+        round_trip(&walkable);
+    }
 }

@@ -202,6 +202,8 @@ fn marks_refresh_after_raise_lower_undo_and_redo() {
         heights(root, -64, 64, |_, _| 0);
         rule(root, 4, 4);
     });
+    // The raise makes a cliff on purpose: Keep walkable would ease it.
+    app.tools.set_keep_walkable(false);
     one_cell(&mut app);
     assert!(marked(&app).is_empty());
     // Raise (2, 2) by 8: a fall of 2 on each of its sides, each neighbour
@@ -249,6 +251,8 @@ fn marks_refresh_after_raise_lower_undo_and_redo() {
 #[test]
 fn flatten_clears_the_marks_of_the_tiles_it_levels() {
     let (_temporary, mut app) = sculpt_application(cliff);
+    // The flatten moves the cliff on purpose: Keep walkable would ease it.
+    app.tools.set_keep_walkable(false);
     route(&mut app, &key(Keycode::F)).unwrap();
     route(&mut app, &key(Keycode::F)).unwrap();
     assert_eq!(app.tools.sculpt_tool(), SculptTool::Flatten);

@@ -573,7 +573,7 @@ fn kept(
         return Err(refuse(
             RefusalCode::ChangeNone,
             &format!(
-                "kept walkable, the edit changes no cell: each of the {} cells it would change is held at its height, as any new height there would make a side step of more than {step} (the profile's movement.max_step) with a neighbour",
+                "keeping it walkable leaves no cell to change: each of the {} cells the edit would change is held at its height, as any new height there would make a side step of more than {step} (the profile's movement.max_step) with a neighbour",
                 changes.len()
             ),
         ));

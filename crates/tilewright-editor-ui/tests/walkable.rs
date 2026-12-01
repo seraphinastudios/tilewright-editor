@@ -251,7 +251,7 @@ fn an_edit_the_clamp_holds_entirely_changes_no_cell() {
     assert_eq!(error.code(), RefusalCode::ChangeNone);
     assert!(
         error.message().starts_with(
-            "kept walkable, the edit changes no cell: each of the 9 cells it would change is held"
+            "keeping it walkable leaves no cell to change: each of the 9 cells the edit would change is held"
         ),
         "{}",
         error.message()

@@ -2303,6 +2303,9 @@ mod road;
 #[path = "road_grade.rs"]
 mod road_grade;
 
+#[path = "walkable_mode.rs"]
+mod walkable_mode;
+
 #[path = "favourites.rs"]
 mod favourites;
 
