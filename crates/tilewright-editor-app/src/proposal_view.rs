@@ -698,13 +698,20 @@ impl OpenProposal {
 
     /// The panel's one control: its label, the control and whether it is
     /// enabled; `None` when there is nothing to do.
-    pub(super) fn control(&self, state: State, ready: bool) -> Option<(String, Control, bool)> {
+    /// `editable`: the active view lies in the catalog's edit area, which
+    /// Prepare needs as well.
+    pub(super) fn control(
+        &self,
+        state: State,
+        ready: bool,
+        editable: bool,
+    ) -> Option<(String, Control, bool)> {
         let steps = self.steps();
         match state {
             State::Ready { step } | State::Undone { step } | State::Refused { step, .. } => Some((
                 format!("Prepare step {} (G)", step + 1),
                 Control::ProposalPrepare,
-                ready,
+                ready && editable,
             )),
             State::Moved {
                 resume: Some(resume),
@@ -1122,7 +1129,7 @@ impl Application {
         };
         let state = open.state(&self.session, self.blocked.is_some());
         let ready = self.blocked.is_none() && self.session.can_prepare();
-        match open.control(state, ready) {
+        match open.control(state, ready, self.session.catalog().editable()) {
             Some((_, Control::ProposalPrepare, true)) => {
                 // A step the person undid after it was settled: the progress
                 // is ahead of the world until it resumes where the world is.
@@ -1278,7 +1285,7 @@ impl Application {
             rows.push((Row::Highlight, HIGHLIGHT_LEFT_OUT.into()));
         }
         let ready = self.blocked.is_none() && self.session.can_prepare();
-        let control = open.control(state, ready);
+        let control = open.control(state, ready, self.session.catalog().editable());
         let budget = panel_lines_in(panel_height(ui.logical_height()));
         let refused = matches!(state, State::Refused { .. });
         for line in panel_lines(&mut self.text, &rows, width, budget, refused) {

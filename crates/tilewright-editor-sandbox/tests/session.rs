@@ -568,3 +568,21 @@ fn a_stamp_reports_its_uids_as_a_list_and_submits_them() {
     assert_eq!(read.steps()[0].placed_objects(), placed.as_slice());
     assert_eq!(read.steps()[0].placed(), None);
 }
+
+#[test]
+fn with_an_edit_area_the_sandbox_edits_its_view_exactly_as_without_one() {
+    // The sandbox's view is always the catalog's, which lies in every edit
+    // area, so the area changes nothing here: the same rule as the desktop.
+    for area in [json!("plane"), json!([0, 0, 16, 12])] {
+        let layout = Layout::new(|world| {
+            common::edit_json(world, "preview.jsonc", |catalog| {
+                catalog["editing"]["area"] = area.clone();
+            });
+        });
+        let mut driver = layout.open(None);
+        ok(driver.edit(paint(2, 1, "sand")));
+        ok(driver.simple("cancel"));
+        refused(&driver.edit(paint(100, 0, "sand")), "scope.outside_view");
+        refused(&driver.edit(paint(9, 1, "sand")), "scope.outside_view");
+    }
+}

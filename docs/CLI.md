@@ -152,7 +152,8 @@ other worlds are unchanged. Every report with a `catalog` member has it:
   on the tile in source order (uid, prototype, render layer, sub-layer, z,
   field overrides with their kind, portal target, direct inventory entries,
   carried objects at any depth, whether it has `custom` data, and `allowed`:
-  what the catalog lets the author do in the active view: move, delete,
+  what the catalog lets the author do in the catalog's view (the edit area's
+  default, [ADR 0011](../decisions/0011-view-window-and-edit-area.md)): move, delete,
   portal and the editable field names), `anchors` on the tile with how many
   portals name each, and `arrivals`: objects anywhere whose portal leads to
   the tile, by location or through an anchor on it.

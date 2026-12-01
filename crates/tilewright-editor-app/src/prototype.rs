@@ -410,6 +410,9 @@ enum ViewNote {
     /// The road being drawn was dropped, by Esc or by a change of mode,
     /// rule or grid; the status line says which. The input did apply.
     RoadDropped(&'static str),
+    /// A pan stopped at the edge of a held view window; the status line
+    /// says what holds it.
+    Held(&'static str),
 }
 
 /// The status line after a rebuild ended a rendering block.
@@ -420,6 +423,17 @@ const VIEW_RESUMED: &str = "The view can be drawn again. Editing is possible aga
 const ZOOM_IN_REFUSED: &str = "Cannot zoom in: this view cannot be drawn.";
 const ZOOM_OUT_REFUSED: &str = "Cannot zoom out: this view cannot be drawn.";
 const PAN_REFUSED: &str = "Cannot pan there: this view cannot be drawn.";
+/// The status lines of a pan stopped at the edge of a held view window.
+pub(super) const HELD_PENDING: &str =
+    "The view stays here while a change is pending: Accept or Cancel to move on.";
+pub(super) const HELD_ROAD: &str =
+    "The view stays here while a road is drawn: Enter reviews it, Esc drops it.";
+pub(super) const HELD_COPY: &str =
+    "The view stays here while an area is copied: release the drag to move on.";
+/// The status line while the view window lies outside the catalog's edit
+/// area.
+pub(super) const VIEW_ONLY_STATUS: &str =
+    "View only: outside the edit area. Pan back to edit; Undo and Redo still work.";
 /// The notice of a Cancel that dropped the pending change while the pause
 /// stays.
 const CANCELLED_WHILE_PAUSED: &str = "Pending change cancelled. Editing stays paused.";
@@ -872,21 +886,133 @@ impl Application {
         // The newest input: an earlier refusal's notice no longer applies.
         self.notice = None;
         let previous = self.view.camera;
+        let bounds = self.view.bounds;
+        let selection = self.session.selection().cloned();
         change(&mut self.view.camera);
+        // While the window is held the camera's centre stays over it, so the
+        // camera and the window never part.
+        let held = self
+            .held_by()
+            .filter(|_| self.clamp_to_window(previous.center));
+        self.follow_camera();
+        let moved = self.view.bounds != bounds;
         if self.blocked.is_some() {
-            return self.rebuild();
+            self.rebuild()?;
+            if moved {
+                self.clear_outside_view_refusal();
+            }
+            return Ok(());
         }
         if let Err(blocked) = self.rebuild_inner() {
+            // The camera, the window and a selection the moved window
+            // dropped go back to what they were before the pan.
             self.view.camera = previous;
+            if self.view.bounds != bounds && self.session.move_view(bounds).is_ok() {
+                self.set_view_bounds(bounds);
+            }
             self.rebuild()?;
+            self.session.restore_selection(selection);
             self.view_note = Some(ViewNote::Refused {
                 status: refused,
                 reason: blocked.reason,
             });
             return Ok(());
         }
-        self.view_note = None;
+        if moved {
+            self.clear_outside_view_refusal();
+        }
+        self.view_note = held.map(ViewNote::Held);
         Ok(())
+    }
+
+    /// A proposal step refused as outside the view is offered afresh once
+    /// the view has moved: only after the move's frame was prepared, so a
+    /// refused pan keeps the refusal.
+    fn clear_outside_view_refusal(&mut self) {
+        if let Some(open) = self.proposal.as_mut()
+            && matches!(
+                open.last,
+                proposal_view::Last::Refused {
+                    engine: Some(tilewright_editor_ui::RefusalCode::ScopeOutsideView),
+                    ..
+                } | proposal_view::Last::Refused {
+                    code: tilewright_editor_ui::RefusalCode::ScopeOutsideView,
+                    ..
+                }
+            )
+        {
+            open.last = proposal_view::Last::Nothing;
+            self.refresh_highlight();
+        }
+    }
+
+    /// Whether the view window stays where it is: while a change is
+    /// pending (its review was prepared under this view), a road is drawn
+    /// or a Copy area is dragged. A pan then moves the camera only up to
+    /// the window's edge ([`Self::clamp_to_window`]). A pan ends a stroke,
+    /// a draft or a portal step itself, so they do not hold it.
+    fn view_held(&self) -> bool {
+        self.held_by().is_some()
+    }
+
+    /// What holds the view window, as the status line says it.
+    fn held_by(&self) -> Option<&'static str> {
+        if self.session.history().pending().is_some() {
+            Some(HELD_PENDING)
+        } else if self.tools.road().is_some() {
+            Some(HELD_ROAD)
+        } else if self.capture_dragging() {
+            Some(HELD_COPY)
+        } else {
+            None
+        }
+    }
+
+    /// The moving view window: of the windows the size of the catalog's
+    /// view that tile the plane from it, the one under the camera's centre
+    /// ([`tilewright_editor_preview::follow_camera`]). Only a pan moves it:
+    /// the camera's centre is always over the window (a held window clamps
+    /// the pan), so nothing else needs to.
+    fn follow_camera(&mut self) {
+        if self.view_held() {
+            return;
+        }
+        let bounds = tilewright_editor_preview::follow_camera(
+            self.session.catalog().home_bounds(),
+            self.view.camera.center,
+        );
+        if bounds != self.view.bounds && self.session.move_view(bounds).is_ok() {
+            self.set_view_bounds(bounds);
+        }
+    }
+
+    /// Keeps the camera's centre over the window: on an axis where it
+    /// left, it goes back to `previous`. Whether it had to.
+    fn clamp_to_window(&mut self, previous: [f64; 2]) -> bool {
+        let bounds = self.view.bounds;
+        let mut clamped = false;
+        for axis in 0..2 {
+            let tile = self.view.camera.center[axis].floor();
+            #[allow(clippy::cast_precision_loss)]
+            let inside =
+                tile >= bounds[axis] as f64 && tile < bounds[axis] as f64 + bounds[axis + 2] as f64;
+            if !inside {
+                self.view.camera.center[axis] = previous[axis];
+                clamped = true;
+            }
+        }
+        clamped
+    }
+
+    /// Takes the session's moved view as the frame's, and works out an
+    /// open proposal's highlight again: which of its tiles are in the view
+    /// has changed.
+    fn set_view_bounds(&mut self, bounds: [i64; 4]) {
+        self.view.bounds = bounds;
+        if let Some(open) = self.proposal.as_mut() {
+            open.highlight = None;
+        }
+        self.refresh_highlight();
     }
 
     fn rebuild_inner(&mut self) -> std::result::Result<(), Blocked> {
@@ -961,7 +1087,17 @@ impl Application {
     /// Nothing is changed, so an open draft keeps its text.
     fn edit_unavailable(&self) -> Result<bool> {
         self.refuse_while_paused()?;
-        Ok(!self.session.can_prepare())
+        self.refuse_view_only()?;
+        Ok(!self.session.can_edit())
+    }
+
+    /// The refusal of an edit while the view window lies outside the
+    /// catalog's edit area, in the session's words.
+    fn refuse_view_only(&self) -> Result<()> {
+        if self.session.can_prepare() && !self.session.catalog().editable() {
+            return Err(tilewright_editor_ui::VIEW_ONLY.into());
+        }
+        Ok(())
     }
 
     fn action(&mut self, action: Action) -> Result<()> {
@@ -1141,7 +1277,8 @@ impl Application {
     }
 
     fn nudge(&mut self, delta: [i64; 2]) -> Result<()> {
-        if !self.session.can_prepare() {
+        self.refuse_view_only()?;
+        if !self.session.can_edit() {
             return Err("accept or cancel the pending edit first".into());
         }
         let Some(SelectionKey::Object { uid }) = self.session.selection().cloned() else {
@@ -1218,7 +1355,7 @@ impl Application {
             .paint_action(
                 &inspected,
                 key,
-                self.blocked.is_some() || !self.session.can_prepare(),
+                self.blocked.is_some() || !self.session.can_edit(),
             )
             .map_err(|error| error.to_string())?;
         self.action(action)
@@ -1267,7 +1404,7 @@ impl Application {
                 self.session.catalog(),
                 &cell,
                 self.session.history().document().revision(),
-                self.blocked.is_some() || !self.session.can_prepare(),
+                self.blocked.is_some() || !self.session.can_edit(),
             )
             .map_err(|error| error.to_string())?;
         self.action(action)
@@ -1332,7 +1469,7 @@ impl Application {
             return self.click(x, y);
         }
         self.click(x, y)?;
-        let pending = self.blocked.is_some() || !self.session.can_prepare();
+        let pending = self.blocked.is_some() || !self.session.can_edit();
         // A scatter stroke gets a fresh seed at its press, from the
         // session's random source; the stroke and its action record it, so
         // the preview, the release and a replay all draw the same values.
@@ -1445,7 +1582,7 @@ impl Application {
             .tools
             .finish_stroke(
                 self.view.frame_revision,
-                self.blocked.is_some() || !self.session.can_prepare(),
+                self.blocked.is_some() || !self.session.can_edit(),
             )
             .map_err(|error| error.to_string())?;
         match action {
@@ -1476,7 +1613,7 @@ impl Application {
                     self.session.catalog(),
                     cell,
                     self.session.history().document().revision(),
-                    self.blocked.is_some() || !self.session.can_prepare(),
+                    self.blocked.is_some() || !self.session.can_edit(),
                 )
                 .map_err(|error| error.to_string()),
         )
@@ -1527,7 +1664,7 @@ impl Application {
     fn hover_at(&mut self, pixel: Option<(u32, u32)>) {
         self.hover.pixel = pixel;
         let hovering = self.tools.filling() || self.stamping();
-        if self.blocked.is_some() || !self.session.can_prepare() || !hovering {
+        if self.blocked.is_some() || !self.session.can_edit() || !hovering {
             self.hover.cell = None;
             self.hover.preview = None;
             if !hovering {
@@ -1596,7 +1733,7 @@ impl Application {
             || self.prepared.frame_revision != self.view.frame_revision
             || !self.stamping()
             || self.blocked.is_some()
-            || !self.session.can_prepare()
+            || !self.session.can_edit()
         {
             return None;
         }
@@ -1725,7 +1862,7 @@ impl Application {
                 self.session.catalog(),
                 &cell,
                 self.session.history().document().revision(),
-                self.blocked.is_some() || !self.session.can_prepare(),
+                self.blocked.is_some() || !self.session.can_edit(),
             )
             .map_err(|error| error.to_string())?;
         self.action(action)
@@ -1751,7 +1888,7 @@ impl Application {
             .map_err(|error| error.to_string())?
             .ok_or(ROAD_OFF_VIEW)?;
         self.tools
-            .add_road_point(self.session.catalog(), &cell, !self.session.can_prepare())
+            .add_road_point(self.session.catalog(), &cell, !self.session.can_edit())
             .map_err(|error| error.to_string())?;
         self.seed_road()?;
         self.notice = None;
@@ -1784,7 +1921,7 @@ impl Application {
                 self.session.catalog(),
                 self.session.history().document().revision(),
                 self.view.frame_revision,
-                !self.session.can_prepare(),
+                !self.session.can_edit(),
             )
             .map_err(|error| error.to_string())?;
         // The road's cells are remembered for Grade road once this change
@@ -1835,7 +1972,7 @@ impl Application {
                 "Accept or cancel the pending edit first".into(),
             ));
         }
-        if !self.session.can_prepare() {
+        if !self.session.can_edit() {
             return Some((
                 "Grading: editing unavailable",
                 self.session.status().message.clone(),
@@ -1895,7 +2032,7 @@ impl Application {
     fn road_status(&self) -> Option<String> {
         // A pending change keeps its own status line (unreachable while the
         // fence holds: no change can be prepared while a road is drawn).
-        if !self.session.can_prepare() {
+        if !self.session.can_edit() {
             return None;
         }
         let preview = self.road_preview()?;
@@ -2020,7 +2157,7 @@ impl Application {
     fn fill_status(&self) -> Option<String> {
         // A pending change, a block or a proposal step under review keeps
         // its own status line.
-        if self.blocked.is_some() || !self.session.can_prepare() {
+        if self.blocked.is_some() || !self.session.can_edit() {
             return None;
         }
         let action = match self.hovered_fill()? {
@@ -2114,7 +2251,9 @@ impl Application {
     /// label needs, so all of them and the notice after them fit the
     /// 720-pixel minimum window width.
     fn toolbar(&mut self, ui: &mut WorkspaceUi) {
-        let ready = self.blocked.is_none() && self.session.can_prepare();
+        // Undo and Redo work in a view-only window too.
+        let history = self.blocked.is_none() && self.session.can_prepare();
+        let ready = self.blocked.is_none() && self.session.can_edit();
         let mode = self.tools.mode();
         let buttons = [
             ("Select", Control::Select, true, mode == ToolMode::Select),
@@ -2137,13 +2276,13 @@ impl Application {
             (
                 "Undo",
                 Control::Undo,
-                ready && self.session.history().depths().0 > 0,
+                history && self.session.history().depths().0 > 0,
                 false,
             ),
             (
                 "Redo",
                 Control::Redo,
-                ready && self.session.history().depths().1 > 0,
+                history && self.session.history().depths().1 > 0,
                 false,
             ),
             (
@@ -2198,7 +2337,7 @@ impl Application {
     }
 
     fn inspector_rows(&self) -> (UiRows, Vec<(usize, IdText)>) {
-        let ready = self.blocked.is_none() && self.session.can_prepare();
+        let ready = self.blocked.is_none() && self.session.can_edit();
         let mode = self.tools.mode();
         let mut rows = Vec::new();
         let mut fits = Vec::new();
@@ -3467,7 +3606,7 @@ impl Application {
         uid: &str,
         plane: &str,
     ) {
-        let ready = self.blocked.is_none() && self.session.can_prepare();
+        let ready = self.blocked.is_none() && self.session.can_edit();
         let world = self.session.world();
         let granted = self.session.catalog().can_edit_portal(world, uid);
         let portal = world.object(uid).and_then(|object| object.portal.as_ref());
@@ -3687,7 +3826,7 @@ impl Application {
         else {
             return;
         };
-        let ready = self.blocked.is_none() && self.session.can_prepare();
+        let ready = self.blocked.is_none() && self.session.can_edit();
         let mode = self.tools.mode();
         rows.push((format!("Object: {uid}"), None, true, false));
         rows.push((format!("Type: {prototype}"), None, true, false));
@@ -3778,7 +3917,7 @@ impl Application {
     }
 
     fn sidebar(&mut self, ui: &mut WorkspaceUi) {
-        let ready = self.blocked.is_none() && self.session.can_prepare();
+        let ready = self.blocked.is_none() && self.session.can_edit();
         let x = ui.sidebar_x();
         let width = ui.sidebar_width();
         let (mut rows, fits) = self.inspector_rows();
@@ -4500,8 +4639,19 @@ impl Application {
             Some(ViewNote::Refused { status, .. } | ViewNote::RoadDropped(status)) => {
                 return (*status).into();
             }
+            // Below the road's and the copy's own status lines, which say
+            // more about what holds the view.
+            Some(ViewNote::Held(status)) => {
+                return self
+                    .road_status()
+                    .or_else(|| self.capture_status())
+                    .unwrap_or_else(|| (*status).into());
+            }
             Some(ViewNote::Resumed) => return VIEW_RESUMED.into(),
             None => {}
+        }
+        if !self.session.catalog().editable() && self.session.history().pending().is_none() {
+            return VIEW_ONLY_STATUS.into();
         }
         if let Some(status) = self.road_status() {
             return status;
@@ -5147,7 +5297,7 @@ impl Application {
             .pick(self.view.frame_revision, x, y, true)
             .map_err(|error| error.to_string())?
             .ok_or("no tile at this pixel: click a tile of the view, or press Esc")?;
-        let unavailable = self.blocked.is_some() || !self.session.can_prepare();
+        let unavailable = self.blocked.is_some() || !self.session.can_edit();
         let action = self
             .tools
             .portal_pick_action(
@@ -5287,6 +5437,16 @@ impl Application {
         // Only while a sculpt stroke runs, so other frames are unchanged.
         if let (Some(preview), Some(record)) = (self.sculpt_frame(), frame_record.as_object_mut()) {
             record.insert("sculpt_preview".into(), preview);
+        }
+        // Only while the view window is away from the catalog's view, so
+        // other frames are unchanged.
+        let home = self.session.catalog().home_bounds();
+        if let (true, Some(record)) = (self.view.bounds != home, frame_record.as_object_mut()) {
+            let (plane, layer, bounds) = self.session.catalog().view();
+            record.insert(
+                "view".into(),
+                serde_json::json!({"plane": plane, "layer": layer, "bounds": bounds, "editable": self.session.catalog().editable()}),
+            );
         }
         // Only while a proposal is open, so other frames are unchanged.
         if let (Some(proposal), Some(record)) =

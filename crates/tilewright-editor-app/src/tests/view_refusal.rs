@@ -27,7 +27,7 @@ const SOURCES_PAUSED: &str = "Editing paused: catalog or art files changed.";
 /// Makes the copy isometric and stores heights of +-`height` in the 3 x 3
 /// tiles from `at` (a pattern that bends their middle tile the most), 0
 /// elsewhere.
-fn steep(root: &Path, at: [usize; 2], height: i32) {
+pub(super) fn steep(root: &Path, at: [usize; 2], height: i32) {
     edit_json(root, "profile/profile.jsonc", |profile| {
         profile["projection"] = json!({"kind": "isometric", "tile_width": 32, "tile_height": 16});
     });

@@ -93,7 +93,16 @@ placement selects the new object.
 Per-prototype object grants (`editing.objects`: moving, fields, deletion,
 placement and portals of objects), terrain and zone painting, height
 adjustments, and anchor creation and moves apply only in the catalog's active view: its plane,
-spatial layer and tile bounds. Zone management and anchor deletion apply to
+spatial layer and tile bounds. The active view starts at the catalog's `view.bounds`; in the desktop it is
+the moving view window, the window of the same size that the camera is over
+([ADR 0011](../decisions/0011-view-window-and-edit-area.md)). Every change is
+prepared only while the active view lies in the catalog's edit area
+(`editing.area`: by default the catalog's `view.bounds`, or `"plane"`, or a
+larger rectangle); otherwise the action is refused with scope.outside_view
+("outside the edit area"), and only selection, Accept, Cancel, Undo, Redo and
+Reopen work. The area decides which views may prepare changes, not which
+targets a change reaches: the grants below that are not bounded by the view
+are unchanged. The sandbox's view is always the catalog's. Zone management and anchor deletion apply to
 the view's plane, whatever the bounds. Per-prototype object grants cover
 placed objects only; an object carried in an inventory is refused with the
 code target.unsupported.
