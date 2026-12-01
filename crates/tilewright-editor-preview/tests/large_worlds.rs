@@ -403,14 +403,11 @@ fn a_moved_view_shows_what_a_catalog_with_those_bounds_shows() {
             shown(&document, &fresh, &fresh_resources),
             "{iso}"
         );
-        // Objects of all four chunks under the view.
-        for uid in ["o_0_1_", "o_1_0_", "o_1_1_", "o_0_0_"] {
-            assert_eq!(
-                shown_moved.1.contains(uid),
-                uid != "o_0_0_",
-                "{uid}: chunk [0, 0] is the sample's"
-            );
-        }
+        // Generated objects of the three chunks under the view that the
+        // generator wrote; chunk [0, 0] is the sample's own.
+        let shows = |prefix: &str| shown_moved.1.contains(prefix);
+        assert!(shows("o_0_1_") && shows("o_1_0_") && shows("o_1_1_"));
+        assert!(!shows("o_0_0_"));
     }
 }
 
