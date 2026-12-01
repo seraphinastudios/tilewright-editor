@@ -19,6 +19,9 @@
 //! Cells of chunks that do not exist are left out. The amount is flat and
 //! applies once per stroke: a stroke's cells are a set, so a cell is
 //! changed once however often the brush passed over it.
+//!
+//! An action recorded with `walkable` then keeps each tool's result
+//! walkable ([`crate::walkable`]); without it, the rules here are all.
 use tilewright_editor_preview::{HeightGrant, PreviewCatalog};
 use tilewright_source::{Movement, Plane, World};
 
@@ -118,6 +121,10 @@ pub fn check_amount(amount: i32) -> Result<(), SessionError> {
 /// (`layer × layer_height + height`, as the preview draws it);
 /// [`RefusalCode::ChangeNone`] when no cell would change, saying how many
 /// were at the end of the range and how many in chunks that do not exist.
+/// With `walkable` the changes are then kept walkable
+/// ([`crate::walkable::keep`]): refused, after the grant, with
+/// [`RefusalCode::TargetUnsupported`] when the profile has no `movement`,
+/// and with [`RefusalCode::ChangeNone`] when the clamp holds every cell.
 pub fn plan(
     world: &World,
     catalog: &PreviewCatalog,
@@ -322,7 +329,7 @@ pub fn flatten_target(
 /// [`RefusalCode::TargetUnsupported`] when the target would stack past
 /// the 32-bit range on this layer; [`RefusalCode::ChangeNone`] when no
 /// cell would change, saying how many were already at the target and how
-/// many in chunks that do not exist.
+/// many in chunks that do not exist. With `walkable`, as for [`plan`].
 pub fn flatten_plan(
     world: &World,
     catalog: &PreviewCatalog,
@@ -482,7 +489,8 @@ pub struct SmoothCounts {
 /// the active view; [`RefusalCode::TargetUnsupported`] when a new height
 /// would stack past the 32-bit range on this layer;
 /// [`RefusalCode::ChangeNone`] when no cell would change, saying how many
-/// were already even and how many in chunks that do not exist.
+/// were already even and how many in chunks that do not exist. With
+/// `walkable`, as for [`plan`]; the counts are the rule's own.
 pub fn smooth_plan(
     world: &World,
     catalog: &PreviewCatalog,

@@ -174,7 +174,7 @@ pub fn keep(
     };
     // Each change's tile index and whether it is still changed (not held).
     let mut indices = Vec::with_capacity(changes.len());
-    let mut changed = vec![false; grid.heights.len()];
+    let mut moving = vec![false; grid.heights.len()];
     for (at, _, _) in changes {
         // Every change is a cell of the view in a chunk that exists, and
         // its chunk is touched, so considered; a change that were not would
@@ -183,7 +183,7 @@ pub fn keep(
             .index(*at)
             .filter(|index| grid.heights[*index].is_some());
         if let Some(index) = index {
-            changed[index] = true;
+            moving[index] = true;
         }
         indices.push(index);
     }
@@ -193,7 +193,7 @@ pub fn keep(
             .heights
             .iter()
             .enumerate()
-            .filter(|(index, _)| !changed[*index])
+            .filter(|(index, _)| !moving[*index])
             .filter_map(|(index, height)| height.map(|height| (index, height)))
             .collect();
         let low = grid.reach(&sources, step);
@@ -203,7 +203,7 @@ pub fn keep(
         let mut clamped: BTreeMap<usize, Option<i64>> = BTreeMap::new();
         for (index, (_, _, after)) in indices.iter().zip(changes) {
             let Some(index) = *index else { continue };
-            if !changed[index] {
+            if !moving[index] {
                 continue;
             }
             let lowest = low[index].map_or(min, |bound| bound.max(min));
@@ -240,7 +240,7 @@ pub fn keep(
                 .collect();
         }
         for index in held {
-            changed[index] = false;
+            moving[index] = false;
         }
     }
 }

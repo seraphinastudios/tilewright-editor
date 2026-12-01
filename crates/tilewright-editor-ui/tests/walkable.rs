@@ -286,7 +286,7 @@ fn each_tool_keeps_its_own_plan_walkable() {
     let grant = catalog.editing().heights.unwrap();
     let movement = world.profile().movement.unwrap();
     let cells: Vec<[i64; 2]> = (1..7).flat_map(|x| (1..5).map(move |y| [x, y])).collect();
-    let plans: [&dyn Fn(bool) -> Vec<HeightChange>; 3] = [
+    let tools: [&dyn Fn(bool) -> Vec<HeightChange>; 3] = [
         &|walkable| sculpt::plan(world, catalog, "main", 0, &cells, 5, walkable).unwrap(),
         &|walkable| sculpt::flatten_plan(world, catalog, "main", 0, &cells, 9, walkable).unwrap(),
         &|walkable| {
@@ -295,7 +295,7 @@ fn each_tool_keeps_its_own_plan_walkable() {
                 .0
         },
     ];
-    for (tool, plan) in plans.iter().enumerate() {
+    for (tool, plan) in tools.iter().enumerate() {
         let plain = plan(false);
         let kept = plan(true);
         assert_eq!(
@@ -311,9 +311,9 @@ fn each_tool_keeps_its_own_plan_walkable() {
             plane.chunks.get_mut(&(0, 0, 0)).unwrap().heights
                 [usize::try_from(y * 32 + x).unwrap()] = height;
         }
-        let changed: BTreeSet<[i64; 2]> = kept.iter().map(|(at, _, _)| *at).collect();
+        let touched: BTreeSet<[i64; 2]> = kept.iter().map(|(at, _, _)| *at).collect();
         assert_eq!(
-            steep_edges(movement, &plane, [0, 0, 8, 6], &changed),
+            steep_edges(movement, &plane, [0, 0, 8, 6], &touched),
             Vec::new(),
             "tool {tool}"
         );
@@ -396,13 +396,13 @@ fn a_cell_that_cannot_meet_its_neighbours_is_held() {
     // The oracle: every judged edge touching a changed cell is a step.
     let after = session.history().pending().unwrap().world().clone();
     let plane = &after.planes()["main"];
-    let changed: BTreeSet<[i64; 2]> = changes.keys().copied().collect();
+    let touched: BTreeSet<[i64; 2]> = changes.keys().copied().collect();
     let movement = Movement {
         max_step: 2,
         fall_unit: 4,
     };
     assert_eq!(
-        steep_edges(movement, plane, [0, 0, 8, 6], &changed),
+        steep_edges(movement, plane, [0, 0, 8, 6], &touched),
         Vec::new()
     );
 }
@@ -582,9 +582,9 @@ fn every_edge_a_walkable_edit_touches_is_a_step_on_generated_planes() {
         }
         // The oracle.
         let after = applied(&plane, &kept);
-        let changed: BTreeSet<[i64; 2]> = kept.iter().map(|(at, _, _)| *at).collect();
+        let touched: BTreeSet<[i64; 2]> = kept.iter().map(|(at, _, _)| *at).collect();
         assert_eq!(
-            steep_edges(movement, &after, VIEW, &changed),
+            steep_edges(movement, &after, VIEW, &touched),
             Vec::new(),
             "case {case}: max_step {max_step}, kinds {kinds:?}"
         );
