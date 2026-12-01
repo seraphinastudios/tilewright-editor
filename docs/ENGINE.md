@@ -461,16 +461,28 @@ after the tool's own rule and its checks:
    edit does not touch, breaks every path, as it leaves its edges
    unjudged;
 3. with `k = max_step`, `U` the considered tiles the edit leaves at their
-   height and `d` the 4-neighbour distance through considered tiles,
+   height and `d(c, u)` the 4-neighbour distance from `c` to `u` along
+   changed cells (every tile of the path but `u` is one the edit changes),
    clamps each cell the rule changes into `[max over u of (h(u) − k·d),
    min over u of (h(u) + k·d)]`, met with the granted range. A cell no
-   tile of `U` reaches is not bounded. The bounds are a multi-source search
-   from `U` in 64-bit integers;
-4. holds a cell, leaving it at its committed height and counting it in
-   `U`, when that interval is empty, or when its clamped height still
-   differs by more than `k` from a changed side neighbour's; the bounds are
-   then worked out again, until no cell is held. Each round holds at least
-   one more cell, so it ends;
+   tile of `U` reaches so is not bounded. The bounds are a multi-source
+   search from `U` in 64-bit integers. Paths through unchanged tiles do
+   not count: the edges between them are the ground's own, and counting
+   them would let a cliff the edit does not touch bound cells far from it
+   (a cliff of 400 would freeze every cell within 50 tiles at `max_step`
+   4);
+4. holds cells, leaving them at their committed height and counting them
+   in `U`, and works the bounds out again, until no cell is held:
+   - of the cells whose interval is empty, first those whose own unchanged
+     side neighbours already leave no height, and those at a steep edge of
+     the committed ground (a side neighbour more than `k` away, a cliff's
+     edge): holding them can make room for the cells behind them. Only
+     when there are none, every cell whose interval is empty;
+   - once no interval is empty, both cells of every pair of changed side
+     neighbours whose clamped heights still differ by more than `k` (where
+     no tile of `U` reaches, or the rule's own result jumps).
+
+   Each round holds at least one more cell, so it ends;
 5. leaves out cells the clamp leaves at their committed height, as the
    rule leaves out cells it does not change, refuses with
    target.unsupported a clamped height that would stack past 32 bits, and
@@ -480,7 +492,11 @@ after the tool's own rule and its checks:
 
 So every judged side edge between two tiles of the view that touches a
 changed cell is a step both ways, whatever the ground held before: a cliff
-the edit runs into is not graded away, its cells are held. A raise of 8 on
+the edit runs into is not graded away; the cells at its edge are held and
+the cells on either side are graded toward them. A flatten to 6 of a band
+four tiles wide across a cliff from 0 to 12, under `max_step` 2, holds the
+band's two middle columns (the cliff's edge) and moves the outer ones to 2
+and 10. A raise of 8 on
 flat ground with `max_step` 2 becomes a ramp, 2 on a 3 × 3 block's ring and
 4 in its centre. The clamp reads nothing outside the active view, so an
 edge from a changed cell on the view's edge to the tile beyond it is not

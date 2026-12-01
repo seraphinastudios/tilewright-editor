@@ -44,13 +44,29 @@ needs a new recorded field.
 These were chosen by the implementing agent; the owner can revisit any of
 them.
 
+- **`d` runs along changed cells.** The brief's distance runs through
+  tiles of existing chunks. Counting paths through unchanged tiles would
+  let a cliff the edit does not touch bound cells far from it: a cliff of
+  400 in view leaves no height for any cell within 50 tiles at `max_step`
+  4. The edges between unchanged tiles are the ground's own, so the bound
+  from `u` follows paths whose every tile but `u` is changed. It counts
+  fewer paths, so it is never tighter than the brief's bound, and it is
+  still enough to make every edge the edit touches a step. Measured in
+  release on a 64 x 64 view (4,096 tiles) with a cliff of 400 and noise:
+  0.6 to 1.5 ms for strokes of 189 to 4,096 cells.
 - **A cell that cannot meet its bounds is held, not refused.** When the
   clamp interval and the range do not meet (a band between a cliff's foot
   and top that is too narrow to ramp), the cell keeps its height and
   counts as unchanged, and the bounds are worked out again; refusing the
   whole edit would make any brush stroke that touches a cliff fail, with
-  the toggle on by default. Only when every cell is held is the edit
-  refused, with change.none.
+  the toggle on by default. Of the cells with an empty interval, those
+  whose own unchanged neighbours already leave no height and those at a
+  steep edge of the ground as it is (a cliff's edge) are held first:
+  holding them can make room for the cells behind them, whose intervals
+  were empty only through them, so a band across a cliff keeps the cliff
+  and grades the ground on either side. Only when there are none are all
+  the cells with an empty interval held. Only when every cell is held is
+  the edit refused, with change.none.
 - **Changed neighbours are checked too.** The clamp bounds each cell by
   the unchanged tiles only, so where none reach (the edit covers a whole
   island of the view) or the rule's own heights jump (a raise across a

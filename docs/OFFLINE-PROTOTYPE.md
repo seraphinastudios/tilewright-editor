@@ -1341,13 +1341,12 @@ While it is on, every stroke (Raise, Lower, Flatten and Smooth) records
 `walkable: true`, and the engine clamps the tool's result into a ramp
 ([docs/ENGINE.md](ENGINE.md#keep-walkable)): each changed cell may differ
 from an unchanged tile around it by at most `max_step` per tile of
-distance, through tiles of chunks that hold content, inside the view, so
-every side step the edit touches stays a step. A cell that cannot meet
-every bound (in a band too narrow to ramp between a cliff's foot and its
-top) is held at its height. So a raise of 8 on flat ground with a 3 × 3
-brush and `max_step` 2 comes out 2 on the ring and 4 in the centre, and a
-stroke into a cliff the stroke does not cover leaves the cells at the
-cliff as they were. The marks show the clamped plan, and the status line
+distance through the changed cells, inside the view, so every side step
+the edit touches stays a step. A cell that cannot meet every bound is held
+at its height, the cells at a cliff's edge first. So a raise of 8 on flat
+ground with a 3 × 3 brush and `max_step` 2 comes out 2 on the ring and 4
+in the centre, and a stroke across a cliff keeps the cliff, holding the
+cells at its edge, and grades the ground on either side. The marks show the clamped plan, and the status line
 says so and counts the held cells: "Raising 3 cells by 1 (kept walkable),
 2 to change, 1 held to keep it walkable; release to review." When the
 clamp holds every cell the stroke is refused in the engine's words

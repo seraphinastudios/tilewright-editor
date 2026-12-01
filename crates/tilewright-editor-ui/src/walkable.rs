@@ -19,13 +19,21 @@
 //! - `U` is the considered tiles the edit leaves at their height. Each
 //!   changed cell `c` is clamped into `[max over u of (h(u) - k·d(c, u)),
 //!   min over u of (h(u) + k·d(c, u))]`, met with the granted range, where
-//!   `d` is the 4-neighbour distance through considered tiles; a cell no
-//!   tile of `U` reaches is not bounded.
-//! - A cell whose interval is empty, or whose clamped height still differs
-//!   by more than `k` from a changed side neighbour's, is held: left at
-//!   its height and counted in `U`, and the bounds are worked out again,
-//!   until no cell is held. Each round holds at least one more cell, so
-//!   this ends.
+//!   `d` is the 4-neighbour distance from `c` to `u` along changed cells
+//!   (every tile of the path but `u` is changed); a cell no tile of `U`
+//!   reaches so is not bounded. Paths through unchanged tiles are not
+//!   counted: the edges between them are the ground's own, and a cliff the
+//!   edit does not touch would otherwise bound cells far from it.
+//! - A cell whose interval is empty is held: left at its height and
+//!   counted in `U`, and the bounds are worked out again. Of the cells with
+//!   an empty interval, those whose own unchanged side neighbours already
+//!   leave no height, and those at a steep edge of the committed ground (a
+//!   side neighbour more than `k` away), are held first, as holding them
+//!   can make room for the cells behind them; only when there are none are
+//!   all the cells with an empty interval held. Once no interval is empty, two changed side neighbours
+//!   whose clamped heights still differ by more than `k` are both held,
+//!   and the bounds worked out again. Each round holds at least one more
+//!   cell, so this ends.
 //! - Cells the clamp leaves at their old height are left out, as the
 //!   tool's own rule leaves out cells it does not change.
 //!
@@ -124,11 +132,12 @@ impl Grid {
         .filter(|next| self.heights.get(*next).is_some_and(Option::is_some))
     }
 
-    /// For every tile, the largest `value(u) - step × d(tile, u)` over the
-    /// `sources` `u` that reach it, `d` counted through considered tiles:
-    /// `None` where no source reaches. Dijkstra's order on the value, as
-    /// every edge lowers it by the same `step`.
-    fn reach(&self, sources: &[(usize, i64)], step: i64) -> Vec<Option<i64>> {
+    /// For every tile of `through`, the largest `value(u) - step × d(tile,
+    /// u)` over the `sources` `u` that reach it, `d` counted along paths
+    /// whose every tile but `u` is one of `through`: `None` where no source
+    /// reaches. Dijkstra's order on the value, as every edge lowers it by
+    /// the same `step`.
+    fn reach(&self, sources: &[(usize, i64)], step: i64, through: &[bool]) -> Vec<Option<i64>> {
         let mut best: Vec<Option<i64>> = vec![None; self.heights.len()];
         let mut queue = BinaryHeap::new();
         for &(index, value) in sources {
@@ -142,7 +151,7 @@ impl Grid {
                 continue;
             }
             let next_value = value.saturating_sub(step);
-            for next in self.neighbours(index) {
+            for next in self.neighbours(index).filter(|next| through[*next]) {
                 if best[next].is_none_or(|known| next_value > known) {
                     best[next] = Some(next_value);
                     queue.push((next_value, next));
@@ -196,10 +205,11 @@ pub fn keep(
             .filter(|(index, _)| !moving[*index])
             .filter_map(|(index, height)| height.map(|height| (index, height)))
             .collect();
-        let low = grid.reach(&sources, step);
+        let low = grid.reach(&sources, step, &moving);
         let negated: Vec<(usize, i64)> = sources.iter().map(|&(i, h)| (i, -h)).collect();
-        let high = grid.reach(&negated, step);
-        // Each changed tile's clamped height, or `None` when it is held.
+        let high = grid.reach(&negated, step, &moving);
+        // Each changed tile's clamped height, or `None` when its interval is
+        // empty.
         let mut clamped: BTreeMap<usize, Option<i64>> = BTreeMap::new();
         for (index, (_, _, after)) in indices.iter().zip(changes) {
             let Some(index) = *index else { continue };
@@ -213,17 +223,34 @@ pub fn keep(
                 (lowest <= highest).then(|| i64::from(*after).clamp(lowest, highest)),
             );
         }
-        let mut held: Vec<usize> = clamped
+        let empty: Vec<usize> = clamped
             .iter()
             .filter(|(_, height)| height.is_none())
             .map(|(index, _)| *index)
             .collect();
-        for (&index, height) in &clamped {
-            let Some(height) = *height else { continue };
-            for next in grid.neighbours(index) {
-                if let Some(Some(other)) = clamped.get(&next)
-                    && (height - other).unsigned_abs() > step.unsigned_abs()
-                {
+        // Held first, of the cells with an empty interval: those whose own
+        // unchanged neighbours already leave no height, and those at a
+        // steep edge of the ground as it is (a cliff's edge). Holding them
+        // can make room for the cells behind them, whose intervals were
+        // empty only through them. Only when there are none are all the
+        // cells with an empty interval held.
+        let first: Vec<usize> = empty
+            .iter()
+            .copied()
+            .filter(|&index| stuck(&grid, &moving, index, step, [min, max]))
+            .collect();
+        let mut held = if first.is_empty() { empty } else { first };
+        // Once no interval is empty, changed neighbours are compared.
+        if held.is_empty() {
+            for (&index, height) in &clamped {
+                let Some(height) = *height else { continue };
+                if grid.neighbours(index).any(|next| {
+                    clamped.get(&next).is_some_and(|other| {
+                        other.is_some_and(|other| {
+                            (height - other).unsigned_abs() > step.unsigned_abs()
+                        })
+                    })
+                }) {
                     held.push(index);
                 }
             }
@@ -243,6 +270,30 @@ pub fn keep(
             moving[index] = false;
         }
     }
+}
+
+/// Whether changed tile `index` cannot move or must wait: its unchanged
+/// side neighbours alone leave no height within `step` of each of them in
+/// `[min, max]`, or it is at a steep edge of the committed ground (a side
+/// neighbour whose height differs from its own by more than `step`).
+fn stuck(grid: &Grid, moving: &[bool], index: usize, step: i64, [min, max]: [i64; 2]) -> bool {
+    let Some(own) = grid.heights[index] else {
+        return true;
+    };
+    let (mut lowest, mut highest) = (min, max);
+    for next in grid.neighbours(index) {
+        let Some(height) = grid.heights[next] else {
+            continue;
+        };
+        if (height - own).abs() > step {
+            return true;
+        }
+        if !moving[next] {
+            lowest = lowest.max(height - step);
+            highest = highest.min(height + step);
+        }
+    }
+    lowest > highest
 }
 
 /// How keeping an edit walkable changed what its own rule would do:

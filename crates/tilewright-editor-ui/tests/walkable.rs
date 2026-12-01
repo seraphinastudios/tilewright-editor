@@ -322,9 +322,11 @@ fn each_tool_keeps_its_own_plan_walkable() {
 }
 
 #[test]
-fn smoothing_across_a_cliff_the_edit_does_not_end_holds_every_cell() {
+fn smoothing_across_a_cliff_holds_the_cells_at_its_edge() {
     // A cliff of 12 east of x = 3 that runs past the stroke's rows: no
-    // grading of rows 2 to 4 alone can make it walkable.
+    // grading of rows 2 to 4 alone can make it walkable, so the cells at
+    // its edge (x = 3 and 4) keep their heights, and x = 2, which the
+    // smooth pulls up to 1, keeps within 2 of its neighbours.
     let (_dir, mut session) = fixture(|[x, _]| if x >= 4 { 12 } else { 0 }, Some(2));
     let action = Action::SmoothHeights {
         plane: "main".into(),
@@ -334,10 +336,18 @@ fn smoothing_across_a_cliff_the_edit_does_not_end_holds_every_cell() {
         walkable: true,
         expected: revision(&session),
     };
-    let error = session
-        .dispatch(action, &mut Records::default())
-        .unwrap_err();
-    assert_eq!(error.code(), RefusalCode::ChangeNone);
+    session.dispatch(action, &mut Records::default()).unwrap();
+    assert_eq!(
+        pending(&session),
+        (2..5).map(|y| ([2, y], 1)).collect::<BTreeMap<_, _>>()
+    );
+    assert!(
+        session.pending_warnings().contains(
+            &"Kept walkable (steps of at most 2): 6 cells held at their height.".to_owned()
+        ),
+        "{:?}",
+        session.pending_warnings()
+    );
 }
 
 #[test]
@@ -359,7 +369,9 @@ fn a_cell_that_cannot_meet_its_neighbours_is_held() {
     // Each band cell must be within 2 of 0 and of 12: no height is.
     assert_eq!(error.code(), RefusalCode::ChangeNone);
     // Four tiles x = 2..=5 between 0 at x = 1 and 12 at x = 6 cannot
-    // climb 12 in five steps of 2 either: every cell is held.
+    // climb 12 in five steps of 2 either. The cells at the cliff's edge
+    // (x = 3 and 4) are held first; then x = 2 lies between 0 and 0 and
+    // rises to 2, and x = 5 between 12 and 12 and sinks to 10.
     let cells: Vec<[i64; 2]> = (2..6).flat_map(|x| (0..6).map(move |y| [x, y])).collect();
     let action = Action::FlattenHeights {
         plane: "main".into(),
@@ -369,10 +381,16 @@ fn a_cell_that_cannot_meet_its_neighbours_is_held() {
         walkable: true,
         expected: revision(&session),
     };
-    let error = session
-        .dispatch(action, &mut Records::default())
-        .unwrap_err();
-    assert_eq!(error.code(), RefusalCode::ChangeNone);
+    session.dispatch(action, &mut Records::default()).unwrap();
+    assert_eq!(
+        pending(&session),
+        (0..6)
+            .flat_map(|y| [([2, y], 2), ([5, y], 10)])
+            .collect::<BTreeMap<_, _>>()
+    );
+    session
+        .dispatch(Action::Cancel, &mut Records::default())
+        .unwrap();
     // Six tiles x = 1..=6 between 0 at x = 0 and 12 at x = 7 can: seven
     // steps of 2 climb 14.
     let cells: Vec<[i64; 2]> = (1..7).flat_map(|x| (0..6).map(move |y| [x, y])).collect();
@@ -691,11 +709,31 @@ fn an_empty_chunk_breaks_paths_unless_the_edit_changes_it() {
     );
     // Raising (5, 1), inside the empty chunk, to 5: the chunk then holds
     // content, so it counts as present: its tiles at 0 bound the cell to
-    // 1, and (3, 1) at 10 two steps away to at least 8; no height meets
-    // both, so it is held.
+    // 1.
     let changes = vec![([5, 1], 0, 5)];
     assert_eq!(
         walkable::keep(&plane, &catalog, 0, grant, movement, &changes),
+        vec![([5, 1], 0, 1)]
+    );
+    // Raising (4, 1) to 5, next to (3, 1) at 10: the chunk's tiles at 0
+    // bound it to 1, (3, 1) to at least 9; no height meets both, so it is
+    // held.
+    let changes = vec![([4, 1], 0, 5)];
+    assert_eq!(
+        walkable::keep(&plane, &catalog, 0, grant, movement, &changes),
+        Vec::new()
+    );
+    // A chunk gaining content makes its edges judged: after the raise of
+    // (5, 1), the edge between (3, 1) at 10 and (4, 1) at 0, which the edit
+    // leaves alone, is judged and steep. The clamp keeps only the edges it
+    // touches.
+    let after = applied(&plane, &[([5, 1], 0, 1)]);
+    assert_eq!(
+        steep_edges(movement, &after, VIEW, &BTreeSet::from([[4, 1]])).len(),
+        1
+    );
+    assert_eq!(
+        steep_edges(movement, &after, VIEW, &BTreeSet::from([[5, 1]])),
         Vec::new()
     );
     // Raising (8, 1), in the filled chunk east of the empty one, to 5: the
@@ -705,6 +743,45 @@ fn an_empty_chunk_breaks_paths_unless_the_edit_changes_it() {
     assert_eq!(
         walkable::keep(&plane, &catalog, 0, grant, movement, &changes),
         vec![([8, 1], 0, 1)]
+    );
+}
+
+#[test]
+fn a_cliff_the_edit_does_not_touch_bounds_nothing() {
+    let catalog = catalog();
+    let template = open_template();
+    let movement = Movement {
+        max_step: 1,
+        fall_unit: 3,
+    };
+    let grant = HeightGrant {
+        min: -200,
+        max: 200,
+    };
+    let mut kinds = BTreeMap::new();
+    for cx in 0..3 {
+        for cy in 0..3 {
+            kinds.insert((cx, cy), Kind::Filled);
+        }
+    }
+    // A cliff of 100 east of x = 5, which the edit does not touch.
+    let plane = generated_plane(&template, &kinds, &mut |[x, _]| {
+        if x >= 6 { 100 } else { 0 }
+    });
+    // Raising (3, 3) by 5: its neighbours at 0 bound it to 1. The cliff
+    // top, three tiles away through unchanged ground, does not: the bound
+    // follows changed cells only.
+    assert_eq!(
+        walkable::keep(&plane, &catalog, 0, grant, movement, &[([3, 3], 0, 5)]),
+        vec![([3, 3], 0, 1)]
+    );
+    // Raising the whole row 3 from x = 0 to 5 by 5: each cell is next to
+    // unchanged ground at 0, so each rises to 1; (5, 3) is also next to the
+    // cliff top at 100, so it is held.
+    let row: Vec<HeightChange> = (0..6).map(|x| ([x, 3], 0, 5)).collect();
+    assert_eq!(
+        walkable::keep(&plane, &catalog, 0, grant, movement, &row),
+        (0..5).map(|x| ([x, 3], 0, 1)).collect::<Vec<_>>()
     );
 }
 
