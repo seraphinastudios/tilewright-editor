@@ -49,10 +49,10 @@ Dependency notice text in `THIRD_PARTY_NOTICES.md` is retained verbatim from
 `d7c4b02199fee7c5d21a5ae7d8cfa79a6ef5bb2fc834d6e9058e89c825efdc55`)
 `unicode-ident` 1.0.27 `LICENSE-UNICODE` (Unicode-3.0; archive SHA-256
 `a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563`)
-and `icu_segmenter` 2.4.0 `LICENSE` (Unicode-3.0; archive SHA-256
-`61b195dc605f81aa181bec9b3bd14e26cc71b903e4644f6af578ca9772c7a710`;
+and `icu_segmenter` 2.3.0 `LICENSE` (Unicode-3.0; archive SHA-256
+`82d07aafccd67af15d02512a6adf5896fbc5ed00f2e99b471d2efa14016db3db`;
 file SHA-256 `f367c1b8e1aa262435251e442901da4607b4650e0e63a026f5044473ecfb90f2`,
-identical in every locked ICU4X 2.4.0 and support crate that the renderer's
+identical in every locked ICU4X 2.3.0 and support crate that the renderer's
 Parley text layout brings in).
 Transformation: verbatim license notice inclusion for binary/source package
 attribution; no dependency implementation is copied into editor source.
@@ -112,24 +112,24 @@ record is needed.
 ## Shared UI field
 
 The shared text field (the default for every text draft) uses `tilewright-ui` and
-`tilewright-ui-render` **0.1.3** from crates.io (MIT, Seraphina Studios),
+`tilewright-ui-render` **0.1.4** from crates.io (MIT, Seraphina Studios),
 archive SHA-256
-`cc5e6ed975a8d051256781e38ec46753ce52a4ecff3278554a2adbf2b0d8f03e` and
-`ee883713e67356870315b87bbc855008924b57e98095b932355b745df4edd02b`, which
+`71510e28c605e29c4747b36fe456008e98ccf1f419e291438bb8c5cb4215e5ea` and
+`360fec67fc0f6c442e40f2538eb5f2c26c5cd185f25ce640d3957d2f03b67f1a`, which
 match the crates.io index and the `SHA256SUMS` of the
-[v0.4.0 release](https://github.com/seraphinastudios/tilewright-ui/releases/tag/v0.4.0)
-(the source release that carries crate version 0.1.3), source revision
-`2cb928ec3581777c2a64e633aa2b21764b53c999`. They are
+[v0.5.0 release](https://github.com/seraphinastudios/tilewright-ui/releases/tag/v0.5.0)
+(the source release that carries crate version 0.1.4), source revision
+`c2f67b62bae634ca2742a61d4d3e33da322725dc`. They are
 dependencies, not reused source: no file of them is copied into this
 repository; the two adaptations are recorded below. Their text editing was itself adapted from this repository's
 `text_input.rs` (their own `PROVENANCE.md` records it). They pin renderer
-0.7.2, the editor's own, so the lock holds one renderer.
+0.7.3, the editor's own, so the lock holds one renderer.
 
 - **Adapted from tilewright-ui-render 0.1.1.** The editor's own text field
   steps its caret with the rule of `tilewright-ui-render` 0.1.1 (source
   release v0.2.0, source revision `9a7e2174ec8a25369bf8ffcb615a8a58a3f605ea`;
-  0.1.2 kept the same rule, and 0.1.3, the version above, adds the guard
-  fix of the next record): `src/lib.rs` `step_visual`, `same_position` and the
+  0.1.2 kept the same rule, 0.1.3 adds the guard fix of the next record,
+  and 0.1.4, the version above, keeps both): `src/lib.rs` `step_visual`, `same_position` and the
   constants `SAME_CARET_POSITION` (1/64 px) and `MAXIMUM_STEPS` (4), into
   `crates/tilewright-editor-app/src/workspace_render.rs` `step_caret`,
   `SAME_CARET_POSITION` and `MAXIMUM_CARET_STEPS`. Transformation: the same
@@ -160,19 +160,21 @@ repository; the two adaptations are recorded below. Their text editing was itsel
   `step_caret`. Transformation: the same conditions on the editor's
   `TextInputSnapshot` markers and `UnicodeLayout` caret rectangles, comparing
   committed bytes; the press's direction is computed inside `step_caret`
-  from its motion; doc comments paraphrased. Same owner and licence: no notice beyond this record is needed.
+  from its motion; doc comments paraphrased. The pinned 0.1.4 `src/lib.rs`
+  differs from 0.1.3's only in one doc comment that names `tilewright-scene`
+  0.7.3, so the port still matches the pinned source. Same owner and licence: no notice beyond this record is needed.
 
 ## Shared renderer UI font
 
 The package policy and production Cargo graph pin `tilewright-render-ui`
-**0.7.2** from crates.io, archive SHA-256
-`bcabc25037b79ca46641b9f6e22c3dd17a56e4c6151ad56d440ac7b17a3ea050`.
-All eight renderer 0.7.2 registry archives match the immutable renderer
-[v1.29.0 release](https://github.com/seraphinastudios/tilewright-renderer/releases/tag/v1.29.0),
-source revision `f1afc4d25f1c0b6203bba47135000c4f6c8d72ea`, release manifest
-SHA-256 `de8c7893e7d52deb52a35c6cdf4639ce13dcfe1eb2ac90554e82e099ba35d41c`.
+**0.7.3** from crates.io, archive SHA-256
+`2c057df5bc5e1cb00e6c6524b4f238a22d35a3f1129803feda9a8584cfc56ddc`.
+All eight renderer 0.7.3 registry archives match the immutable renderer
+[v1.30.0 release](https://github.com/seraphinastudios/tilewright-renderer/releases/tag/v1.30.0),
+source revision `692e800e3e4ddfe2a3f269de792e7f825390e794`, release manifest
+SHA-256 `5b0cc6e6fb22abc5018aea6acd2fa961353d4454e057ceebd01bc92bbeea0735`.
 Its bundled font, atlas, metrics and Unicode font-pack metadata are
-byte-identical to 0.7.1, so the font notice policy hashes are unchanged.
+byte-identical to 0.7.2, so the font notice policy hashes are unchanged.
 This attribution and dependency migration do not claim text-coverage acceptance.
 
 The shared renderer implementation is MIT. Its bundled Roboto Mono source,
@@ -210,7 +212,7 @@ producer assets and attribution. The original neutral-sample asset allowlist
 is independent of these dependency assets and remains exact.
 
 The cargo-deny OFL exception uses the exact package specification
-`tilewright-render-ui@0.7.2`, following the pinned
+`tilewright-render-ui@0.7.3`, following the pinned
 [cargo-deny 0.20.2 license exception](https://github.com/EmbarkStudios/cargo-deny/blob/0.20.2/docs/src/checks/licenses/cfg.md#the-exceptions-field-optional)
 and [exact PackageSpecs syntax](https://github.com/EmbarkStudios/cargo-deny/blob/0.20.2/docs/src/checks/cfg.md#exact).
 No global OFL allowance is added.
@@ -221,7 +223,7 @@ The editor packages the unchanged source fonts and original per-family OFL
 notices in `font-pack/`, separately from the shared renderer's public crate.
 The crate supplies only the exact `assets/unicode-font-pack.json` metadata.
 Production preparation/staging obtains this metadata from the immutable
-checksum-verified `tilewright-render-ui` 0.7.2 registry archive; local candidate
+checksum-verified `tilewright-render-ui` 0.7.3 registry archive; local candidate
 metadata is an explicit separate mode and never establishes registry proof.
 
 The 17 faces are Noto Sans, Arabic, Hebrew, Devanagari, Bengali, Gujarati,

@@ -402,7 +402,7 @@ def copy_tree(source, destination):
 
 # What the receipt and the editor's frame records call the shared field,
 # which every text draft uses unless --editor-text-field opts out.
-SHARED_STRING_FIELD = 'tilewright-ui 0.1.3'
+SHARED_STRING_FIELD = 'tilewright-ui 0.1.4'
 # The note --shared-string-field prints on stderr: stdout carries the
 # helper's JSON lines, and this is about the command line, not the session.
 SHARED_FLAG_NOTE = ('--shared-string-field: the shared text field is now the default, '
