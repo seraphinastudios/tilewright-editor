@@ -197,16 +197,16 @@ class ProposalOptionTests(unittest.TestCase):
             receipt = json.loads((session / 'provision.json').read_text())
             # The shared field is the default, named as the editor's frame
             # records name it.
-            self.assertEqual(receipt['string_field'], 'tilewright-ui 0.1.3')
+            self.assertEqual(receipt['string_field'], 'tilewright-ui 0.1.4')
             self.assertEqual(sorted(receipt), ['copy', 'font_pack', 'format', 'platform', 'roots', 'scope',
                                                'string_field'])
             self.assertEqual(sorted(receipt['roots']), ['evidence', 'recovery', 'session', 'world'])
 
     def test_the_opt_out_is_recorded_and_the_old_switch_only_adds_a_note(self):
         cases = [
-            ((), {'string_field': 'tilewright-ui 0.1.3'}, b''),
+            ((), {'string_field': 'tilewright-ui 0.1.4'}, b''),
             (('--editor-text-field',), {'editor_text_field': True}, b''),
-            (('--shared-string-field',), {'string_field': 'tilewright-ui 0.1.3'},
+            (('--shared-string-field',), {'string_field': 'tilewright-ui 0.1.4'},
              provision.SHARED_FLAG_NOTE.encode() + b'\n'),
         ]
         for extra, members, stderr in cases:

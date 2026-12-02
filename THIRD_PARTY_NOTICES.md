@@ -6,9 +6,9 @@ SBOM.
 
 - `tilewright-source`, `tilewright-edit` and `tilewright-jsonc` 0.2.4
   (tilewright-world): MIT.
-- `tilewright-scene` and `tilewright-render-*` 0.7.2 (tilewright-renderer): MIT
+- `tilewright-scene` and `tilewright-render-*` 0.7.3 (tilewright-renderer): MIT
   implementation; `tilewright-render-ui` also bundles OFL-1.1 font data.
-- `tilewright-ui` and `tilewright-ui-render` 0.1.3 (tilewright-ui): MIT. They
+- `tilewright-ui` and `tilewright-ui-render` 0.1.4 (tilewright-ui): MIT. They
   draw the shared text field and bring no further crate.
 - `sdl3` Rust bindings: MIT.
 - SDL native library: Zlib License.
@@ -19,12 +19,13 @@ SBOM.
 - `wgpu` and graphics/shader support: MIT or Apache-2.0, with exact versions
   and selected alternatives recorded by the dependency license check/SBOM.
 - Shared renderer text layout: `parley`, `parley_engine`, `parley_data`,
-  `fontique` 0.12.0, `parlance` 0.1.1, `swash` 0.2.10, `skrifa` 0.44.0,
-  `read-fonts` 0.41.0 and `font-types` 0.12.7: MIT or Apache-2.0;
-  `parley_emoji` 0.12.0 and `harfrust` 0.12.0: MIT. `fontique` is built
+  `fontique` 0.13.0, `parlance` 0.1.1, `swash` 0.2.10, `skrifa` 0.44.0 and
+  0.49.0, `read-fonts` 0.41.0 and 0.46.0 and `font-types` 0.12.7: MIT or
+  Apache-2.0; `parley_emoji` 0.13.0 and `harfrust` 0.15.0: MIT. `fontique` is built
   without its `system` feature, so no system font discovery is linked.
-- ICU4X line breaking, segmentation and character properties: `icu_*` 2.4.0
-  (including their compiled `*_data` crates), `zerovec`, `zerotrie`,
+- ICU4X line breaking, segmentation and character properties: `icu_*` 2.3.0
+  (including their compiled `*_data` crates; `icu_locale_core` and
+  `icu_provider` stay at 2.4.0), `zerovec`, `zerotrie`,
   `zerofrom`, `yoke`, `litemap`, `tinystr`, `writeable` and `potential_utf`:
   Unicode License v3. `parley_data` also embeds pre-generated ICU4X/Unicode
   data. The Unicode notice is reproduced below. Exact dependency licenses are
@@ -97,7 +98,7 @@ not be used in advertising or otherwise to promote the sale, use or other
 dealings in these Data Files or Software without prior written
 authorization of the copyright holder.
 
-## ICU4X 2.4.0 — Unicode data notice
+## ICU4X 2.3.0 — Unicode data notice
 
 UNICODE LICENSE V3
 
@@ -148,7 +149,7 @@ ICU 1.8.1 to ICU 57.1 © 1995-2016 International Business Machines Corporation a
 
 ## Shared renderer UI font — OFL 1.1
 
-`tilewright-render-ui` 0.7.2 combines MIT implementation with bundled Roboto Mono
+`tilewright-render-ui` 0.7.3 combines MIT implementation with bundled Roboto Mono
 font source and derived atlas, metrics and glyph data under **SIL Open Font
 License 1.1 (`OFL-1.1`)**. The exact released registry archive is pinned in
 `Cargo.lock`; its checksum and source/notice hashes are recorded in
