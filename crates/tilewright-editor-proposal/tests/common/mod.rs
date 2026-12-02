@@ -255,6 +255,7 @@ pub fn edit(kind: usize, expected: [u8; 32]) -> Action {
             layer: 0,
             cells: (0..8).flat_map(|x| (0..2).map(move |y| [x, y])).collect(),
             amount: 5,
+            walkable: false,
             expected,
         },
         // Smooth the view's rows 1 to 3, across the raised edge.
@@ -263,6 +264,7 @@ pub fn edit(kind: usize, expected: [u8; 32]) -> Action {
             layer: 0,
             cells: (0..8).flat_map(|x| (1..4).map(move |y| [x, y])).collect(),
             kernel: 1,
+            walkable: false,
             expected,
         },
         // A stamp: two markers on one tile, a stone and a bush near them.
@@ -280,6 +282,7 @@ pub fn edit(kind: usize, expected: [u8; 32]) -> Action {
             layer: 0,
             cells: (0..8).flat_map(|x| (0..3).map(move |y| [x, y])).collect(),
             target: -2,
+            walkable: false,
             expected,
         },
     }

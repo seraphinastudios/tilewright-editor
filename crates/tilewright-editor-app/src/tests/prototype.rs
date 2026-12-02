@@ -108,6 +108,7 @@ fn application_with_source(prepare: impl FnOnce(&Path)) -> (tempfile::TempDir, A
         presented_text_revision: None,
         stroke_mask: None,
         hover: super::Hover::default(),
+        stroke_plans: std::cell::RefCell::new(Vec::new()),
         prepared_scenes: 1,
         preview_omitted: false,
         highlight_omitted: false,
@@ -2302,6 +2303,9 @@ mod road;
 
 #[path = "road_grade.rs"]
 mod road_grade;
+
+#[path = "walkable_mode.rs"]
+mod walkable_mode;
 
 #[path = "favourites.rs"]
 mod favourites;

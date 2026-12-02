@@ -45,6 +45,13 @@ pub const KINDS: [(&str, &[&str]); 21] = [
     ("set_portal", &["uid", "target"]),
 ];
 
+/// The action kinds that may also hold `walkable`, which is optional:
+/// the height edits.
+pub const WALKABLE_KINDS: [&str; 3] = ["adjust_heights", "flatten_heights", "smooth_heights"];
+
+/// The schema of a height edit's optional `walkable`.
+const WALKABLE: &str = r#"{"type":"boolean","default":false,"description":"Keep the edit walkable: after the action's own rule, each changed cell is clamped so that every side step it makes with the tiles around it, within the catalog's active view, is at most the World profile's movement.max_step either way (the overview tool reports movement). A cell is clamped into [h(u) - max_step * d, h(u) + max_step * d] for every tile u the edit leaves at its height, d the number of side steps from it to u through cells the edit changes, kept in the granted range, and kept between its height before and the action's new height (an edit is reduced, never reversed); a cell that cannot meet every bound (first those at a cliff's edge), or still steps more than max_step to a changed neighbour, is held at its height, and the bounds are worked out again. Cells the clamp leaves at their height are left out. Refused when the profile has no movement. Omit it, or false, for the rule alone."}"#;
+
 /// A string of an action: at most [`limits::TEXT_BYTES`] bytes (the
 /// schema can only count characters) and no NUL.
 fn text() -> String {
@@ -139,7 +146,8 @@ fn member(kind: &str, name: &str) -> String {
 }
 
 /// The schema of the `action` argument: one choice per kind, each with
-/// exactly its members, all required (`null` for an absent option). The
+/// exactly its members, all required (`null` for an absent option) but a
+/// height edit's optional `walkable`. The
 /// choices are an `anyOf`, which more hosts take than `oneOf`; their `kind`
 /// consts already exclude each other. Fixed-length arrays are `items` with
 /// `minItems` and `maxItems`, which draft-07 and 2020-12 read alike.
@@ -159,6 +167,9 @@ pub fn action_schema() -> String {
             let _ = write!(properties, r#","{name}":{}"#, member(kind, name));
             let _ = write!(required, r#","{name}""#);
         }
+        if WALKABLE_KINDS.contains(kind) {
+            let _ = write!(properties, r#","walkable":{WALKABLE}"#);
+        }
         let _ = write!(properties, r#","expected":{revision}"#);
         required.push_str(r#","expected""#);
         let _ = write!(
@@ -167,7 +178,7 @@ pub fn action_schema() -> String {
         );
     }
     format!(
-        r#"{{"type":"object","properties":{{"kind":{{"enum":[{kinds}]}}}},"required":["kind","expected"],"anyOf":[{choices}],"description":"One Action in the proposal format's form (docs/PROPOSALS.md): kind and exactly that kind's members, every one present, null for an absent option. Strings count UTF-8 bytes on the server: at most {} bytes."}}"#,
+        r#"{{"type":"object","properties":{{"kind":{{"enum":[{kinds}]}}}},"required":["kind","expected"],"anyOf":[{choices}],"description":"One Action in the proposal format's form (docs/PROPOSALS.md): kind and exactly that kind's members, every one present (but a height edit's walkable, which may be left out), null for an absent option. Strings count UTF-8 bytes on the server: at most {} bytes."}}"#,
         limits::TEXT_BYTES
     )
 }
@@ -180,10 +191,24 @@ pub fn action_schema() -> String {
 /// `amount`, `kernel`, a flatten's `target`, the cells of `cells`, a stamp
 /// object's `offset`, and a portal target's `layer` and `at`; a field `value`
 /// is never touched, so it keeps its kind; the decoder then gives it
-/// `serde_json`'s form (docs/ENGINE.md, Field values).
+/// `serde_json`'s form (docs/ENGINE.md, Field values). A height edit's
+/// `walkable` of `false` is dropped: the proposal form writes it only as
+/// `true`.
 pub fn normalized(action: &Value) -> Value {
+    let height_edit = action
+        .get("kind")
+        .and_then(Value::as_str)
+        .is_some_and(|kind| WALKABLE_KINDS.contains(&kind));
     let mut action = action.clone();
     if let Value::Object { members, .. } = &mut action {
+        // A height edit's `walkable` of false is the action without it,
+        // the proposal format's one form.
+        if height_edit {
+            members.retain(|member| {
+                member.key != "walkable"
+                    || !matches!(member.value, Value::Bool { value: false, .. })
+            });
+        }
         for member in members {
             match member.key.as_str() {
                 "x" | "y" | "layer" | "seed" | "amount" | "kernel" => whole(&mut member.value),

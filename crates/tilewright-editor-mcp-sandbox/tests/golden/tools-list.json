@@ -630,6 +630,11 @@
                       ],
                       "description": "How much to raise (positive) or lower (negative) the tile height of each cell, once each, never 0. Needs the catalog's editing.heights range (the catalog tool reports it as heights): each cell becomes its height plus amount, kept from min to max. Cells at or beyond the end of the range the amount moves toward, and cells of map chunks that do not exist, are left out. A cell beyond the other end moves by amount and is kept in the range; if amount does not bring it into the range, the whole action is refused, naming the amount it needs."
                     },
+                    "walkable": {
+                      "type": "boolean",
+                      "default": false,
+                      "description": "Keep the edit walkable: after the action's own rule, each changed cell is clamped so that every side step it makes with the tiles around it, within the catalog's active view, is at most the World profile's movement.max_step either way (the overview tool reports movement). A cell is clamped into [h(u) - max_step * d, h(u) + max_step * d] for every tile u the edit leaves at its height, d the number of side steps from it to u through cells the edit changes, kept in the granted range, and kept between its height before and the action's new height (an edit is reduced, never reversed); a cell that cannot meet every bound (first those at a cliff's edge), or still steps more than max_step to a changed neighbour, is held at its height, and the bounds are worked out again. Cells the clamp leaves at their height are left out. Refused when the profile has no movement. Omit it, or false, for the rule alone."
+                    },
                     "expected": {
                       "type": "string",
                       "pattern": "^[0-9a-f]{64}$",
@@ -685,6 +690,11 @@
                       "maximum": 1024,
                       "description": "The height to flatten each cell to. Needs the catalog's editing.heights range (the catalog tool reports it as heights), and target must lie in it. Each cell becomes target, wherever it was, also a cell outside the range, which is how one is brought back into it. Cells already at target, and cells of map chunks that do not exist, are left out."
                     },
+                    "walkable": {
+                      "type": "boolean",
+                      "default": false,
+                      "description": "Keep the edit walkable: after the action's own rule, each changed cell is clamped so that every side step it makes with the tiles around it, within the catalog's active view, is at most the World profile's movement.max_step either way (the overview tool reports movement). A cell is clamped into [h(u) - max_step * d, h(u) + max_step * d] for every tile u the edit leaves at its height, d the number of side steps from it to u through cells the edit changes, kept in the granted range, and kept between its height before and the action's new height (an edit is reduced, never reversed); a cell that cannot meet every bound (first those at a cliff's edge), or still steps more than max_step to a changed neighbour, is held at its height, and the bounds are worked out again. Cells the clamp leaves at their height are left out. Refused when the profile has no movement. Omit it, or false, for the rule alone."
+                    },
                     "expected": {
                       "type": "string",
                       "pattern": "^[0-9a-f]{64}$",
@@ -739,6 +749,11 @@
                       "minimum": 1,
                       "maximum": 1,
                       "description": "The smoothing rule's version; only 1 exists. Needs the catalog's editing.heights range (the catalog tool reports it as heights). Each cell becomes the weighted mean of the 5 x 5 tiles centred on it, weighted 1, 4, 6, 4, 1 across times 1, 4, 6, 4, 1 down (the cell itself 36 of 256), rounded to the nearest whole number, an exact half toward the cell's own height. Every height read is the committed one, clamped into the range, so the result is always in the range and the order of cells does not matter. Tiles not listed in cells are read too; a tile outside the catalog's active view or in a map chunk that does not exist is left out of the mean, so cells within two tiles of the view's edge depend on where it ends. Cells whose height would not change, and cells of map chunks that do not exist, are left out. A repeated action smooths further until the ground rests; an even slope is kept where all 25 tiles are read."
+                    },
+                    "walkable": {
+                      "type": "boolean",
+                      "default": false,
+                      "description": "Keep the edit walkable: after the action's own rule, each changed cell is clamped so that every side step it makes with the tiles around it, within the catalog's active view, is at most the World profile's movement.max_step either way (the overview tool reports movement). A cell is clamped into [h(u) - max_step * d, h(u) + max_step * d] for every tile u the edit leaves at its height, d the number of side steps from it to u through cells the edit changes, kept in the granted range, and kept between its height before and the action's new height (an edit is reduced, never reversed); a cell that cannot meet every bound (first those at a cliff's edge), or still steps more than max_step to a changed neighbour, is held at its height, and the bounds are worked out again. Cells the clamp leaves at their height are left out. Refused when the profile has no movement. Omit it, or false, for the rule alone."
                     },
                     "expected": {
                       "type": "string",
@@ -1342,7 +1357,7 @@
                   "additionalProperties": false
                 }
               ],
-              "description": "One Action in the proposal format's form (docs/PROPOSALS.md): kind and exactly that kind's members, every one present, null for an absent option. Strings count UTF-8 bytes on the server: at most 4096 bytes."
+              "description": "One Action in the proposal format's form (docs/PROPOSALS.md): kind and exactly that kind's members, every one present (but a height edit's walkable, which may be left out), null for an absent option. Strings count UTF-8 bytes on the server: at most 4096 bytes."
             }
           },
           "required": [

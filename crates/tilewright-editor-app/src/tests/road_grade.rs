@@ -194,6 +194,7 @@ fn grades_exactly_the_roads_cells(prepare: fn(&Path)) {
                 layer: 0,
                 cells: cells.clone(),
                 target: height(&app, clicked[0][0], clicked[0][1]),
+                walkable: false,
                 expected: revision,
             },
             RoadGrade::Smooth => Action::SmoothHeights {
@@ -201,6 +202,7 @@ fn grades_exactly_the_roads_cells(prepare: fn(&Path)) {
                 layer: 0,
                 cells: cells.clone(),
                 kernel: 1,
+                walkable: false,
                 expected: revision,
             },
         };

@@ -234,7 +234,8 @@ impl BuiltRoad {
     /// [`Action::SmoothHeights`] with kernel
     /// [`crate::sculpt::SMOOTH_KERNEL`]. The engine checks it as it checks
     /// every height edit (the range, the view, the cell cap, nothing to
-    /// change).
+    /// change). With `walkable` the edit is kept walkable
+    /// ([`crate::walkable`]).
     ///
     /// # Errors
     /// [`Self::flatten_target`]'s refusals.
@@ -244,6 +245,7 @@ impl BuiltRoad {
         committed: &World,
         catalog: &PreviewCatalog,
         expected: [u8; 32],
+        walkable: bool,
     ) -> Result<Action, String> {
         Ok(match grade {
             RoadGrade::Flatten => Action::FlattenHeights {
@@ -251,6 +253,7 @@ impl BuiltRoad {
                 layer: self.layer,
                 cells: self.cells.clone(),
                 target: self.flatten_target(committed, catalog)?,
+                walkable,
                 expected,
             },
             RoadGrade::Smooth => Action::SmoothHeights {
@@ -258,6 +261,7 @@ impl BuiltRoad {
                 layer: self.layer,
                 cells: self.cells.clone(),
                 kernel: crate::sculpt::SMOOTH_KERNEL,
+                walkable,
                 expected,
             },
         })

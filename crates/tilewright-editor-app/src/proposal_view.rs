@@ -1685,18 +1685,21 @@ pub(super) fn action_words(action: &Action, world: &World, catalog: &PreviewCata
             layer,
             cells,
             amount,
+            walkable,
             ..
         } => {
             // How many cells the engine's own plan would change in the
             // person's world, as scatter's words say; nothing when it would
             // refuse for another reason.
-            let plan =
-                tilewright_editor_ui::sculpt::plan(world, catalog, plane, *layer, cells, *amount);
+            let plan = tilewright_editor_ui::sculpt::plan(
+                world, catalog, plane, *layer, cells, *amount, *walkable,
+            );
             format!(
-                "{} {} by {}{}{} (on {}/{layer})",
+                "{} {} by {}{}{}{} (on {}/{layer})",
                 if *amount < 0 { "Lower" } else { "Raise" },
                 cells_words(cells.len()),
                 amount.unsigned_abs(),
+                kept_walkable(*walkable),
                 height_effect(plan, catalog.editing().heights.is_some()),
                 outside(catalog, plane, *layer, cells),
                 shown(plane)
@@ -1707,10 +1710,11 @@ pub(super) fn action_words(action: &Action, world: &World, catalog: &PreviewCata
             layer,
             cells,
             target,
+            walkable,
             ..
         } => {
             let plan = tilewright_editor_ui::sculpt::flatten_plan(
-                world, catalog, plane, *layer, cells, *target,
+                world, catalog, plane, *layer, cells, *target, *walkable,
             );
             // A range that does not hold the target does not grant it.
             let granted = catalog
@@ -1718,8 +1722,9 @@ pub(super) fn action_words(action: &Action, world: &World, catalog: &PreviewCata
                 .heights
                 .is_some_and(|grant| grant.contains(*target));
             format!(
-                "Flatten {} to {target}{}{} (on {}/{layer})",
+                "Flatten {} to {target}{}{}{} (on {}/{layer})",
                 cells_words(cells.len()),
+                kept_walkable(*walkable),
                 height_effect(plan, granted),
                 outside(catalog, plane, *layer, cells),
                 shown(plane)
@@ -1730,15 +1735,17 @@ pub(super) fn action_words(action: &Action, world: &World, catalog: &PreviewCata
             layer,
             cells,
             kernel,
+            walkable,
             ..
         } => {
             let plan = tilewright_editor_ui::sculpt::smooth_plan(
-                world, catalog, plane, *layer, cells, *kernel,
+                world, catalog, plane, *layer, cells, *kernel, *walkable,
             )
             .map(|(changes, _)| changes);
             format!(
-                "Smooth {}{}{} (on {}/{layer})",
+                "Smooth {}{}{}{} (on {}/{layer})",
                 cells_words(cells.len()),
+                kept_walkable(*walkable),
                 height_effect(plan, catalog.editing().heights.is_some()),
                 outside(catalog, plane, *layer, cells),
                 shown(plane)
@@ -2080,6 +2087,10 @@ fn height_effect(
         Err(_) if !granted => ", not granted by this catalog".to_owned(),
         Err(_) => String::new(),
     }
+}
+/// ", kept walkable" for a height step recorded with `walkable`.
+fn kept_walkable(walkable: bool) -> &'static str {
+    if walkable { ", kept walkable" } else { "" }
 }
 /// ", some outside the view" when any of `cells` is.
 fn outside(catalog: &PreviewCatalog, plane: &str, layer: i32, cells: &[[i64; 2]]) -> &'static str {

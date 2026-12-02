@@ -862,12 +862,19 @@ cells) and two rows:
   within two tiles of the view's edge depend on where the view ends, as
   for a smooth stroke.
 
+After them comes the [Keep walkable](#keep-walkable) row ("Keep walkable:
+on  J"), the same toggle as Sculpt mode's: while it is on and the profile
+has movement limits, both grades record `walkable: true` and the grade is
+clamped into a ramp; without movement limits it reads "Keep walkable: no
+movement". Without a height range there are no grades and it is not
+shown.
+
 Either goes to Review like every other change: Enter accepts, Esc
 cancels, and Undo and Redo take it as one step of its own, so a graded road
 is two Reviews and two Undo steps (the grade, then the road). Nothing new
 is recorded: a proposal, the MCP editing server and the World see an
-ordinary `flatten_heights` or `smooth_heights` with the road's cells, which
-replays exactly. The keys work in Terrain mode only. Every refusal of
+ordinary `flatten_heights` or `smooth_heights` with the road's cells (and
+`walkable` when kept walkable), which replays exactly. The keys work in Terrain mode only. Every refusal of
 those edits applies unchanged: the granted range (a first point whose
 height is outside it refuses the flatten: "Grade road refused: the road's
 first point (1, 1) has height 20, outside the granted range -8 to 8; a
@@ -1321,7 +1328,39 @@ any other edit of theirs. A frame captured while a sculpt stroke runs has a
 place of `amount` and `at_target` in place of `at_end`; a Smooth stroke's
 has `kernel` (1) in place of `amount` and `even` in place of `at_end`.
 When some changed cells are not drawn, each kind's record also has
-`undrawn`: their `count` and the `first` eight.
+`undrawn`: their `count` and the `first` eight. A stroke kept walkable
+also has `walkable` (`true`) and `held`, the cells the clamp holds.
+
+##### Keep walkable
+
+When the World profile has movement limits (`movement.max_step`, which
+the [slope and fall marks](#slope-and-fall-marks) judge), Sculpt mode's
+rows end with "Keep walkable: on  J", on by default; the row or J turns it
+off ("Keep walkable: off  J") and on again, and it is kept across modes.
+While it is on, every stroke (Raise, Lower, Flatten and Smooth) records
+`walkable: true`, and the engine clamps the tool's result into a ramp
+([docs/ENGINE.md](ENGINE.md#keep-walkable)): each changed cell may differ
+from an unchanged tile around it by at most `max_step` per tile of
+distance through the changed cells, inside the view, so every side step
+the edit touches stays a step. The clamp only ever takes part of a tool's
+move away, never turns it around: a raise never lowers a cell. A cell that
+cannot meet every bound is held at its height, the cells at a cliff's edge
+first. So a raise of 8 on flat
+ground with a 3 × 3 brush and `max_step` 2 comes out 2 on the ring and 4
+in the centre, and a stroke across a cliff keeps the cliff, holding the
+cells at its edge, and grades the ground on either side. The marks show the clamped plan, and the status line
+says so and counts the held cells: "Raising 3 cells by 1 (kept walkable),
+2 to change, 1 held to keep it walkable; release to review." When the
+clamp holds every cell the stroke is refused in the engine's words
+("keeping it walkable leaves no cell to change: ..."). Review notes how
+the clamp changed the tool's result ("Kept walkable (steps of at most 2):
+9 cells eased."). Without movement limits the row reads "Keep walkable: no
+movement", laid out disabled, and J and the row are refused: "Keep walkable
+needs movement limits in the World profile (movement.max_step): without
+them there is no step to keep." Strokes then record the tool's rule
+alone. The clamp reads only inside the view, so an edge from a changed
+cell on the view's edge to the tile beyond it is not kept; draw away from
+the edge, or move the view, where that matters.
 
 The scripted demonstration has no sculpt step: the neutral sample grants no
 height range, and it stays that way. Hand test on a copy (every height of the

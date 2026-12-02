@@ -458,6 +458,18 @@ pub struct ToolState {
     /// While in Sculpt mode: whether the height tint showed before it was
     /// entered, put back when it is left.
     heights_before_sculpt: Option<bool>,
+    /// The Keep walkable toggle of Sculpt mode and Grade road, kept across
+    /// modes; on by default.
+    keep_walkable: KeepWalkable,
+}
+
+/// The Keep walkable toggle: on unless turned off.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct KeepWalkable(bool);
+impl Default for KeepWalkable {
+    fn default() -> Self {
+        Self(true)
+    }
 }
 
 /// One of [`SCULPT_STEPS`]; the first by default.
@@ -562,6 +574,20 @@ impl ToolState {
             SculptTool::Raise | SculptTool::Flatten | SculptTool::Smooth => step,
             SculptTool::Lower => -step,
         }
+    }
+    /// The Keep walkable toggle as set, on by default. It applies only
+    /// where the profile has movement limits ([`Self::walkable_in`]).
+    pub fn keep_walkable(&self) -> bool {
+        self.keep_walkable.0
+    }
+    pub fn set_keep_walkable(&mut self, on: bool) {
+        self.keep_walkable = KeepWalkable(on);
+    }
+    /// Whether a height edit made now in `world` keeps it walkable (its
+    /// action's `walkable`): the toggle is on and the profile has
+    /// `movement`, without which there is no step to keep.
+    pub fn walkable_in(&self, world: &World) -> bool {
+        self.keep_walkable.0 && world.profile().movement.is_some()
     }
     pub fn brush(&self) -> Brush {
         self.brush
@@ -2258,6 +2284,7 @@ impl ToolState {
             stamp.generation,
             bounds,
         );
+        stroke.set_walkable(self.walkable_in(inspector.world));
         stroke.stamp([*x, *y]);
         self.stroke = Some(stroke);
         Ok(())
