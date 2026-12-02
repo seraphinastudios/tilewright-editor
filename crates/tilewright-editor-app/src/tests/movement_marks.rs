@@ -528,3 +528,93 @@ fn strips_keep_their_side_and_width() {
         assert!(side_strip(flat, Side::PlusX).is_none());
     }
 }
+
+/// Two cliffs of 20 under max step 12 and fall unit 10: one where the
+/// catalog's 8 x 6 view meets the next window (x = 7 to 8), one inside that
+/// window (x = 9 to 10), with ground art across the window (the sample
+/// leaves it empty) so its marks draw. `area` is the catalog's edit area;
+/// without one it is the catalog's view, and the next window only shows.
+fn cliffs_beside(root: &Path, area: Option<serde_json::Value>) {
+    heights(root, -64, 64, |x, _| match x {
+        ..8 => 0,
+        8..10 => 20,
+        _ => 40,
+    });
+    rule(root, 12, 10);
+    edit_json(root, "planes/main/layers/0/0_0.jsonc", |chunk| {
+        let rows = chunk["terrain"]["floor"]["rows"].as_array_mut().unwrap();
+        for row in &mut rows[0..6] {
+            let mut text: Vec<char> = row.as_str().unwrap().chars().collect();
+            text[8..16].fill('g');
+            *row = json!(text.into_iter().collect::<String>());
+        }
+    });
+    if let Some(area) = area {
+        edit_json(root, "preview.jsonc", |catalog| {
+            catalog["editing"]["area"] = area;
+        });
+    }
+}
+
+#[test]
+fn marks_follow_the_view_window_into_an_editable_and_a_view_only_window() {
+    for (area, editable) in [(Some(json!("plane")), true), (None, false)] {
+        let label = format!("edit area {area:?}");
+        let (_temporary, mut app) = zone_application(|root| cliffs_beside(root, area.clone()));
+        route(&mut app, &key(Keycode::H)).unwrap();
+        // At home only the first cliff shows, from its low side: each
+        // (7, y) is blocked toward the next window's (8, y).
+        let home = marked(&app);
+        assert_eq!(home.len(), 6, "{label}: {home:?}");
+        for y in 0..6 {
+            assert_eq!(home[&[7, y]][Side::PlusX.index()], Some(Move::Blocked));
+        }
+        assert_eq!(mark_quads(&mut app).len(), 6, "{label}");
+        // Pan from centre (4, 3) to (8, 3): the next window of the tiling.
+        for _ in 0..4 {
+            route(&mut app, &key(Keycode::D)).unwrap();
+        }
+        let bounds = [8, 0, 8, 6];
+        assert_eq!(app.view.bounds, bounds, "{label}");
+        assert_eq!(app.session.catalog().view().2, bounds, "{label}");
+        assert_eq!(app.session.catalog().editable(), editable, "{label}");
+        // Every judged tile lies in the new window, all 48 of it.
+        let judged = app.movement_view().1;
+        assert_eq!(judged.len(), 48, "{label}");
+        assert!(
+            judged
+                .keys()
+                .all(|[x, y]| (8..16).contains(x) && (0..6).contains(y)),
+            "{label}: {judged:?}"
+        );
+        let marks = marked(&app);
+        assert_eq!(marks.len(), 18, "{label}: {marks:?}");
+        for y in 0..6 {
+            // The left border column is judged toward the previous window:
+            // a fall of 2 down to (7, y).
+            assert_eq!(
+                marks[&[8, y]][Side::MinusX.index()],
+                Some(Move::Fall(2)),
+                "{label}"
+            );
+            assert_eq!(judged[&[8, y]][Side::PlusX.index()], Some(Move::Step));
+            // The cliff inside the window.
+            assert_eq!(
+                marks[&[9, y]][Side::PlusX.index()],
+                Some(Move::Blocked),
+                "{label}"
+            );
+            assert_eq!(
+                marks[&[10, y]][Side::MinusX.index()],
+                Some(Move::Fall(2)),
+                "{label}"
+            );
+        }
+        // And they draw: one strip per marked side, two in three falls.
+        let quads = mark_quads(&mut app);
+        assert_eq!(quads.len(), 18, "{label}");
+        assert_eq!(quads.iter().filter(|q| q.color == FALL_MARK).count(), 12);
+        assert_eq!(quads.iter().filter(|q| q.color == BLOCKED_MARK).count(), 6);
+        assert_strips_on_drawn_edges(&mut app, CellShape::Square, &label);
+    }
+}
