@@ -279,7 +279,7 @@ invalidate earlier masks.
 
 ### Shared text field
 
-Every text draft uses the shared text field of `tilewright-ui` 0.1.3, drawn
+Every text draft uses the shared text field of `tilewright-ui` 0.1.4, drawn
 by `tilewright-ui-render` with the editor's own text system and font pack.
 `tools/provision-prototype.py` records `"string_field": "tilewright-ui 0.1.4"`
 in the receipt, each frame record carries the same member, and the editor

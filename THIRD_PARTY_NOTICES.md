@@ -24,7 +24,8 @@ SBOM.
   Apache-2.0; `parley_emoji` 0.13.0 and `harfrust` 0.15.0: MIT. `fontique` is built
   without its `system` feature, so no system font discovery is linked.
 - ICU4X line breaking, segmentation and character properties: `icu_*` 2.3.0
-  (including their compiled `*_data` crates), `zerovec`, `zerotrie`,
+  (including their compiled `*_data` crates; `icu_locale_core` and
+  `icu_provider` stay at 2.4.0), `zerovec`, `zerotrie`,
   `zerofrom`, `yoke`, `litemap`, `tinystr`, `writeable` and `potential_utf`:
   Unicode License v3. `parley_data` also embeds pre-generated ICU4X/Unicode
   data. The Unicode notice is reproduced below. Exact dependency licenses are

@@ -52,8 +52,9 @@ Dependency notice text in `THIRD_PARTY_NOTICES.md` is retained verbatim from
 and `icu_segmenter` 2.3.0 `LICENSE` (Unicode-3.0; archive SHA-256
 `82d07aafccd67af15d02512a6adf5896fbc5ed00f2e99b471d2efa14016db3db`;
 file SHA-256 `f367c1b8e1aa262435251e442901da4607b4650e0e63a026f5044473ecfb90f2`,
-identical in every locked ICU4X 2.3.0 and support crate that the renderer's
-Parley text layout brings in).
+identical in every locked ICU4X crate, 2.3.0 or 2.4.0 (`icu_locale_core`,
+`icu_provider`), and support crate that the renderer's Parley text layout
+brings in).
 Transformation: verbatim license notice inclusion for binary/source package
 attribution; no dependency implementation is copied into editor source.
 
