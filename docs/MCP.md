@@ -142,8 +142,8 @@ differences: JSON is compact (no whitespace), and each paged list is
 followed by `<list>_cursor` as well as `<list>_more`. Members that are there
 only sometimes are optional in the output schemas, for example
 `overview`'s `profile.movement` (the profile's movement limits as stored,
-only when it has them; the format does not define their meaning yet, and
-nothing here interprets them).
+only when it has them; World's reference rule, FORMAT.md section 5.1, gives
+their meaning, and these tools report the numbers without judging edges).
 
 - Arguments are what the input schemas say, and the server accepts exactly
   what they accept at their bounds (tested from the schemas sent): an

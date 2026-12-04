@@ -19,8 +19,11 @@
 //! Cells of chunks that do not exist are left out. The amount is flat and
 //! applies once per stroke: a stroke's cells are a set, so a cell is
 //! changed once however often the brush passed over it.
+//!
+//! An action recorded with `walkable` then keeps each tool's result
+//! walkable ([`crate::walkable`]); without it, the rules here are all.
 use tilewright_editor_preview::{HeightGrant, PreviewCatalog};
-use tilewright_source::{Plane, World};
+use tilewright_source::{Movement, Plane, World};
 
 use crate::session::refusal::refuse;
 use crate::{RefusalCode, SessionError};
@@ -118,6 +121,10 @@ pub fn check_amount(amount: i32) -> Result<(), SessionError> {
 /// (`layer × layer_height + height`, as the preview draws it);
 /// [`RefusalCode::ChangeNone`] when no cell would change, saying how many
 /// were at the end of the range and how many in chunks that do not exist.
+/// With `walkable` the changes are then kept walkable
+/// ([`crate::walkable::keep`]): refused, after the grant, with
+/// [`RefusalCode::TargetUnsupported`] when the profile has no `movement`,
+/// and with [`RefusalCode::ChangeNone`] when the clamp holds every cell.
 pub fn plan(
     world: &World,
     catalog: &PreviewCatalog,
@@ -125,10 +132,12 @@ pub fn plan(
     layer: i32,
     cells: &[[i64; 2]],
     amount: i32,
+    walkable: bool,
 ) -> Result<Vec<HeightChange>, SessionError> {
     crate::session::stroke_cells(cells)?;
     check_amount(amount)?;
     let grant = granted(catalog)?;
+    let movement = walking(world, walkable)?;
     let (found, base) = located(world, catalog, plane, layer, cells)?;
     let (mut at_end, mut missing) = (0usize, 0usize);
     let mut changes = Vec::new();
@@ -177,7 +186,7 @@ pub fn plan(
             ),
         ));
     }
-    Ok(changes)
+    kept(found, catalog, layer, grant, movement, base, changes)
 }
 
 /// The catalog's `editing.heights` range.
@@ -320,7 +329,7 @@ pub fn flatten_target(
 /// [`RefusalCode::TargetUnsupported`] when the target would stack past
 /// the 32-bit range on this layer; [`RefusalCode::ChangeNone`] when no
 /// cell would change, saying how many were already at the target and how
-/// many in chunks that do not exist.
+/// many in chunks that do not exist. With `walkable`, as for [`plan`].
 pub fn flatten_plan(
     world: &World,
     catalog: &PreviewCatalog,
@@ -328,6 +337,7 @@ pub fn flatten_plan(
     layer: i32,
     cells: &[[i64; 2]],
     target: i32,
+    walkable: bool,
 ) -> Result<Vec<HeightChange>, SessionError> {
     crate::session::stroke_cells(cells)?;
     check_target(target)?;
@@ -339,6 +349,7 @@ pub fn flatten_plan(
             &format!("flatten target {target} is outside the granted height range {low} to {high}"),
         ));
     }
+    let movement = walking(world, walkable)?;
     let (found, base) = located(world, catalog, plane, layer, cells)?;
     let (mut there, mut missing) = (0usize, 0usize);
     let mut changes = Vec::new();
@@ -363,7 +374,7 @@ pub fn flatten_plan(
             ),
         ));
     }
-    Ok(changes)
+    kept(found, catalog, layer, grant, movement, base, changes)
 }
 
 /// The only smooth kernel version this editor knows: the rule of
@@ -478,7 +489,8 @@ pub struct SmoothCounts {
 /// the active view; [`RefusalCode::TargetUnsupported`] when a new height
 /// would stack past the 32-bit range on this layer;
 /// [`RefusalCode::ChangeNone`] when no cell would change, saying how many
-/// were already even and how many in chunks that do not exist.
+/// were already even and how many in chunks that do not exist. With
+/// `walkable`, as for [`plan`]; the counts are the rule's own.
 pub fn smooth_plan(
     world: &World,
     catalog: &PreviewCatalog,
@@ -486,10 +498,12 @@ pub fn smooth_plan(
     layer: i32,
     cells: &[[i64; 2]],
     kernel: u32,
+    walkable: bool,
 ) -> Result<(Vec<HeightChange>, SmoothCounts), SessionError> {
     crate::session::stroke_cells(cells)?;
     check_kernel(kernel)?;
     let grant = granted(catalog)?;
+    let movement = walking(world, walkable)?;
     let (found, base) = located(world, catalog, plane, layer, cells)?;
     let read = |x: i64, y: i64, [dx, dy]: [i64; 2]| {
         let (x, y) = (x.checked_add(dx)?, y.checked_add(dy)?);
@@ -523,7 +537,56 @@ pub fn smooth_plan(
             ),
         ));
     }
-    Ok((changes, counts))
+    Ok((
+        kept(found, catalog, layer, grant, movement, base, changes)?,
+        counts,
+    ))
+}
+
+/// The profile's movement limits when the edit is `walkable`, else `None`.
+///
+/// # Errors
+/// [`crate::walkable::movement`]'s refusal without `movement`.
+fn walking(world: &World, walkable: bool) -> Result<Option<Movement>, SessionError> {
+    walkable
+        .then(|| crate::walkable::movement(world))
+        .transpose()
+}
+
+/// `changes` kept walkable under `movement` ([`crate::walkable::keep`]),
+/// or as they are without it.
+///
+/// # Errors
+/// [`RefusalCode::TargetUnsupported`] when a clamped height would stack
+/// past the 32-bit range on this layer; [`RefusalCode::ChangeNone`] when
+/// the clamp holds every cell at its height.
+fn kept(
+    found: &Plane,
+    catalog: &PreviewCatalog,
+    layer: i32,
+    grant: HeightGrant,
+    movement: Option<Movement>,
+    base: i64,
+    changes: Vec<HeightChange>,
+) -> Result<Vec<HeightChange>, SessionError> {
+    let Some(movement) = movement else {
+        return Ok(changes);
+    };
+    let kept = crate::walkable::keep(found, catalog, layer, grant, movement, &changes);
+    for &(at, _, after) in &kept {
+        stacks(base, after, at, layer)?;
+    }
+    if kept.is_empty() {
+        let step = movement.max_step;
+        return Err(refuse(
+            RefusalCode::ChangeNone,
+            &format!(
+                "keeping it walkable leaves no cell to change: each of the {} cells the edit would change is held at its height, as any new height there would make a side step of more than {step} (the profile's movement.max_step) with a neighbour",
+                changes.len()
+            ),
+        ));
+    }
+    Ok(kept)
 }
 
 #[cfg(test)]

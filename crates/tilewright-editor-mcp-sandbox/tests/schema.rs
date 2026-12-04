@@ -30,7 +30,8 @@ fn matches(schema: &Value, value: &Value) -> bool {
     keywords
         .iter()
         .all(|(keyword, argument)| match keyword.as_str() {
-            "description" | "x-world-text" => true,
+            // Annotations: `default` documents a height edit's `walkable`.
+            "description" | "x-world-text" | "default" => true,
             "type" => match argument {
                 Value::String(name) => has_type(name, value),
                 Value::Array(names) => names
@@ -355,6 +356,18 @@ fn variations(base: &Value) -> Vec<Value> {
         }
     }
     found.push(with("extra", json!(1)));
+    // `walkable`: a boolean on a height edit only (true asks the engine,
+    // which refuses it here without movement limits; false is the action
+    // without it), on no other kind.
+    for value in [
+        json!(true),
+        json!(false),
+        Value::Null,
+        json!(1),
+        json!("true"),
+    ] {
+        found.push(with("walkable", value));
+    }
     found.push(json!([base]));
     found
 }

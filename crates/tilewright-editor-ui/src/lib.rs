@@ -142,7 +142,7 @@ mod session;
 pub use actor::Actor;
 pub use session::{
     Action, AppliedStep, PortalTarget, RefusalCode, Session, SessionError, SessionPhase,
-    SessionStatus, StepOrigin,
+    SessionStatus, StepOrigin, VIEW_ONLY,
 };
 pub use tilewright_editor_preview::SelectionKey;
 
@@ -156,6 +156,7 @@ pub mod grants;
 pub mod heights;
 mod insertion;
 pub mod inspector;
+pub mod movement;
 pub mod portals;
 mod removal;
 pub mod road;
@@ -166,4 +167,5 @@ pub mod stamps;
 pub mod text_input;
 pub mod tools;
 pub mod uid;
+pub mod walkable;
 pub mod zones;

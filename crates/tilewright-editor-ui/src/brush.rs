@@ -166,6 +166,10 @@ pub struct Stroke {
     last: Option<[i64; 2]>,
     cells: BTreeSet<[i64; 2]>,
     capped: bool,
+    /// Whether a height stroke's release keeps the edit walkable
+    /// ([`crate::walkable`]): its action's `walkable`. Fixed at the press;
+    /// other strokes ignore it.
+    walkable: bool,
 }
 impl Stroke {
     #[allow(clippy::too_many_arguments)]
@@ -191,7 +195,17 @@ impl Stroke {
             last: None,
             cells: BTreeSet::new(),
             capped: false,
+            walkable: false,
         }
+    }
+    /// Make a height stroke keep its edit walkable.
+    pub fn set_walkable(&mut self, walkable: bool) {
+        self.walkable = walkable;
+    }
+    /// Whether a height stroke's release keeps the edit walkable: the
+    /// `walkable` of its action.
+    pub fn walkable(&self) -> bool {
+        self.walkable
     }
     fn in_bounds(&self, [x, y]: [i64; 2]) -> bool {
         let [min_x, min_y, width, height] = self.bounds;
@@ -292,6 +306,7 @@ impl Stroke {
                 layer: self.layer,
                 cells,
                 amount,
+                walkable: self.walkable,
                 expected: self.expected,
             },
             StrokeTarget::Flatten { target } => Action::FlattenHeights {
@@ -299,6 +314,7 @@ impl Stroke {
                 layer: self.layer,
                 cells,
                 target,
+                walkable: self.walkable,
                 expected: self.expected,
             },
             StrokeTarget::Smooth { kernel } => Action::SmoothHeights {
@@ -306,6 +322,7 @@ impl Stroke {
                 layer: self.layer,
                 cells,
                 kernel,
+                walkable: self.walkable,
                 expected: self.expected,
             },
             StrokeTarget::Zone(zone) => Action::PaintZones {

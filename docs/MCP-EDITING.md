@@ -165,9 +165,10 @@ made from, holds that art, and `render` sends its pixels to the client.
 ([docs/PROPOSALS.md](PROPOSALS.md#actions)), the one wire form for edits:
 `kind` and exactly that kind's members, every one present, `null` for an
 absent option, and `expected`, the sandbox revision it was made for
-(`state.revision`). The input schema says this as an `anyOf` with one
-choice per kind (21), each listing exactly its members as required, with
-`additionalProperties: false`, and at the action's root the list of kinds
+(`state.revision`); a height edit may also hold `walkable`. The input
+schema says this as an `anyOf` with one choice per kind (21), each listing
+exactly its members as required (a height edit's `walkable` is a property
+but not required), with `additionalProperties: false`, and at the action's root the list of kinds
 and the two members every kind has. It uses only keywords that draft-07
 and 2020-12 read alike: `anyOf` rather than `oneOf` (the kinds' consts
 already exclude each other, and more hosts take `anyOf`), and a cell or a
@@ -187,7 +188,15 @@ itself excludes 0) and needs the catalog's height range, which the
 integer from -1,024 to 1,024 that the range must hold; `kernel` (of
 `smooth_heights`) is the integer 1, written as `minimum` and `maximum` 1
 so that `1.0` is admitted alike everywhere, and its description gives the
-rule; `objects` (of `place_objects`, a stamp) is 1 to 64 objects, each
+rule; `walkable` (of `adjust_heights`, `flatten_heights` and
+`smooth_heights`, optional, `false` by default) is a boolean that keeps the
+edit walkable under the World profile's `movement` limits, which the
+`overview` tool reports: after the kind's own rule each changed cell is
+clamped so that every side step it makes within the catalog's active view
+is at most `max_step`, and a cell that cannot be is held at its height
+([ENGINE.md, Keep walkable](ENGINE.md#keep-walkable)); it is refused with
+target.unsupported when the profile has no `movement`, and Review notes how
+the clamp changed the result; `objects` (of `place_objects`, a stamp) is 1 to 64 objects, each
 exactly a `proto` and an `offset` `[dx, dy]` of integers from -4,095 to
 4,095 from the anchor tile `x`, `y`, inserted in that order (64 objects
 with 128-byte prototypes at the widest offsets make a request of under 16
@@ -204,7 +213,9 @@ each member missing, an extra member and an unknown kind, and requires them
 to agree (more than 300 cases). To make them agree, the server rewrites a
 number with no fraction (`3.0`, `1e3`), which JSON Schema's `integer`
 admits, to the integer it is, in `x`, `y`, `layer`, `seed`, `amount`, `kernel`, a flatten's `target`, the cells, a
-stamp object's `offset` and a location's `layer` and `at`, before decoding; a field `value` is never
+stamp object's `offset` and a location's `layer` and `at`, and drops a
+height edit's `"walkable": false`, which the proposal form writes by
+leaving it out, before decoding; a field `value` is never
 rewritten to an integer: `1.0` stays a number. A `set_field` value's member
 order, number spelling within its kind and string escapes are not kept:
 the new value is written as `serde_json` encodes it, object keys sorted,

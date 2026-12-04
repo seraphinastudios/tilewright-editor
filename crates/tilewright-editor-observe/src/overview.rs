@@ -77,9 +77,9 @@ pub fn report_paged(observed: &Observed, pager: &dyn Pager) -> Map {
             "layer_height",
             profile.layer_height.map_or(Node::Null, Node::from),
         );
-    // Only when the profile has movement limits, reported as stored: the
-    // format does not define what they mean, so nothing here interprets
-    // them.
+    // Only when the profile has movement limits, reported as stored. World's
+    // reference rule (FORMAT.md section 5.1) gives their meaning; the
+    // desktop's height tint marks edges by it, and this report judges none.
     let profile = match world.profile().movement {
         Some(movement) => profile.with(
             "movement",

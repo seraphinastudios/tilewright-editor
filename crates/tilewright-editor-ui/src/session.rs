@@ -126,11 +126,15 @@ pub enum Action {
     /// end it moves toward, or in chunks that do not exist, are left out;
     /// every other cell expects its committed height. `amount` is not 0 and
     /// at most [`crate::sculpt::MAXIMUM_AMOUNT`] either way.
+    /// With `walkable`, the result is then kept walkable under the
+    /// profile's movement limits ([`crate::walkable`]), and the action is
+    /// refused without them; `false` is the rule alone.
     AdjustHeights {
         plane: String,
         layer: i32,
         cells: Vec<[i64; 2]>,
         amount: i32,
+        walkable: bool,
         expected: [u8; 32],
     },
     /// Flatten the tile heights of the covered cells of the active view to
@@ -140,11 +144,15 @@ pub enum Action {
     /// already at it, or in chunks that do not exist, are left out; every
     /// other cell expects its committed height. `target` is recorded, never
     /// sampled, and at most [`crate::sculpt::MAXIMUM_TARGET`] either way.
+    /// With `walkable`, the result is then kept walkable under the
+    /// profile's movement limits ([`crate::walkable`]), and the action is
+    /// refused without them; `false` is the rule alone.
     FlattenHeights {
         plane: String,
         layer: i32,
         cells: Vec<[i64; 2]>,
         target: i32,
+        walkable: bool,
         expected: [u8; 32],
     },
     /// Smooth the tile heights of the covered cells of the active view with
@@ -156,11 +164,15 @@ pub enum Action {
     /// and in a chunk that exists. Cells already even, or in chunks
     /// that do not exist, are left out; every other cell expects its
     /// committed height. Only [`crate::sculpt::SMOOTH_KERNEL`] exists.
+    /// With `walkable`, the result is then kept walkable under the
+    /// profile's movement limits ([`crate::walkable`]), and the action is
+    /// refused without them; `false` is the rule alone.
     SmoothHeights {
         plane: String,
         layer: i32,
         cells: Vec<[i64; 2]>,
         kernel: u32,
+        walkable: bool,
         expected: [u8; 32],
     },
     /// One zone brush gesture: every covered cell of the active view gets
@@ -455,6 +467,11 @@ enum Preparing {
 type TerrainChange<'w> = ([i64; 2], Option<&'w str>);
 use crate::scatter::ScatterChange;
 
+/// Why an edit is refused while the active view lies outside the catalog's
+/// edit area (`editing.area`).
+pub const VIEW_ONLY: &str =
+    "outside the edit area: this view only shows the world; pan back to edit";
+
 pub struct Session {
     history: History,
     catalog: PreviewCatalog,
@@ -568,6 +585,37 @@ impl Session {
     pub fn resources(&self) -> &ReadyResources {
         &self.resources
     }
+    /// Moves the active view to `bounds` on the catalog's plane and layer
+    /// (the moving view window, [`PreviewCatalog::with_view_bounds`]):
+    /// every later edit, grant and selection is scoped to it. A selected
+    /// cell outside it is no longer selected. Refused while a change is
+    /// pending, whose review was prepared under the view it has.
+    ///
+    /// # Errors
+    /// [`RefusalCode::PendingExists`] while a change is pending;
+    /// [`RefusalCode::InputBudget`] for bounds the cell budget refuses.
+    pub fn move_view(&mut self, bounds: [i64; 4]) -> Result<(), SessionError> {
+        if self.history.pending().is_some() {
+            return Err(refuse(
+                RefusalCode::PendingExists,
+                "the view stays while a change is pending",
+            ));
+        }
+        self.catalog = self
+            .catalog
+            .with_view_bounds(bounds, PreviewLimits::default())
+            .map_err(|e| SessionError::new(RefusalCode::InputBudget, e.to_string()))?;
+        self.revalidate_selection();
+        Ok(())
+    }
+    /// Puts back `selection` (as it was before a view move that was then
+    /// refused), when it is valid in the current view.
+    pub fn restore_selection(&mut self, selection: Option<SelectionKey>) {
+        if selection.is_some() {
+            self.selection = selection;
+            self.revalidate_selection();
+        }
+    }
     pub fn generation(&self) -> u64 {
         self.generation
     }
@@ -576,6 +624,12 @@ impl Session {
     }
     pub fn status(&self) -> &SessionStatus {
         &self.status
+    }
+    /// Whether an edit may be prepared: [`Self::can_prepare`], and the
+    /// active view lies in the catalog's edit area. Undo and Redo need only
+    /// [`Self::can_prepare`].
+    pub fn can_edit(&self) -> bool {
+        self.can_prepare() && self.catalog.editable()
     }
     /// Whether a new edit or history preview may be prepared. Dispatch still
     /// checks the catalog and the action author's original source revision.
@@ -873,6 +927,9 @@ impl Session {
     /// computed: the session could prepare it now, and `expected` is the
     /// committed revision.
     fn previewable(&self, expected: [u8; 32]) -> Result<(), SessionError> {
+        if self.can_prepare() && !self.catalog.editable() {
+            return Err(refuse(RefusalCode::ScopeOutsideView, VIEW_ONLY));
+        }
         if !self.can_prepare() {
             // The message predates the code; a blocked session says so by code.
             let code = if self.status.phase == SessionPhase::Blocked || self.history.needs_reload()
@@ -937,6 +994,7 @@ impl Session {
                     stroke.layer(),
                     &cells,
                     *amount,
+                    stroke.walkable(),
                 )?
                 .into_iter()
                 .map(|(at, _, _)| at)
@@ -950,6 +1008,7 @@ impl Session {
                     stroke.layer(),
                     &cells,
                     *target,
+                    stroke.walkable(),
                 )?
                 .into_iter()
                 .map(|(at, _, _)| at)
@@ -963,6 +1022,7 @@ impl Session {
                     stroke.layer(),
                     &cells,
                     *kernel,
+                    stroke.walkable(),
                 )?
                 .0
                 .into_iter()
@@ -1405,6 +1465,13 @@ impl Session {
                 },
                 _ => Vec::new(),
             };
+            if let Some(Preparing::Edit(origin)) = &self.preparing {
+                lines.extend(crate::walkable::note(
+                    committed,
+                    &self.catalog,
+                    origin.action(),
+                ));
+            }
             lines.extend(crate::insertion::notes(committed, pending.sealed()));
             lines.extend(crate::zones::notes(committed, pending.sealed()));
             lines.extend(crate::zones::definition_notes(committed, pending.world()));
@@ -1472,6 +1539,23 @@ impl Session {
         }
         if !matches!(action, Action::Cancel | Action::ClearSelection) {
             self.verify_catalog()?;
+        }
+        // One rule for the desktop and the sandbox: a change is prepared only
+        // while the active view lies in the catalog's edit area. Undo and Redo
+        // only reverse accepted steps.
+        if !self.catalog.editable()
+            && !matches!(
+                action,
+                Action::Select { .. }
+                    | Action::ClearSelection
+                    | Action::Accept
+                    | Action::Cancel
+                    | Action::Undo
+                    | Action::Redo
+                    | Action::Reopen
+            )
+        {
+            return Err(refuse(RefusalCode::ScopeOutsideView, VIEW_ONLY));
         }
         match action {
             Action::ClearSelection => {
@@ -1696,6 +1780,7 @@ impl Session {
                 layer,
                 cells,
                 amount,
+                walkable,
                 expected,
             } => {
                 let cells: Vec<Value> = crate::sculpt::plan(
@@ -1705,6 +1790,7 @@ impl Session {
                     layer,
                     &cells,
                     amount,
+                    walkable,
                 )?
                 .into_iter()
                 .map(|(at, before, after)| json!({"at":at,"value":after,"expect":before}))
@@ -1720,6 +1806,7 @@ impl Session {
                 layer,
                 cells,
                 target,
+                walkable,
                 expected,
             } => {
                 let cells: Vec<Value> = crate::sculpt::flatten_plan(
@@ -1729,6 +1816,7 @@ impl Session {
                     layer,
                     &cells,
                     target,
+                    walkable,
                 )?
                 .into_iter()
                 .map(|(at, before, after)| json!({"at":at,"value":after,"expect":before}))
@@ -1743,6 +1831,7 @@ impl Session {
                 layer,
                 cells,
                 kernel,
+                walkable,
                 expected,
             } => {
                 let cells: Vec<Value> = crate::sculpt::smooth_plan(
@@ -1752,6 +1841,7 @@ impl Session {
                     layer,
                     &cells,
                     kernel,
+                    walkable,
                 )?
                 .0
                 .into_iter()

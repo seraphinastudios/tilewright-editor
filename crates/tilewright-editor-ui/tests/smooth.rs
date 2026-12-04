@@ -109,6 +109,7 @@ fn smooth(session: &Session, cells: Vec<[i64; 2]>) -> Action {
         layer: 0,
         cells,
         kernel: SMOOTH_KERNEL,
+        walkable: false,
         expected: revision(session),
     }
 }
@@ -121,6 +122,7 @@ fn plan(session: &Session, cells: &[[i64; 2]]) -> Planned {
         0,
         cells,
         SMOOTH_KERNEL,
+        false,
     )
     .map_err(|error| error.code())
 }
@@ -592,6 +594,7 @@ fn refusals_carry_their_codes_and_messages_and_leave_nothing_pending() {
         layer,
         cells,
         kernel,
+        walkable: false,
         expected,
     };
     let view_only = "height editing is limited to the active view";
@@ -644,6 +647,7 @@ fn refusals_carry_their_codes_and_messages_and_leave_nothing_pending() {
                 layer: 0,
                 cells: vec![[0, 1]],
                 kernel: 1,
+                walkable: false,
                 expected: [9; 32],
             },
             RefusalCode::RevisionStale,
@@ -728,6 +732,7 @@ fn a_height_that_would_stack_past_32_bits_on_a_far_layer_is_refused() {
         layer: far,
         cells,
         kernel: 1,
+        walkable: false,
         expected,
     };
     session.dispatch(on(vec![[0, 0]]), &mut records).unwrap();

@@ -333,6 +333,198 @@ pub fn road_point_overlay(
     ringed_marks(prepared, points, shape, ROAD_POINT_MARK)
 }
 
+/// The slope and fall marks of the height tint: a strip along a tile's side
+/// in this tone where a move across it is a fall (the tile is the higher
+/// one), and in [`BLOCKED_MARK`] where it is blocked (the lower one). An
+/// edge is either a step both ways, unmarked, or a fall one way and blocked
+/// the other, so each marked edge shows a light strip on its high tile and
+/// a dark one on its low tile, each along its own tile's drawn edge. Where
+/// the two tiles are drawn apart (a top-down tile shifts up by its height,
+/// and bent isometric tiles part at a cliff) the two strips do too. The
+/// tones are the badges' own.
+pub const FALL_MARK: [f32; 4] = BADGE_LIGHT;
+pub const BLOCKED_MARK: [f32; 4] = BADGE_DARK;
+/// Width of a slope or fall strip in scene pixels, at most: never more
+/// than a quarter of the distance from the tile's drawn centre to the side,
+/// so the strips of opposite sides never meet.
+pub const MOVEMENT_MARK_WIDTH: f32 = 2.0;
+
+/// The drawn outline of a tile, in scene pixels: its four corners,
+/// clockwise, starting with the corner where its `x - 1` and `y - 1` sides
+/// meet (so corners 0 to 1 are the `y - 1` side, 1 to 2 `x + 1`, 2 to 3
+/// `y + 1` and 3 to 0 `x - 1`), and its centre.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TileOutline {
+    pub corners: [[f32; 2]; 4],
+    pub centre: [f32; 2],
+}
+
+/// The points of the cell reference art that are its drawn shape's
+/// corners, clockwise, then its centre, in texture coordinates: the
+/// square's corners top-down, the inscribed diamond's (the midpoints of the
+/// art's sides) isometric. The first side, corner 0 to corner 1, is the
+/// tile's `y - 1` side; then `x + 1`, `y + 1` and `x - 1`.
+fn outline_points(shape: CellShape) -> [[f32; 2]; 5] {
+    match shape {
+        CellShape::Square => [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [0.5, 0.5]],
+        CellShape::Diamond => [[0.5, 0.0], [1.0, 0.5], [0.5, 1.0], [0.0, 0.5], [0.5, 0.5]],
+    }
+}
+
+/// Where the renderer draws art point `uv` (texture coordinates) of a
+/// tile whose cell art it drew as `parts`: in the part whose texture
+/// rectangle holds the point (the nearest one, extended, when none does,
+/// as at a fractional zoom's inset texture edges), interpolated between
+/// the part's corners. A flat tile is one quad, so this is exact; a bent
+/// isometric tile is the renderer's 4 × 4 mesh, whose vertices lie on
+/// every quarter of the art, so its corners and centre are mesh vertices
+/// and also exact.
+fn drawn_point(parts: &[&Quad], uv: [f32; 2]) -> Option<[f32; 2]> {
+    let outside = |quad: &Quad| {
+        let range = |axis: usize| {
+            let values = quad.uvs.map(|point| point[axis]);
+            let low = values.iter().copied().fold(f32::INFINITY, f32::min);
+            let high = values.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+            (low - uv[axis]).max(uv[axis] - high).max(0.0)
+        };
+        range(0) + range(1)
+    };
+    let quad = parts
+        .iter()
+        .min_by(|a, b| outside(a).total_cmp(&outside(b)))?;
+    // Corners in the order top left, top right, bottom right, bottom left,
+    // in the texture as on screen.
+    let [[u0, v0], [u1, _], [_, v1], _] = quad.uvs;
+    let fraction = |value: f32, start: f32, end: f32| {
+        if (end - start).abs() <= f32::EPSILON {
+            0.5
+        } else {
+            (value - start) / (end - start)
+        }
+    };
+    let (across, down) = (fraction(uv[0], u0, u1), fraction(uv[1], v0, v1));
+    let [top_left, top_right, bottom_right, bottom_left] = quad.positions;
+    let blend = |axis: usize| {
+        (1.0 - across) * (1.0 - down) * top_left[axis]
+            + across * (1.0 - down) * top_right[axis]
+            + across * down * bottom_right[axis]
+            + (1.0 - across) * down * bottom_left[axis]
+    };
+    Some([blend(0), blend(1)])
+}
+
+/// The drawn outline of a tile whose cell art the renderer drew as
+/// `parts`, in `shape`: [`outline_points`] mapped by [`drawn_point`].
+pub fn tile_outline(parts: &[&Quad], shape: CellShape) -> Option<TileOutline> {
+    let [a, b, c, d, centre] = outline_points(shape).map(|uv| drawn_point(parts, uv));
+    Some(TileOutline {
+        corners: [a?, b?, c?, d?],
+        centre: centre?,
+    })
+}
+
+/// The slope and fall marks ([`FALL_MARK`], [`BLOCKED_MARK`]) of every
+/// drawn tile of `marks` (by plane tile; each side as
+/// [`tilewright_editor_ui::movement::judged_sides`] judges it): for each
+/// side that is a fall or blocked, a strip inside the tile along that side
+/// of the tile as drawn ([`tile_outline`]): on a bent isometric tile, along
+/// its bent edge. The side toward plane `x + 1` is a top-down tile's right
+/// edge and an isometric tile's lower right edge (`y + 1`: bottom, lower
+/// left). They take the badges' place after the last World quad, above
+/// every tile and object; pass them before the sculpt marks and badges,
+/// which then draw over them. A tile the view does not draw gets none.
+/// Unpickable; they need no cell slots.
+pub fn movement_overlay(
+    prepared: &PreparedPreview,
+    marks: &BTreeMap<[i64; 2], tilewright_editor_ui::movement::Sides>,
+    shape: CellShape,
+) -> Vec<Quad> {
+    use tilewright_editor_ui::movement::Side;
+    use tilewright_source::Move;
+    if marks.is_empty() {
+        return Vec::new();
+    }
+    let (depth, painter_order) = above_world(prepared);
+    let mut tiles: BTreeMap<[i64; 2], Vec<&Quad>> = BTreeMap::new();
+    for quad in prepared.cell_scene.quads() {
+        if let Some(SelectionKey::Cell { x, y, .. }) = prepared.cell_picks.get(&quad.semantic_id)
+            && marks.contains_key(&[*x, *y])
+        {
+            tiles.entry([*x, *y]).or_default().push(quad);
+        }
+    }
+    let mut strips = Vec::new();
+    for (at, parts) in tiles {
+        let (Some(first), Some(outline)) = (parts.first(), tile_outline(&parts, shape)) else {
+            continue;
+        };
+        let sides = marks[&at];
+        for side in Side::ALL {
+            let color = match sides[side.index()] {
+                Some(Move::Fall(_)) => FALL_MARK,
+                Some(Move::Blocked) => BLOCKED_MARK,
+                Some(Move::Step) | None => continue,
+            };
+            let Some(positions) = side_strip(outline, side) else {
+                continue;
+            };
+            strips.push(Quad {
+                part: 0,
+                positions,
+                // The middle of the cell art, which is opaque white in
+                // either projection: the strip is solid `color`.
+                uvs: [[0.5, 0.5]; 4],
+                color,
+                grayscale: 0.0,
+                glow: None,
+                pickable: false,
+                layer: Layer::World,
+                depth,
+                painter_order,
+                ..**first
+            });
+        }
+    }
+    strips
+}
+
+/// The corners, clockwise, of the strip along `side` inside a tile drawn
+/// with `outline`: the side's two drawn corners, then the same two moved
+/// toward the drawn centre so that the inner edge runs parallel to the side
+/// at most [`MOVEMENT_MARK_WIDTH`] inside it (a quarter of the centre's
+/// distance from the side, when that is less). `None` for a side the centre
+/// lies on (a tile with no area).
+pub fn side_strip(
+    outline: TileOutline,
+    side: tilewright_editor_ui::movement::Side,
+) -> Option<[[f32; 2]; 4]> {
+    use tilewright_editor_ui::movement::Side;
+    let [c0, c1, c2, c3] = outline.corners;
+    let (from, to) = match side {
+        Side::MinusY => (c0, c1),
+        Side::PlusX => (c1, c2),
+        Side::PlusY => (c2, c3),
+        Side::MinusX => (c3, c0),
+    };
+    let centre = outline.centre;
+    let (dx, dy) = (to[0] - from[0], to[1] - from[1]);
+    let length = dx.hypot(dy);
+    let distance = ((centre[0] - from[0]) * dy - (centre[1] - from[1]) * dx).abs() / length;
+    if !distance.is_finite() || distance <= f32::EPSILON {
+        return None;
+    }
+    let width = MOVEMENT_MARK_WIDTH.min(distance / 4.0);
+    // Scaling about the centre moves the side's line `width` toward it.
+    let factor = 1.0 - width / distance;
+    let inner = |[x, y]: [f32; 2]| {
+        [
+            centre[0] + factor * (x - centre[0]),
+            centre[1] + factor * (y - centre[1]),
+        ]
+    };
+    Some([from, to, inner(to), inner(from)])
+}
+
 /// [`sculpt_overlay`]'s marks, the centre one in `color`.
 fn ringed_marks(
     prepared: &PreparedPreview,

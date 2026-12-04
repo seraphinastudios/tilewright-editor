@@ -25,7 +25,7 @@ use tilewright_editor_ui::tools::{
     self, PortalStep, SculptTool, TerrainRule, ToolMode, ToolState, ZoneChoice,
 };
 use tilewright_editor_ui::{Action, Session, SessionPhase};
-use tilewright_editor_ui::{anchors, heights, portals, zones};
+use tilewright_editor_ui::{anchors, heights, movement, portals, zones};
 use tilewright_render_api::{
     BackendPreference, FrameOutput, RenderRequest, Renderer, TargetDescriptor, TargetKind,
 };
@@ -57,6 +57,10 @@ const ROAD_IN_PROGRESS: &str = "Finish the road with Enter or drop it with Esc f
 /// accepted change, Undo or Redo.
 pub(crate) const GRADE_NO_ROAD: &str = "Grade road needs a road accepted since the last other change, Undo or Redo: draw one with the Road rule, review it and accept it.";
 pub(crate) const GRADE_NO_ROAD_ROW: &str = "Grading: no road since last edit";
+/// Why Keep walkable is unavailable without movement limits, and its row
+/// then.
+pub(crate) const WALKABLE_UNAVAILABLE: &str = "Keep walkable needs movement limits in the World profile (movement.max_step): without them there is no step to keep.";
+pub(crate) const WALKABLE_UNAVAILABLE_ROW: &str = "Keep walkable: no movement";
 const ROAD_OFF_VIEW: &str =
     "Road points are tiles of the view: no tile under the pointer, so no point was added.";
 
@@ -264,8 +268,30 @@ struct SculptPreview {
     goal: SculptGoal,
     /// How many cells the stroke covers.
     covered: usize,
+    /// Whether the release keeps the edit walkable (the stroke's action's
+    /// `walkable`), so the plan is the clamped one.
+    walkable: bool,
     /// The cells the release changes, or the engine's refusal.
     plan: std::result::Result<SculptCounts, String>,
+}
+
+/// One cached plan of a height stroke: everything the engine's answer
+/// depends on, and the answer.
+struct StrokePlan {
+    /// The session generation (it moves with every prepared, cancelled or
+    /// accepted change), the committed revision, the active view and the
+    /// height range.
+    generation: u64,
+    revision: [u8; 32],
+    view: (String, i32, [i64; 4]),
+    heights: Option<tilewright_editor_preview::HeightGrant>,
+    /// The stroke: where, what, whether kept walkable, and its cells.
+    plane: String,
+    layer: i32,
+    target: StrokeTarget,
+    walkable: bool,
+    cells: Vec<[i64; 2]>,
+    changes: std::result::Result<Vec<[i64; 2]>, tilewright_editor_ui::SessionError>,
 }
 
 /// What a sculpt stroke records: a raise or lower's signed amount, a
@@ -286,6 +312,9 @@ struct SculptCounts {
     changes: Vec<[i64; 2]>,
     at_end: usize,
     missing: usize,
+    /// Cells the tool's own rule changes that keeping the edit walkable
+    /// holds at their height; 0 without it.
+    held: usize,
     /// The changes whose tiles this view does not draw, so no mark shows
     /// them (a height far outside the range); Accept writes them too.
     undrawn: Vec<[i64; 2]>,
@@ -296,7 +325,7 @@ impl SculptPreview {
     /// the engine's refusal in its own words.
     fn status(&self) -> String {
         let cells = if self.covered == 1 { "cell" } else { "cells" };
-        let (head, end) = match self.goal {
+        let (mut head, end) = match self.goal {
             SculptGoal::Amount(amount) => (
                 format!(
                     "{} {} {cells} by {}",
@@ -319,14 +348,21 @@ impl SculptPreview {
                 "already even",
             ),
         };
+        if self.walkable {
+            head.push_str(" (kept walkable)");
+        }
         match &self.plan {
             Err(reason) => format!("{head} refused: {reason}"),
             Ok(counts) => {
-                let left: Vec<String> = [(counts.at_end, end), (counts.missing, "without a chunk")]
-                    .into_iter()
-                    .filter(|(count, _)| *count > 0)
-                    .map(|(count, what)| format!(", {count} {what}"))
-                    .collect();
+                let left: Vec<String> = [
+                    (counts.at_end, end),
+                    (counts.missing, "without a chunk"),
+                    (counts.held, "held to keep it walkable"),
+                ]
+                .into_iter()
+                .filter(|(count, _)| *count > 0)
+                .map(|(count, what)| format!(", {count} {what}"))
+                .collect();
                 let left = left.concat();
                 let undrawn = match counts.undrawn.len() {
                     0 => String::new(),
@@ -410,6 +446,9 @@ enum ViewNote {
     /// The road being drawn was dropped, by Esc or by a change of mode,
     /// rule or grid; the status line says which. The input did apply.
     RoadDropped(&'static str),
+    /// A pan stopped at the edge of a held view window; the status line
+    /// says what holds it.
+    Held(&'static str),
 }
 
 /// The status line after a rebuild ended a rendering block.
@@ -420,6 +459,17 @@ const VIEW_RESUMED: &str = "The view can be drawn again. Editing is possible aga
 const ZOOM_IN_REFUSED: &str = "Cannot zoom in: this view cannot be drawn.";
 const ZOOM_OUT_REFUSED: &str = "Cannot zoom out: this view cannot be drawn.";
 const PAN_REFUSED: &str = "Cannot pan there: this view cannot be drawn.";
+/// The status lines of a pan stopped at the edge of a held view window.
+pub(super) const HELD_PENDING: &str =
+    "The view stays here while a change is pending: Accept or Cancel to move on.";
+pub(super) const HELD_ROAD: &str =
+    "The view stays here while a road is drawn: Enter reviews it, Esc drops it.";
+pub(super) const HELD_COPY: &str =
+    "The view stays here while an area is copied: release the drag to move on.";
+/// The status line while the view window lies outside the catalog's edit
+/// area.
+pub(super) const VIEW_ONLY_STATUS: &str =
+    "View only: outside the edit area. Pan back to edit; Undo and Redo still work.";
 /// The notice of a Cancel that dropped the pending change while the pause
 /// stays.
 const CANCELLED_WHILE_PAUSED: &str = "Pending change cancelled. Editing stays paused.";
@@ -513,6 +563,9 @@ struct Application {
     /// The pointer over the map in Terrain mode, and with the Fill or
     /// Replace rule what it previews.
     hover: Hover,
+    /// The engine's plans of the running height stroke, kept while nothing
+    /// they depend on changes ([`Application::stroke_plan`]).
+    stroke_plans: std::cell::RefCell<Vec<StrokePlan>>,
     /// How many times the World scene has been prepared. Pointer samples
     /// during a stroke never prepare it; presses, dispatched actions (a
     /// release among them) and view changes do.
@@ -630,6 +683,7 @@ pub fn run(arguments: &[String]) -> Result<()> {
         presented_text_revision: None,
         stroke_mask: None,
         hover: Hover::default(),
+        stroke_plans: std::cell::RefCell::new(Vec::new()),
         prepared_scenes: 1,
         preview_omitted: false,
         highlight_omitted: false,
@@ -834,21 +888,133 @@ impl Application {
         // The newest input: an earlier refusal's notice no longer applies.
         self.notice = None;
         let previous = self.view.camera;
+        let bounds = self.view.bounds;
+        let selection = self.session.selection().cloned();
         change(&mut self.view.camera);
+        // While the window is held the camera's centre stays over it, so the
+        // camera and the window never part.
+        let held = self
+            .held_by()
+            .filter(|_| self.clamp_to_window(previous.center));
+        self.follow_camera();
+        let moved = self.view.bounds != bounds;
         if self.blocked.is_some() {
-            return self.rebuild();
+            self.rebuild()?;
+            if moved {
+                self.clear_outside_view_refusal();
+            }
+            return Ok(());
         }
         if let Err(blocked) = self.rebuild_inner() {
+            // The camera, the window and a selection the moved window
+            // dropped go back to what they were before the pan.
             self.view.camera = previous;
+            if self.view.bounds != bounds && self.session.move_view(bounds).is_ok() {
+                self.set_view_bounds(bounds);
+            }
             self.rebuild()?;
+            self.session.restore_selection(selection);
             self.view_note = Some(ViewNote::Refused {
                 status: refused,
                 reason: blocked.reason,
             });
             return Ok(());
         }
-        self.view_note = None;
+        if moved {
+            self.clear_outside_view_refusal();
+        }
+        self.view_note = held.map(ViewNote::Held);
         Ok(())
+    }
+
+    /// A proposal step refused as outside the view is offered afresh once
+    /// the view has moved: only after the move's frame was prepared, so a
+    /// refused pan keeps the refusal.
+    fn clear_outside_view_refusal(&mut self) {
+        if let Some(open) = self.proposal.as_mut()
+            && matches!(
+                open.last,
+                proposal_view::Last::Refused {
+                    engine: Some(tilewright_editor_ui::RefusalCode::ScopeOutsideView),
+                    ..
+                } | proposal_view::Last::Refused {
+                    code: tilewright_editor_ui::RefusalCode::ScopeOutsideView,
+                    ..
+                }
+            )
+        {
+            open.last = proposal_view::Last::Nothing;
+            self.refresh_highlight();
+        }
+    }
+
+    /// Whether the view window stays where it is: while a change is
+    /// pending (its review was prepared under this view), a road is drawn
+    /// or a Copy area is dragged. A pan then moves the camera only up to
+    /// the window's edge ([`Self::clamp_to_window`]). A pan ends a stroke,
+    /// a draft or a portal step itself, so they do not hold it.
+    fn view_held(&self) -> bool {
+        self.held_by().is_some()
+    }
+
+    /// What holds the view window, as the status line says it.
+    fn held_by(&self) -> Option<&'static str> {
+        if self.session.history().pending().is_some() {
+            Some(HELD_PENDING)
+        } else if self.tools.road().is_some() {
+            Some(HELD_ROAD)
+        } else if self.capture_dragging() {
+            Some(HELD_COPY)
+        } else {
+            None
+        }
+    }
+
+    /// The moving view window: of the windows the size of the catalog's
+    /// view that tile the plane from it, the one under the camera's centre
+    /// ([`tilewright_editor_preview::follow_camera`]). Only a pan moves it:
+    /// the camera's centre is always over the window (a held window clamps
+    /// the pan), so nothing else needs to.
+    fn follow_camera(&mut self) {
+        if self.view_held() {
+            return;
+        }
+        let bounds = tilewright_editor_preview::follow_camera(
+            self.session.catalog().home_bounds(),
+            self.view.camera.center,
+        );
+        if bounds != self.view.bounds && self.session.move_view(bounds).is_ok() {
+            self.set_view_bounds(bounds);
+        }
+    }
+
+    /// Keeps the camera's centre over the window: on an axis where it
+    /// left, it goes back to `previous`. Whether it had to.
+    fn clamp_to_window(&mut self, previous: [f64; 2]) -> bool {
+        let bounds = self.view.bounds;
+        let mut clamped = false;
+        for axis in 0..2 {
+            let tile = self.view.camera.center[axis].floor();
+            #[allow(clippy::cast_precision_loss)]
+            let inside =
+                tile >= bounds[axis] as f64 && tile < bounds[axis] as f64 + bounds[axis + 2] as f64;
+            if !inside {
+                self.view.camera.center[axis] = previous[axis];
+                clamped = true;
+            }
+        }
+        clamped
+    }
+
+    /// Takes the session's moved view as the frame's, and works out an
+    /// open proposal's highlight again: which of its tiles are in the view
+    /// has changed.
+    fn set_view_bounds(&mut self, bounds: [i64; 4]) {
+        self.view.bounds = bounds;
+        if let Some(open) = self.proposal.as_mut() {
+            open.highlight = None;
+        }
+        self.refresh_highlight();
     }
 
     fn rebuild_inner(&mut self) -> std::result::Result<(), Blocked> {
@@ -923,7 +1089,17 @@ impl Application {
     /// Nothing is changed, so an open draft keeps its text.
     fn edit_unavailable(&self) -> Result<bool> {
         self.refuse_while_paused()?;
-        Ok(!self.session.can_prepare())
+        self.refuse_view_only()?;
+        Ok(!self.session.can_edit())
+    }
+
+    /// The refusal of an edit while the view window lies outside the
+    /// catalog's edit area, in the session's words.
+    fn refuse_view_only(&self) -> Result<()> {
+        if self.session.can_prepare() && !self.session.catalog().editable() {
+            return Err(tilewright_editor_ui::VIEW_ONLY.into());
+        }
+        Ok(())
     }
 
     fn action(&mut self, action: Action) -> Result<()> {
@@ -1103,7 +1279,8 @@ impl Application {
     }
 
     fn nudge(&mut self, delta: [i64; 2]) -> Result<()> {
-        if !self.session.can_prepare() {
+        self.refuse_view_only()?;
+        if !self.session.can_edit() {
             return Err("accept or cancel the pending edit first".into());
         }
         let Some(SelectionKey::Object { uid }) = self.session.selection().cloned() else {
@@ -1180,7 +1357,7 @@ impl Application {
             .paint_action(
                 &inspected,
                 key,
-                self.blocked.is_some() || !self.session.can_prepare(),
+                self.blocked.is_some() || !self.session.can_edit(),
             )
             .map_err(|error| error.to_string())?;
         self.action(action)
@@ -1229,7 +1406,7 @@ impl Application {
                 self.session.catalog(),
                 &cell,
                 self.session.history().document().revision(),
-                self.blocked.is_some() || !self.session.can_prepare(),
+                self.blocked.is_some() || !self.session.can_edit(),
             )
             .map_err(|error| error.to_string())?;
         self.action(action)
@@ -1294,7 +1471,7 @@ impl Application {
             return self.click(x, y);
         }
         self.click(x, y)?;
-        let pending = self.blocked.is_some() || !self.session.can_prepare();
+        let pending = self.blocked.is_some() || !self.session.can_edit();
         // A scatter stroke gets a fresh seed at its press, from the
         // session's random source; the stroke and its action record it, so
         // the preview, the release and a replay all draw the same values.
@@ -1407,7 +1584,7 @@ impl Application {
             .tools
             .finish_stroke(
                 self.view.frame_revision,
-                self.blocked.is_some() || !self.session.can_prepare(),
+                self.blocked.is_some() || !self.session.can_edit(),
             )
             .map_err(|error| error.to_string())?;
         match action {
@@ -1438,7 +1615,7 @@ impl Application {
                     self.session.catalog(),
                     cell,
                     self.session.history().document().revision(),
-                    self.blocked.is_some() || !self.session.can_prepare(),
+                    self.blocked.is_some() || !self.session.can_edit(),
                 )
                 .map_err(|error| error.to_string()),
         )
@@ -1489,7 +1666,7 @@ impl Application {
     fn hover_at(&mut self, pixel: Option<(u32, u32)>) {
         self.hover.pixel = pixel;
         let hovering = self.tools.filling() || self.stamping();
-        if self.blocked.is_some() || !self.session.can_prepare() || !hovering {
+        if self.blocked.is_some() || !self.session.can_edit() || !hovering {
             self.hover.cell = None;
             self.hover.preview = None;
             if !hovering {
@@ -1558,7 +1735,7 @@ impl Application {
             || self.prepared.frame_revision != self.view.frame_revision
             || !self.stamping()
             || self.blocked.is_some()
-            || !self.session.can_prepare()
+            || !self.session.can_edit()
         {
             return None;
         }
@@ -1687,7 +1864,7 @@ impl Application {
                 self.session.catalog(),
                 &cell,
                 self.session.history().document().revision(),
-                self.blocked.is_some() || !self.session.can_prepare(),
+                self.blocked.is_some() || !self.session.can_edit(),
             )
             .map_err(|error| error.to_string())?;
         self.action(action)
@@ -1713,7 +1890,7 @@ impl Application {
             .map_err(|error| error.to_string())?
             .ok_or(ROAD_OFF_VIEW)?;
         self.tools
-            .add_road_point(self.session.catalog(), &cell, !self.session.can_prepare())
+            .add_road_point(self.session.catalog(), &cell, !self.session.can_edit())
             .map_err(|error| error.to_string())?;
         self.seed_road()?;
         self.notice = None;
@@ -1746,7 +1923,7 @@ impl Application {
                 self.session.catalog(),
                 self.session.history().document().revision(),
                 self.view.frame_revision,
-                !self.session.can_prepare(),
+                !self.session.can_edit(),
             )
             .map_err(|error| error.to_string())?;
         // The road's cells are remembered for Grade road once this change
@@ -1797,7 +1974,7 @@ impl Application {
                 "Accept or cancel the pending edit first".into(),
             ));
         }
-        if !self.session.can_prepare() {
+        if !self.session.can_edit() {
             return Some((
                 "Grading: editing unavailable",
                 self.session.status().message.clone(),
@@ -1821,6 +1998,8 @@ impl Application {
             self.session.history().document().world(),
             self.session.catalog(),
             self.session.history().document().revision(),
+            self.tools
+                .walkable_in(self.session.history().document().world()),
         )?;
         self.roads.stage(road);
         let result = self.advised_action(action, grade_advice(grade));
@@ -1857,7 +2036,7 @@ impl Application {
     fn road_status(&self) -> Option<String> {
         // A pending change keeps its own status line (unreachable while the
         // fence holds: no change can be prepared while a road is drawn).
-        if !self.session.can_prepare() {
+        if !self.session.can_edit() {
             return None;
         }
         let preview = self.road_preview()?;
@@ -1939,6 +2118,65 @@ impl Application {
         Some(record)
     }
 
+    /// [`Session::stroke_changes`] for `stroke`, from a cache for height
+    /// strokes: a live preview asks for the same plan several times a
+    /// frame (marks, status, details, evidence), and keeping it walkable
+    /// plans it twice. Kept for the last two strokes asked for (with and
+    /// without walkable) while the session generation, the committed
+    /// revision, the view and the range stay the same.
+    fn stroke_plan(
+        &self,
+        stroke: &tilewright_editor_ui::brush::Stroke,
+    ) -> std::result::Result<Vec<[i64; 2]>, tilewright_editor_ui::SessionError> {
+        if !matches!(
+            stroke.target(),
+            StrokeTarget::Heights { .. }
+                | StrokeTarget::Flatten { .. }
+                | StrokeTarget::Smooth { .. }
+        ) {
+            return self.session.stroke_changes(stroke);
+        }
+        let generation = self.session.generation();
+        let revision = self.session.history().document().revision();
+        let (plane, layer, bounds) = self.session.catalog().view();
+        let heights = self.session.catalog().editing().heights;
+        let same = |plan: &StrokePlan| {
+            plan.generation == generation
+                && plan.revision == revision
+                && plan.view.0 == plane
+                && plan.view.1 == layer
+                && plan.view.2 == bounds
+                && plan.heights == heights
+                && plan.plane == stroke.plane()
+                && plan.layer == stroke.layer()
+                && &plan.target == stroke.target()
+                && plan.walkable == stroke.walkable()
+                && plan.cells.len() == stroke.len()
+                && plan.cells.iter().copied().eq(stroke.cells())
+        };
+        if let Some(plan) = self.stroke_plans.borrow().iter().find(|plan| same(plan)) {
+            return plan.changes.clone();
+        }
+        let changes = self.session.stroke_changes(stroke);
+        let mut cached = self.stroke_plans.borrow_mut();
+        if cached.len() >= 2 {
+            cached.remove(0);
+        }
+        cached.push(StrokePlan {
+            generation,
+            revision,
+            view: (plane.to_owned(), layer, bounds),
+            heights,
+            plane: stroke.plane().to_owned(),
+            layer: stroke.layer(),
+            target: stroke.target().clone(),
+            walkable: stroke.walkable(),
+            cells: stroke.cells().collect(),
+            changes: changes.clone(),
+        });
+        changes
+    }
+
     /// What the running stroke's release would do, when it is a sculpt
     /// stroke of the current frame: the cells the engine's plan changes (the
     /// preview marks exactly these) and those it leaves out, or its refusal.
@@ -1950,9 +2188,15 @@ impl Application {
             StrokeTarget::Smooth { kernel } => SculptGoal::Kernel(kernel),
             _ => return None,
         };
+        // Kept walkable, the cells the tool's own rule would change too, so
+        // that those the clamp holds are counted as held, not at the end.
+        let unclamped = stroke.walkable().then(|| {
+            let mut plain = stroke.clone();
+            plain.set_walkable(false);
+            self.stroke_plan(&plain).map_or(0, |cells| cells.len())
+        });
         let plan = self
-            .session
-            .stroke_changes(stroke)
+            .stroke_plan(stroke)
             .map(|changes| {
                 let world = self.session.history().document().world();
                 let missing = world.planes().get(stroke.plane()).map_or(0, |plane| {
@@ -1963,8 +2207,10 @@ impl Application {
                         })
                         .count()
                 });
+                let ruled = unclamped.unwrap_or(changes.len()).max(changes.len());
                 SculptCounts {
-                    at_end: stroke.len() - changes.len() - missing,
+                    at_end: stroke.len() - ruled - missing,
+                    held: ruled - changes.len(),
                     undrawn: crate::workspace_render::undrawn_cells(&self.prepared, &changes),
                     changes,
                     missing,
@@ -1974,6 +2220,7 @@ impl Application {
         Some(SculptPreview {
             goal,
             covered: stroke.len(),
+            walkable: stroke.walkable(),
             plan,
         })
     }
@@ -1982,7 +2229,7 @@ impl Application {
     fn fill_status(&self) -> Option<String> {
         // A pending change, a block or a proposal step under review keeps
         // its own status line.
-        if self.blocked.is_some() || !self.session.can_prepare() {
+        if self.blocked.is_some() || !self.session.can_edit() {
             return None;
         }
         let action = match self.hovered_fill()? {
@@ -2076,7 +2323,9 @@ impl Application {
     /// label needs, so all of them and the notice after them fit the
     /// 720-pixel minimum window width.
     fn toolbar(&mut self, ui: &mut WorkspaceUi) {
-        let ready = self.blocked.is_none() && self.session.can_prepare();
+        // Undo and Redo work in a view-only window too.
+        let history = self.blocked.is_none() && self.session.can_prepare();
+        let ready = self.blocked.is_none() && self.session.can_edit();
         let mode = self.tools.mode();
         let buttons = [
             ("Select", Control::Select, true, mode == ToolMode::Select),
@@ -2099,13 +2348,13 @@ impl Application {
             (
                 "Undo",
                 Control::Undo,
-                ready && self.session.history().depths().0 > 0,
+                history && self.session.history().depths().0 > 0,
                 false,
             ),
             (
                 "Redo",
                 Control::Redo,
-                ready && self.session.history().depths().1 > 0,
+                history && self.session.history().depths().1 > 0,
                 false,
             ),
             (
@@ -2160,7 +2409,7 @@ impl Application {
     }
 
     fn inspector_rows(&self) -> (UiRows, Vec<(usize, IdText)>) {
-        let ready = self.blocked.is_none() && self.session.can_prepare();
+        let ready = self.blocked.is_none() && self.session.can_edit();
         let mode = self.tools.mode();
         let mut rows = Vec::new();
         let mut fits = Vec::new();
@@ -2323,6 +2572,17 @@ impl Application {
             true,
             false,
         ));
+        // How a move from the tile across each side is judged, by World's
+        // movement rule; nothing without `movement` in the profile.
+        let rule = world.profile().movement;
+        let sides = world
+            .planes()
+            .get(plane)
+            .map(|plane| movement::judged_sides(rule, plane, layer, [x, y, 1, 1]))
+            .unwrap_or_default();
+        for line in movement::inspector_lines(rule, sides.get(&[x, y])) {
+            rows.push((line, None, true, false));
+        }
     }
 
     /// The height tint toggle, in every mode after the zone toggle, and
@@ -2343,6 +2603,10 @@ impl Application {
         ));
         if shown {
             for (text, _) in self.height_legend() {
+                rows.push((text, None, true, false));
+            }
+            let (rule, sides) = self.movement_view();
+            for text in movement::legend(rule, &sides) {
                 rows.push((text, None, true, false));
             }
         }
@@ -2398,6 +2662,51 @@ impl Application {
                 self.tools.sculpt_step() == step,
             ));
         }
+        self.walkable_row(rows);
+    }
+
+    /// The Keep walkable toggle of Sculpt mode and Grade road: on or off,
+    /// or unavailable, saying why, when the World profile has no movement
+    /// limits.
+    fn walkable_row(&self, rows: &mut UiRows) {
+        if self.walkable_unavailable() {
+            rows.push((WALKABLE_UNAVAILABLE_ROW.into(), None, false, false));
+            return;
+        }
+        let on = self.tools.keep_walkable();
+        rows.push((
+            format!("Keep walkable: {}  J", if on { "on" } else { "off" }),
+            Some(Control::KeepWalkable),
+            true,
+            on,
+        ));
+    }
+
+    /// Whether Keep walkable is unavailable: the committed World's profile
+    /// has no movement limits.
+    fn walkable_unavailable(&self) -> bool {
+        self.session
+            .history()
+            .document()
+            .world()
+            .profile()
+            .movement
+            .is_none()
+    }
+
+    /// Keep walkable's control and key: turn it on or off. Refused, saying
+    /// why, without a height grant or movement limits.
+    fn toggle_keep_walkable(&mut self) -> Result<()> {
+        if self.session.catalog().editing().heights.is_none() {
+            return Err(
+                "Keep walkable needs editing.heights: the catalog grants no height edits.".into(),
+            );
+        }
+        if self.walkable_unavailable() {
+            return Err(WALKABLE_UNAVAILABLE.into());
+        }
+        self.tools.set_keep_walkable(!self.tools.keep_walkable());
+        Ok(())
     }
 
     /// The height tint's legend rows ([`heights::legend`]), with the line
@@ -2429,6 +2738,27 @@ impl Application {
             self.session.world(),
             self.session.catalog(),
         ))
+    }
+
+    /// The profile's movement limits and how World's movement rule judges
+    /// each side of the active view's tiles in the shown World (the pending
+    /// one while a change is reviewed), recomputed on every call like the
+    /// tint, so edits show at once: see [`movement::judged_sides`].
+    fn movement_view(
+        &self,
+    ) -> (
+        Option<tilewright_source::Movement>,
+        std::collections::BTreeMap<[i64; 2], movement::Sides>,
+    ) {
+        let world = self.session.world();
+        let rule = world.profile().movement;
+        let (plane, layer, bounds) = self.session.catalog().view();
+        let sides = world
+            .planes()
+            .get(plane)
+            .map(|plane| movement::judged_sides(rule, plane, layer, bounds))
+            .unwrap_or_default();
+        (rule, sides)
     }
 
     /// The selected tile's zone: its id (and whether it is the plane's
@@ -3346,6 +3676,11 @@ impl Application {
                 false,
             ));
         }
+        // Only with a height grant, so the rows without one stay as they
+        // were.
+        if self.session.catalog().editing().heights.is_some() {
+            self.walkable_row(rows);
+        }
     }
 
     fn brush_rows(&self, rows: &mut UiRows) {
@@ -3393,7 +3728,7 @@ impl Application {
         uid: &str,
         plane: &str,
     ) {
-        let ready = self.blocked.is_none() && self.session.can_prepare();
+        let ready = self.blocked.is_none() && self.session.can_edit();
         let world = self.session.world();
         let granted = self.session.catalog().can_edit_portal(world, uid);
         let portal = world.object(uid).and_then(|object| object.portal.as_ref());
@@ -3613,7 +3948,7 @@ impl Application {
         else {
             return;
         };
-        let ready = self.blocked.is_none() && self.session.can_prepare();
+        let ready = self.blocked.is_none() && self.session.can_edit();
         let mode = self.tools.mode();
         rows.push((format!("Object: {uid}"), None, true, false));
         rows.push((format!("Type: {prototype}"), None, true, false));
@@ -3704,7 +4039,7 @@ impl Application {
     }
 
     fn sidebar(&mut self, ui: &mut WorkspaceUi) {
-        let ready = self.blocked.is_none() && self.session.can_prepare();
+        let ready = self.blocked.is_none() && self.session.can_edit();
         let x = ui.sidebar_x();
         let width = ui.sidebar_width();
         let (mut rows, fits) = self.inspector_rows();
@@ -3917,6 +4252,10 @@ impl Application {
                 _ if legend.contains_key(&index) => {
                     (Some(heights::swatch_color(legend[&index])), None)
                 }
+                movement::MARK_KEY => (
+                    Some(crate::workspace_render::FALL_MARK),
+                    Some(crate::workspace_render::BLOCKED_MARK),
+                ),
                 ANCHOR_LEGEND => (
                     Some(crate::workspace_render::ANCHOR_BADGE),
                     Some(crate::workspace_render::PORTAL_BADGE),
@@ -4364,10 +4703,7 @@ impl Application {
             );
         }
         if let Some(stroke) = self.tools.stroke() {
-            let changes = self
-                .session
-                .stroke_changes(stroke)
-                .map_or(0, |cells| cells.len());
+            let changes = self.stroke_plan(stroke).map_or(0, |cells| cells.len());
             let target = match stroke.target() {
                 StrokeTarget::Terrain(proto) => format!("with {proto}"),
                 StrokeTarget::Zone(Some(zone)) => format!("into zone {zone}"),
@@ -4406,8 +4742,19 @@ impl Application {
             Some(ViewNote::Refused { status, .. } | ViewNote::RoadDropped(status)) => {
                 return (*status).into();
             }
+            // Below the road's and the copy's own status lines, which say
+            // more about what holds the view.
+            Some(ViewNote::Held(status)) => {
+                return self
+                    .road_status()
+                    .or_else(|| self.capture_status())
+                    .unwrap_or_else(|| (*status).into());
+            }
             Some(ViewNote::Resumed) => return VIEW_RESUMED.into(),
             None => {}
+        }
+        if !self.session.catalog().editable() && self.session.history().pending().is_none() {
+            return VIEW_ONLY_STATUS.into();
         }
         if let Some(status) = self.road_status() {
             return status;
@@ -4677,6 +5024,7 @@ impl Application {
                 self.tools.toggle_heights();
                 Ok(())
             }
+            Control::KeepWalkable => self.toggle_keep_walkable(),
             Control::ZoneOverlay
             | Control::ZonePalette(_)
             | Control::ZoneName
@@ -5053,7 +5401,7 @@ impl Application {
             .pick(self.view.frame_revision, x, y, true)
             .map_err(|error| error.to_string())?
             .ok_or("no tile at this pixel: click a tile of the view, or press Esc")?;
-        let unavailable = self.blocked.is_some() || !self.session.can_prepare();
+        let unavailable = self.blocked.is_some() || !self.session.can_edit();
         let action = self
             .tools
             .portal_pick_action(
@@ -5179,7 +5527,7 @@ impl Application {
             "committed_revision":tilewright_editor_document::revision_hex(&self.session.history().document().revision()),
             "catalog_revision":tilewright_editor_document::revision_hex(&self.prepared.catalog_revision),
             "width":frame.width,"height":frame.height,"status":self.session.status().to_string(),
-            "toolkit":tilewright_editor_document::TOOLKIT_VERSION,"renderer":"0.7.2","pending":self.session.history().pending().is_some()
+            "toolkit":tilewright_editor_document::TOOLKIT_VERSION,"renderer":"0.7.3","pending":self.session.history().pending().is_some()
         });
         // Only while hovering with the Fill or Replace rule, so other frames
         // are unchanged.
@@ -5193,6 +5541,16 @@ impl Application {
         // Only while a sculpt stroke runs, so other frames are unchanged.
         if let (Some(preview), Some(record)) = (self.sculpt_frame(), frame_record.as_object_mut()) {
             record.insert("sculpt_preview".into(), preview);
+        }
+        // Only while the view window is away from the catalog's view, so
+        // other frames are unchanged.
+        let home = self.session.catalog().home_bounds();
+        if let (true, Some(record)) = (self.view.bounds != home, frame_record.as_object_mut()) {
+            let (plane, layer, bounds) = self.session.catalog().view();
+            record.insert(
+                "view".into(),
+                serde_json::json!({"plane": plane, "layer": layer, "bounds": bounds, "editable": self.session.catalog().editable()}),
+            );
         }
         // Only while a proposal is open, so other frames are unchanged.
         if let (Some(proposal), Some(record)) =
@@ -5269,6 +5627,12 @@ impl Application {
                 record["changes"] = counts.changes.len().into();
                 record[kept] = counts.at_end.into();
                 record["missing"] = counts.missing.into();
+                // Only when kept walkable, so every other record keeps its
+                // shape.
+                if preview.walkable {
+                    record["walkable"] = true.into();
+                    record["held"] = counts.held.into();
+                }
                 record["first"] = counts
                     .changes
                     .iter()
@@ -7063,6 +7427,9 @@ fn native_key(app: &mut Application, key: Keycode) -> Result<()> {
         {
             Ok(())
         }
+        Keycode::J if matches!(app.tools.mode(), ToolMode::Sculpt | ToolMode::Terrain) => {
+            app.control(Control::KeepWalkable)
+        }
         Keycode::_1 if app.tools.mode() == ToolMode::Sculpt => app.control(Control::SculptStep(1)),
         Keycode::_8 if app.tools.mode() == ToolMode::Sculpt => app.control(Control::SculptStep(8)),
         Keycode::Slash | Keycode::KpDivide if app.tools.mode() == ToolMode::Place => {
@@ -7158,6 +7525,7 @@ fn road_allows(control: &Control) -> bool {
             | Control::Sculpt
             | Control::SculptTool(_)
             | Control::SculptStep(_)
+            | Control::KeepWalkable
             | Control::ZoneOverlay
             | Control::HeightOverlay
             | Control::BrushSize(_)
@@ -7354,7 +7722,7 @@ fn stroke_changes(app: &Application) -> Option<Vec<[i64; 2]>> {
     {
         return None;
     }
-    app.session.stroke_changes(stroke).ok()
+    app.stroke_plan(stroke).ok()
 }
 
 /// The live preview of the running brush stroke, drawn on the cached
@@ -7595,6 +7963,22 @@ fn height_overlay(app: &Application) -> Vec<tilewright_scene::Quad> {
     crate::workspace_render::zone_overlay(&app.prepared, &tints)
 }
 
+/// The height tint's slope and fall marks
+/// ([`crate::workspace_render::movement_overlay`]) on the in-view tiles
+/// with a blocked or fall side, above all World content. Empty unless the
+/// tint is shown, and without `movement` in the profile.
+fn movement_marks(app: &Application) -> Vec<tilewright_scene::Quad> {
+    if !app.tools.heights_visible() || app.prepared.frame_revision != app.view.frame_revision {
+        return Vec::new();
+    }
+    let (_, sides) = app.movement_view();
+    crate::workspace_render::movement_overlay(
+        &app.prepared,
+        &movement::marks(&sides),
+        cell_shape(app),
+    )
+}
+
 /// The open proposal's highlight of the tiles its current step concerns
 /// (`proposal_view::Highlight`): copies of their prepared cell quads in the
 /// highlight's tints, in the World's draw order like the zone tints, after
@@ -7746,6 +8130,9 @@ fn workspace_presentation(app: &mut Application) -> Result<crate::workspace_rend
     // the badges draw over them.
     let mut person = height_overlay(app);
     person.extend(zone_overlay(app));
+    // The tint's slope and fall marks take the slot above the World first,
+    // so sculpt marks, road points and badges draw over them.
+    person.extend(movement_marks(app));
     let mut stroke = stroke_overlay(app);
     // A stamp's hover preview is the person's own preview too; it is only
     // in Place mode, where no stroke runs.

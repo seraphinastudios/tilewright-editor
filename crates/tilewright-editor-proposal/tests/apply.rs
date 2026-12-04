@@ -1518,6 +1518,7 @@ fn a_smooth_step_diverges_where_the_view_moves_two_tiles_from_a_cell() {
             layer: 0,
             cells,
             kernel: 1,
+            walkable: false,
             expected,
         },
         &mut records,

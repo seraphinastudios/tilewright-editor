@@ -100,6 +100,7 @@ fn adjust(session: &Session, cells: Vec<[i64; 2]>, amount: i32) -> Action {
         layer: 0,
         cells,
         amount,
+        walkable: false,
         expected: revision(session),
     }
 }
@@ -180,6 +181,7 @@ fn raising_and_lowering_add_the_amount_once_and_stop_at_the_range_ends() {
             0,
             &view_cells(),
             amount,
+            false,
         )
         .unwrap();
         assert_eq!(plan.len(), expected.len());
@@ -373,6 +375,7 @@ fn cells_outside_the_range_are_left_out_moved_in_by_the_amount_or_refused() {
         0,
         &[[0, 1], [2, 2], [4, 4], [5, 5]],
         3,
+        false,
     )
     .unwrap();
     assert_eq!(plan, [([0, 1], -3, 0), ([5, 5], -9, -6)]);
@@ -547,6 +550,7 @@ fn far_layer(far: i32, fits: i32, past: i32) {
         layer: far,
         cells: vec![[0, 0]],
         amount: height,
+        walkable: false,
         expected,
     };
     session.dispatch(to(fits), &mut records).unwrap();
@@ -576,6 +580,7 @@ fn refusals_carry_their_codes_and_leave_nothing_pending() {
         layer,
         cells,
         amount,
+        walkable: false,
         expected,
     };
     let outside: Vec<[i64; 2]> = (0..4096).map(|y| [100, y]).collect();
@@ -642,6 +647,7 @@ fn refusals_carry_their_codes_and_leave_nothing_pending() {
                 layer: 0,
                 cells: vec![[0, 1]],
                 amount: 1,
+                walkable: false,
                 expected: [9; 32],
             },
             RefusalCode::RevisionStale,
@@ -780,6 +786,7 @@ fn a_sculpt_stroke_releases_one_adjustment_by_the_signed_step() {
                 layer: 0,
                 cells: covered.clone(),
                 amount,
+                walkable: false,
                 expected: revision(&session),
             }
         );

@@ -92,6 +92,7 @@ fn application_with_source(prepare: impl FnOnce(&Path)) -> (tempfile::TempDir, A
         presented_text_revision: None,
         stroke_mask: None,
         hover: super::Hover::default(),
+        stroke_plans: std::cell::RefCell::new(Vec::new()),
         prepared_scenes: 1,
         preview_omitted: false,
         highlight_omitted: false,
@@ -570,7 +571,7 @@ fn cpu_evidence_png_contains_shared_workspace_ui_and_preserves_world_revision_pr
     .unwrap();
     assert_eq!(proof["format"], "tilewright.prototype-frame/1");
     assert_eq!(proof["path"], "cpu-reference");
-    assert_eq!(proof["renderer"], "0.7.2");
+    assert_eq!(proof["renderer"], "0.7.3");
     let actual_keys: std::collections::BTreeSet<_> = proof
         .as_object()
         .unwrap()
@@ -2238,6 +2239,9 @@ mod zones;
 #[path = "heights.rs"]
 mod heights;
 
+#[path = "movement_marks.rs"]
+mod movement_marks;
+
 #[path = "zone_manage.rs"]
 mod zone_manage;
 
@@ -2274,8 +2278,14 @@ mod road;
 #[path = "road_grade.rs"]
 mod road_grade;
 
+#[path = "walkable_mode.rs"]
+mod walkable_mode;
+
 #[path = "favourites.rs"]
 mod favourites;
+
+#[path = "view_window.rs"]
+mod view_window;
 
 fn decoded_png(path: &Path) -> (u32, u32, Vec<u8>) {
     let mut reader = png::Decoder::new(std::io::Cursor::new(fs::read(path).unwrap()))

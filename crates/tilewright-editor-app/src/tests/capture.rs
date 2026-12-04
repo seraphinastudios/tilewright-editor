@@ -1104,3 +1104,60 @@ fn a_press_on_a_control_while_dragging_copies_and_does_what_the_control_does() {
     assert_eq!(app.tools.copy_choice().unwrap().objects().len(), 3);
     assert_eq!(app.tools.stamp_turn(), StampTurn::NONE.flipped());
 }
+
+#[test]
+fn a_copy_area_drag_holds_the_view_window() {
+    let (_temporary, mut app) = stamp_application();
+    press(&mut app, Keycode::C).unwrap();
+    acknowledge_ui(&mut app);
+    let start = cell_pixel(&mut app, 1, 1);
+    route(&mut app, &button(true, start)).unwrap();
+    assert!(app.capture_dragging());
+    for _ in 0..4 {
+        route(&mut app, &key(Keycode::D)).unwrap();
+    }
+    assert_eq!(app.view.bounds, [0, 0, 8, 6]);
+    assert!(app.capture_dragging());
+}
+
+#[test]
+fn a_view_only_window_can_be_copied_from() {
+    // Copying prepares nothing, so a window outside the edit area allows it.
+    let (_temporary, mut app) = stamp_application();
+    for _ in 0..4 {
+        route(&mut app, &key(Keycode::D)).unwrap();
+    }
+    assert_eq!(app.view.bounds, [8, 0, 8, 6]);
+    assert!(!app.session.catalog().editable());
+    press(&mut app, Keycode::C).unwrap();
+    acknowledge_ui(&mut app);
+    let start = cell_pixel(&mut app, 9, 1);
+    route(&mut app, &button(true, start)).unwrap();
+    assert!(app.capture_dragging());
+}
+
+#[test]
+fn a_pan_stopped_by_a_copy_drag_says_so_below_the_drag_status_until_release() {
+    let (_temporary, mut app) = stamp_application();
+    press(&mut app, Keycode::C).unwrap();
+    acknowledge_ui(&mut app);
+    // From `marker_1` at (3, 2), so the release copies it.
+    let start = cell_pixel(&mut app, 3, 2);
+    route(&mut app, &button(true, start)).unwrap();
+    for _ in 0..4 {
+        route(&mut app, &key(Keycode::D)).unwrap();
+    }
+    assert_eq!(app.view.camera.center[0], 7.0);
+    assert!(matches!(
+        app.view_note,
+        Some(crate::prototype::ViewNote::Held(
+            crate::prototype::HELD_COPY
+        ))
+    ));
+    // The drag's own status line stays.
+    assert_eq!(Some(app.status_label()), app.capture_status());
+    // The release ends the note.
+    route(&mut app, &button(false, start)).unwrap();
+    assert!(app.view_note.is_none());
+    assert_ne!(app.status_label(), crate::prototype::HELD_COPY);
+}

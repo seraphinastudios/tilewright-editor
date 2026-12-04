@@ -1,6 +1,6 @@
 # Offline editing prototype
 
-The prototype targets World 0.2.2 and renderer 0.7.2. Release builds require
+The prototype targets World 0.2.4 and renderer 0.7.3. Release builds require
 the exact published registry dependencies; local source candidates do not
 establish released-consumer acceptance. The generic
 editor opens ordinary World data and its strict `preview.jsonc` catalog. A
@@ -279,7 +279,7 @@ invalidate earlier masks.
 
 ### Shared text field
 
-Every text draft uses the shared text field of `tilewright-ui` 0.1.3, drawn
+Every text draft uses the shared text field of `tilewright-ui` 0.1.4, drawn
 by `tilewright-ui-render` with the editor's own text system and font pack. It
 is the editor's only text field: the editor's own field, which it replaced,
 has been removed. Neither the provision receipt nor the frame records name a
@@ -529,7 +529,7 @@ samples, so each pointer sample costs no extra render.
 The brush stamps its footprint at every sample and along the straight cell
 line from the previous sample, so a fast drag leaves no gaps; a single jump
 of more than 4,096 cells stamps only where it lands. Footprint cells outside
-the catalog's editable view bounds are dropped. Samples over panels or map
+the active view's bounds are dropped. Samples over panels or map
 background add nothing, and the next cell hit joins the line from the last
 covered cell, as the earlier brush prototype did.
 
@@ -848,12 +848,19 @@ cells) and two rows:
   within two tiles of the view's edge depend on where the view ends, as
   for a smooth stroke.
 
+After them comes the [Keep walkable](#keep-walkable) row ("Keep walkable:
+on  J"), the same toggle as Sculpt mode's: while it is on and the profile
+has movement limits, both grades record `walkable: true` and the grade is
+clamped into a ramp; without movement limits it reads "Keep walkable: no
+movement". Without a height range there are no grades and it is not
+shown.
+
 Either goes to Review like every other change: Enter accepts, Esc
 cancels, and Undo and Redo take it as one step of its own, so a graded road
 is two Reviews and two Undo steps (the grade, then the road). Nothing new
 is recorded: a proposal, the MCP editing server and the World see an
-ordinary `flatten_heights` or `smooth_heights` with the road's cells, which
-replays exactly. The keys work in Terrain mode only. Every refusal of
+ordinary `flatten_heights` or `smooth_heights` with the road's cells (and
+`walkable` when kept walkable), which replays exactly. The keys work in Terrain mode only. Every refusal of
 those edits applies unchanged: the granted range (a first point whose
 height is outside it refuses the flatten: "Grade road refused: the road's
 first point (1, 1) has height 20, outside the granted range -8 to 8; a
@@ -883,10 +890,14 @@ its cells are still what it covers:
 - accepting any other change forgets it, and so does accepting an Undo or
   a Redo of any step, including the road's own Undo; a Redo never brings it
   back;
-- any change of the committed World or of the active view (plane, layer,
-  bounds) that did not come from its grade forgets it; a World or catalog
+- any change of the committed World that did not come from its grade
+  forgets it, and so does the next action (an edit, a history action, a
+  selection) made while the
+  active view (plane, layer, bounds) differs from the road's: a pan that
+  moves the [view window](#moving-view-window) only hides it until the view
+  comes back; a World or catalog
   changed on disk pauses or blocks every edit, grades included;
-- leaving Terrain mode, pans and zooms, a Reopen (also during the road's
+- leaving Terrain mode, zooms and pans, a Reopen (also during the road's
   or a grade's Review: the change accepted after it is remembered as
   usual), drawing another road (until that one is accepted) and dropping
   it keep it.
@@ -959,7 +970,7 @@ lighter than the band below it (tested). A translucent tint let the ground
 decide part of a tile's lightness, and neighbouring bands then swapped over
 light and dark ground. So the order reads without telling hues apart, and
 both ends are darker and lighter than any zone tint. The range is the lowest
-and highest stored height among the view's tiles: the catalog view's bounds,
+and highest stored height among the view's tiles: the active view's bounds,
 including tiles drawn outside the window (panned or zoomed away, or lifted
 out of the frame); tiles of chunks that do not exist are neither tinted nor
 counted. It is taken in the shown World (the pending one while a change is
@@ -1003,10 +1014,59 @@ stored height and the layer's base: "Height: 39 (7 + base 32)" (layer ×
 the line with "..." after the stacked height). A
 tile of a chunk that does not exist reads "Height: none, no chunk here". The
 desktop writes heights only in [Sculpt mode](#sculpt-mode), under a
-[height range](#height-range) (agents and proposals can too), and nothing
-marks a slope "too steep": the profile's
-movement limits are only reported as stored (`overview`'s
-`profile.movement`), because the format does not define what they mean.
+[height range](#height-range) (agents and proposals can too).
+
+#### Slope and fall marks
+
+With the tint (and only with it: there is no separate overlay) the view
+shows where the profile's movement limits stop or drop a move. The rule is
+World's reference rule for `movement` (`max_step`, `fall_unit`;
+tilewright-world `docs/spec/FORMAT.md` section 5.1), and every edge is
+judged by World's own `Movement::edges` (World 0.2.4), never by the editor:
+each tile has an edge to its four side neighbours on the same plane and
+layer, compared by stored height; a climb of more than `max_step` is
+blocked, a drop of more than `max_step` is a fall that counts
+`ceil(drop / fall_unit)` falls, and anything else is a step. So an edge is
+either a step both ways, unmarked, or a fall from its higher tile and
+blocked from its lower one. An edge with a tile in a missing chunk, or in
+an empty one (no objects, no cell set, every height 0), is not judged. A
+game may move differently; the marks are for reading the terrain.
+
+Each marked side gets a strip inside its tile along that side, as the tile
+is drawn: light where the move across it is a fall (the higher tile), dark
+where it is blocked (the lower one), the badges' two tones, so each marked
+edge has a light strip on its high tile and a dark one on its low tile over
+any height band. Each strip follows its own tile's drawn edge: a top-down
+tile shifts up by its height, and an isometric tile next to a different
+height is drawn bent, so the two strips of one edge part where the two
+tiles do. The edge is found on the drawn tile itself (the corners and
+centre of its cell art where the renderer drew them, through its bent mesh
+when it is bent), not on a shape guessed from its bounds. The side toward
+`x + 1` is a top-down tile's right edge and an isometric tile's lower right
+edge (`y + 1`: bottom, lower left). The strips are at most 2 scene pixels
+wide (less on small tiles), above every tile and object; sculpt marks, road
+points and badges draw over them. Edges to tiles just outside the view are
+judged too, so a tile on the view's border shows its edge to the tile
+beyond it. A tile the view does not draw has none.
+
+Under the tint's legend the sidebar adds the rule's numbers, "Max step 12,
+fall unit 50", then, while any side in view is blocked or a fall, "Edge
+light: fall; dark: blocked" with both tones as swatches, and "Largest fall
+in view: 3" while a fall is in view (a tile on the view's border can be
+blocked toward a fall just beyond it); with nothing marked, "No blocked
+edges or falls in view". A profile without `movement` has no marks, and the
+legend says so once: "No marks: no profile movement". The inspector of a
+selected tile, after its height line, gives each side: "Moves x+1 step, x-1
+fall 2" and "Moves y+1 blocked, y-1 none" (`none`: the edge is not judged),
+or "Moves: none judged here" for a tile of a missing or empty chunk;
+nothing without `movement`.
+
+The marks, like the tint, are recomputed from the shown World (the pending
+one during Review) whenever a frame or the sidebar is built, from the
+chunks the view touches and those one tile beyond it, so an edit shows at
+once: in the edited chunk, along its borders, and when a chunk becomes
+empty (its last raised tile back to 0 with nothing else in it) or gains
+content again. The cost is that of those few chunks, never of the plane.
 
 Hand test (the sample has no heights, so use a copy):
 
@@ -1021,6 +1081,14 @@ Hand test (the sample has no heights, so use a copy):
    tints draw over it; O again hides them.
 3. Click tile (3, 2): the inspector reads "Height: 7". Press H again: the tint
    and legend go, and the frame is the one before the first H.
+4. For the slope and fall marks, add `"movement": {"max_step": 2, "fall_unit":
+   3}` to the copy's `profile/profile.jsonc` and reopen it. Press H: every
+   edge along x (a climb of 3) is marked, dark (blocked) on each tile's
+   right side and light (a fall) on the next tile's left, and the legend reads "Max step 2, fall
+   unit 3" and "Largest fall in view: 1"; edges along y (a step of 1) are
+   not marked. Click tile (3, 2): "Moves x+1 blocked, x-1 fall 1" and
+   "Moves y+1 step, y-1 step". Without the `movement` member the legend
+   reads "No marks: no profile movement" and nothing is marked.
 
 The World pixels of the existing demonstration captures are unchanged, since
 the tint is off by default; their interface changed: the sidebar has the
@@ -1246,7 +1314,39 @@ any other edit of theirs. A frame captured while a sculpt stroke runs has a
 place of `amount` and `at_target` in place of `at_end`; a Smooth stroke's
 has `kernel` (1) in place of `amount` and `even` in place of `at_end`.
 When some changed cells are not drawn, each kind's record also has
-`undrawn`: their `count` and the `first` eight.
+`undrawn`: their `count` and the `first` eight. A stroke kept walkable
+also has `walkable` (`true`) and `held`, the cells the clamp holds.
+
+##### Keep walkable
+
+When the World profile has movement limits (`movement.max_step`, which
+the [slope and fall marks](#slope-and-fall-marks) judge), Sculpt mode's
+rows end with "Keep walkable: on  J", on by default; the row or J turns it
+off ("Keep walkable: off  J") and on again, and it is kept across modes.
+While it is on, every stroke (Raise, Lower, Flatten and Smooth) records
+`walkable: true`, and the engine clamps the tool's result into a ramp
+([docs/ENGINE.md](ENGINE.md#keep-walkable)): each changed cell may differ
+from an unchanged tile around it by at most `max_step` per tile of
+distance through the changed cells, inside the view, so every side step
+the edit touches stays a step. The clamp only ever takes part of a tool's
+move away, never turns it around: a raise never lowers a cell. A cell that
+cannot meet every bound is held at its height, the cells at a cliff's edge
+first. So a raise of 8 on flat
+ground with a 3 × 3 brush and `max_step` 2 comes out 2 on the ring and 4
+in the centre, and a stroke across a cliff keeps the cliff, holding the
+cells at its edge, and grades the ground on either side. The marks show the clamped plan, and the status line
+says so and counts the held cells: "Raising 3 cells by 1 (kept walkable),
+2 to change, 1 held to keep it walkable; release to review." When the
+clamp holds every cell the stroke is refused in the engine's words
+("keeping it walkable leaves no cell to change: ..."). Review notes how
+the clamp changed the tool's result ("Kept walkable (steps of at most 2):
+9 cells eased."). Without movement limits the row reads "Keep walkable: no
+movement", laid out disabled, and J and the row are refused: "Keep walkable
+needs movement limits in the World profile (movement.max_step): without
+them there is no step to keep." Strokes then record the tool's rule
+alone. The clamp reads only inside the view, so an edge from a changed
+cell on the view's edge to the tile beyond it is not kept; draw away from
+the edge, or move the view, where that matters.
 
 The scripted demonstration has no sculpt step: the neutral sample grants no
 height range, and it stays that way. Hand test on a copy (every height of the
@@ -2002,6 +2102,62 @@ Pending scenes are never export input. Keep the original content tree read-only
 and export into a new task-owned output. See the adapter's own usage and tests
 for its manifest/stale-source/unsupported-edit rejection contract.
 
+### Moving view window
+
+The catalog's `view.bounds` is where a session starts: the active view, of
+at most 4,096 tiles, that is drawn, picked and edited. Windows of that size
+tile the plane from it, and the one under the camera's centre is the active
+view ([ADR 0011](../decisions/0011-view-window-and-edit-area.md)). WASD pans
+the camera one tile; while the centre's tile stays in the window nothing
+else changes, and when it crosses into the next window the view moves there.
+The placement depends only on where the camera is, so panning back over the
+catalog's view always shows exactly that view again. Everything scoped to
+the active view (drawing, picking, grants, selection, the overlays and a
+proposal's highlight and step words) follows it; a selected tile outside the
+new window is no longer selected.
+
+**Edit area.** Changes are prepared only while the window lies in the
+catalog's edit area: by default the catalog's own `view.bounds`, so a
+catalog without the setting edits exactly where it always did, and every
+other window only shows the world. The optional `editing.area` member
+widens it: `"plane"` lets every window of the view's plane and spatial
+layer edit, and a rectangle `[x, y, width, height]`, which must hold the
+catalog's view and lie on the window grid (its corner a whole number of
+views from the view's, its size whole views; otherwise the catalog is
+refused), lets the windows inside it edit. Outside the area the status line
+says "View only: outside the edit area. Pan back to edit; Undo and Redo
+still work.", the controls that would prepare a change are disabled, and
+such an action is refused ("outside the edit area: this view only shows
+the world; pan back to edit"); selection, Accept, Cancel, Undo, Redo and
+Reopen still work. The area decides which windows may edit, not which
+targets: from an editable window, a per-uid field edit still reaches its
+object wherever it is, and zone management and anchor deletion the whole
+plane. The member is the same in catalog formats 1 and 2:
+optional members may be added within a version, and an editor from before it
+refuses a catalog that has it. The sandbox's view is always the catalog's,
+so agents edit under the same rule. Frame records of a window other than the
+catalog's view carry a `view` member (plane, layer, bounds, `editable`).
+
+**When it stays.** The window does not move while a change is pending (its
+review was prepared under it), while a road is drawn or while a Copy area
+is dragged; a pan then moves the camera only up to the window's edge, so
+the camera's centre is always over the window and only a pan moves it. A
+pan stopped there says why: "The view stays here while a change is
+pending: Accept or Cancel to move on." (or while a road is drawn, or an
+area is copied). A
+pan ends a stroke, a draft or a portal step, as it always did, and then the
+window moves. A zoom keeps it. A pan whose window cannot be drawn is
+refused whole: the camera, the window as it was before the pan and the
+selection go back, and every other pan and zoom still works. A proposal
+step refused as outside the view is offered again once a pan has moved the
+view; a refused pan keeps the refusal. Copy area
+works in a view-only window too: copying prepares nothing. A
+proposal step is prepared under the window at the time: a step outside it is
+refused as outside the view, and a fill recorded under the catalog's view
+diverges elsewhere ([PROPOSALS.md](PROPOSALS.md#applying-in-the-desktop));
+pan back over the catalog's view to apply it. The scripted demonstration
+does not pan, so its frames do not change.
+
 ## Project art
 
 The preview draws the resources its `preview.jsonc` catalog lists: raw
@@ -2035,7 +2191,7 @@ art as ATX1 files and the catalog entries. The editor has no image decoder
 and converts nothing. An ATX1 file is the four bytes `ATX1`, the width and
 the height as little-endian unsigned 32-bit integers, then `width × height`
 pixels of four bytes each (red, green, blue, alpha), tightly packed, row by
-row from the top, as the released `tilewright-render-resources` 0.7.2 crate
+row from the top, as the released `tilewright-render-resources` 0.7.3 crate
 defines the envelope. Width and height are at least 1. Alpha is straight,
 not premultiplied: both renderers blend the stored colour by its alpha
 (source over), and the values are used as stored, with no gamma conversion
@@ -2050,7 +2206,7 @@ side of at most 8,192 pixels; 16 MiB (16,777,216 bytes) per file, the
 2,048 image, 12 bytes over, is refused; 2,048 × 2,047 fits); 64 MiB of
 resource files and 1,024 resources per catalog; a catalog of at
 most 1 MiB. The provisioning helpers copy the whole world, `preview-assets/`
-included, within their own limits (4,096 entries, 64 MiB, depth 32), so
+included, within their own limits (65,536 entries, 160 MiB, depth 32), so
 uncompressed art reaches them sooner than compressed files would. Each
 prototype is drawn with one whole resource, anchored `ground` or `standing`,
 on one tile: there are no atlas frames, anchor offsets or multi-tile

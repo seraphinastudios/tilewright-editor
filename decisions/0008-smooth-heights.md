@@ -69,7 +69,8 @@ cell `(x, y)` whose chunk exists, with stored height `s`:
    and `dy` each from −2 to 2, not both 0, on the action's plane and
    layer. Such a cell is **read** when both hold:
    - it is inside the active view (the catalog's plane, layer and bounds,
-     as for the covered cells themselves);
+     as for the covered cells themselves; in the desktop, the moving view
+     window of [ADR 0011](0011-view-window-and-edit-area.md));
    - its chunk exists (a chunk without a height grid holds 0 everywhere,
      and is read).
 

@@ -229,6 +229,7 @@ fn edits(expected: [u8; 32]) -> Vec<Action> {
             layer: 0,
             cells: vec![[0, 0], [1, 0]],
             amount: 8,
+            walkable: false,
             expected,
         },
         Action::FlattenHeights {
@@ -236,6 +237,7 @@ fn edits(expected: [u8; 32]) -> Vec<Action> {
             layer: 0,
             cells: vec![[0, 0], [1, 0]],
             target: -3,
+            walkable: false,
             expected,
         },
         Action::SmoothHeights {
@@ -243,6 +245,7 @@ fn edits(expected: [u8; 32]) -> Vec<Action> {
             layer: 0,
             cells: vec![[4, 4], [5, 5]],
             kernel: 1,
+            walkable: false,
             expected,
         },
         Action::PaintZones {
@@ -916,6 +919,7 @@ fn granted_refusals(expected: [u8; 32]) -> Vec<(Action, RefusalCode)> {
                 layer: 0,
                 cells: vec![[0, 100]],
                 amount: -1,
+                walkable: false,
                 expected,
             },
             RefusalCode::ScopeOutsideView,
@@ -926,6 +930,7 @@ fn granted_refusals(expected: [u8; 32]) -> Vec<(Action, RefusalCode)> {
                 layer: 0,
                 cells: vec![[0, 100]],
                 target: 2,
+                walkable: false,
                 expected,
             },
             RefusalCode::ScopeOutsideView,
@@ -936,6 +941,7 @@ fn granted_refusals(expected: [u8; 32]) -> Vec<(Action, RefusalCode)> {
                 layer: 0,
                 cells: vec![[0, 100]],
                 kernel: 1,
+                walkable: false,
                 expected,
             },
             RefusalCode::ScopeOutsideView,

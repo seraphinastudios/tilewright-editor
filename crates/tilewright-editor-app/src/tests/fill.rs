@@ -324,14 +324,17 @@ fn hovering_previews_the_engines_cells_once_and_prepares_nothing() {
     assert!(app.hover.cell.is_none() && app.hover.preview.is_none());
     assert!(marked(&mut app).is_empty());
     // A map cell drawn under the sidebar is under the panel, not hovered:
-    // pan the view right until the east columns lie beneath it.
-    app.view.camera.center[0] -= 8.0;
+    // pan the view right until the east columns lie beneath it and zoom in
+    // (the camera's centre stays over the catalog's view, so the view stays).
+    app.view.camera.center[0] -= 4.0;
+    app.view.camera.zoom = 2.0;
     app.rebuild().unwrap();
     acknowledge_ui(&mut app);
     let covered = under_panel(&mut app).expect("a cell drawn under the sidebar");
     route(&mut app, &hover(covered)).unwrap();
     assert!(app.hover.cell.is_none() && app.hover.preview.is_none());
-    app.view.camera.center[0] += 8.0;
+    app.view.camera.center[0] += 4.0;
+    app.view.camera.zoom = 1.0;
     app.rebuild().unwrap();
     acknowledge_ui(&mut app);
     // A hover that would change nothing shows the engine's refusal.
