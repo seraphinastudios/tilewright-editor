@@ -6,6 +6,9 @@ on:
     branches: [main]
 permissions:
   contents: read
+# Incremental artifacts only slow a fresh CI build and bloat the cache.
+env:
+  CARGO_INCREMENTAL: '0'
 concurrency:
   group: editor-validation-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
@@ -27,12 +30,37 @@ jobs:
           rustup toolchain install 1.97.1 --profile minimal --component clippy,rustfmt
           tools/install-linux-ci-tools.sh "${RUNNER_TEMP}" cargo-deny
           echo "${RUNNER_TEMP}/bin" >>"${GITHUB_PATH}"
+      # Dependencies and build output from the last main run with this
+      # toolchain and lockfile; PRs only read them, and fall back to an older
+      # lockfile's entry. A miss builds from scratch as before. Main starts
+      # cold after a lockfile change, so superseded artifacts never pile up.
+      - name: Restore the Rust build cache
+        id: rust-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: rust-${{ runner.os }}-${{ github.job }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ${{ github.event_name == 'pull_request' && format('rust-{0}-{1}-{2}-', runner.os, github.job, hashFiles('rust-toolchain.toml')) || '' }}
       - run: cargo fetch --locked
       - name: Prepare immutable font data explicitly
         run: python3 tools/prepare-font-pack.py prepare --acquire --output "${RUNNER_TEMP}/unicode-font-pack"
       - run: tools/validate.sh checks
         env:
           TILEWRIGHT_PREPARED_FONT_PACK: ${{ runner.temp }}/unicode-font-pack
+      - name: Save the Rust build cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.rust-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: ${{ steps.rust-cache.outputs.cache-primary-key }}
 
   tests:
     name: Linux tests
@@ -45,12 +73,37 @@ jobs:
       - name: Install Linux native build dependencies
         run: tools/install-linux-native-deps.sh
       - run: rustup toolchain install 1.97.1 --profile minimal --component clippy,rustfmt
+      # Dependencies and build output from the last main run with this
+      # toolchain and lockfile; PRs only read them, and fall back to an older
+      # lockfile's entry. A miss builds from scratch as before. Main starts
+      # cold after a lockfile change, so superseded artifacts never pile up.
+      - name: Restore the Rust build cache
+        id: rust-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: rust-${{ runner.os }}-${{ github.job }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ${{ github.event_name == 'pull_request' && format('rust-{0}-{1}-{2}-', runner.os, github.job, hashFiles('rust-toolchain.toml')) || '' }}
       - run: cargo fetch --locked
       - name: Prepare immutable font data explicitly
         run: python3 tools/prepare-font-pack.py prepare --acquire --output "${RUNNER_TEMP}/unicode-font-pack"
       - run: tools/validate.sh tests
         env:
           TILEWRIGHT_PREPARED_FONT_PACK: ${{ runner.temp }}/unicode-font-pack
+      - name: Save the Rust build cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.rust-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: ${{ steps.rust-cache.outputs.cache-primary-key }}
 
   package:
     name: Linux package
@@ -67,12 +120,37 @@ jobs:
           rustup toolchain install 1.97.1 --profile minimal --component clippy,rustfmt
           tools/install-linux-ci-tools.sh "${RUNNER_TEMP}" cargo-auditable syft
           echo "${RUNNER_TEMP}/bin" >>"${GITHUB_PATH}"
+      # Dependencies and build output from the last main run with this
+      # toolchain and lockfile; PRs only read them, and fall back to an older
+      # lockfile's entry. A miss builds from scratch as before. Main starts
+      # cold after a lockfile change, so superseded artifacts never pile up.
+      - name: Restore the Rust build cache
+        id: rust-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: rust-${{ runner.os }}-${{ github.job }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ${{ github.event_name == 'pull_request' && format('rust-{0}-{1}-{2}-', runner.os, github.job, hashFiles('rust-toolchain.toml')) || '' }}
       - run: cargo fetch --locked
       - name: Prepare immutable font data explicitly
         run: python3 tools/prepare-font-pack.py prepare --acquire --output "${RUNNER_TEMP}/unicode-font-pack"
       - run: tools/validate.sh package
         env:
           TILEWRIGHT_PREPARED_FONT_PACK: ${{ runner.temp }}/unicode-font-pack
+      - name: Save the Rust build cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.rust-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: ${{ steps.rust-cache.outputs.cache-primary-key }}
 
   windows-package:
     name: Windows package
@@ -81,6 +159,21 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: rustup toolchain install 1.97.1 --profile minimal --component clippy,rustfmt
+      # Dependencies and build output from the last main run with this
+      # toolchain and lockfile; PRs only read them, and fall back to an older
+      # lockfile's entry. A miss builds from scratch as before. Main starts
+      # cold after a lockfile change, so superseded artifacts never pile up.
+      - name: Restore the Rust build cache
+        id: rust-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: rust-${{ runner.os }}-${{ github.job }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ${{ github.event_name == 'pull_request' && format('rust-{0}-{1}-{2}-', runner.os, github.job, hashFiles('rust-toolchain.toml')) || '' }}
       - run: cargo fetch --locked
       - name: Prepare immutable font data explicitly
         shell: pwsh
@@ -99,6 +192,16 @@ jobs:
       - name: Package dry run
         shell: pwsh
         run: tools/package-windows.ps1 -Output dist -Version 0.1.0-test.1 -FontPack "$env:RUNNER_TEMP/unicode-font-pack"
+      - name: Save the Rust build cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.rust-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: ${{ steps.rust-cache.outputs.cache-primary-key }}
 
   # tools/test_validation_font_input.py reads this job up to `aggregate:`.
   windows:
@@ -108,6 +211,21 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: rustup toolchain install 1.97.1 --profile minimal --component clippy,rustfmt
+      # Dependencies and build output from the last main run with this
+      # toolchain and lockfile; PRs only read them, and fall back to an older
+      # lockfile's entry. A miss builds from scratch as before. Main starts
+      # cold after a lockfile change, so superseded artifacts never pile up.
+      - name: Restore the Rust build cache
+        id: rust-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: rust-${{ runner.os }}-${{ github.job }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ${{ github.event_name == 'pull_request' && format('rust-{0}-{1}-{2}-', runner.os, github.job, hashFiles('rust-toolchain.toml')) || '' }}
       - run: cargo fetch --locked
       - name: Prepare immutable font data explicitly
         shell: pwsh
@@ -115,6 +233,16 @@ jobs:
       - run: cargo test --locked --workspace --all-targets
         env:
           TILEWRIGHT_UNICODE_FONT_ROOT: ${{ runner.temp }}/unicode-font-pack
+      - name: Save the Rust build cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.rust-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: ${{ steps.rust-cache.outputs.cache-primary-key }}
 
   aggregate:
     name: Editor validation
