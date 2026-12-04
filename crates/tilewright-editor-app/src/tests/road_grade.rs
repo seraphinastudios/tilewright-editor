@@ -709,3 +709,29 @@ fn the_guides_hand_test_reads_as_written() {
     assert_eq!(super::terrain_value(&app, 2, 1).as_deref(), Some("grass"));
     assert_eq!(grade_rows(&mut app).0, GRADE_NO_ROAD_ROW);
 }
+
+/// In a blocked session (or one whose History needs a reload, its change
+/// still pending) the rows say editing is unavailable and the keys are
+/// refused in the session's words, not as a pending change.
+#[test]
+fn a_blocked_session_says_why_grading_is_unavailable() {
+    use super::refusal_reason::{BLOCKED, block, need_reload};
+    for reload in [false, true] {
+        let (temporary, mut app) = road_application(1, bumpy);
+        accept_road(&mut app, &[[0, 1], [3, 1]]);
+        let world = temporary.path().join("world");
+        if reload {
+            need_reload(&world, &mut app);
+        } else {
+            block(&world, &mut app);
+        }
+        assert_eq!(
+            grade_rows(&mut app),
+            ("Grading: editing unavailable".into(), false, false),
+            "{reload}"
+        );
+        for (keycode, _) in GRADE_KEYS {
+            assert_eq!(press(&mut app, keycode).unwrap_err(), BLOCKED, "{reload}");
+        }
+    }
+}

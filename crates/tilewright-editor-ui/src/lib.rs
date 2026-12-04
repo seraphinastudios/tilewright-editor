@@ -141,8 +141,8 @@ pub mod review;
 mod session;
 pub use actor::Actor;
 pub use session::{
-    Action, AppliedStep, PortalTarget, RefusalCode, Session, SessionError, SessionPhase,
-    SessionStatus, StepOrigin, VIEW_ONLY,
+    Action, AppliedStep, PENDING_EDIT, PortalTarget, PrepareRefusal, RefusalCode, Session,
+    SessionError, SessionPhase, SessionStatus, StepOrigin, VIEW_ONLY,
 };
 pub use tilewright_editor_preview::SelectionKey;
 

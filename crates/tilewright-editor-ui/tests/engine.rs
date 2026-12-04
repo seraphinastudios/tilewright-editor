@@ -1247,9 +1247,11 @@ fn pending_blocked_and_failed_publication_have_their_own_codes() {
     session
         .dispatch(edits(expected).swap_remove(2), &mut records)
         .unwrap();
+    let refusal = session.stroke_changes(&stroke).unwrap_err();
+    assert_eq!(refusal.code(), RefusalCode::PendingExists);
     assert_eq!(
-        session.stroke_changes(&stroke).unwrap_err().code(),
-        RefusalCode::PendingExists
+        refusal.message(),
+        "review pending transaction: Accept or Cancel before another edit"
     );
     let mut failing = ConcurrentEdit {
         chunk: dir.path().join(CHUNK),
@@ -1259,9 +1261,17 @@ fn pending_blocked_and_failed_publication_have_their_own_codes() {
     assert_eq!(session.status().phase, SessionPhase::Blocked);
     // Blocked, with the failed change still pending for inspection.
     assert!(session.history().pending().is_some());
+    // The preview says so as dispatch does, not as if only a change were
+    // pending: Accept and Cancel are refused too.
+    let refusal = session.stroke_changes(&stroke).unwrap_err();
+    assert_eq!(refusal.code(), RefusalCode::SessionBlocked);
     assert_eq!(
-        session.stroke_changes(&stroke).unwrap_err().code(),
-        RefusalCode::SessionBlocked
+        refusal.message(),
+        "session blocked: inspect recovery and reopen explicitly"
+    );
+    assert_eq!(
+        session.prepare_refusal(),
+        Some(tilewright_editor_ui::PrepareRefusal::Blocked)
     );
     for action in [Action::Accept, Action::Undo, Action::Cancel] {
         assert_eq!(

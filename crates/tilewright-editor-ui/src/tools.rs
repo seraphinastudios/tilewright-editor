@@ -2579,9 +2579,13 @@ fn anchor_target(
     }
 }
 
+/// The tools' `pending` gate: `pending` says a pending change stops the
+/// edit. A caller whose session cannot prepare an edit for another reason
+/// ([`crate::Session::prepare_refusal`]) refuses it in that reason's words
+/// before asking the tools.
 fn available(pending: bool) -> Result<(), ToolError> {
     if pending {
-        Err(ToolError("Accept or cancel the pending edit first"))
+        Err(ToolError(crate::PENDING_EDIT))
     } else {
         Ok(())
     }
