@@ -2087,13 +2087,14 @@ Review or Enter in an open one, which keeps its text (not "Accept or cancel the
 pending edit first": none need be pending). The first rebuild that succeeds ends the pause and says "The view can be drawn again. Editing is possible again."; an open
 proposal's panel and highlight come back with it. The window title reads
 "editing paused" meanwhile. This is separate from a blocked session (an
-uncertain publication), which only Reopen ends. There a tool edit (a click,
-a stroke's release, which ends the stroke, the arrow-key nudge, Delete),
+uncertain publication), which only Reopen ends. There a tool edit (a click
+that places, paints or fills, a stroke's release, which ends the stroke, the arrow-key nudge, Delete),
 opening a text draft, and Review or Enter in an open one (which keeps its
 text) are refused in dispatch's words, "session blocked: inspect recovery and
 reopen explicitly", even when the uncertain change is still pending: Accept
-and Cancel are refused too. Copy area keeps its own words, "Nothing copied:
-editing is blocked, so nothing can be copied or placed.", and Grade road says
+and Cancel are refused too. A press or release of an armed Copy area keeps its
+own words, "Nothing copied: editing is blocked, so nothing can be copied or
+placed.", and Grade road says
 it as above. A pause still speaks first.
 
 The first external-map edit moves an eligible UID-bearing top-level object only
