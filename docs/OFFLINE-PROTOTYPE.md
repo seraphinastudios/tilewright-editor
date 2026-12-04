@@ -876,8 +876,10 @@ catalog grants no heights ("Grading needs editing.heights"), when no road
 is remembered ("Grading: no road since last edit": grading needs a road
 accepted since the last other accepted change, Undo or Redo, even when an
 older road is still on the map), while a change is pending,
-the grade's own too ("Grading: a change is pending"), and while editing is
-paused ("Grading: editing is paused"); the keys and controls are then
+the grade's own too ("Grading: a change is pending"), in a blocked session
+("Grading: editing unavailable", refused with "session blocked: inspect
+recovery and reopen explicitly", even with a change pending), and while
+editing is paused ("Grading: editing is paused"); the keys and controls are then
 refused in the words of the cause. While a road is drawn they are fenced
 like every other edit.
 
@@ -2085,11 +2087,14 @@ Review or Enter in an open one, which keeps its text (not "Accept or cancel the
 pending edit first": none need be pending). The first rebuild that succeeds ends the pause and says "The view can be drawn again. Editing is possible again."; an open
 proposal's panel and highlight come back with it. The window title reads
 "editing paused" meanwhile. This is separate from a blocked session (an
-uncertain publication), which only Reopen ends. There an edit, opening a text
-draft, and Review or Enter in an open one (which keeps its text) are refused as
-dispatch refuses them, "session blocked: inspect recovery and reopen
-explicitly", even when the uncertain change is still pending: Accept and
-Cancel are refused too. A pause still speaks first.
+uncertain publication), which only Reopen ends. There a tool edit (a click,
+a stroke's release, which ends the stroke, the arrow-key nudge, Delete),
+opening a text draft, and Review or Enter in an open one (which keeps its
+text) are refused in dispatch's words, "session blocked: inspect recovery and
+reopen explicitly", even when the uncertain change is still pending: Accept
+and Cancel are refused too. Copy area keeps its own words, "Nothing copied:
+editing is blocked, so nothing can be copied or placed.", and Grade road says
+it as above. A pause still speaks first.
 
 The first external-map edit moves an eligible UID-bearing top-level object only
 when its original block has one existing `x` and `y`, within original bounds.

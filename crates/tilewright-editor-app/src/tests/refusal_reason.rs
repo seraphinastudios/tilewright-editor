@@ -17,7 +17,7 @@ use tilewright_editor_preview::SelectionKey;
 use tilewright_editor_ui::{Action, PENDING_EDIT, PrepareRefusal, SessionPhase};
 
 /// The words dispatch refuses every edit with in a blocked session.
-const BLOCKED: &str = "session blocked: inspect recovery and reopen explicitly";
+pub(super) const BLOCKED: &str = "session blocked: inspect recovery and reopen explicitly";
 
 /// Retains nothing; a source edit made before retention would refuse the
 /// publication instead.
@@ -65,12 +65,14 @@ fn marker() -> SelectionKey {
 }
 
 /// Block the session as a failed Reopen inspection does: the catalog
-/// changed on disk. Nothing is pending and History needs no reload.
-fn block(world: &Path, app: &mut Application) {
+/// changed on disk. It is then put back, so only the session's own state
+/// refuses an edit. Nothing is pending and History needs no reload.
+pub(super) fn block(world: &Path, app: &mut Application) {
     let catalog = world.join("preview.jsonc");
     let original = fs::read(&catalog).unwrap();
     fs::write(&catalog, [original.as_slice(), b"\n"].concat()).unwrap();
     assert!(app.session.dispatch(Action::Reopen, &mut Records).is_err());
+    fs::write(&catalog, original).unwrap();
     assert_eq!(app.session.status().phase, SessionPhase::Blocked);
     assert!(!app.session.history().needs_reload());
     assert!(app.session.history().pending().is_none());
@@ -78,7 +80,7 @@ fn block(world: &Path, app: &mut Application) {
 
 /// Prepare a move of `marker_2` and accept it while another writer changes
 /// the source: History needs a reload and the change stays pending.
-fn need_reload(world: &Path, app: &mut Application) {
+pub(super) fn need_reload(world: &Path, app: &mut Application) {
     let expected = app.session.history().document().revision();
     app.session
         .dispatch(
@@ -173,4 +175,112 @@ fn a_pending_change_keeps_its_words() {
         .unwrap();
     assert_eq!(app.session.prepare_refusal(), Some(PrepareRefusal::Pending));
     refused_with(&mut app, PENDING_EDIT, "pending");
+}
+
+/// A stroke released after the session became blocked mid-drag (or its
+/// History came to need a reload) prepares nothing, says why, and ends.
+#[test]
+fn a_stroke_released_in_a_blocked_session_says_why_and_ends() {
+    use super::sculpt_mode::{drag, heights, release, sculpt_application};
+    for reload in [false, true] {
+        let (temporary, mut app) = sculpt_application(|root| heights(root, -64, 64, |_, _| 0));
+        drag(&mut app, [1, 1], &[]);
+        assert!(app.tools.stroke().is_some());
+        let world = temporary.path().join("world");
+        if reload {
+            need_reload(&world, &mut app);
+        } else {
+            block(&world, &mut app);
+        }
+        assert_eq!(release(&mut app, [1, 1]).unwrap_err(), BLOCKED, "{reload}");
+        assert!(app.tools.stroke().is_none(), "{reload}: the stroke ends");
+    }
+}
+
+/// The arrow-key nudge in a blocked session says it is blocked; a pause
+/// still speaks first.
+#[test]
+fn the_nudge_says_why_and_a_pause_speaks_first() {
+    for reload in [false, true] {
+        let (temporary, mut app) = super::application();
+        app.action(Action::Select {
+            generation: app.view.frame_revision,
+            key: marker(),
+        })
+        .unwrap();
+        let world = temporary.path().join("world");
+        if reload {
+            need_reload(&world, &mut app);
+        } else {
+            block(&world, &mut app);
+        }
+        assert_eq!(app.nudge([1, 0]).unwrap_err(), BLOCKED, "{reload}");
+        app.blocked = Some(crate::prototype::Blocked::new(
+            crate::prototype::BlockCause::Present,
+            "test",
+        ));
+        assert_eq!(
+            app.nudge([1, 0]).unwrap_err(),
+            "rendering blocked editing: test",
+            "{reload}"
+        );
+    }
+}
+
+/// Opening a text draft in a blocked session says it is blocked, and
+/// opens none.
+#[test]
+fn opening_a_draft_in_a_blocked_session_says_why() {
+    for reload in [false, true] {
+        let (temporary, mut app) = super::application();
+        app.control(Control::Select).unwrap();
+        app.action(Action::Select {
+            generation: app.view.frame_revision,
+            key: marker(),
+        })
+        .unwrap();
+        let world = temporary.path().join("world");
+        if reload {
+            need_reload(&world, &mut app);
+        } else {
+            block(&world, &mut app);
+        }
+        acknowledge_ui(&mut app);
+        assert_eq!(
+            app.control(Control::Coordinates).unwrap_err(),
+            BLOCKED,
+            "{reload}"
+        );
+        assert!(app.tools.draft_text().is_none(), "{reload}");
+    }
+}
+
+/// A click placing the chosen prototype in a blocked session says it is
+/// blocked and places nothing.
+#[test]
+fn placing_in_a_blocked_session_says_why() {
+    use super::stamps::{click, stamp_application};
+    let (temporary, mut app) = stamp_application();
+    block(&temporary.path().join("world"), &mut app);
+    assert_eq!(click(&mut app, [4, 1]).unwrap_err(), BLOCKED);
+    assert!(app.session.history().pending().is_none());
+}
+
+/// A press starting Copy area's rectangle in a blocked session copies
+/// nothing, in Copy area's own words for a blocked session.
+#[test]
+fn a_copy_area_press_in_a_blocked_session_says_why() {
+    use super::stamps::{press, stamp_application};
+    use super::zones::{button, route};
+    let (temporary, mut app) = stamp_application();
+    press(&mut app, Keycode::C).unwrap();
+    assert!(app.tools.capture_gesture().is_some());
+    block(&temporary.path().join("world"), &mut app);
+    acknowledge_ui(&mut app);
+    let start = super::cell_pixel(&mut app, 0, 2);
+    assert_eq!(
+        route(&mut app, &button(true, start)).unwrap_err(),
+        crate::prototype::capture_view::CAPTURE_BLOCKED
+    );
+    assert!(app.tools.copy_choice().is_none());
 }

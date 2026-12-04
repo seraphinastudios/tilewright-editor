@@ -1292,6 +1292,7 @@ impl Application {
     }
 
     fn nudge(&mut self, delta: [i64; 2]) -> Result<()> {
+        self.refuse_while_paused()?;
         self.refuse_view_only()?;
         if self.edit_pending()? {
             return Err("accept or cancel the pending edit first".into());
@@ -1593,12 +1594,18 @@ impl Application {
             self.tools.cancel_stroke();
             return Err(reason);
         }
+        // A session that cannot prepare for another reason (blocked, say)
+        // refuses in that reason's words, and the stroke ends too.
+        let pending = match self.edit_pending() {
+            Ok(pending) => self.blocked.is_some() || pending,
+            Err(reason) => {
+                self.tools.cancel_stroke();
+                return Err(reason);
+            }
+        };
         let action = self
             .tools
-            .finish_stroke(
-                self.view.frame_revision,
-                self.blocked.is_some() || self.edit_pending()?,
-            )
+            .finish_stroke(self.view.frame_revision, pending)
             .map_err(|error| error.to_string())?;
         match action {
             Some(action) => self.action(action),
@@ -1982,12 +1989,18 @@ impl Application {
             return Some(("Grading: editing is paused", reason));
         }
         // A blocked session with a change pending cannot accept or cancel
-        // it: it is refused below, by the session's own status.
-        if self.session.prepare_refusal() == Some(PrepareRefusal::Pending) {
-            return Some((
-                "Grading: a change is pending",
-                tilewright_editor_ui::PENDING_EDIT.into(),
-            ));
+        // it, so it says it is blocked.
+        match self.session.prepare_refusal() {
+            None => {}
+            Some(PrepareRefusal::Pending) => {
+                return Some((
+                    "Grading: a change is pending",
+                    tilewright_editor_ui::PENDING_EDIT.into(),
+                ));
+            }
+            Some(refusal) => {
+                return Some(("Grading: editing unavailable", refusal.reason().into()));
+            }
         }
         if !self.session.can_edit() {
             return Some((

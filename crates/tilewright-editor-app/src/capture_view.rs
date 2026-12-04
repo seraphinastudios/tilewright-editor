@@ -163,6 +163,7 @@ impl Application {
         match self.session.prepare_refusal() {
             None => {}
             Some(PrepareRefusal::Pending) => return Err(CAPTURE_PENDING.into()),
+            Some(PrepareRefusal::Blocked) => return Err(CAPTURE_BLOCKED.into()),
             Some(refusal) => return Err(refusal.reason().into()),
         }
         let cell = self
