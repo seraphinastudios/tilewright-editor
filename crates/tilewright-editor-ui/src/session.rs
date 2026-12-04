@@ -472,6 +472,40 @@ use crate::scatter::ScatterChange;
 pub const VIEW_ONLY: &str =
     "outside the edit area: this view only shows the world; pan back to edit";
 
+/// Why an edit is refused while a change is pending, as the tools say it.
+pub const PENDING_EDIT: &str = "Accept or cancel the pending edit first";
+
+/// Why dispatch refuses everything but Reopen in a blocked session, or one
+/// whose History needs a reload.
+const SESSION_BLOCKED: &str = "session blocked: inspect recovery and reopen explicitly";
+
+/// Why a session cannot prepare an edit now ([`Session::prepare_refusal`]).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PrepareRefusal {
+    /// The session is blocked, or its History needs a reload: dispatch
+    /// refuses everything but Reopen.
+    Blocked,
+    /// A change is pending review.
+    Pending,
+    /// Recovery information is being saved before publication.
+    Retaining,
+    /// Reviewed changes are being saved.
+    Publishing,
+}
+impl PrepareRefusal {
+    /// The refusal in the words the editor already uses for this state:
+    /// dispatch's for a blocked session, the tools' for a pending change and
+    /// the status line's for the two saving phases.
+    pub const fn reason(self) -> &'static str {
+        match self {
+            Self::Blocked => SESSION_BLOCKED,
+            Self::Pending => PENDING_EDIT,
+            Self::Retaining => "Saving recovery information...",
+            Self::Publishing => "Saving reviewed changes...",
+        }
+    }
+}
+
 pub struct Session {
     history: History,
     catalog: PreviewCatalog,
@@ -634,9 +668,25 @@ impl Session {
     /// Whether a new edit or history preview may be prepared. Dispatch still
     /// checks the catalog and the action author's original source revision.
     pub fn can_prepare(&self) -> bool {
-        self.status.phase == SessionPhase::Ready
-            && !self.history.needs_reload()
-            && self.history.pending().is_none()
+        self.prepare_refusal().is_none()
+    }
+    /// Why no new edit or history preview may be prepared now, `None` when
+    /// one may ([`Self::can_prepare`]). A blocked session (or one whose
+    /// History needs a reload) says so before a pending change, as dispatch
+    /// does: it refuses Accept and Cancel too.
+    pub fn prepare_refusal(&self) -> Option<PrepareRefusal> {
+        if self.status.phase == SessionPhase::Blocked || self.history.needs_reload() {
+            return Some(PrepareRefusal::Blocked);
+        }
+        if self.history.pending().is_some() {
+            return Some(PrepareRefusal::Pending);
+        }
+        match self.status.phase {
+            SessionPhase::Ready => None,
+            SessionPhase::Pending | SessionPhase::Blocked => Some(PrepareRefusal::Pending),
+            SessionPhase::Retaining => Some(PrepareRefusal::Retaining),
+            SessionPhase::Publishing => Some(PrepareRefusal::Publishing),
+        }
     }
     pub fn world(&self) -> &World {
         self.history
@@ -930,18 +980,18 @@ impl Session {
         if self.can_prepare() && !self.catalog.editable() {
             return Err(refuse(RefusalCode::ScopeOutsideView, VIEW_ONLY));
         }
-        if !self.can_prepare() {
-            // The message predates the code; a blocked session says so by code.
-            let code = if self.status.phase == SessionPhase::Blocked || self.history.needs_reload()
-            {
-                RefusalCode::SessionBlocked
-            } else {
-                RefusalCode::PendingExists
-            };
-            return Err(refuse(
-                code,
-                "review pending transaction: Accept or Cancel before another edit",
-            ));
+        match self.prepare_refusal() {
+            None => {}
+            Some(PrepareRefusal::Blocked) => {
+                return Err(refuse(RefusalCode::SessionBlocked, SESSION_BLOCKED));
+            }
+            Some(PrepareRefusal::Pending) => {
+                return Err(refuse(
+                    RefusalCode::PendingExists,
+                    "review pending transaction: Accept or Cancel before another edit",
+                ));
+            }
+            Some(refusal) => return Err(refuse(RefusalCode::PendingExists, refusal.reason())),
         }
         if expected != self.history.document().revision() {
             return Err(refuse(RefusalCode::RevisionStale, "stale source revision"));
@@ -1495,11 +1545,8 @@ impl Session {
         if matches!(action, Action::Reopen) {
             return self.inspect_reopen();
         }
-        if self.status.phase == SessionPhase::Blocked || self.history.needs_reload() {
-            return Err(refuse(
-                RefusalCode::SessionBlocked,
-                "session blocked: inspect recovery and reopen explicitly",
-            ));
+        if self.prepare_refusal() == Some(PrepareRefusal::Blocked) {
+            return Err(refuse(RefusalCode::SessionBlocked, SESSION_BLOCKED));
         }
         // A pending transaction is the exact diff the author is reviewing.
         // History's general preparation API can replace it, so fence every

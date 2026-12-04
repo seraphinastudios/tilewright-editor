@@ -12,9 +12,9 @@
 use super::{Application, ROW_GAP, Result, STAMP_BLOCKED, TEXT_ROW_HEIGHT, objects_words};
 use crate::workspace_ui::{Control, Rect, WorkspaceUi};
 use tilewright_editor_preview::SelectionKey;
-use tilewright_editor_ui::SessionPhase;
 use tilewright_editor_ui::capture::{CaptureGesture, Contents};
 use tilewright_editor_ui::tools::ToolMode;
+use tilewright_editor_ui::{PrepareRefusal, SessionPhase};
 
 /// The status line while Copy area is armed.
 pub(super) const CAPTURE_ARMED: &str =
@@ -160,8 +160,10 @@ impl Application {
     pub(super) fn begin_capture(&mut self, x: u32, y: u32) -> Result<()> {
         self.refuse_while_paused()?;
         // Copying prepares nothing, so a view-only window may be copied.
-        if !self.session.can_prepare() {
-            return Err(CAPTURE_PENDING.into());
+        match self.session.prepare_refusal() {
+            None => {}
+            Some(PrepareRefusal::Pending) => return Err(CAPTURE_PENDING.into()),
+            Some(refusal) => return Err(refusal.reason().into()),
         }
         let cell = self
             .prepared

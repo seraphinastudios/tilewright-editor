@@ -2085,7 +2085,11 @@ Review or Enter in an open one, which keeps its text (not "Accept or cancel the
 pending edit first": none need be pending). The first rebuild that succeeds ends the pause and says "The view can be drawn again. Editing is possible again."; an open
 proposal's panel and highlight come back with it. The window title reads
 "editing paused" meanwhile. This is separate from a blocked session (an
-uncertain publication), which only Reopen ends.
+uncertain publication), which only Reopen ends. There an edit, opening a text
+draft, and Review or Enter in an open one (which keeps its text) are refused as
+dispatch refuses them, "session blocked: inspect recovery and reopen
+explicitly", even when the uncertain change is still pending: Accept and
+Cancel are refused too. A pause still speaks first.
 
 The first external-map edit moves an eligible UID-bearing top-level object only
 when its original block has one existing `x` and `y`, within original bounds.
