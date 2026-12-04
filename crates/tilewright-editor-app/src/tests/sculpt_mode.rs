@@ -11,7 +11,7 @@
 //! neither.
 // Colours are copied, never computed, so they compare exactly.
 #![allow(clippy::float_cmp)]
-use super::proposal::edit_json;
+use super::fixtures::edit_json;
 use super::zones::{key, route, sidebar_texts, zone_application};
 use super::{BRUSH_WINDOW, acknowledge_ui, cell_pixel};
 use crate::prototype::Application;
@@ -723,30 +723,6 @@ fn a_release_that_cannot_be_drawn_is_cancelled_and_the_next_stroke_works() {
     release(&mut app, [4, 2]).unwrap();
     assert!(app.session.history().pending().is_some());
     assert_eq!(height(&app, 4, 2), 504);
-}
-
-#[test]
-fn the_persons_own_sculpt_edit_between_proposal_steps_is_allowed() {
-    use super::proposal::{open, prepare_and_accept, state, twin};
-    use crate::prototype::proposal_view::State;
-    let grant = |root: &Path| heights(root, -64, 64, |_, _| 0);
-    let mut twin = twin(2, grant, grant, None);
-    open(&mut twin);
-    prepare_and_accept(&mut twin, 0);
-    let app = &mut twin.app;
-    route(app, &key(Keycode::U)).unwrap();
-    app.tools.set_brush(Brush::default());
-    acknowledge_ui(app);
-    drag(app, [6, 5], &[]);
-    release(app, [6, 5]).unwrap();
-    assert_eq!(state(app), State::OtherPending);
-    acknowledge_ui(app);
-    route(app, &key(Keycode::Return)).unwrap();
-    assert_eq!(height(app, 6, 5), 1);
-    assert_eq!(state(app), State::Moved { resume: None });
-    // Undone, the proposal continues.
-    route(app, &key(Keycode::Z)).unwrap();
-    assert_ne!(state(app), State::Moved { resume: None });
 }
 
 #[test]

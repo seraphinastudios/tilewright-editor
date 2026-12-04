@@ -9,7 +9,7 @@
 //! temporary copy of the MIT neutral sample with a grant and generated
 //! heights; the committed sample has neither.
 use super::acknowledge_ui;
-use super::proposal::edit_json;
+use super::fixtures::edit_json;
 use super::sculpt_mode::{
     MAIN, drag, engine, height, heights, marked, marks, release, sculpt_application, wide_isometric,
 };
@@ -378,30 +378,6 @@ fn changed_cells_this_view_does_not_draw_are_counted_not_marked_and_written() {
     route(&mut app, &key(Keycode::Return)).unwrap();
     assert_eq!(height(&app, 3, 0), 3);
     assert_eq!(height(&app, 4, 0), 3);
-}
-
-#[test]
-fn the_persons_own_smooth_between_proposal_steps_is_allowed() {
-    use super::proposal::{open, prepare_and_accept, state, twin};
-    use crate::prototype::proposal_view::State;
-    let grant = |root: &Path| heights(root, -64, 64, |x, _| x * 4);
-    let mut twin = twin(2, grant, grant, None);
-    open(&mut twin);
-    prepare_and_accept(&mut twin, 0);
-    let app = &mut twin.app;
-    route(app, &key(Keycode::U)).unwrap();
-    app.tools.set_sculpt_tool(SculptTool::Smooth);
-    app.tools.set_brush(Brush::default());
-    acknowledge_ui(app);
-    // (7, 5) at 28 in the view's corner reads columns 5 to 7 (20, 24,
-    // 28) of rows 3 to 5, weight 121: (-8 × 11 - 4 × 44) / 121 = -2.2
-    // below it, so 26.
-    drag(app, [7, 5], &[]);
-    release(app, [7, 5]).unwrap();
-    assert_eq!(state(app), State::OtherPending);
-    acknowledge_ui(app);
-    route(app, &key(Keycode::Return)).unwrap();
-    assert_eq!(height(app, 7, 5), 26);
 }
 
 #[test]

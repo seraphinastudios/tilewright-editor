@@ -327,8 +327,8 @@ impl RoadMemory {
     pub fn unstage(&mut self) {
         self.staged = None;
     }
-    /// Account for one dispatch (every edit, review and history action and
-    /// a proposal's prepare goes through one): a commit (the committed
+    /// Account for one dispatch (every edit, review and history action
+    /// goes through one): a commit (the committed
     /// revision moved) remembers the pending change's road, if it had
     /// one, and forgets the remembered road otherwise; a newly prepared
     /// change takes the staged road as its origin; no pending change

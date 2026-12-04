@@ -518,21 +518,17 @@ fn the_scripted_demonstration_and_a_shared_descriptor_refuse_favourites() {
     };
     let world = std::path::PathBuf::from("/proc/self/fd/3");
     let others = [&world];
-    let error = super::super::palettes_argument(&arguments(&[]), &others, None, true).unwrap_err();
+    let error = super::super::palettes_argument(&arguments(&[]), &others, true).unwrap_err();
     assert!(error.contains("never reach evidence"), "{error}");
     let nine = std::path::PathBuf::from("/proc/self/fd/9");
-    let error =
-        super::super::palettes_argument(&arguments(&[]), &[&nine], None, false).unwrap_err();
-    assert!(error.contains("distinct"), "{error}");
-    let error =
-        super::super::palettes_argument(&arguments(&[]), &others, Some(&nine), false).unwrap_err();
+    let error = super::super::palettes_argument(&arguments(&[]), &[&nine], false).unwrap_err();
     assert!(error.contains("distinct"), "{error}");
     assert_eq!(
-        super::super::palettes_argument(&arguments(&[]), &others, None, false).unwrap(),
+        super::super::palettes_argument(&arguments(&[]), &others, false).unwrap(),
         Some(nine)
     );
     assert_eq!(
-        super::super::palettes_argument(&[], &others, None, true).unwrap(),
+        super::super::palettes_argument(&[], &others, true).unwrap(),
         None
     );
 }

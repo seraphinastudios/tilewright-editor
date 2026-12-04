@@ -567,116 +567,6 @@ fn occupied_tiles_warn_and_never_refuse() {
 }
 
 #[test]
-#[allow(clippy::too_many_lines)]
-fn a_recorded_stamp_assigns_exactly_its_uids_or_is_refused() {
-    let (_dir, mut session) = fixture();
-    let mut records = Records::default();
-    let recorded = vec![format_uid([1; 16]), format_uid([2; 16])];
-    let objects = vec![object("marker", 0, 0), object("stone", 1, 0)];
-    session
-        .dispatch_placing_objects(
-            stamp(&session, 2, 2, objects.clone()),
-            &recorded,
-            &mut records,
-        )
-        .unwrap();
-    let operations = sealed(&session)["operations"].clone();
-    assert_eq!(operations[0]["object"]["uid"], json!(recorded[0]));
-    assert_eq!(operations[1]["object"]["uid"], json!(recorded[1]));
-    session.dispatch(Action::Cancel, &mut records).unwrap();
-    // The session's own source is untouched: the next stamp draws from it.
-    session
-        .dispatch(
-            stamp(&session, 2, 2, vec![object("marker", 0, 0)]),
-            &mut records,
-        )
-        .unwrap();
-    assert_eq!(
-        sealed(&session)["operations"][0]["object"]["uid"],
-        json!(seeded(1)[0])
-    );
-    session.dispatch(Action::Cancel, &mut records).unwrap();
-
-    let refused = |session: &mut Session, action: &dyn Fn(&Session) -> Action, uids: &[String]| {
-        let action = action(session);
-        let error = session
-            .dispatch_placing_objects(action, uids, &mut Records::default())
-            .unwrap_err();
-        assert!(session.history().pending().is_none());
-        error.code()
-    };
-    let place = Action::Place {
-        plane: "main".into(),
-        layer: 0,
-        x: 2,
-        y: 2,
-        proto: "marker".into(),
-        expected: session.history().document().revision(),
-    };
-    assert_eq!(
-        refused(&mut session, &|_: &Session| place.clone(), &recorded[..1]),
-        RefusalCode::InputInvalid
-    );
-    for (case, uids) in [
-        recorded[..1].to_vec(),
-        vec![
-            recorded[0].clone(),
-            recorded[1].clone(),
-            format_uid([3; 16]),
-        ],
-        vec![recorded[0].clone(), "marker_9".into()],
-        vec![recorded[0].clone(), recorded[0].clone()],
-    ]
-    .iter()
-    .enumerate()
-    {
-        assert_eq!(
-            refused(
-                &mut session,
-                &|s: &Session| stamp(s, 2, 2, objects.clone()),
-                uids
-            ),
-            RefusalCode::InputInvalid,
-            "case {case}"
-        );
-    }
-    // A taken uid is uid.unavailable, never drawn again, and only after
-    // the grants and the view.
-    let taken = vec![recorded[0].clone(), "o.aaaaaaaaaaaaaaaaaaaaaaaaaa".into()];
-    let (_dir, mut session) = fixture_with(|root| {
-        edit_json(root, CHUNK, |chunk| {
-            chunk["objects"].as_array_mut().unwrap().push(
-                json!({"uid": "o.aaaaaaaaaaaaaaaaaaaaaaaaaa", "at": [0, 0], "proto": "marker", "layer": "item"}),
-            );
-        });
-    });
-    assert_eq!(
-        refused(
-            &mut session,
-            &|s: &Session| stamp(s, 2, 2, objects.clone()),
-            &taken
-        ),
-        RefusalCode::UidUnavailable
-    );
-    assert_eq!(
-        refused(
-            &mut session,
-            &|s: &Session| stamp(s, 2, 2, vec![object("marker", 0, 0), object("grass", 1, 0)]),
-            &taken
-        ),
-        RefusalCode::GrantMissing
-    );
-    assert_eq!(
-        refused(
-            &mut session,
-            &|s: &Session| stamp(s, 7, 2, objects.clone()),
-            &taken
-        ),
-        RefusalCode::ScopeOutsideView
-    );
-}
-
-#[test]
 fn every_draw_is_unused_in_the_world_and_among_the_stamps_own() {
     /// Material that repeats: zeros twice, then ones, then zeros again,
     /// then twos.
@@ -737,12 +627,10 @@ impl Draws {
 /// Random stamps: 1 to 64 members, offsets that overlap, touch the view's
 /// edges and sometimes leave it, of every granted prototype and some that
 /// are not. A refused stamp changes nothing; an accepted one, undone,
-/// restores every byte of the world, and the recorded step, prepared again
-/// with its uids on the world it started from, gives the same transaction
-/// byte for byte.
+/// restores every byte of the world.
 #[cfg(target_os = "linux")]
 #[test]
-fn random_stamps_undo_exactly_and_replay_identically() {
+fn random_stamps_undo_exactly() {
     const GRANTED: [&str; 6] = ["bush", "crate", "gate", "lamp", "marker", "stone"];
     let (dir, mut session) = fixture();
     let original = tree(dir.path());
@@ -814,17 +702,6 @@ fn random_stamps_undo_exactly_and_replay_identically() {
         session.dispatch(Action::Undo, &mut records).unwrap();
         session.dispatch(Action::Accept, &mut records).unwrap();
         assert_eq!(tree(dir.path()), original, "case {case}");
-        // Prepared again with its recorded uids on the same world: the
-        // same transaction, byte for byte (the same actor here).
-        let mut replay = open(dir.path());
-        replay
-            .dispatch_placing_objects(action, &uids, &mut Records::default())
-            .unwrap_or_else(|error| panic!("case {case}: {error}"));
-        assert_eq!(
-            replay.history().pending().unwrap().sealed(),
-            prepared,
-            "case {case}"
-        );
         accepted += 1;
     }
     assert_eq!(tree(dir.path()), original);
@@ -836,7 +713,7 @@ fn random_stamps_undo_exactly_and_replay_identically() {
 }
 
 #[test]
-fn the_revision_is_checked_after_the_grants_and_view_and_before_the_uids() {
+fn the_revision_is_checked_after_the_grants_and_view() {
     let (_dir, mut session) = fixture();
     let stale = |objects: Vec<StampObject>, x: i64| Action::PlaceObjects {
         plane: "main".into(),
@@ -862,32 +739,6 @@ fn the_revision_is_checked_after_the_grants_and_view_and_before_the_uids() {
         ),
         RefusalCode::ScopeOutsideView
     );
-    // A stale replay whose recorded uid the World already holds: the
-    // revision is judged before any uid.
-    let taken = "o.aaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned();
-    let (_dir, mut session) = fixture_with(|root| {
-        edit_json(root, CHUNK, |chunk| {
-            chunk["objects"].as_array_mut().unwrap().push(
-                json!({"uid": "o.aaaaaaaaaaaaaaaaaaaaaaaaaa", "at": [0, 0], "proto": "marker", "layer": "item"}),
-            );
-        });
-    });
-    let uids = vec![format_uid([1; 16]), taken];
-    let objects = vec![object("marker", 0, 0), object("stone", 1, 0)];
-    let error = session
-        .dispatch_placing_objects(stale(objects.clone(), 2), &uids, &mut Records::default())
-        .unwrap_err();
-    assert_eq!(error.code(), RefusalCode::RevisionStale);
-    assert!(session.history().pending().is_none());
-    // Current, the same replay reaches the uids.
-    let error = session
-        .dispatch_placing_objects(
-            stamp(&session, 2, 1, objects),
-            &uids,
-            &mut Records::default(),
-        )
-        .unwrap_err();
-    assert_eq!(error.code(), RefusalCode::UidUnavailable);
 }
 
 #[test]

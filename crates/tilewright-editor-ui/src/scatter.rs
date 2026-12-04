@@ -80,7 +80,7 @@ pub fn value(palette: &Palette, seed: u32, layer: i32, cell: [i64; 2]) -> Option
 /// `world` under `catalog`, each with its value before and the value
 /// [`value`] draws for it, in stroke order: what dispatching an
 /// [`Action::ScatterTerrain`](crate::Action::ScatterTerrain) prepares, and
-/// what a proposal step's words count.
+/// what the desktop's live preview counts.
 ///
 /// # Errors
 /// Refused like a brush stroke: the stroke rule (input codes),

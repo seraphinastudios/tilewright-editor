@@ -12,7 +12,7 @@ use tilewright_source::World;
 
 use crate::Actor;
 use crate::review::{PendingSummary, REVIEW_LIMIT_MESSAGE, Review};
-use crate::uid::{FixedUidSource, OsUidSource, UidSource};
+use crate::uid::{OsUidSource, UidSource};
 
 mod anchor_edit;
 mod portal_edit;
@@ -527,9 +527,6 @@ pub struct Session {
     /// The uids a pending stamp adds, in member order. Accepting a stamp
     /// leaves the selection as it is: it holds one object.
     placing_objects: Vec<String>,
-    /// The uids the next stamp must assign, for one dispatch
-    /// ([`Session::dispatch_placing_objects`]).
-    replaying: Option<Vec<String>>,
     /// The origin of every undo stack entry, in the same order; `None`
     /// for entries the History already had when the session was built.
     steps: Vec<Option<StepOrigin>>,
@@ -570,7 +567,6 @@ impl Session {
             uids: Box::new(OsUidSource),
             placing: None,
             placing_objects: Vec::new(),
-            replaying: None,
         };
         session.refresh_review();
         session
@@ -1331,72 +1327,6 @@ impl Session {
         self.status.message = "Pending World diff; Accept publishes, Cancel writes nothing".into();
         self.invalidate_frame()
     }
-    /// Dispatch an [`Action::Place`] that assigns exactly `uid`, as when a
-    /// recorded placement is prepared again: the session's uid source is
-    /// replaced for this one dispatch and then restored. A `uid` that is
-    /// not a generated uid is refused with [`RefusalCode::InputInvalid`];
-    /// one already in the World with [`RefusalCode::UidUnavailable`].
-    pub fn dispatch_placing(
-        &mut self,
-        action: Action,
-        uid: &str,
-        recovery: &mut impl RecoveryStore,
-    ) -> Result<(), SessionError> {
-        if !matches!(action, Action::Place { .. }) {
-            return Err(refuse(
-                RefusalCode::InputInvalid,
-                "a fixed uid applies to a placement only",
-            ));
-        }
-        let fixed = FixedUidSource::new(uid)
-            .map_err(|error| SessionError::new(RefusalCode::InputInvalid, error.to_string()))?;
-        let previous = std::mem::replace(&mut self.uids, Box::new(fixed));
-        let result = self.dispatch(action, recovery);
-        self.uids = previous;
-        result
-    }
-    /// Dispatch an [`Action::PlaceObjects`] that assigns exactly `uids`,
-    /// one per member in member order, as when a recorded stamp is
-    /// prepared again: no uid is drawn from the session's source. Refused
-    /// with [`RefusalCode::InputInvalid`] for another action, a count other
-    /// than the members', a uid that is not a generated uid or one given
-    /// twice; with [`RefusalCode::UidUnavailable`] when the World already
-    /// has one (checked where a draw would be, after the stamp's grants and
-    /// view).
-    pub fn dispatch_placing_objects(
-        &mut self,
-        action: Action,
-        uids: &[String],
-        recovery: &mut impl RecoveryStore,
-    ) -> Result<(), SessionError> {
-        let Action::PlaceObjects { objects, .. } = &action else {
-            return Err(refuse(
-                RefusalCode::InputInvalid,
-                "fixed uids apply to a stamp only",
-            ));
-        };
-        if uids.len() != objects.len() {
-            return Err(refuse(
-                RefusalCode::InputInvalid,
-                "a stamp needs exactly one fixed uid per object",
-            ));
-        }
-        for (index, uid) in uids.iter().enumerate() {
-            if crate::uid::uid_material(uid).is_none() {
-                return Err(refuse(RefusalCode::InputInvalid, "not a generated uid"));
-            }
-            if uids[..index].contains(uid) {
-                return Err(refuse(
-                    RefusalCode::InputInvalid,
-                    "a stamp's fixed uids are distinct",
-                ));
-            }
-        }
-        self.replaying = Some(uids.to_vec());
-        let result = self.dispatch(action, recovery);
-        self.replaying = None;
-        result
-    }
     pub fn dispatch(
         &mut self,
         action: Action,
@@ -2087,32 +2017,13 @@ impl Session {
         self.verify_revision(expected)?;
         let world = self.history.document().world();
         let mut uids: Vec<String> = Vec::with_capacity(objects.len());
-        for index in 0..objects.len() {
+        for _ in 0..objects.len() {
             let taken = |uid: &str| {
                 world.object_location(uid).is_some() || uids.iter().any(|drawn| drawn == uid)
             };
-            let drawn = match &self.replaying {
-                // A recorded stamp assigns its recorded uids, each once:
-                // a taken one is refused, never drawn again.
-                Some(recorded) => {
-                    let mut one = recorded
-                        .get(index)
-                        .ok_or_else(|| {
-                            refuse(
-                                RefusalCode::InputInvalid,
-                                "a stamp needs exactly one fixed uid per object",
-                            )
-                        })
-                        .and_then(|uid| {
-                            FixedUidSource::new(uid).map_err(|error| {
-                                SessionError::new(RefusalCode::InputInvalid, error.to_string())
-                            })
-                        })?;
-                    crate::uid::unused_uid(&mut one, taken)
-                }
-                None => crate::uid::unused_uid(self.uids.as_mut(), taken),
-            }
-            .map_err(|error| SessionError::new(RefusalCode::UidUnavailable, error.to_string()))?;
+            let drawn = crate::uid::unused_uid(self.uids.as_mut(), taken).map_err(|error| {
+                SessionError::new(RefusalCode::UidUnavailable, error.to_string())
+            })?;
             uids.push(drawn);
         }
         let operations: Vec<String> = objects

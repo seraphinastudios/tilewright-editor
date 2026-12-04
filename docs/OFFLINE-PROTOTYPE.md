@@ -43,17 +43,13 @@ python3 tools/provision-prototype.py --world samples/prototype-neutral \
   --font-pack "$(pwd)/font-pack"
 ```
 
-Two options open an agent's proposal in the new session
-([applying in the desktop](PROPOSALS.md#applying-in-the-desktop)):
-`--proposal FILE` checks the file before anything is created (a regular
-file, not a link, at most 16 MiB, named `proposal-<64 hex>.json`), copies
-its bytes into a private `proposal/` child (0700, the file 0600, synced),
-records its name, size and SHA-256 in the receipt and passes that
-directory as a further descriptor; `--actor human:<name>` makes the person
-the actor of every change the session accepts (default
-`editor:prototype`) and is recorded in the receipt. Without them the
-session, the receipt and the editor's arguments are as before; only the
-standard streams and the session's directories reach the editor.
+`--actor human:<name>` makes the person the actor of every change the
+session accepts (default `editor:prototype`) and is recorded in the
+receipt. Without it the session, the receipt and the editor's arguments
+are as before; only the standard streams and the session's directories
+reach the editor. (`--proposal FILE`, which opened an agent's proposal, is
+gone with the proposals, [ADR 0013](../decisions/0013-no-review-step.md);
+the helper refuses it as an unknown option.)
 
 `--palettes FILE` brings a person's [favourites](#favourites) into the
 session and takes their changes back out; without it nothing about the
@@ -109,8 +105,7 @@ the receipt only that a file was given and its size
 the editor with `--palettes-fd`. The receipt carries no digest: a small
 file of a catalog's values is easy to rebuild from its SHA-256 by trying
 the lists the catalog allows, so a digest would not keep the lists private.
-The editor checks the directory as a proposal directory is checked (this
-user's, mode exactly 0700, no access control list, a checked local file
+The editor checks the directory (this user's, mode exactly 0700, no access control list, a checked local file
 system) when it opens it and again before every write, takes its lock, and
 refuses a missing or linked `favourites.json` or one that is not 0600. The scripted demonstration makes
 evidence frames, which favourites never reach, so the helper and the editor
@@ -123,8 +118,8 @@ the Place filter does not narrow. A favourite the catalog grants is the
 catalog's own row of that value, with the same words, thumbnail, marking and
 control: choosing it is choosing that value in the catalog's list, so what
 the brush, Fill, Replace, a scatter stroke or a placement prepares is byte
-for byte the same, and nothing about favourites is recorded in the change,
-the recovery records or a proposal step. A favourite this catalog does not
+for byte the same, and nothing about favourites is recorded in the change
+or the recovery records. A favourite this catalog does not
 grant (the catalog changed, or another world) cannot be chosen: its row
 reads "Remove <value> (not granted)" (just "Remove <value>" where the row
 is narrow), and its one action removes it from the list, written back as
@@ -215,21 +210,7 @@ toolbar is full at the minimum window width. Terrain mode
 paints with the drag brush described below, or fills and replaces with a click; deletion and placement are described after it. The inspector shows
 the selected object's identity, position and schema fields, or the selected
 cell and explicit terrain choices. Only profile-authorized scalar fields are
-editable; structured values remain read-only. With a proposal open, a
-Proposal block sits above them and **G** (or its button) prepares the next
-step for the ordinary Review
-([applying in the desktop](PROPOSALS.md#applying-in-the-desktop)).
-The tiles that step concerns are darkened on the map: black at 50 %, or 25 %
-for a tile something moves from. Like the zone tints, the highlight is made
-of unpickable copies of the prepared exact cell-reference quads placed in the
-World's draw order, so objects on the tile and nearer tiles cover it; it
-draws over a zone tint of the same tile, and a cell the person's own brush
-preview marks shows only the preview. Badges stay above both. Tiles on
-another plane or layer or outside the view are not drawn. The highlight
-needs the same draw-order slots as the zone tints: where they cannot be
-computed it is not drawn. If the overlays would take the frame past the
-scene limits, the highlight is left out first and the Proposal block says
-so; the other overlays are left out only if the frame still does not fit.
+editable; structured values remain read-only.
 
 Click an editable field or position and type. Place the caret by clicking
 (Shift-click extends), with the arrows (Shift extends), Home/End or
@@ -361,8 +342,7 @@ The shared field is composed into the editor's frame under the editor's own
 scene limits, quads and raster samples both. The field is compiled first
 and the editor fits its own frame to leave room for the field's quads and
 its raster samples (`tilewright-ui-render`'s `quad_count` and
-`raster_sample_count`), so near the budget the proposal highlight and the
-preview give way. The composed frame is then
+`raster_sample_count`), so near the budget the preview gives way. The composed frame is then
 checked against the editor's whole limits as a backstop. If the frame cannot
 be drawn (no room even for the editor's share, or a structural refusal from
 the shared renderer), editing pauses with the draft kept. Esc discards the
@@ -608,7 +588,7 @@ The brush never saves on release: there is no autosave.
 ### Fill and replace
 
 Terrain mode's sidebar names the current rule in a header row above the
-inspector's rows, below a proposal's block ("Rule: Brush  F", always laid
+inspector's rows ("Rule: Brush  F", always laid
 out, even at the smallest window; pressing it moves to the next rule), and
 lists the rules after the palette: **Brush**
 (drag paints, the default), **Fill** (a click fills the joined area),
@@ -653,7 +633,7 @@ Hovering picks the cell from one exact cell mask per presented frame, built
 on the first hover of that frame and dropped when the frame is rebuilt, as
 a stroke's samples do; while a change is pending, or editing is blocked,
 hovering does nothing at all, and the status line stays the pending
-change's, the review limit's or the proposal step's. A change of mode or
+change's or the review limit's. A change of mode or
 rule, a pointer leaving the window and a window losing focus forget the
 hover, and release the mask when the rule is Brush or the mode is not
 Terrain: no preview shows until the pointer moves over the map again, so a
@@ -721,8 +701,8 @@ release to review."). The preview marks exactly the cells the release will
 change, computed by the engine from the same seed: cells that already hold
 their drawn value stay unmarked, as for a stroke. It marks which cells
 change, not which value each gets; the review and the pending scene show
-the values. The seed is part of the recorded action, so a proposal step
-replays the same values; another stroke draws another seed, and stroking
+the values. The seed is part of the recorded action, so the same action draws
+the same values again; another stroke draws another seed, and stroking
 the same cells again usually changes some of them again.
 
 To try it by hand in a real window on the neutral sample, which has the
@@ -774,9 +754,9 @@ Keys while a road is drawn, before the global keys:
   first." when it comes from a key or a direct control, and laid out
   disabled (a press on a disabled row does nothing, as for every disabled
   row): Undo, Redo, Delete, the inspector's
-  position, field and portal controls of an object selected before, the
-  proposal's controls and the [Grade road](#grading-a-road) rows; so are
-  the keys Z, Y, R, Delete, L, E and, with a proposal open, G. So nothing
+  position, field and portal controls of an object selected before and
+  the [Grade road](#grading-a-road) rows; so are the keys Z, Y, R,
+  Delete, L and E. So nothing
   else is prepared while a road is drawn.
 
 A road needs two points: with one, Enter prepares nothing and the road
@@ -813,7 +793,7 @@ seed changes; the status line names it ("Road from palette speckle (seed
 1234): ..."). Finishing draws no seed.
 
 What is recorded is the ordinary edit: its cells, terrain or palette and
-seed, never the points. A proposal, Undo and Redo treat a road as the one
+seed, never the points. Undo and Redo treat a road as the one
 paint or scatter it is, one step each; grading it is a second edit of its
 own ([Grading a road](#grading-a-road)).
 
@@ -858,7 +838,7 @@ shown.
 Either goes to Review like every other change: Enter accepts, Esc
 cancels, and Undo and Redo take it as one step of its own, so a graded road
 is two Reviews and two Undo steps (the grade, then the road). Nothing new
-is recorded: a proposal, the MCP editing server and the World see an
+is recorded: the sandbox runner, the MCP editing server and the World see an
 ordinary `flatten_heights` or `smooth_heights` with the road's cells (and
 `walkable` when kept walkable), which replays exactly. The keys work in Terrain mode only. Every refusal of
 those edits applies unchanged: the granted range (a first point whose
@@ -997,12 +977,11 @@ drawn over a tile (such as the sample's grass edges on sand) still draw over
 it, the semantic planes
 and every pick are unchanged, and a tile the prepared cell scene does not draw
 (for example ground lifted far out of the frame) has no tint either. A zone
-tint of the same tile draws over it, and the proposal highlight and the brush
-preview over both; turn the zones off to read the heights alone. The brush
-preview (white) and the proposal highlights (black) signal by lightness too,
-so on the tint a previewed or highlighted tile can read as a neighbouring
-band (a previewed tile lighter, a highlighted one darker); turn the tint off while painting or reviewing a
-proposal to read those marks. Sculpt mode's preview is a centre mark
+tint of the same tile draws over it, and the brush preview over both; turn
+the zones off to read the heights alone. The brush preview (white) signals
+by lightness too, so on the tint a previewed tile can read as a
+neighbouring, lighter band; turn the tint off while painting to read the
+preview. Sculpt mode's preview is a centre mark
 instead, which no band looks like ([Sculpt mode](#sculpt-mode)). When the cells' draw order cannot be computed
 the status line says "Height tint unavailable for this view." (or names the
 height tint with the zone overlay and stroke preview when those are wanted
@@ -1016,7 +995,7 @@ stored height and the layer's base: "Height: 39 (7 + base 32)" (layer ×
 the line with "..." after the stacked height). A
 tile of a chunk that does not exist reads "Height: none, no chunk here". The
 desktop writes heights only in [Sculpt mode](#sculpt-mode), under a
-[height range](#height-range) (agents and proposals can too).
+[height range](#height-range) (agents can too, in their sandbox).
 
 #### Slope and fall marks
 
@@ -1128,9 +1107,7 @@ desktop cancels it and says so, with the renderer's reason ("Change
 refused: it cannot be drawn at this view, so it was cancelled.", then
 "Zoom out, or raise or lower by less." for a height adjustment, "Zoom
 out, or flatten to a height nearer the tiles around it." for a flatten,
-"Zoom out." for a smooth, "Zoom out and prepare the step again." for a
-proposal's height step, whose amount, target or cells the person cannot
-change, and "Zoom out or pan and
+"Zoom out." for a smooth, and "Zoom out or pan and
 try again." for any other edit); editing continues. The
 member is the same in catalog formats 1 and 2; a catalog without it loads
 and behaves exactly as before, and an editor from before it refuses a
@@ -1138,8 +1115,8 @@ catalog that has it. The `catalog` command and MCP tool report it as
 `heights` (`min` and `max`), only when the catalog has it. The neutral
 sample has none.
 
-Under a range, an `adjust_heights` action (an agent's `edit`, a proposal
-step, or a stroke of the desktop's [Sculpt mode](#sculpt-mode)) raises or
+Under a range, an `adjust_heights` action (an agent's `edit` or a stroke
+of the desktop's [Sculpt mode](#sculpt-mode)) raises or
 lowers the covered
 cells of the active view by a flat amount, once each, and stops at the
 range's ends ([docs/ENGINE.md](ENGINE.md#raise-and-lower)). Hand test with
@@ -1147,8 +1124,8 @@ the copy above, its catalog given `"heights": {"min": -8, "max": 32}`: in a
 sandbox of it ([docs/SANDBOX.md](SANDBOX.md)), `edit` the action
 `{"kind": "adjust_heights", "plane": "main", "layer": 0, "cells": [[3, 2]], "amount": 8}`
 with its `expected`, then `accept`: `tile` at (3, 2) reports `height` 15,
-and the submitted proposal applied in the desktop shows the raised tile
-under H.
+and the sandbox's copy opened in the desktop shows the raised tile under
+H.
 
 A `flatten_heights` action sets the covered cells to one recorded target
 height the range holds, wherever they were, also cells outside the range,
@@ -1265,8 +1242,8 @@ from the band by lightness, not by hue alone. Each ring line is 1.5 pixels,
 or a quarter of the mark's own size when that is less, so the ring stays
 inside its tile at every zoom; at the smallest zooms a mark too small for a
 ring shows as the magenta mark alone. No height band (which fills the whole
-tile, violet to pale yellow), zone tint, proposal highlight (darker, the
-whole tile) or badge (in a corner) looks like it. Marks draw where badges
+tile, violet to pale yellow), zone tint or badge (in a corner) looks like
+it. Marks draw where badges
 do, above all World content, with the badges over them: no object, nearer
 tile or tall art hides a mark, and while the stroke runs a mark can cover
 part of an object on its tile, or of an object or nearer tile in front of
@@ -1307,9 +1284,7 @@ or raise or lower by less.", for Flatten "Zoom out, or flatten to a
 height nearer the tiles around it.", and for Smooth, which has no amount
 to lessen though a stroke's edge can come out steeper, "Zoom out."), and
 the mode carries on. While rendering
-pauses editing, a press is refused with the pause's reason. With a proposal
-open, the person's own strokes between steps are prepared and accepted like
-any other edit of theirs. A frame captured while a sculpt stroke runs has a
+pauses editing, a press is refused with the pause's reason. A frame captured while a sculpt stroke runs has a
 `sculpt_preview` member: the signed `amount`, the covered `cells`, and either
 `changes`, `at_end`, `missing` and the `first` eight changed cells, or
 `refused` with the engine's message. A Flatten stroke's has `target` in
@@ -2025,8 +2000,8 @@ M turn and mirror it by the same convention, starting from the layout as
 copied; the hover marks the tiles a click would fill and the status line
 says "Stamp the copy at (4, 1): 3 objects; click to review."; a click
 prepares one `place_objects` change for Review, with the engine's own
-refusals and warnings; Accept, Undo and the recorded proposal step are
-those of any stamp, and the copy stays chosen for the next click.
+refusals and warnings; Accept, Undo and the recorded step are those of
+any stamp, and the copy stays chosen for the next click.
 Choosing a prototype row or a catalog stamp replaces the copy, and a new
 copy replaces a chosen catalog stamp. Esc drops the copy when nothing is
 pending (a pending change is cancelled first, and the copy stays), as does
@@ -2064,8 +2039,7 @@ reason, and editing continues. A later refused input's notice replaces that
 line; the next zoom, pan or control clears it.
 
 Rendering can still pause editing, and the status line and the details say
-which of three causes it is and how it ends. An edit or a proposal step
-whose result cannot be drawn at the current view is cancelled when it is
+which of three causes it is and how it ends. An edit whose result cannot be drawn at the current view is cancelled when it is
 prepared ("Change refused: it cannot be drawn at this view, so it was
 cancelled.", see [Height range](#height-range)), so a pause from a
 pending change only arises when the view changes after the change was
@@ -2080,12 +2054,11 @@ session loaded again: put them back, then zoom or pan once to check again
 Cancel still drops a pending change there and says "Pending change
 cancelled. Editing stays paused." When the frame could not be composed or
 shown ("Editing paused: the frame could not be shown."), the next zoom, pan
-or Cancel tries again. Every other action, Accept, Undo, Redo, Reopen, map
-clicks and the proposal's control included, is refused with the pause's
+or Cancel tries again. Every other action, Accept, Undo, Redo, Reopen and
+map clicks included, is refused with the pause's
 reason ("rendering blocked editing: ..."); so are opening a text draft and
 Review or Enter in an open one, which keeps its text (not "Accept or cancel the
-pending edit first": none need be pending). The first rebuild that succeeds ends the pause and says "The view can be drawn again. Editing is possible again."; an open
-proposal's panel and highlight come back with it. The window title reads
+pending edit first": none need be pending). The first rebuild that succeeds ends the pause and says "The view can be drawn again. Editing is possible again." The window title reads
 "editing paused" meanwhile. This is separate from a blocked session (an
 uncertain publication), which only Reopen ends. There a tool edit (a click
 that places, paints or fills, a stroke's release, which ends the stroke, the arrow-key nudge, Delete),
@@ -2122,8 +2095,8 @@ the camera one tile; while the centre's tile stays in the window nothing
 else changes, and when it crosses into the next window the view moves there.
 The placement depends only on where the camera is, so panning back over the
 catalog's view always shows exactly that view again. Everything scoped to
-the active view (drawing, picking, grants, selection, the overlays and a
-proposal's highlight and step words) follows it; a selected tile outside the
+the active view (drawing, picking, grants, selection and the overlays)
+follows it; a selected tile outside the
 new window is no longer selected.
 
 **Edit area.** Changes are prepared only while the window lies in the
@@ -2158,14 +2131,9 @@ area is copied). A
 pan ends a stroke, a draft or a portal step, as it always did, and then the
 window moves. A zoom keeps it. A pan whose window cannot be drawn is
 refused whole: the camera, the window as it was before the pan and the
-selection go back, and every other pan and zoom still works. A proposal
-step refused as outside the view is offered again once a pan has moved the
-view; a refused pan keeps the refusal. Copy area
-works in a view-only window too: copying prepares nothing. A
-proposal step is prepared under the window at the time: a step outside it is
-refused as outside the view, and a fill recorded under the catalog's view
-diverges elsewhere ([PROPOSALS.md](PROPOSALS.md#applying-in-the-desktop));
-pan back over the catalog's view to apply it. The scripted demonstration
+selection go back, and every other pan and zoom still works. Copy area
+works in a view-only window too: copying prepares nothing. The scripted
+demonstration
 does not pan, so its frames do not change.
 
 ## Project art
@@ -2336,7 +2304,7 @@ them and the exact source revision and dependencies.
 Packages include the exact allowlisted OFL Unicode font pack and authored MIT sample data/resources, immutable
 registry references, notices, checksums, SBOM and provenance, and at their top
 level this guide and the guides it links to (`SANDBOX.md`, `MCP-EDITING.md`,
-`PROPOSALS.md`, `ENGINE.md`, `MCP.md`, `CLI.md`); the design records they
+`ENGINE.md`, `MCP.md`, `CLI.md`); the design records they
 link to are not included. Imported worlds,
 real game maps/art, adapter baseline, recovery records and session evidence
 are excluded, as is any project art ([Project art](#project-art)); the

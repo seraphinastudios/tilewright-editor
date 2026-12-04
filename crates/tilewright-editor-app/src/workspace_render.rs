@@ -258,8 +258,8 @@ pub fn stroke_overlay(prepared: &PreparedPreview, cells: &BTreeSet<SelectionKey>
 /// cell's own height band still shows around it and the ring differs from
 /// every band in lightness, not only in hue (tested). No height band
 /// (violet through teal and green to pale yellow, filling the whole tile),
-/// no zone tint (translucent, the whole tile), the proposal highlight
-/// (darker, the whole tile) or a badge (in a corner) looks like it.
+/// no zone tint (translucent, the whole tile) or badge (in a corner)
+/// looks like it.
 pub const SCULPT_MARK: [f32; 4] = [0.93, 0.16, 0.62, 1.0];
 /// The ring's inner, light line and its outer, dark one.
 pub const SCULPT_MARK_LIGHT: [f32; 4] = BADGE_LIGHT;

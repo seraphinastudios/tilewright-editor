@@ -9,11 +9,11 @@
 //! without a height to sample, or on one outside the range, are refused in
 //! words. Every world is a temporary copy of the MIT neutral sample with a
 //! grant and generated heights; the committed sample has neither.
-use super::proposal::edit_json;
+use super::fixtures::edit_json;
 use super::sculpt_mode::{
     MAIN, drag, engine, height, heights, marked, marks, release, sculpt_application, wide_isometric,
 };
-use super::zones::{key, route, sidebar_texts, zone_application};
+use super::zones::{key, route, sidebar_texts};
 use super::{BRUSH_WINDOW, acknowledge_ui, cell_pixel};
 use crate::prototype::Application;
 use crate::workspace_ui::Control;
@@ -24,7 +24,7 @@ use std::fs;
 use std::path::Path;
 use tilewright_editor_preview::SelectionKey;
 use tilewright_editor_ui::Action;
-use tilewright_editor_ui::tools::{SculptTool, ToolMode};
+use tilewright_editor_ui::tools::SculptTool;
 
 /// Sculpt mode with the Flatten tool, chosen by F twice.
 fn flatten_application(prepare: impl FnOnce(&Path)) -> (tempfile::TempDir, Application) {
@@ -320,42 +320,6 @@ fn a_running_flatten_stroke_is_recorded_in_the_frame_evidence() {
     release(&mut app, [1, 1]).unwrap();
     app.capture("after").unwrap();
     assert!(read("after").get("sculpt_preview").is_none());
-}
-
-#[test]
-fn flatten_presses_are_refused_in_the_pauses_words_and_work_between_proposal_steps() {
-    use super::proposal::{open, prepare_and_accept, state, twin};
-    use crate::prototype::proposal_view::State;
-    // Paused (#92): the press is refused before anything is sampled.
-    let (_temporary, mut app) = zone_application(super::sculpt_mode::steep);
-    route(&mut app, &key(Keycode::U)).unwrap();
-    app.tools.set_sculpt_tool(SculptTool::Flatten);
-    let pixel = cell_pixel(&mut app, 5, 4);
-    app.view.camera.zoom = 8.0;
-    assert_eq!(app.rebuild().unwrap_err(), "invalid world view");
-    acknowledge_ui(&mut app);
-    let error =
-        crate::prototype::native_pointer(&mut app, pixel, BRUSH_WINDOW, BRUSH_WINDOW).unwrap_err();
-    assert_eq!(error, "rendering blocked editing: invalid world view");
-    assert!(app.tools.stroke().is_none());
-    // With a proposal open, the person's own flatten is theirs.
-    let grant = |root: &Path| heights(root, -64, 64, |x, _| x);
-    let mut twin = twin(2, grant, grant, None);
-    open(&mut twin);
-    prepare_and_accept(&mut twin, 0);
-    let app = &mut twin.app;
-    route(app, &key(Keycode::U)).unwrap();
-    app.tools.set_sculpt_tool(SculptTool::Flatten);
-    app.tools
-        .set_brush(tilewright_editor_ui::brush::Brush::default());
-    acknowledge_ui(app);
-    drag(app, [6, 5], &[[7, 5]]);
-    release(app, [7, 5]).unwrap();
-    assert_eq!(state(app), State::OtherPending);
-    acknowledge_ui(app);
-    route(app, &key(Keycode::Return)).unwrap();
-    assert_eq!(height(app, 7, 5), 6);
-    assert_eq!(app.tools.mode(), ToolMode::Sculpt);
 }
 
 #[test]

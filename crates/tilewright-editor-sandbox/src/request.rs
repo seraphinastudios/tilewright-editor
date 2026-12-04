@@ -2,15 +2,16 @@
 // SPDX-License-Identifier: MIT
 
 //! Reading one request line: strict JSON, one object, a known `request`
-//! and exactly its members. An edit's action is read by the proposal
-//! crate's decoder, so the runner and proposals share one Action form.
-use tilewright_editor_proposal::{decode_action, limits};
+//! and exactly its members. An edit's action is read by the Action JSON
+//! form's decoder ([`crate::action`]), which the MCP editing server
+//! shares.
+use crate::action::{decode_action, limits};
 use tilewright_editor_ui::Action;
 use tilewright_jsonc::{Document, Limits, Value};
 
 /// Every request, in documentation order.
-pub const REQUESTS: [&str; 9] = [
-    "status", "edit", "review", "accept", "cancel", "undo", "redo", "submit", "quit",
+pub const REQUESTS: [&str; 8] = [
+    "status", "edit", "review", "accept", "cancel", "undo", "redo", "quit",
 ];
 
 /// The runner's own refusal codes, for lines it cannot read as a request.
@@ -23,7 +24,7 @@ pub const UNKNOWN: &str = "request.unknown";
 pub const CODES: [&str; 5] = [TOO_LARGE, NOT_UTF8, PARSE, INVALID, UNKNOWN];
 
 /// The reader's limits for one request: one line of JSON without
-/// comments, large enough for every action the proposal format records (a
+/// comments, large enough for every action in the Action JSON form (a
 /// stroke of 4,096 cells, a field value of 4,096 values nested 8 deep).
 const REQUEST_LIMITS: Limits = Limits {
     max_input_bytes: crate::MAXIMUM_REQUEST_BYTES,
@@ -33,7 +34,7 @@ const REQUEST_LIMITS: Limits = Limits {
     max_array_items: limits::CELLS,
     max_object_keys: limits::OBJECT_KEYS,
     max_string_bytes: crate::MAXIMUM_REQUEST_BYTES,
-    // As the proposal reader allows.
+    // As the Action JSON form allows.
     max_number_bytes: 128,
     max_comments: 0,
     max_comment_bytes: 0,
@@ -51,7 +52,6 @@ pub enum Request {
     Cancel,
     Undo,
     Redo,
-    Submit,
     Quit,
 }
 
@@ -140,19 +140,18 @@ pub fn read(line: &[u8]) -> Result<Request, Refused> {
         "cancel" => Request::Cancel,
         "undo" => Request::Undo,
         "redo" => Request::Redo,
-        "submit" => Request::Submit,
         _ => Request::Quit,
     })
 }
 
-/// An edit of `action`, read by the proposal crate's decoder.
+/// An edit of `action`, read by the Action JSON form's decoder.
 pub fn edit(action: &Value) -> Result<Request, Refused> {
     decode_action(action)
         .map(Request::Edit)
         .map_err(|error| Refused {
             request: Some("edit"),
             code: error.code().as_str(),
-            message: format!("the action is not in the proposal format's form: {error}"),
+            message: format!("the action is not in the Action JSON form: {error}"),
         })
 }
 

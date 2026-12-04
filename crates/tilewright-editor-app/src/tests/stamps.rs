@@ -9,7 +9,7 @@
 //! committed sample has none.
 // Colours are copied, never computed, so they compare exactly.
 #![allow(clippy::float_cmp)]
-use super::proposal::edit_json;
+use super::fixtures::edit_json;
 use super::zones::{button, key, route, sidebar_texts, zone_application};
 use super::{acknowledge_ui, cell_pixel, input_key};
 use crate::prototype::{Application, ROAD_IN_PROGRESS};
@@ -187,10 +187,23 @@ pub(super) fn tiles(anchor: [i64; 2], objects: &[StampObject]) -> BTreeSet<[i64;
         .collect()
 }
 
-/// The recorded proposal of `app`'s applied steps.
-pub(super) fn proposal(app: &Application) -> tilewright_editor_proposal::Proposal {
-    tilewright_editor_proposal::Proposal::from_session(&app.session, "test-editor", [1; 32], None)
-        .unwrap()
+/// One applied step of a session: the Action that prepared it, the uids it
+/// assigned and its sealed transaction.
+pub(super) type Recorded = (Action, Vec<String>, String);
+
+/// `app`'s applied steps, oldest first, as History records them.
+pub(super) fn recorded(app: &Application) -> Vec<Recorded> {
+    app.session
+        .applied_steps()
+        .map(|step| {
+            let origin = step.origin.unwrap();
+            (
+                origin.action().clone(),
+                origin.placed_objects().to_vec(),
+                step.transaction.to_owned(),
+            )
+        })
+        .collect()
 }
 
 pub(super) fn turn_row(app: &mut Application) -> Vec<(String, bool, bool)> {
@@ -358,21 +371,21 @@ fn a_stamp_row_r_m_and_a_click_review_exactly_a_direct_place_objects() {
         assert!(app.session.history().pending().is_none());
         assert_eq!(app.recovery.records().len(), 1);
     }
-    // The same proposal, step for step and byte for byte; its action is
-    // the stamp with the turned and mirrored offsets.
-    let (mine, theirs) = (proposal(&app), proposal(&twin));
-    assert_eq!(mine.bytes(), theirs.bytes());
+    // The same steps, byte for byte; the action is the stamp with the
+    // turned and mirrored offsets.
+    let (mine, theirs) = (recorded(&app), recorded(&twin));
+    assert_eq!(mine, theirs);
     let Action::PlaceObjects {
         x,
         y,
-        objects: recorded,
+        objects: stamped,
         ..
-    } = mine.steps()[0].action()
+    } = &mine[0].0
     else {
         panic!("the step is a stamp");
     };
-    assert_eq!(([*x, *y], recorded), (anchor, &objects));
-    assert_eq!(mine.steps()[0].placed_objects().len(), 4);
+    assert_eq!(([*x, *y], stamped), (anchor, &objects));
+    assert_eq!(mine[0].1.len(), 4);
     assert_eq!(
         fs::read(&chunk).unwrap(),
         fs::read(twin_temporary.path().join(MAIN)).unwrap()
@@ -657,10 +670,9 @@ fn isometric_m_flips_the_shown_stamp_left_to_right_and_a_click_records_it() {
         route(&mut app, &key(Keycode::Return)).unwrap();
         assert!(app.session.history().pending().is_none());
         steps += 1;
-        let recorded = proposal(&app);
-        assert_eq!(recorded.steps().len(), steps);
-        let Action::PlaceObjects { x, y, objects, .. } = recorded.steps()[steps - 1].action()
-        else {
+        let applied = recorded(&app);
+        assert_eq!(applied.len(), steps);
+        let Action::PlaceObjects { x, y, objects, .. } = &applied[steps - 1].0 else {
             panic!("the step is a stamp");
         };
         assert_eq!(([*x, *y], objects), (at, &expected), "{keys:?}");
@@ -693,8 +705,8 @@ fn isometric_m_flips_the_shown_stamp_left_to_right_and_a_click_records_it() {
     acknowledge_ui(&mut app);
     route(&mut app, &key(Keycode::Return)).unwrap();
     assert!(app.session.history().pending().is_none());
-    let recorded = proposal(&app);
-    let Action::PlaceObjects { x, y, objects, .. } = recorded.steps()[steps].action() else {
+    let applied = recorded(&app);
+    let Action::PlaceObjects { x, y, objects, .. } = &applied[steps].0 else {
         panic!("the step is a stamp");
     };
     assert_eq!(([*x, *y], objects), (anchor, &previewed));
@@ -1199,85 +1211,4 @@ fn a_text_draft_takes_r_and_m_as_text_with_a_stamp_chosen() {
     assert_eq!(app.tools.draft_text().unwrap(), format!("{before}rm"));
     assert_eq!(app.tools.stamp_turn(), StampTurn::NONE);
     assert!(app.session.history().pending().is_none());
-}
-
-/// A proposal whose one step paints `[3, 2]`, `[4, 2]` and `[5, 2]`, open in
-/// the person's application; both worlds have the stamps.
-fn stamp_proposal() -> super::proposal::Twin {
-    use super::proposal::{AGENT, RECEIPT, Twin, accept, open, open_session, person_application};
-    let agent_root = tempfile::tempdir_in(super::proposal::scratch()).unwrap();
-    let world = agent_root.path().join("world");
-    super::copy_private(
-        &tilewright_editor_testkit::fixture_world("prototype-neutral"),
-        &world,
-    );
-    with_stamps(&world);
-    let mut session = open_session(&world, AGENT);
-    let expected = session.history().document().revision();
-    accept(
-        &mut session,
-        Action::PaintStroke {
-            plane: "main".into(),
-            layer: 0,
-            grid: "floor".into(),
-            cells: vec![[3, 2], [4, 2], [5, 2]],
-            proto: "sand".into(),
-            expected,
-        },
-    );
-    let proposal = tilewright_editor_proposal::Proposal::from_session(
-        &session,
-        crate::build_version::EDITOR_VERSION,
-        RECEIPT,
-        None,
-    )
-    .unwrap();
-    let (person, app) = person_application(with_stamps);
-    let mut twin = Twin {
-        person,
-        agent: agent_root,
-        app,
-        proposal,
-    };
-    open(&mut twin);
-    twin
-}
-
-/// The tiles the proposal highlight draws now, read back through the
-/// prepared cell picks.
-fn highlighted(app: &Application) -> BTreeSet<[i64; 2]> {
-    crate::prototype::proposal_overlay(app)
-        .iter()
-        .map(
-            |quad| match app.prepared.cell_picks.get(&quad.semantic_id) {
-                Some(SelectionKey::Cell { x, y, .. }) => [*x, *y],
-                _ => panic!("a highlight copy of no cell"),
-            },
-        )
-        .collect()
-}
-
-#[test]
-fn the_stamp_preview_wins_over_the_proposal_highlight_on_a_shared_tile() {
-    let mut twin = stamp_proposal();
-    let app = &mut twin.app;
-    let all = BTreeSet::from([[3, 2], [4, 2], [5, 2]]);
-    assert_eq!(highlighted(app), all);
-    press(app, Keycode::P).unwrap();
-    app.control(Control::StampPalette("post".into())).unwrap();
-    // One lamp on (4, 2): its tile is left to the preview.
-    acknowledge_ui(app);
-    hover(app, [4, 2]);
-    assert_eq!(marked(app), BTreeSet::from([[4, 2]]));
-    assert_eq!(highlighted(app), BTreeSet::from([[3, 2], [5, 2]]));
-    // The line covers all three: the highlight draws none of them.
-    app.control(Control::StampPalette("line".into())).unwrap();
-    acknowledge_ui(app);
-    hover(app, [4, 3]);
-    hover(app, [4, 2]);
-    assert_eq!(marked(app), all);
-    assert!(highlighted(app).is_empty());
-    // Off the map again, the highlight takes its tiles back.
-    app.forget_hover();
-    assert_eq!(highlighted(app), all);
 }

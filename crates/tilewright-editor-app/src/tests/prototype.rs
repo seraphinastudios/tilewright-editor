@@ -95,13 +95,10 @@ fn application_with_source(prepare: impl FnOnce(&Path)) -> (tempfile::TempDir, A
         stroke_plans: std::cell::RefCell::new(Vec::new()),
         prepared_scenes: 1,
         preview_omitted: false,
-        highlight_omitted: false,
         zone_view: None,
         anchor_view: None,
         frame_limits: tilewright_scene::SceneLimits::default(),
-        proposal: None,
         favourites: None,
-        proposal_layout: None,
         shared_field: crate::shared_field::SharedField::new().unwrap(),
         roads: tilewright_editor_ui::road::RoadMemory::default(),
     };
@@ -2257,11 +2254,8 @@ mod paused_edits;
 #[path = "refusal_reason.rs"]
 mod refusal_reason;
 
-#[path = "proposal.rs"]
-mod proposal;
-
-#[path = "proposal_highlight.rs"]
-mod proposal_highlight;
+#[path = "fixtures.rs"]
+mod fixtures;
 
 #[path = "compose_candidates.rs"]
 mod compose_candidates;

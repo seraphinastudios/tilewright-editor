@@ -9,7 +9,7 @@
 //! that art over them at zoom 7.45 and above.
 // Zoom values are copied from the camera, never computed, so they compare exactly.
 #![allow(clippy::float_cmp)]
-use super::proposal::edit_json;
+use super::fixtures::edit_json;
 use super::zones::{button, key, route, zone_application};
 use crate::prototype::{
     Application, PAN_REFUSED, VIEW_RESUMED, ViewNote, ZOOM_IN_REFUSED, ZOOM_OUT_REFUSED,
@@ -253,8 +253,6 @@ fn every_action_but_cancel_is_refused_while_blocked() {
     }
     let error = paint(&mut app, 5, 0).unwrap_err();
     assert_eq!(error, "rendering blocked editing: invalid world view");
-    assert!(app.prepare_proposal_step().is_err());
-    assert!(app.continue_proposal().is_err());
     assert!(app.session.history().pending().is_some());
     assert!(app.blocked.is_some());
     // Accept stays disabled; Cancel is offered.

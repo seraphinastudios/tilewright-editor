@@ -10,7 +10,7 @@
 //! a grant, generated heights and, where named, a profile `movement`; the
 //! committed sample has none of them.
 use super::acknowledge_ui;
-use super::proposal::edit_json;
+use super::fixtures::edit_json;
 use super::road::{click, press, road_application};
 use super::sculpt_mode::{drag, engine, heights, marked, release, sculpt_application};
 use super::zones::{key, route};

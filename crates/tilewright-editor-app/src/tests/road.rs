@@ -8,7 +8,7 @@
 //! temporary copy of the MIT neutral sample.
 // Colours are copied, never computed, so they compare exactly.
 #![allow(clippy::float_cmp)]
-use super::proposal::edit_json;
+use super::fixtures::edit_json;
 use super::sculpt_mode::wide_isometric;
 use super::zones::{button, key, route, sidebar_texts, zone_application};
 use super::{acknowledge_ui, cell_pixel, terrain_value};
@@ -685,7 +685,6 @@ fn nothing_else_is_prepared_or_opened_while_a_road_is_drawn() {
         Control::Redo,
         Control::Delete,
         Control::ApplyDraft,
-        Control::ProposalPrepare,
         Control::GradeRoad(tilewright_editor_ui::road::RoadGrade::Flatten),
         Control::GradeRoad(tilewright_editor_ui::road::RoadGrade::Smooth),
     ];

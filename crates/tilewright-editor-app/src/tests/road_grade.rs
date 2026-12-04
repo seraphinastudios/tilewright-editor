@@ -120,8 +120,8 @@ const GRADE_KEYS: [(Keycode, RoadGrade); 2] = [
 /// view's edge), painting and scattering, top-down or isometric: the grade
 /// covers exactly the road's recorded cells; it is the very action a
 /// direct `flatten_heights` (to the committed height at the first point)
-/// or `smooth_heights` over those cells is, byte for byte in proposal
-/// form, and writes the same World; two Undo steps put the World back
+/// or `smooth_heights` over those cells is, byte for byte in the Action
+/// JSON form, and writes the same World; two Undo steps put the World back
 /// byte for byte.
 #[allow(clippy::too_many_lines)]
 fn grades_exactly_the_roads_cells(prepare: fn(&Path)) {
@@ -240,10 +240,10 @@ fn grades_exactly_the_roads_cells(prepare: fn(&Path)) {
         let step = last_step(&app);
         assert_eq!(step, direct, "case {case}");
         assert_eq!(
-            tilewright_editor_proposal::encode_action(&step)
+            tilewright_editor_sandbox::encode_action(&step)
                 .unwrap()
                 .to_string(),
-            tilewright_editor_proposal::encode_action(&direct)
+            tilewright_editor_sandbox::encode_action(&direct)
                 .unwrap()
                 .to_string()
         );
@@ -601,7 +601,7 @@ fn an_undrawable_grade_is_cancelled_with_a_grades_advice_and_the_road_kept() {
             [0, 3] => 1024,
             _ => 0,
         });
-        super::proposal::edit_json(root, "profile/profile.jsonc", |profile| {
+        super::fixtures::edit_json(root, "profile/profile.jsonc", |profile| {
             profile["projection"] =
                 serde_json::json!({"kind": "isometric", "tile_width": 32, "tile_height": 16});
         });

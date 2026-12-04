@@ -23,7 +23,7 @@ render_smoke=$(mktemp -d /tmp/tilewright-editor-render.XXXXXX)
 sandbox_smoke=$(mktemp -d "${TILEWRIGHT_CHECKED_TEST_ROOT:-${TMPDIR:-/tmp}}/tilewright-editor-mcp-sandbox.XXXXXX")
 trap 'rm -rf -- "${stage}" "${render_smoke}" "${sandbox_smoke}"' EXIT
 # The packaged binary reports the release version for itself (`version`,
-# the MCP servers, proposals): the build reads it at compile time and
+# the MCP servers, the sandbox's status): the build reads it at compile time and
 # refuses an unusable one.
 TILEWRIGHT_EDITOR_RELEASE_VERSION="${version}" cargo auditable build --locked --release --package tilewright-editor
 target=$(cargo metadata --locked --offline --format-version 1 --no-deps | jq -r .target_directory)

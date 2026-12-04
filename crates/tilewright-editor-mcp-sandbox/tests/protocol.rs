@@ -17,9 +17,9 @@ use std::fs;
 use std::io::Cursor;
 use std::os::unix::fs::PermissionsExt;
 use tilewright_editor_commands::RecoveryStore;
+use tilewright_editor_document::revision_hex as hex;
 use tilewright_editor_mcp::OBSERVE_TOOLS;
 use tilewright_editor_mcp_sandbox::EDITING_TOOLS;
-use tilewright_editor_proposal::{hex, limits, read_proposal};
 use tilewright_editor_sandbox::Sandbox;
 use tilewright_editor_ui::Actor;
 use tilewright_source::SourceRoot;
@@ -115,7 +115,7 @@ fn a_session_through_every_editing_tool_matches_its_golden() {
     assert_eq!(status["actor"], ACTOR);
     assert_eq!(status["client"], "example client");
     assert_eq!(status["receipt"], hex(&common::RECEIPT));
-    assert_eq!(status["proposals"], 0);
+    assert!(status.get("proposals").is_none(), "{status}");
     let base = status["state"]["revision"].as_str().unwrap().to_owned();
 
     let edit = client.edit(move_marker(4, 2));
@@ -189,35 +189,14 @@ fn a_session_through_every_editing_tool_matches_its_golden() {
     keep(&undone);
     assert_eq!(undone.ok()["applied"], Value::Null);
     assert_eq!(undone.ok()["state"]["revision"], base.as_str());
-    let empty = client.simple("submit");
-    keep(&empty);
-    empty.refused("proposal.empty");
     let redo = client.simple("redo");
     keep(&redo);
     redo.ok();
     client.simple("accept").ok();
-
-    let submit = client.simple("submit");
-    keep(&submit);
-    let proposal = submit.ok()["proposal"].clone();
-    assert_eq!(proposal["steps"], 1);
-    assert_eq!(proposal["existed"], false);
-    let resubmit = client.simple("submit");
-    keep(&resubmit);
-    assert_eq!(resubmit.ok()["proposal"]["existed"], true);
-    assert_eq!(
-        resubmit.ok()["proposal"]["body_sha256"],
-        proposal["body_sha256"]
-    );
-    let read = read_proposal(
-        &SourceRoot::new(&layout.path("proposals")),
-        proposal["file"].as_str().unwrap(),
-    )
-    .unwrap();
-    assert_eq!(read.actor().as_str(), ACTOR);
-    assert_eq!(read.client(), Some("example client"));
-    assert_eq!(hex(&read.base()), base);
-    assert_eq!(client.simple("status").ok()["proposals"], 2);
+    // What was accepted stays in the sandbox copy: a person reviews its
+    // difference afterwards.
+    assert_ne!(layout.files("world"), original);
+    assert_eq!(client.simple("status").ok()["state"]["undo"], 1);
 
     let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
     golden("session.json", &lines);
@@ -250,7 +229,6 @@ fn structured_results_are_the_line_runners_replies() {
         ("redo", None),
         ("accept", None),
         ("redo", None),
-        ("submit", None),
         ("edit", Some(json!({"kind": "remove"}))),
         ("status", None),
     ];
@@ -260,7 +238,6 @@ fn structured_results_are_the_line_runners_replies() {
     let mut runner = Sandbox::open(
         &line_layout.path("world"),
         SourceRoot::new(&line_layout.path("recovery")),
-        SourceRoot::new(&line_layout.path("proposals")),
         Actor::new(ACTOR).unwrap(),
         Layout::settings(None),
     )
@@ -301,10 +278,6 @@ fn structured_results_are_the_line_runners_replies() {
             .to_owned();
     }
     assert_eq!(mcp_layout.files("world"), line_layout.files("world"));
-    assert_eq!(
-        mcp_layout.files("proposals"),
-        line_layout.files("proposals")
-    );
 }
 
 #[test]
@@ -401,7 +374,6 @@ fn every_tool_but_edit_takes_no_argument_and_edit_takes_only_action() {
         .call("edit", &json!({ "action": action }))
         .refused("proposal.invalid");
     assert_eq!(layout.files("world"), original);
-    assert!(layout.files("proposals").is_empty());
     // No tool named `quit`, `refresh` or anything else.
     for name in ["quit", "refresh", "apply", "provision", "Status"] {
         let replies = client.session(&[call_line(4, name, &json!({}))]);
@@ -432,15 +404,6 @@ fn an_incomplete_review_is_refused_and_its_result_stays_in_bounds() {
     client.simple("cancel").ok();
 }
 
-/// Inverses kept in memory: the bound test accepts hundreds of steps.
-#[derive(Default)]
-struct Records;
-impl RecoveryStore for Records {
-    fn retain(&mut self, _inverse: &str) -> Result<(), String> {
-        Ok(())
-    }
-}
-
 /// A recovery store that refuses from its first record on.
 struct Refusing;
 impl RecoveryStore for Refusing {
@@ -450,32 +413,7 @@ impl RecoveryStore for Refusing {
 }
 
 #[test]
-fn a_submit_past_the_step_bound_is_refused_with_proposal_budget() {
-    let layout = Layout::new(|_| {});
-    let mut client = layout.open_with(Records);
-    for step in 0..=limits::STEPS {
-        client
-            .edit(move_marker(if step % 2 == 0 { 4 } else { 3 }, 2))
-            .ok();
-        client.simple("accept").ok();
-    }
-    let refused = client.simple("submit");
-    golden("proposal-budget.json", &[refused.line.as_str()]);
-    assert_eq!(
-        refused.refused("proposal.budget")["state"]["undo"],
-        limits::STEPS + 1
-    );
-    assert!(layout.files("proposals").is_empty());
-    client.simple("undo").ok();
-    client.simple("accept").ok();
-    assert_eq!(
-        client.simple("submit").ok()["proposal"]["steps"],
-        limits::STEPS
-    );
-}
-
-#[test]
-fn after_the_recovery_store_refuses_no_accept_succeeds_but_submit_does() {
+fn after_the_recovery_store_refuses_no_accept_succeeds() {
     let layout = Layout::new(|_| {});
     let mut client = layout.open_with(Refusing);
     client.edit(move_marker(4, 2)).ok();
@@ -495,10 +433,9 @@ fn after_the_recovery_store_refuses_no_accept_succeeds_but_submit_does() {
             .contains("start a new sandbox")
     );
     assert_eq!(client.simple("status").ok()["recovery_failed"], true);
+    // The session is usable all the same.
     client.simple("cancel").ok();
-    // Nothing was accepted, so there is nothing to submit; the session is
-    // usable all the same.
-    client.simple("submit").refused("proposal.empty");
+    assert_eq!(client.simple("status").ok()["state"]["phase"], "ready");
 }
 
 #[test]
@@ -521,7 +458,7 @@ fn a_failed_publication_blocks_every_change_with_session_blocked() {
         "blocked"
     );
     let mut lines = Vec::new();
-    for tool in ["submit", "cancel", "accept", "undo", "redo"] {
+    for tool in ["cancel", "accept", "undo", "redo"] {
         let refused = client.simple(tool);
         assert_eq!(
             refused.refused("session.blocked")["engine"],
@@ -536,7 +473,6 @@ fn a_failed_publication_blocks_every_change_with_session_blocked() {
     client.call("lint", &json!({})).ok();
     let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
     golden("blocked.json", &lines);
-    assert!(layout.files("proposals").is_empty());
 }
 
 /// Past the readers' depth limits the two front ends refuse a field value
@@ -549,7 +485,6 @@ fn deeply_nested_values_are_refused_by_both_with_the_codes_documented() {
     let mut runner = Sandbox::open(
         &twin.path("world"),
         SourceRoot::new(&twin.path("recovery")),
-        SourceRoot::new(&twin.path("proposals")),
         Actor::new(ACTOR).unwrap(),
         Layout::settings(None),
     )
@@ -605,8 +540,8 @@ fn no_tool_writes_to_the_process_standard_output() {
             call_line(3, "edit", &json!({ "action": action })),
         ];
         for (id, tool) in (4..).zip([
-            "review", "accept", "undo", "cancel", "undo", "accept", "redo", "accept", "submit",
-            "status", "overview", "catalog", "lint", "render",
+            "review", "accept", "undo", "cancel", "undo", "accept", "redo", "accept", "status",
+            "overview", "catalog", "lint", "render",
         ]) {
             lines.push(call_line(id, tool, &json!({})));
         }

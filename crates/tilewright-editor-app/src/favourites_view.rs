@@ -213,7 +213,7 @@ impl Personal {
     /// Writes `next` as the session's next new file (create-only: a file
     /// already at that name is never replaced) and syncs the directory;
     /// only then are they the session's lists. The directory is checked
-    /// again first, as the proposal store checks its own on every write.
+    /// again first, on every write.
     fn retain(&mut self, next: Favourites) -> Result<()> {
         if self.lists.is_err() {
             return Err("the favourites file was ignored, so nothing is saved".into());

@@ -33,7 +33,7 @@ for name in os.listdir('/proc/self/fd'):
     except OSError:
         pass
 fds = {}
-for flag in ('--world-fd', '--recovery-fd', '--proposals-fd'):
+for flag in ('--world-fd', '--recovery-fd'):
     fd = int(arguments[arguments.index(flag) + 1])
     value = os.fstat(fd)
     fds[flag] = {'fd': fd, 'inode': value.st_ino, 'device': value.st_dev}
@@ -108,11 +108,10 @@ class SandboxProvisionTests(unittest.TestCase):
                 path = Path(reported['sandbox'])
                 self.assertRegex(path.name, r'^sandbox-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{16}$')
                 self.assertEqual(sorted(child.name for child in path.iterdir()),
-                                 ['proposals', 'provision.json', 'recovery', 'world'])
-                for directory in (path, path / 'world', path / 'recovery', path / 'proposals', path / 'world/nested'):
+                                 ['provision.json', 'recovery', 'world'])
+                for directory in (path, path / 'world', path / 'recovery', path / 'world/nested'):
                     self.assertEqual(stat.S_IMODE(directory.stat().st_mode), 0o700, directory)
                 self.assertEqual(list((path / 'recovery').iterdir()), [])
-                self.assertEqual(list((path / 'proposals').iterdir()), [])
                 self.assertEqual((path / 'world/world.jsonc').read_bytes(), b'{"original": true}\n')
                 receipt_path = path / 'provision.json'
                 self.assertEqual(stat.S_IMODE(receipt_path.stat().st_mode), 0o600)
@@ -124,7 +123,7 @@ class SandboxProvisionTests(unittest.TestCase):
                 self.assertEqual(receipt['actor'], 'agent:tester')
                 self.assertEqual(receipt['client_label'], label)
                 self.assertEqual(receipt['copy'], {'files': 2, 'bytes': 23})
-                self.assertEqual(set(receipt['roots']), {'session', 'world', 'recovery', 'proposals'})
+                self.assertEqual(set(receipt['roots']), {'session', 'world', 'recovery'})
                 for name, root_identity in receipt['roots'].items():
                     directory = path if name == 'session' else path / name
                     self.assertEqual(root_identity['inode'], directory.stat().st_ino, name)
@@ -264,7 +263,7 @@ class SandboxProvisionTests(unittest.TestCase):
             self.assertEqual(result.stdout, b'')
             self.assertEqual(list(parent.iterdir()), [])
 
-    def test_the_runner_gets_exactly_the_three_directories_and_the_protocol_streams(self):
+    def test_the_runner_gets_exactly_the_two_directories_and_the_protocol_streams(self):
         with persistent_root(self) as temporary:
             root = Path(temporary)
             source = world(root)
@@ -277,7 +276,7 @@ class SandboxProvisionTests(unittest.TestCase):
             requests = b'{"request":"status"}\n{"request":"quit"}\n'
             # Descriptors the launcher leaks into the helper, each on the
             # source world's own file: every other free low number, so the
-            # helper's own descriptors, the three it passes among them, land
+            # helper's own descriptors, the two it passes among them, land
             # in the holes between them and after the last; and one far
             # above the open-file limit the helper is started with.
             source_file = os.open(source / 'world.jsonc', os.O_RDONLY)
@@ -319,24 +318,24 @@ class SandboxProvisionTests(unittest.TestCase):
             self.assertEqual(arguments[arguments.index('--actor') + 1], 'agent:tester')
             self.assertEqual(arguments[arguments.index('--client-label') + 1], 'a label')
             self.assertEqual(arguments[arguments.index('--receipt-sha256') + 1], reported['receipt_sha256'])
-            self.assertEqual(len(arguments), 13)
+            self.assertEqual(len(arguments), 11)
             receipt = json.loads((path / 'provision.json').read_text())
             fds = set()
-            for flag, child in (('--world-fd', 'world'), ('--recovery-fd', 'recovery'), ('--proposals-fd', 'proposals')):
+            for flag, child in (('--world-fd', 'world'), ('--recovery-fd', 'recovery')):
                 self.assertEqual(seen['fds'][flag]['inode'], receipt['roots'][child]['inode'], child)
                 self.assertEqual(seen['fds'][flag]['device'], receipt['roots'][child]['device'], child)
                 fds.add(seen['fds'][flag]['fd'])
-            self.assertEqual(len(fds), 3)
+            self.assertEqual(len(fds), 2)
             self.assertTrue(all(fd >= 3 for fd in fds))
             # The sandbox itself and its parent are not held open in the
-            # runner: only its three children are.
+            # runner: only its two children are.
             targets = set(seen['opened'].values())
             self.assertNotIn(str(path), targets)
             self.assertNotIn(str(parent), targets)
-            for child in ('world', 'recovery', 'proposals'):
+            for child in ('world', 'recovery'):
                 self.assertIn(str(path / child), targets)
             # Nor anything the helper inherited: only the standard streams
-            # and the three directories are open (and the descriptor the
+            # and the two directories are open (and the descriptor the
             # report's own listing used, which no longer resolves).
             self.assertNotIn(str(source / 'world.jsonc'), targets)
             self.assertNotIn(str(high), seen['opened'])
@@ -373,8 +372,8 @@ class SandboxProvisionTests(unittest.TestCase):
                 arguments = json.loads(report.read_text())['arguments']
                 self.assertEqual(arguments[0], 'sandbox-mcp')
                 self.assertEqual(arguments[arguments.index('--receipt-sha256') + 1], reported['receipt_sha256'])
-                self.assertEqual(sorted(arguments[1::2]), ['--actor', '--proposals-fd', '--receipt-sha256',
-                                                          '--recovery-fd', '--world-fd'])
+                self.assertEqual(sorted(arguments[1::2]), ['--actor', '--receipt-sha256', '--recovery-fd',
+                                                          '--world-fd'])
                 seen.append(reported['sandbox'])
             self.assertNotEqual(seen[0], seen[1])
             self.assertEqual(sorted(str(path) for path in parent.iterdir()), sorted(seen))

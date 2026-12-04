@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 //! The version string this editor build reports for itself: in `version`,
-//! as both MCP servers' `serverInfo` version, as the sandbox's `editor`,
-//! and as the `editor` member of every proposal it records.
+//! as both MCP servers' `serverInfo` version, and as the sandbox's
+//! `editor`.
 //!
 //! A packaged build reports its release version: `tools/package-linux.sh`
 //! and `tools/package-windows.ps1` set `TILEWRIGHT_EDITOR_RELEASE_VERSION`
@@ -12,10 +12,10 @@
 //! build, which does not tell one development build from another. The value
 //! is checked when the editor is compiled, so an unusable one fails the
 //! package build: 1 to [`MAXIMUM_BYTES`] printable ASCII characters, no
-//! space, as a proposal's `editor` member allows.
+//! space.
 
-/// The longest version string a proposal's `editor` member holds.
-const MAXIMUM_BYTES: usize = tilewright_editor_proposal::limits::EDITOR_BYTES;
+/// The longest version string a build reports.
+const MAXIMUM_BYTES: usize = 64;
 
 /// The version string a build without a release version reports.
 const DEVELOPMENT: &str = concat!(env!("CARGO_PKG_VERSION"), "-dev");

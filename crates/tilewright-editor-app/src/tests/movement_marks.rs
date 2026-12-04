@@ -10,7 +10,7 @@
 // Colours are copied, never computed, so they compare exactly.
 #![allow(clippy::float_cmp)]
 use super::acknowledge_ui;
-use super::proposal::edit_json;
+use super::fixtures::edit_json;
 use super::sculpt_mode::{drag, heights, release, sculpt_application, wide_isometric};
 use super::zones::{key, route, sidebar_texts, zone_application};
 use crate::prototype::Application;
