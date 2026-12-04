@@ -1088,3 +1088,24 @@ fn stamp_objects() -> Vec<StampObject> {
     })
     .collect()
 }
+
+#[test]
+fn a_revision_is_exactly_64_lowercase_hexadecimal_digits() {
+    let digits = "0123456789abcdef".repeat(4);
+    let action =
+        |expected: &str| format!(r#"{{"kind":"remove","uid":"marker_1","expected":"{expected}"}}"#);
+    assert!(read(&action(&digits)).is_ok());
+    for other in [
+        digits.to_uppercase(),
+        digits[..63].to_owned(),
+        format!("{digits}0"),
+        format!("{}g", &digits[..63]),
+        format!(" {}", &digits[1..]),
+    ] {
+        assert_eq!(
+            read(&action(&other)),
+            Err(RefusalCode::ProposalInvalid),
+            "{other}"
+        );
+    }
+}

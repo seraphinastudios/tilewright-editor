@@ -2,10 +2,13 @@
 // SPDX-License-Identifier: MIT
 
 //! The frame's compose candidates: the whole overlay, then no overlay.
-use super::brush_application;
-use crate::prototype::ComposeCandidate;
-use crate::workspace_render::CompositionError;
-use tilewright_scene::Quad;
+//! Boundary tests through the native loop's presentation.
+use super::zones::{button, route};
+use super::{acknowledge_ui, brush_application, cell_pixel};
+use crate::prototype::{Application, ComposeCandidate};
+use crate::workspace_render::{CompositionError, Presentation};
+use crate::workspace_ui::Control;
+use tilewright_scene::{Quad, SceneLimits};
 
 /// A quad of the neutral World, for the lists' own tests.
 fn any_quad() -> Quad {
@@ -59,4 +62,182 @@ fn only_an_exceeded_limit_before_the_last_candidate_moves_to_the_next() {
         ))
     ));
     assert_eq!(tried, [3, 0]);
+}
+
+/// The person's overlays, built as `workspace_presentation` builds them.
+fn overlay(app: &Application) -> Vec<Quad> {
+    use crate::prototype::{
+        badge_overlay, height_overlay, road_point_marks, stroke_overlay, zone_overlay,
+    };
+    use tilewright_editor_ui::brush::{Stroke, StrokeTarget};
+    let mut person = height_overlay(app);
+    person.extend(zone_overlay(app));
+    let mut stroke = stroke_overlay(app);
+    if matches!(
+        app.tools.stroke().map(Stroke::target),
+        Some(
+            StrokeTarget::Heights { .. }
+                | StrokeTarget::Flatten { .. }
+                | StrokeTarget::Smooth { .. }
+        )
+    ) {
+        person.append(&mut stroke);
+    }
+    person.extend(road_point_marks(app));
+    person.extend(badge_overlay(app));
+    person.extend(stroke);
+    person
+}
+
+/// The frame each candidate composes under the default limits, with the
+/// interface as laid out now, and its flag.
+fn candidate_frames(app: &mut Application, overlay: &[Quad]) -> Vec<(Presentation, bool)> {
+    crate::prototype::compose_candidates(overlay)
+        .iter()
+        .map(|candidate: &ComposeCandidate<'_>| {
+            let presentation = crate::workspace_render::compose_with_overlay(
+                &mut app.text,
+                &app.ui,
+                &app.prepared.scene,
+                app.prepared.resources.clone(),
+                candidate.overlay,
+                SceneLimits::default(),
+            )
+            .unwrap();
+            (presentation, candidate.preview_omitted)
+        })
+        .collect()
+}
+
+/// The quads the shared field (when it is prepared now) sets aside.
+fn reserved_quads(app: &mut Application) -> usize {
+    crate::prototype::shared_field_reservation(
+        crate::prototype::prepare_shared_field(app)
+            .unwrap()
+            .as_ref(),
+    )
+    .0
+}
+
+/// Lay `app` out with `omitted`; the candidate frames, the shared field's
+/// reserved quads and the status then.
+fn laid_out(app: &mut Application, omitted: bool) -> (Vec<(Presentation, bool)>, usize, String) {
+    app.preview_omitted = omitted;
+    app.frame_limits = SceneLimits::default();
+    app.refresh_ui();
+    let reserved = reserved_quads(app);
+    let frames = candidate_frames(app, &overlay(app));
+    (frames, reserved, app.status_label())
+}
+
+/// The first candidate whose frame fits within `limit` quads, if any.
+fn first_fitting(frames: &[(Presentation, bool)], limit: usize) -> Option<usize> {
+    frames
+        .iter()
+        .position(|(presentation, _)| presentation.scene.quads().len() <= limit)
+}
+
+/// The editor's own quads of a presented frame, the shared field's left out.
+fn editor_quads(presentation: &Presentation) -> Vec<Quad> {
+    presentation
+        .scene
+        .quads()
+        .iter()
+        .copied()
+        .filter(|quad| quad.semantic_id.0 < crate::shared_field::SHARED_FIRST_SEMANTIC)
+        .collect()
+}
+
+/// Through the native loop's presentation: limits exactly at each
+/// candidate's frame present that candidate with its flag and status in
+/// one pass; one quad less presents the next candidate, laid out again
+/// with its flag in the second pass, or fails as the bare frame fails.
+/// Returns the limits checked.
+fn assert_boundaries(app: &mut Application) -> usize {
+    let mut checked = 0;
+    let person = overlay(app);
+    let flags: Vec<bool> = crate::prototype::compose_candidates(&person)
+        .iter()
+        .map(|candidate| candidate.preview_omitted)
+        .collect();
+    for at in 0..flags.len() {
+        let (frames, reserved, status) = laid_out(app, flags[at]);
+        let quads = frames[at].0.scene.quads().len();
+        assert_eq!(first_fitting(&frames, quads), Some(at));
+        for limit in [quads, quads - 1] {
+            laid_out(app, flags[at]);
+            app.frame_limits.maximum_quads = limit + reserved;
+            let presented = crate::prototype::workspace_presentation(app);
+            let (presented_flag, presented_status) = (app.preview_omitted, app.status_label());
+            let Some(first) = first_fitting(&frames, limit) else {
+                let Err(error) = presented else {
+                    panic!("candidate {at} at {limit}: the bare frame fitted");
+                };
+                assert!(error.contains("LimitExceeded"), "{error}");
+                assert!(!error.starts_with("shared field"), "{error}");
+                assert_eq!(presented_flag, flags[at]);
+                checked += 1;
+                continue;
+            };
+            let (expected, final_frames) = if first == at {
+                (
+                    Some(first),
+                    frames.iter().map(|(p, _)| editor_quads(p)).collect(),
+                )
+            } else {
+                // Laid out again with the first pass's flag.
+                assert_eq!(first, at + 1);
+                let (frames, again, _) = laid_out(app, flags[first]);
+                let second = first_fitting(&frames, limit + reserved - again);
+                (
+                    second,
+                    frames
+                        .iter()
+                        .map(|(p, _)| editor_quads(p))
+                        .collect::<Vec<_>>(),
+                )
+            };
+            match (expected, presented) {
+                (Some(index), Ok(presentation)) => {
+                    assert_eq!(editor_quads(&presentation), final_frames[index]);
+                    assert_eq!(presented_flag, flags[index], "candidate {at} at {limit}");
+                    if index == at {
+                        assert_eq!(presented_status, status);
+                    }
+                }
+                (None, Err(error)) => {
+                    assert!(error.contains("LimitExceeded"), "{error}");
+                    assert!(!error.starts_with("shared field"), "{error}");
+                }
+                (expected, presented) => panic!(
+                    "candidate {at} at {limit}: expected {expected:?}, got {:?}",
+                    presented.map(|p| p.scene.quads().len())
+                ),
+            }
+            checked += 1;
+        }
+    }
+    laid_out(app, false);
+    checked
+}
+
+/// A brush stroke's preview on the World.
+fn stroke_only() -> (tempfile::TempDir, Application) {
+    let (temporary, mut app) = brush_application();
+    app.control(Control::BrushSize(8)).unwrap();
+    acknowledge_ui(&mut app);
+    let start = cell_pixel(&mut app, 3, 3);
+    route(&mut app, &button(true, start)).unwrap();
+    (temporary, app)
+}
+
+#[test]
+fn every_candidate_presents_at_its_own_limit_and_gives_way_one_below() {
+    let mut checked = 0;
+    let (_temporary, mut app) = stroke_only();
+    checked += assert_boundaries(&mut app);
+    let (_temporary, mut app) = brush_application();
+    acknowledge_ui(&mut app);
+    checked += assert_boundaries(&mut app);
+    assert_eq!(checked, 2 * (2 + 1));
 }

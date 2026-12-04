@@ -369,3 +369,20 @@ fn changed_cells_this_view_does_not_draw_are_counted_not_marked_and_written() {
         assert_eq!(height(&app, x, 0), 0, "{x}");
     }
 }
+
+#[test]
+fn a_flatten_press_while_paused_is_refused_in_the_pauses_words() {
+    // Paused (#92): the press is refused before anything is sampled.
+    let (_temporary, mut app) = super::zones::zone_application(super::sculpt_mode::steep);
+    route(&mut app, &key(Keycode::U)).unwrap();
+    app.tools.set_sculpt_tool(SculptTool::Flatten);
+    let pixel = cell_pixel(&mut app, 5, 4);
+    app.view.camera.zoom = 8.0;
+    assert_eq!(app.rebuild().unwrap_err(), "invalid world view");
+    acknowledge_ui(&mut app);
+    let error =
+        crate::prototype::native_pointer(&mut app, pixel, BRUSH_WINDOW, BRUSH_WINDOW).unwrap_err();
+    assert_eq!(error, "rendering blocked editing: invalid world view");
+    assert!(app.tools.stroke().is_none());
+    assert!(app.session.history().pending().is_none());
+}

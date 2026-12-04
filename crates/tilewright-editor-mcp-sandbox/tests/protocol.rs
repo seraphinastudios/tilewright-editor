@@ -374,8 +374,9 @@ fn every_tool_but_edit_takes_no_argument_and_edit_takes_only_action() {
         .call("edit", &json!({ "action": action }))
         .refused("proposal.invalid");
     assert_eq!(layout.files("world"), original);
-    // No tool named `quit`, `refresh` or anything else.
-    for name in ["quit", "refresh", "apply", "provision", "Status"] {
+    // No tool named `quit`, `refresh`, the retired `submit` or anything
+    // else.
+    for name in ["quit", "refresh", "submit", "apply", "provision", "Status"] {
         let replies = client.session(&[call_line(4, name, &json!({}))]);
         assert_eq!(replies[0].1["error"]["code"], -32602, "{name}");
         assert_eq!(replies[0].1["error"]["data"]["code"], "tool.unknown");

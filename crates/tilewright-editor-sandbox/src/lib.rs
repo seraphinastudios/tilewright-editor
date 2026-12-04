@@ -116,7 +116,7 @@ pub struct Sandbox<R> {
 }
 
 /// The message of an Accept after the recovery store refused a record.
-const RECOVERY_LATCHED: &str = "the recovery store refused a record earlier in this run and refuses every later one: no accept can succeed in this sandbox; cancel and start a new sandbox (the steps accepted so far are in its world copy)";
+const RECOVERY_LATCHED: &str = "the recovery store refused a record earlier in this run and refuses every later one: no accept can succeed in this sandbox; cancel and start a new sandbox (the steps accepted so far are in this sandbox's world copy)";
 
 /// Why a sandbox did not open. The text names no path.
 #[derive(Clone, Debug, Eq, PartialEq)]

@@ -116,8 +116,10 @@ The receipt (`tilewright.sandbox-provision/1`) records the platform, the
 identity of the three directories (device, inode, owner, mode and mount),
 what was copied (files and bytes), the actor and the label. Its SHA-256 is
 the `receipt` the runner's `status` reports, which ties a run to its
-receipt. The prototype
-helper and its receipt are unchanged.
+receipt. The prototype helper's `--proposal` option and its receipt's
+`proposal` member were removed with the proposals
+([ADR 0013](../decisions/0013-no-review-step.md)); its receipt is
+otherwise unchanged.
 
 ## The runner
 
@@ -191,7 +193,7 @@ work. But the recovery store refuses every record after its first
 failure, so no later `accept` in this run can succeed; the runner answers
 every later `accept` at once with `recovery.failed` and says so, and
 `status` reports `recovery_failed: true`. Cancel and start a new sandbox;
-the steps accepted so far are in this one's copy.
+the steps accepted so far are in this sandbox's world copy.
 
 Every run ends this way in one respect: once a step was accepted, the
 sandbox's recovery store holds records, so the sandbox cannot be started

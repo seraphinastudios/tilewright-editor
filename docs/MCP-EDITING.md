@@ -331,7 +331,7 @@ twelve, `quit`, `refresh` and `submit` among them. Tool errors:
 | `proposal.invalid`, `proposal.budget` | `edit`: an action not in the Action JSON form, or over a bound. The names are historical; a rename to `action.*` is planned with the removal of the review builder. |
 | `request.invalid` | An argument the tool does not take, or `edit` without `action`. |
 | `session.blocked` | A publication failed or could not be verified (`publish.failed`, `publish.unverified`) or World's history needs a reload: every editing tool but `status` and `review` is refused from then on; start a new sandbox. The observe tools still answer, from the last snapshot loaded: after a publication that could not be verified, the copy on disk may differ from it. |
-| `recovery.failed` | The recovery store refused a record (at its 1,024 records or 64 MiB too). The change stays pending and the session is not blocked, but the store refuses every later record, so every later `accept` is refused at once with this code and says so, and `status` reports `recovery_failed: true`. Cancel and start a new sandbox; the steps accepted so far are in this one's copy. |
+| `recovery.failed` | The recovery store refused a record (at its 1,024 records or 64 MiB too). The change stays pending and the session is not blocked, but the store refuses every later record, so every later `accept` is refused at once with this code and says so, and `status` reports `recovery_failed: true`. Cancel and start a new sandbox; the steps accepted so far are in this sandbox's world copy. |
 | `output.budget` | Never expected: a runner reply too large for the result bound (below) is refused rather than sent. |
 
 These are the runner's rules, word for word
