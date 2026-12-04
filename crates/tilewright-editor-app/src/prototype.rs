@@ -24,7 +24,7 @@ use tilewright_editor_ui::road::{BuiltRoad, RoadGrade, RoadMemory};
 use tilewright_editor_ui::tools::{
     self, PortalStep, SculptTool, TerrainRule, ToolMode, ToolState, ZoneChoice,
 };
-use tilewright_editor_ui::{Action, Session, SessionPhase};
+use tilewright_editor_ui::{Action, PrepareRefusal, Session, SessionPhase};
 use tilewright_editor_ui::{anchors, heights, movement, portals, zones};
 use tilewright_render_api::{
     BackendPreference, FrameOutput, RenderRequest, Renderer, TargetDescriptor, TargetKind,
@@ -1085,12 +1085,25 @@ impl Application {
     /// The tools' `pending` for an edit, or for opening or reviewing a text
     /// draft: whether the session cannot prepare an edit. While rendering
     /// pauses editing each is refused here, in the pause's own words, since
-    /// the tools' refusal names a pending edit and there may be none.
+    /// the tools' refusal names a pending edit and there may be none; then
+    /// as [`Self::edit_pending`] refuses it.
     /// Nothing is changed, so an open draft keeps its text.
     fn edit_unavailable(&self) -> Result<bool> {
         self.refuse_while_paused()?;
         self.refuse_view_only()?;
-        Ok(!self.session.can_edit())
+        self.edit_pending()
+    }
+
+    /// Whether the session cannot edit now, for the tools' `pending`. When
+    /// the session cannot prepare an edit for a reason other than a pending
+    /// change (it is blocked, say), the edit is refused here in that
+    /// reason's words ([`tilewright_editor_ui::Session::prepare_refusal`]),
+    /// since the tools' refusal names a pending edit. Nothing is changed.
+    fn edit_pending(&self) -> Result<bool> {
+        match self.session.prepare_refusal() {
+            None | Some(PrepareRefusal::Pending) => Ok(!self.session.can_edit()),
+            Some(refusal) => Err(refusal.reason().into()),
+        }
     }
 
     /// The refusal of an edit while the view window lies outside the
@@ -1279,8 +1292,9 @@ impl Application {
     }
 
     fn nudge(&mut self, delta: [i64; 2]) -> Result<()> {
+        self.refuse_while_paused()?;
         self.refuse_view_only()?;
-        if !self.session.can_edit() {
+        if self.edit_pending()? {
             return Err("accept or cancel the pending edit first".into());
         }
         let Some(SelectionKey::Object { uid }) = self.session.selection().cloned() else {
@@ -1357,7 +1371,7 @@ impl Application {
             .paint_action(
                 &inspected,
                 key,
-                self.blocked.is_some() || !self.session.can_edit(),
+                self.blocked.is_some() || self.edit_pending()?,
             )
             .map_err(|error| error.to_string())?;
         self.action(action)
@@ -1406,7 +1420,7 @@ impl Application {
                 self.session.catalog(),
                 &cell,
                 self.session.history().document().revision(),
-                self.blocked.is_some() || !self.session.can_edit(),
+                self.blocked.is_some() || self.edit_pending()?,
             )
             .map_err(|error| error.to_string())?;
         self.action(action)
@@ -1471,7 +1485,7 @@ impl Application {
             return self.click(x, y);
         }
         self.click(x, y)?;
-        let pending = self.blocked.is_some() || !self.session.can_edit();
+        let pending = self.blocked.is_some() || self.edit_pending()?;
         // A scatter stroke gets a fresh seed at its press, from the
         // session's random source; the stroke and its action record it, so
         // the preview, the release and a replay all draw the same values.
@@ -1580,12 +1594,18 @@ impl Application {
             self.tools.cancel_stroke();
             return Err(reason);
         }
+        // A session that cannot prepare for another reason (blocked, say)
+        // refuses in that reason's words, and the stroke ends too.
+        let pending = match self.edit_pending() {
+            Ok(pending) => self.blocked.is_some() || pending,
+            Err(reason) => {
+                self.tools.cancel_stroke();
+                return Err(reason);
+            }
+        };
         let action = self
             .tools
-            .finish_stroke(
-                self.view.frame_revision,
-                self.blocked.is_some() || !self.session.can_edit(),
-            )
+            .finish_stroke(self.view.frame_revision, pending)
             .map_err(|error| error.to_string())?;
         match action {
             Some(action) => self.action(action),
@@ -1864,7 +1884,7 @@ impl Application {
                 self.session.catalog(),
                 &cell,
                 self.session.history().document().revision(),
-                self.blocked.is_some() || !self.session.can_edit(),
+                self.blocked.is_some() || self.edit_pending()?,
             )
             .map_err(|error| error.to_string())?;
         self.action(action)
@@ -1890,7 +1910,7 @@ impl Application {
             .map_err(|error| error.to_string())?
             .ok_or(ROAD_OFF_VIEW)?;
         self.tools
-            .add_road_point(self.session.catalog(), &cell, !self.session.can_edit())
+            .add_road_point(self.session.catalog(), &cell, self.edit_pending()?)
             .map_err(|error| error.to_string())?;
         self.seed_road()?;
         self.notice = None;
@@ -1923,7 +1943,7 @@ impl Application {
                 self.session.catalog(),
                 self.session.history().document().revision(),
                 self.view.frame_revision,
-                !self.session.can_edit(),
+                self.edit_pending()?,
             )
             .map_err(|error| error.to_string())?;
         // The road's cells are remembered for Grade road once this change
@@ -1968,11 +1988,19 @@ impl Application {
         if let Err(reason) = self.refuse_while_paused() {
             return Some(("Grading: editing is paused", reason));
         }
-        if self.session.history().pending().is_some() {
-            return Some((
-                "Grading: a change is pending",
-                "Accept or cancel the pending edit first".into(),
-            ));
+        // A blocked session with a change pending cannot accept or cancel
+        // it, so it says it is blocked.
+        match self.session.prepare_refusal() {
+            None => {}
+            Some(PrepareRefusal::Pending) => {
+                return Some((
+                    "Grading: a change is pending",
+                    tilewright_editor_ui::PENDING_EDIT.into(),
+                ));
+            }
+            Some(refusal) => {
+                return Some(("Grading: editing unavailable", refusal.reason().into()));
+            }
         }
         if !self.session.can_edit() {
             return Some((
@@ -5401,7 +5429,7 @@ impl Application {
             .pick(self.view.frame_revision, x, y, true)
             .map_err(|error| error.to_string())?
             .ok_or("no tile at this pixel: click a tile of the view, or press Esc")?;
-        let unavailable = self.blocked.is_some() || !self.session.can_edit();
+        let unavailable = self.blocked.is_some() || self.edit_pending()?;
         let action = self
             .tools
             .portal_pick_action(

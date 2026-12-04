@@ -2254,6 +2254,9 @@ mod portals;
 #[path = "paused_edits.rs"]
 mod paused_edits;
 
+#[path = "refusal_reason.rs"]
+mod refusal_reason;
+
 #[path = "proposal.rs"]
 mod proposal;
 
