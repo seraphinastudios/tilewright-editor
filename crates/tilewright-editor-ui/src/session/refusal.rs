@@ -89,7 +89,7 @@ refusal_codes! {
     /// Publication failed; the status reports what was applied.
     PublishFailed => "publish.failed",
     /// Publication was applied, but the reopened source differs from the
-    /// reviewed result or does not reopen.
+    /// prepared result or does not reopen.
     PublishUnverified => "publish.unverified",
     /// Reopen inspection found differing source or an uncertain
     /// publication.

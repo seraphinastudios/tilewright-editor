@@ -1,7 +1,7 @@
 // Copyright 2026 Seraphina Studios
 // SPDX-License-Identifier: MIT
 
-//! Read-only anchor and portal resolution for display, refusals and review
+//! Read-only anchor and portal resolution for display, refusals and change
 //! notes. An anchor is `{id, layer, at}` in its plane's `anchors.jsonc`; a
 //! portal is the `portal` member of a chunk object, at any inventory depth,
 //! and targets either a location or an anchor. A portal without `plane`
@@ -231,7 +231,7 @@ pub fn portal_count(count: usize) -> String {
     }
 }
 
-/// One referencing object, for a refusal or a review note: its uid (or that
+/// One referencing object, for a refusal or a change note: its uid (or that
 /// it has none), its plane, layer and tile, and whether it sits in an
 /// inventory.
 pub fn describe_holder(holder: &PortalHolder<'_>) -> String {
@@ -311,7 +311,7 @@ pub fn describe_target(world: &World, target: &Target<'_>) -> String {
 /// At most this many anchor changes of one transaction are described.
 const MAXIMUM_DESCRIBED: usize = 8;
 
-/// Neutral review notes for every anchor the pending World creates, moves
+/// Neutral notes for every anchor the pending World creates, moves
 /// or deletes against the committed World, in plane and id order, with the
 /// portals that name a moved anchor and a warning that scripts or saves
 /// outside the world may use its id. They compare anchors, not operations,

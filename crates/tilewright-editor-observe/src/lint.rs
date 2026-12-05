@@ -334,7 +334,7 @@ pub fn findings(observed: &Observed) -> Vec<Finding> {
     found
 }
 
-/// The review's warnings about where each portal leads
+/// The change notes' warnings about where each portal leads
 /// ([`portals::check_target`]), for every portal in the world.
 fn portal_findings(observed: &Observed, found: &mut Vec<Finding>) {
     let world = observed.world();

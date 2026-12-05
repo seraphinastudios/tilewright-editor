@@ -1735,7 +1735,7 @@ impl Session {
                     self.stroke_plan(&plane, layer, &grid, &cells, &proto)?,
                     &proto,
                 );
-                // One gesture is one operation, so review, recovery, undo and
+                // One gesture is one operation, so notes, recovery, undo and
                 // redo each treat the whole stroke as a single World change.
                 self.prepare(expected,&json!({"op":"terrain.set","plane":plane,"layer":layer,"grid":grid,"cells":cells}))
             }
@@ -2161,7 +2161,7 @@ impl Session {
     }
 }
 /// Whether `action` is an edit: one that prepares a new World change, as
-/// opposed to selection, review, history and reopen actions.
+/// opposed to selection, history and reopen actions.
 fn is_edit(action: &Action) -> bool {
     match action {
         Action::Move { .. }
