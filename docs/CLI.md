@@ -138,7 +138,7 @@ other worlds are unchanged. Every report with a `catalog` member has it:
   `profile.movement` is `{"max_step": N, "fall_unit": N}`, the profile's
   numbers as stored; the member is absent when the profile has none, so
   reports of other worlds are unchanged. World's reference rule (FORMAT.md
-  section 5.1, World 0.2.4) says what they mean: side neighbours on one
+  section 5.1, World 0.2.5) says what they mean: side neighbours on one
   layer, a climb of more than `max_step` blocked, a larger drop a fall of
   `ceil(drop / fall_unit)`. The read-only tools report the numbers only and
   judge no edge; the desktop's height tint marks blocked edges and falls by

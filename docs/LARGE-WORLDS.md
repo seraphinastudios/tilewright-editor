@@ -18,10 +18,12 @@ MIT art; nothing else enters the world.
 
 ## The benchmark
 
-`crates/tilewright-editor-preview/tests/large_worlds.rs` holds a check that
-runs with the workspace's tests (the app's budget opens and shows a
-16 × 16-chunk world, past the old 256-file cap) and a benchmark that is
-ignored by default. Run the benchmark in release:
+`crates/tilewright-editor-preview/tests/large_worlds.rs` holds checks that
+run with the workspace's tests (the app's budget opens and shows a
+16 × 16-chunk world, past the old 256-file cap; the edit path gives what
+full loads give) and two benchmarks that are ignored by default: this one,
+and the reuse check [below](#incremental-reload). Run the benchmark in
+release:
 
 ```sh
 TMPDIR=/path/on/a/disk cargo test --release -p tilewright-editor-preview \
@@ -53,18 +55,26 @@ written.
 
 ## Measurements
 
-2026-11-30, release build, renderer 0.7.2, World 0.2.2, 64 × 64 view,
-2048 × 2048 target, Linux 7.0, Ryzen 9 9950X3D, worlds on ext4 (NVMe RAID).
-32 objects per chunk:
+2026-12-05, release build, renderer 0.7.3, 64 × 64 view, 2048 × 2048
+target, no GPU, Linux 7.0, Ryzen 9 9950X3D, worlds on ext4 (NVMe RAID), each
+size run alone. Before is main at World 0.2.4 (full loads); after is World
+0.2.5, whose edit path loads the next revision from the document's World
+(see [below](#incremental-reload)). 32 objects per chunk:
 
 | Chunks | Files | Source | Open | Edit preview | Commit | Scene build | Quads | Peak memory |
 |---|---|---|---|---|---|---|---|---|
-| 170 | 228 | 0.7 MB | 11 ms | 19 ms | 32 ms | 5.0 ms | 3,661 | |
-| 2,026 | 2,084 | 6.8 MB | 142 ms | 288 ms | 454 ms | 7.8 ms | 3,661 | |
-| 8,101 | 8,159 | 26.8 MB | 611 ms | 1,286 ms | 1,977 ms | 8.3 ms | 3,661 | 1.2 GB |
+| 170 | 228 | 0.7 MB | 12 ms | 18 → 6 ms | 35 → 27 ms | 4.5 ms | 3,661 | 34 MB |
+| 2,026 | 2,084 | 6.8 MB | 151 ms | 270 → 121 ms | 431 → 261 ms | 6.2 ms | 3,661 | 268 → 260 MB |
+| 8,101 | 8,159 | 26.8 MB | 665 ms | 1,176-1,210 → 427 ms | 1,933-1,948 → 1,046-1,085 ms | 7.5 ms | 3,661 | 1.0 GB |
 
-These are the RADV run; the other two drivers' runs are within about 10%,
-except the scene build on lavapipe (up to 12 ms). Draw of the same scene:
+The 170- and 2,026-chunk rows are single runs of each, and the 8,101-chunk
+row two runs of each. Open does not depend on this change: it is the same
+full indexed load before and after (the 2,026-chunk open measured 151 ms
+before and 188 ms after, single runs). Scene build and quads do not
+change either. The scene build
+and draw were measured on 2026-11-30 (renderer 0.7.2, World 0.2.2) on three
+drivers, which were within about 10% of each other, except the scene build
+on lavapipe (up to 12 ms). Draw of the same scene:
 
 | Adapter | Backend, driver | Draw + submit | Draw + finish |
 |---|---|---|---|
@@ -73,23 +83,65 @@ except the scene build on lavapipe (up to 12 ms). Draw of the same scene:
 | llvmpipe (LLVM 21.1.8, 256 bits) | Vulkan, Mesa 26.0.8 lavapipe | 0.8-1.4 ms | 6.4-7.2 ms |
 
 The worst case is set by bytes, not files: dense chunks. 180 objects per
-chunk, run alone:
+chunk, run alone, 2026-12-05:
 
 | Chunks | Files | Source | Open | Edit preview | Commit | Scene build | Peak memory |
 |---|---|---|---|---|---|---|---|
-| 4,901 | 4,959 | 62.8 MB | 1.6 s | 3.5 s | 5.7 s | 14.8 ms | 3.1 GB |
+| 4,901 | 4,959 | 62.8 MB | 1.8 s | 3.3 → 1.0 s | 5.6 → 2.6 s | 8.8 ms | 2.7 GB |
 | 8,101 | 8,159 | 103 MB | refused: `source.budget` (over 64 MiB) | | | | |
 
 What this says:
 
-- Open, edit preview and commit grow with the world's source bytes: every
-  one loads the whole tree, an edit preview twice and a commit three times.
-  Saving a one-tile paint (edit preview, then commit) takes about 3 s at
-  8,100 generated chunks and about 9 s at the 64 MiB bound, and the app is
-  busy meanwhile. That is World's work
-  (seraphinastudios/tilewright-world#48), not the editor's or the renderer's.
+- Open grows with the world's source bytes: it parses the whole tree.
+- Edit preview and commit still read and hash every file, but parse only
+  what changed. A one-tile paint (edit preview, then commit) takes about
+  1.5 s at 8,100 generated chunks, down from about 3.1 s, and about 3.6 s at
+  the 64 MiB bound, down from about 9 s. The app is busy meanwhile.
+- Most of a commit is now its reopen, a full load: the editor's document
+  keeps World's reference index, which must come from the same read as its
+  World, and World has no indexed incremental load.
 - Scene build and draw barely grow with the world: the view is at most
   4,096 cells.
+
+### Incremental reload
+
+World 0.2.5's `load_next` and `plan_from` take a World loaded before as a
+base. Every file is read and hashed again, so a change made by anyone is
+found as a full load finds it, and the result, or the refusal, is the one a
+full load gives. What they save is parsing: when no file outside the chunks
+changed, a chunk whose bytes are those the base read is taken from the base.
+The editor uses the document's World as the base:
+
+| Load | Before | Now |
+|---|---|---|
+| Edit preview: the plan | full load (`plan_in`) | `plan_from` the document's World |
+| Edit preview: the baseline check | full load | `load_next` from the document's World |
+| Commit: the freshness check (`current_revision`, also the session's revision and reopen checks) | full load | `load_next` from the document's World |
+| Commit: publish's check again | full load | `load_next` from the plan's World (inside World) |
+| Commit: the reopen | full indexed load | full indexed load (unchanged) |
+| `WorldDocument::reload` of an unindexed document (no production caller today: the reports, and the MCP server's refresh, open again with a full load) | full load | `load_next` from its World |
+
+A base loaded under other JSONC limits than the load's options takes
+nothing, with no sign. Each call uses the options the document was opened
+with, the ones its World was loaded under, so the limits always match.
+World gives no count of the chunks it takes, so
+`the_edit_path_gives_what_full_loads_give`, which runs with the
+workspace's tests, checks only that the results are the same, and
+`the_edit_path_reuses_the_chunks_that_did_not_change`, ignored by default,
+shows the reuse by time. On about 600 chunks of 64 objects it runs a full
+load and the editor's path in turn, seven rounds each, and requires the
+fastest revision check and edit preview to take under 0.6 of the fastest
+full loads they replace. It prints both ratios to standard error. Run it
+in release:
+
+```sh
+TMPDIR=/path/on/a/disk cargo test --release -p tilewright-editor-preview \
+  --test large_worlds -- --ignored --nocapture the_edit_path_reuses_the_chunks_that_did_not_change
+```
+
+On the machine above (2026-12-05), three runs gave 0.28 for the revision
+check (16-19 ms against 57-68 ms) and 0.27-0.28 for the edit preview
+(31-32 ms against 112-115 ms).
 
 ## The native app's load budget
 
@@ -103,8 +155,8 @@ array items per document). One chunk is one file, so the old 256 files and
   definitions, or almost two such planes (the world's other files need
   room too);
 - bounds the cost by bytes: at 64 MiB the worst accepted edit takes about
-  9 s and the benchmark peaks at about 3 GB; the 8,100-chunk generated world
-  is 27 MB;
+  3.6 s (about 9 s before World 0.2.5) and the benchmark peaks at about
+  2.7 GB; the 8,100-chunk generated world is 27 MB;
 - is still a bound: past it, World refuses the load with `source.budget`,
   and `lint` reports `world.over_editor_budget`.
 

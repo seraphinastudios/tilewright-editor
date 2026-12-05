@@ -1,6 +1,6 @@
 # Offline editing prototype
 
-The prototype targets World 0.2.4 and renderer 0.7.3. Release builds require
+The prototype targets World 0.2.5 and renderer 0.7.3. Release builds require
 the exact published registry dependencies; local source candidates do not
 establish released-consumer acceptance. The generic
 editor opens ordinary World data and its strict `preview.jsonc` catalog. A
@@ -1018,7 +1018,7 @@ With the tint (and only with it: there is no separate overlay) the view
 shows where the profile's movement limits stop or drop a move. The rule is
 World's reference rule for `movement` (`max_step`, `fall_unit`;
 tilewright-world `docs/spec/FORMAT.md` section 5.1), and every edge is
-judged by World's own `Movement::edges` (World 0.2.4), never by the editor:
+judged by World's own `Movement::edges` (World 0.2.5), never by the editor:
 each tile has an edge to its four side neighbours on the same plane and
 layer, compared by stored height; a climb of more than `max_step` is
 blocked, a drop of more than `max_step` is a fall that counts

@@ -9,7 +9,7 @@ jq -e '
   def deps($name): [.packages[] | select(.name == $name) | .dependencies[].name] | sort;
   def deps($name; $kind): [.packages[] | select(.name == $name) | .dependencies[] | select(.kind == $kind) | .name] | sort;
   deps("tilewright-editor-project") == [] and
-  deps("tilewright-editor-document") == ["tilewright-editor-testkit","tilewright-source"] and
+  deps("tilewright-editor-document") == ["tempfile","tilewright-editor-testkit","tilewright-source"] and
   deps("tilewright-editor-commands") == ["tempfile","tilewright-edit","tilewright-editor-document","tilewright-editor-testkit","tilewright-source"] and
   deps("tilewright-editor-ui") == ["getrandom","serde_json","tempfile","tilewright-edit","tilewright-editor-commands","tilewright-editor-document","tilewright-editor-preview","tilewright-editor-project","tilewright-editor-testkit","tilewright-jsonc","tilewright-source","tilewright-ui","unicode-segmentation"] and
   deps("tilewright-editor-observe") == ["serde_json","tempfile","tilewright-editor-document","tilewright-editor-preview","tilewright-editor-testkit","tilewright-editor-ui","tilewright-source"] and

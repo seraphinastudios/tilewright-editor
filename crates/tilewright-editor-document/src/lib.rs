@@ -17,11 +17,11 @@ use tilewright_source::{
 };
 
 /// The world format and toolkit release the editor builds against.
-pub const TOOLKIT_COMPATIBILITY: &str = "tilewright.world/1 tilewright-source/0.2.4";
+pub const TOOLKIT_COMPATIBILITY: &str = "tilewright.world/1 tilewright-source/0.2.5";
 
 /// The toolkit release alone, as the prototype's frame evidence records it:
 /// the exact version the workspace pins (tested).
-pub const TOOLKIT_VERSION: &str = "0.2.4";
+pub const TOOLKIT_VERSION: &str = "0.2.5";
 
 /// Most diagnostics opening a world reports. Past one fewer, the toolkit
 /// keeps the last place for a `source.budget` diagnostic about the rest.
@@ -33,8 +33,8 @@ pub const MAXIMUM_DIAGNOSTICS: usize = 256;
 /// One chunk is one file, so 16,384 files hold one plane at the preview's
 /// 8,192-chunk plane budget and its definitions, or almost two such planes
 /// (the world's other files need room too). Cost follows source bytes, not
-/// files: at 64 MiB the worst accepted edit takes about 9 s and the
-/// benchmark peaks at about 3 GB (`docs/LARGE-WORLDS.md`).
+/// files: at 64 MiB the worst accepted edit takes about 3.6 s and the
+/// benchmark peaks at about 2.7 GB (`docs/LARGE-WORLDS.md`).
 pub fn prototype_load_options() -> LoadOptions {
     let mut options = load_options();
     options.maximum_files = 16_384;
@@ -127,13 +127,27 @@ impl WorldDocument {
 
     /// Reload the originally opened toolkit root, never re-resolving its display path.
     /// The reloaded document has a reference index when this one has.
+    ///
+    /// An unindexed document reloads with World's `load_next` from its own
+    /// World, under the limits that World was loaded with, so chunks whose
+    /// bytes did not change are not parsed again. The result is that of a
+    /// full load; no production path reloads an unindexed document today
+    /// (the reports and the MCP server's refresh open again with a full
+    /// load). An indexed document reloads with a full indexed load: World
+    /// has no indexed `load_next`, and the World and its index must come
+    /// from one read.
     pub fn reload(&self) -> Result<Self, Error> {
-        Self::load(
-            self.root.clone(),
-            self.source.clone(),
-            self.options,
-            self.references.is_some(),
-        )
+        if self.references.is_some() {
+            return Self::load(self.root.clone(), self.source.clone(), self.options, true);
+        }
+        let world = self.load_next(&Overlay::new()).map_err(Error::Invalid)?;
+        Ok(Self {
+            root: self.root.clone(),
+            source: self.source.clone(),
+            world: Arc::new(world),
+            references: None,
+            options: self.options,
+        })
     }
 
     /// One load. When `indexed`, the World and its reference index come
@@ -165,16 +179,31 @@ impl WorldDocument {
         })
     }
 
-    /// The revision of the tree as it is now, from a plain load that builds
-    /// no index: for checks that only compare revisions and keep no
-    /// document.
+    /// The revision of the tree as it is now, from a load that builds no
+    /// index: for checks that only compare revisions and keep no document.
+    /// It is World's `load_next` from this document's World, under the
+    /// limits that World was loaded with: every file is read and hashed
+    /// again, so any change is found as a full load finds it, but chunks
+    /// whose bytes did not change are not parsed again.
     ///
     /// # Errors
     /// Returns the toolkit's diagnostics when the tree no longer loads.
     pub fn current_revision(&self) -> Result<[u8; 32], Error> {
-        tilewright_source::load_edited_in(&self.source, &self.options, &Overlay::new())
+        self.load_next(&Overlay::new())
             .map(|world| world.source_digest())
             .map_err(Error::Invalid)
+    }
+
+    /// The tree as it is now with `overlay` laid over it, loaded with
+    /// World's `load_next` from this document's World and under this
+    /// document's options, the ones that World was loaded with, so that
+    /// unchanged chunks are taken from it. The result is the one a full
+    /// load (`load_edited_in`) gives with the same arguments.
+    ///
+    /// # Errors
+    /// Returns the toolkit's diagnostics when that tree does not load.
+    pub fn load_next(&self, overlay: &Overlay) -> Result<World, Vec<Diagnostic>> {
+        tilewright_source::load_next(&self.source, &self.options, &self.world, overlay)
     }
 
     /// Exact toolkit source limits retained when opening this document.
