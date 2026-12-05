@@ -321,7 +321,7 @@ enum DraftKind {
     /// The Place palette filter. Local view state only: it is bound to no
     /// selection or World revision and never becomes an action.
     Filter,
-    /// The display name of `zone`, reviewed as [`Action::RenameZone`]
+    /// The display name of `zone`, applied as [`Action::RenameZone`]
     /// against source revision `expected`.
     ZoneName {
         plane: String,
@@ -329,21 +329,21 @@ enum DraftKind {
         expected: [u8; 32],
     },
     /// A new zone under `parent`: its id, then optionally a space and its
-    /// display name, reviewed as [`Action::CreateZone`].
+    /// display name, applied as [`Action::CreateZone`].
     ZoneCreate {
         plane: String,
         parent: Option<String>,
         expected: [u8; 32],
     },
     /// The id of a new anchor on plane tile `at` of the active view,
-    /// reviewed as [`Action::CreateAnchor`].
+    /// applied as [`Action::CreateAnchor`].
     AnchorCreate {
         plane: String,
         at: [i64; 2],
         expected: [u8; 32],
     },
     /// A portal target typed as `layer x y` (the object's own plane `own`)
-    /// or `plane layer x y`, for object `uid`, reviewed as
+    /// or `plane layer x y`, for object `uid`, applied as
     /// [`Action::SetPortal`].
     PortalLocation {
         uid: String,
@@ -704,16 +704,16 @@ impl ToolState {
         }
     }
     /// Begin editing the chosen zone's display name, starting from its
-    /// current name (empty when it has none). Review sends an empty draft as
+    /// current name (empty when it has none). Applying sends an empty draft as
     /// no name.
     pub fn begin_zone_name(
         &mut self,
         world: &World,
         catalog: &PreviewCatalog,
         expected: [u8; 32],
-        pending: bool,
+        paused: bool,
     ) -> Result<(), ToolError> {
-        available(pending)?;
+        available(paused)?;
         let zone = self.managed_zone(world, catalog)?;
         let (plane, _, _) = catalog.view();
         let name = world
@@ -743,9 +743,9 @@ impl ToolState {
         catalog: &PreviewCatalog,
         parent: Option<String>,
         expected: [u8; 32],
-        pending: bool,
+        paused: bool,
     ) -> Result<(), ToolError> {
-        available(pending)?;
+        available(paused)?;
         if !catalog.editing().zones.manage {
             return Err(ToolError(
                 "The catalog does not allow managing zones (editing.zones.manage)",
@@ -789,7 +789,7 @@ impl ToolState {
             _ => None,
         }
     }
-    /// The reviewed action of the open zone draft. A name draft gives
+    /// The action of the open zone draft. A name draft gives
     /// [`Action::RenameZone`] (empty: no name); a new-zone draft is the id,
     /// then optionally one space and the display name, and gives
     /// [`Action::CreateZone`]. Identifier shape, a used id and the name's
@@ -799,12 +799,12 @@ impl ToolState {
         &self,
         world: &World,
         catalog: &PreviewCatalog,
-        pending: bool,
+        paused: bool,
     ) -> Result<Action, ToolError> {
-        available(pending)?;
+        available(paused)?;
         let draft = self.draft.as_ref().ok_or(ToolError("No input draft"))?;
         if draft.input.is_composing() {
-            return Err(ToolError("Finish or cancel composition before review"));
+            return Err(ToolError("Finish or cancel composition before applying"));
         }
         let text = draft.input.text();
         let checked_name = |name: &str| {
@@ -931,9 +931,9 @@ impl ToolState {
         catalog: &PreviewCatalog,
         selection: Option<&SelectionKey>,
         expected: [u8; 32],
-        pending: bool,
+        paused: bool,
     ) -> Result<(), ToolError> {
-        available(pending)?;
+        available(paused)?;
         let at = anchor_target(catalog, selection)?;
         let input = self.new_draft_input(String::new(), MAX_ANCHOR_ID_BYTES)?;
         self.retire_draft();
@@ -955,19 +955,19 @@ impl ToolState {
             _ => None,
         }
     }
-    /// The reviewed action of the open new-anchor draft. The id's shape
+    /// The action of the open new-anchor draft. The id's shape
     /// and whether the plane uses it already are checked here so the draft
     /// stays open to fix them; the session checks them again.
     pub fn anchor_action(
         &self,
         world: &World,
         catalog: &PreviewCatalog,
-        pending: bool,
+        paused: bool,
     ) -> Result<Action, ToolError> {
-        available(pending)?;
+        available(paused)?;
         let draft = self.draft.as_ref().ok_or(ToolError("No input draft"))?;
         if draft.input.is_composing() {
-            return Err(ToolError("Finish or cancel composition before review"));
+            return Err(ToolError("Finish or cancel composition before applying"));
         }
         let DraftKind::AnchorCreate {
             plane,
@@ -1012,9 +1012,9 @@ impl ToolState {
         catalog: &PreviewCatalog,
         selection: Option<&SelectionKey>,
         expected: [u8; 32],
-        pending: bool,
+        paused: bool,
     ) -> Result<Action, ToolError> {
-        available(pending)?;
+        available(paused)?;
         let (anchor, current) = self.editable_anchor(world, catalog)?;
         let (plane, _, _) = catalog.view();
         if !catalog.tile_in_active_view(plane, current.layer, current.at[0], current.at[1]) {
@@ -1043,9 +1043,9 @@ impl ToolState {
         world: &World,
         catalog: &PreviewCatalog,
         expected: [u8; 32],
-        pending: bool,
+        paused: bool,
     ) -> Result<Action, ToolError> {
-        available(pending)?;
+        available(paused)?;
         let (anchor, _) = self.editable_anchor(world, catalog)?;
         Ok(Action::DeleteAnchor {
             plane: catalog.view().0.into(),
@@ -1099,9 +1099,9 @@ impl ToolState {
         selection: Option<&SelectionKey>,
         step: PortalStep,
         expected: [u8; 32],
-        pending: bool,
+        paused: bool,
     ) -> Result<bool, ToolError> {
-        available(pending)?;
+        available(paused)?;
         let uid = portal_object(world, catalog, selection)?;
         if self
             .portal
@@ -1152,9 +1152,9 @@ impl ToolState {
         catalog: &PreviewCatalog,
         selection: Option<&SelectionKey>,
         (plane, anchor): (&str, &str),
-        pending: bool,
+        paused: bool,
     ) -> Result<Action, ToolError> {
-        available(pending)?;
+        available(paused)?;
         let open = self.open_portal(world, catalog, selection, PortalStep::Anchors)?;
         if !world
             .planes()
@@ -1180,9 +1180,9 @@ impl ToolState {
         catalog: &PreviewCatalog,
         selection: Option<&SelectionKey>,
         cell: &SelectionKey,
-        pending: bool,
+        paused: bool,
     ) -> Result<Action, ToolError> {
-        available(pending)?;
+        available(paused)?;
         let open = self.open_portal(world, catalog, selection, PortalStep::PickTile)?;
         let SelectionKey::Cell {
             plane, layer, x, y, ..
@@ -1210,9 +1210,9 @@ impl ToolState {
         catalog: &PreviewCatalog,
         selection: Option<&SelectionKey>,
         expected: [u8; 32],
-        pending: bool,
+        paused: bool,
     ) -> Result<Action, ToolError> {
-        available(pending)?;
+        available(paused)?;
         let uid = portal_object(world, catalog, selection)?;
         if world
             .object(uid)
@@ -1233,9 +1233,9 @@ impl ToolState {
         catalog: &PreviewCatalog,
         selection: Option<&SelectionKey>,
         expected: [u8; 32],
-        pending: bool,
+        paused: bool,
     ) -> Result<(), ToolError> {
-        available(pending)?;
+        available(paused)?;
         let uid = portal_object(world, catalog, selection)?.to_owned();
         let own = world
             .object_location(&uid)
@@ -1259,7 +1259,7 @@ impl ToolState {
             _ => None,
         }
     }
-    /// The reviewed action of the open typed-location draft: `layer x y`
+    /// The action of the open typed-location draft: `layer x y`
     /// on the object's own plane, or `plane layer x y`, separated by spaces
     /// or commas. The plane must exist, the layer must be a 32-bit integer
     /// and the position integers World accepts; an error keeps the draft
@@ -1269,12 +1269,12 @@ impl ToolState {
         world: &World,
         catalog: &PreviewCatalog,
         selection: Option<&SelectionKey>,
-        pending: bool,
+        paused: bool,
     ) -> Result<Action, ToolError> {
-        available(pending)?;
+        available(paused)?;
         let draft = self.draft.as_ref().ok_or(ToolError("No input draft"))?;
         if draft.input.is_composing() {
-            return Err(ToolError("Finish or cancel composition before review"));
+            return Err(ToolError("Finish or cancel composition before applying"));
         }
         let DraftKind::PortalLocation { uid, own, expected } = &draft.kind else {
             return Err(ToolError("No portal location draft is open"));
@@ -1523,7 +1523,7 @@ impl ToolState {
         Some(Ok(count))
     }
     /// R: turn the chosen stamp a quarter turn clockwise. Local view state:
-    /// it touches no World, so a pending change does not block it.
+    /// it touches no World, so paused editing does not block it.
     pub fn turn_stamp(&mut self) -> Result<(), ToolError> {
         self.stamp_ready()?;
         self.stamp_turn = self.stamp_turn.turned();
@@ -1602,7 +1602,7 @@ impl ToolState {
             .collect()
     }
     /// Give keyboard focus to the palette filter, keeping its text, with the
-    /// caret at the end. Only in Place mode; a pending diff does not block
+    /// caret at the end. Only in Place mode; paused editing does not block
     /// it because the filter never touches the World. Any other draft is
     /// discarded and an open portal step ends, as when another field is
     /// begun.
@@ -1666,9 +1666,9 @@ impl ToolState {
         catalog: &PreviewCatalog,
         cell: &SelectionKey,
         expected: [u8; 32],
-        pending: bool,
+        paused: bool,
     ) -> Result<Action, ToolError> {
-        available(pending)?;
+        available(paused)?;
         if self.mode != ToolMode::Place {
             return Err(ToolError("Place tool is not active"));
         }
@@ -1715,9 +1715,9 @@ impl ToolState {
         &mut self,
         inspector: &Inspector<'_>,
         field: &str,
-        pending: bool,
+        paused: bool,
     ) -> Result<(), ToolError> {
-        available(pending)?;
+        available(paused)?;
         let row = inspector
             .rows
             .iter()
@@ -1746,9 +1746,9 @@ impl ToolState {
     pub fn begin_move(
         &mut self,
         inspector: &Inspector<'_>,
-        pending: bool,
+        paused: bool,
     ) -> Result<(), ToolError> {
-        available(pending)?;
+        available(paused)?;
         let Some(SelectionSummary::Object {
             at: Some([x, y]),
             movable: true,
@@ -1861,19 +1861,19 @@ impl ToolState {
     pub fn build_action(
         &self,
         inspector: &Inspector<'_>,
-        pending: bool,
+        paused: bool,
     ) -> Result<Action, ToolError> {
-        available(pending)?;
+        available(paused)?;
         let draft = self.draft.as_ref().ok_or(ToolError("No input draft"))?;
         let Some(stamp) = draft.stamp.as_ref() else {
             return Err(ToolError(if self.zone_draft().is_some() {
-                "Zone drafts are reviewed as zone actions"
+                "Zone drafts are applied as zone actions"
             } else if self.anchor_draft().is_some() {
-                "Anchor drafts are reviewed as anchor actions"
+                "Anchor drafts are applied as anchor actions"
             } else if self.portal_draft().is_some() {
-                "Portal drafts are reviewed as portal actions"
+                "Portal drafts are applied as portal actions"
             } else {
-                "The palette filter is never reviewed"
+                "The palette filter is never applied"
             }));
         };
         if inspector.stamp.as_ref() != Some(stamp) {
@@ -1882,7 +1882,7 @@ impl ToolState {
             ));
         }
         if draft.input.is_composing() {
-            return Err(ToolError("Finish or cancel composition before review"));
+            return Err(ToolError("Finish or cancel composition before applying"));
         }
         let SelectionKey::Object { uid } = &stamp.key else {
             return Err(ToolError("Draft requires an object"));
@@ -1902,15 +1902,15 @@ impl ToolState {
                     expected: stamp.revision,
                 })
             }
-            DraftKind::Filter => Err(ToolError("The palette filter is never reviewed")),
+            DraftKind::Filter => Err(ToolError("The palette filter is never applied")),
             DraftKind::ZoneName { .. } | DraftKind::ZoneCreate { .. } => {
-                Err(ToolError("Zone drafts are reviewed as zone actions"))
+                Err(ToolError("Zone drafts are applied as zone actions"))
             }
             DraftKind::AnchorCreate { .. } => {
-                Err(ToolError("Anchor drafts are reviewed as anchor actions"))
+                Err(ToolError("Anchor drafts are applied as anchor actions"))
             }
             DraftKind::PortalLocation { .. } => {
-                Err(ToolError("Portal drafts are reviewed as portal actions"))
+                Err(ToolError("Portal drafts are applied as portal actions"))
             }
             DraftKind::Move => {
                 if !matches!(
@@ -1946,9 +1946,9 @@ impl ToolState {
     pub fn remove_action(
         &self,
         inspector: &Inspector<'_>,
-        pending: bool,
+        paused: bool,
     ) -> Result<Action, ToolError> {
-        available(pending)?;
+        available(paused)?;
         let stamp = inspector
             .stamp
             .as_ref()
@@ -1972,9 +1972,9 @@ impl ToolState {
         &self,
         inspector: &Inspector<'_>,
         cell: &SelectionKey,
-        pending: bool,
+        paused: bool,
     ) -> Result<Action, ToolError> {
-        available(pending)?;
+        available(paused)?;
         if self.mode != ToolMode::Terrain {
             return Err(ToolError("Terrain tool is not active"));
         }
@@ -2017,15 +2017,15 @@ impl ToolState {
     /// cell `cell`, made for committed revision `expected`: what a click
     /// there prepares, and what the hover preview shows. Needs Terrain mode
     /// with the Fill or Replace rule, a chosen terrain of `cell`'s grid that
-    /// the palette still offers, and no pending change.
+    /// the palette still offers, and editing not paused.
     pub fn fill_action(
         &self,
         catalog: &PreviewCatalog,
         cell: &SelectionKey,
         expected: [u8; 32],
-        pending: bool,
+        paused: bool,
     ) -> Result<Action, ToolError> {
-        available(pending)?;
+        available(paused)?;
         if !self.filling() {
             return Err(ToolError(
                 "Fill and replace need Terrain mode's Fill or Replace rule",
@@ -2070,9 +2070,9 @@ impl ToolState {
         &mut self,
         inspector: &Inspector<'_>,
         cell: &SelectionKey,
-        pending: bool,
+        paused: bool,
     ) -> Result<(), ToolError> {
-        self.begin_seeded_stroke(inspector, cell, pending, 0)
+        self.begin_seeded_stroke(inspector, cell, paused, 0)
     }
     /// [`ToolState::begin_stroke`], with `seed` for a scatter stroke: one of
     /// the chosen palette ([`ToolState::choose_scatter`]), recorded in its
@@ -2081,14 +2081,14 @@ impl ToolState {
         &mut self,
         inspector: &Inspector<'_>,
         cell: &SelectionKey,
-        pending: bool,
+        paused: bool,
         seed: u32,
     ) -> Result<(), ToolError> {
         if self.mode == ToolMode::Zone {
-            return self.begin_zone_stroke(inspector, cell, pending);
+            return self.begin_zone_stroke(inspector, cell, paused);
         }
         if self.mode == ToolMode::Sculpt {
-            return self.begin_sculpt_stroke(inspector, cell, pending, None);
+            return self.begin_sculpt_stroke(inspector, cell, paused, None);
         }
         if self.filling() {
             return Err(ToolError(
@@ -2099,7 +2099,7 @@ impl ToolState {
             return Err(ToolError("The Road rule clicks points; it does not drag"));
         }
         if self.scatter.is_some() {
-            return self.begin_scatter_stroke(inspector, cell, pending, seed);
+            return self.begin_scatter_stroke(inspector, cell, paused, seed);
         }
         let Action::Paint {
             plane,
@@ -2109,7 +2109,7 @@ impl ToolState {
             y,
             proto,
             expected,
-        } = self.paint_action(inspector, cell, pending)?
+        } = self.paint_action(inspector, cell, paused)?
         else {
             return Err(ToolError("Paint requires a cell"));
         };
@@ -2140,10 +2140,10 @@ impl ToolState {
         &mut self,
         inspector: &Inspector<'_>,
         cell: &SelectionKey,
-        pending: bool,
+        paused: bool,
         seed: u32,
     ) -> Result<(), ToolError> {
-        available(pending)?;
+        available(paused)?;
         if self.mode != ToolMode::Terrain {
             return Err(ToolError("Terrain tool is not active"));
         }
@@ -2202,13 +2202,13 @@ impl ToolState {
         &mut self,
         inspector: &Inspector<'_>,
         cell: &SelectionKey,
-        pending: bool,
+        paused: bool,
         target: i32,
     ) -> Result<(), ToolError> {
         if self.mode != ToolMode::Sculpt || self.sculpt != SculptTool::Flatten {
             return Err(ToolError("Flatten strokes are Sculpt mode's Flatten tool"));
         }
-        self.begin_sculpt_stroke(inspector, cell, pending, Some(target))
+        self.begin_sculpt_stroke(inspector, cell, paused, Some(target))
     }
     /// A sculpt stroke samples the ground cell mask like a terrain stroke;
     /// its release raises or lowers the covered cells' heights by
@@ -2219,10 +2219,10 @@ impl ToolState {
         &mut self,
         inspector: &Inspector<'_>,
         cell: &SelectionKey,
-        pending: bool,
+        paused: bool,
         target: Option<i32>,
     ) -> Result<(), ToolError> {
-        available(pending)?;
+        available(paused)?;
         let goal = match (self.sculpt, target) {
             (SculptTool::Flatten, Some(target)) => StrokeTarget::Flatten { target },
             (SculptTool::Flatten, None) => {
@@ -2278,9 +2278,9 @@ impl ToolState {
         &mut self,
         inspector: &Inspector<'_>,
         cell: &SelectionKey,
-        pending: bool,
+        paused: bool,
     ) -> Result<(), ToolError> {
-        available(pending)?;
+        available(paused)?;
         if !inspector.catalog.editing().zones.paint {
             return Err(ToolError(
                 "The catalog does not allow painting zones (editing.zones.paint)",
@@ -2355,12 +2355,12 @@ impl ToolState {
         }
         Ok(stroke.stamp([*x, *y]))
     }
-    /// End the gesture. Returns the single reviewed paint action for every
+    /// End the gesture. Returns the single paint action for every
     /// covered cell, or `None` when no stroke was running.
     pub fn finish_stroke(
         &mut self,
         generation: u64,
-        pending: bool,
+        paused: bool,
     ) -> Result<Option<Action>, ToolError> {
         let Some(stroke) = self.stroke.take() else {
             return Ok(None);
@@ -2370,7 +2370,7 @@ impl ToolState {
                 "View changed during the brush stroke; nothing was prepared",
             ));
         }
-        available(pending)?;
+        available(paused)?;
         stroke.into_action().map(Some)
     }
     /// Abandon a running stroke without preparing anything.
@@ -2386,16 +2386,16 @@ impl ToolState {
     }
     /// Add plane tile `cell` of the active view as the road's next point,
     /// beginning a road with it when none is drawn. Needs Terrain mode with
-    /// the Road rule, no pending change, and a chosen terrain or palette of
+    /// the Road rule, editing not paused, and a chosen terrain or palette of
     /// the tile's grid, refused as a brush press is without one. Returns
     /// whether a point was added: a click on the last point adds none.
     pub fn add_road_point(
         &mut self,
         catalog: &PreviewCatalog,
         cell: &SelectionKey,
-        pending: bool,
+        paused: bool,
     ) -> Result<bool, ToolError> {
-        available(pending)?;
+        available(paused)?;
         if !self.drawing_road() {
             return Err(ToolError("Road points need Terrain mode's Road rule"));
         }
@@ -2495,9 +2495,9 @@ impl ToolState {
         catalog: &PreviewCatalog,
         expected: [u8; 32],
         generation: u64,
-        pending: bool,
+        paused: bool,
     ) -> Result<Action, ToolError> {
-        available(pending)?;
+        available(paused)?;
         let stroke = self
             .road_stroke(catalog, expected, generation)
             .ok_or(ToolError("No road is being drawn"))??;
@@ -2579,13 +2579,16 @@ fn anchor_target(
     }
 }
 
-/// The tools' `pending` gate: `pending` says a pending change stops the
-/// edit. A caller whose session cannot prepare an edit for another reason
+/// Why the tools refuse an edit while editing is paused.
+pub const EDITING_PAUSED: &str = "Editing is paused";
+
+/// The tools' `paused` gate: `paused` says the caller cannot edit now. A
+/// caller whose session cannot prepare an edit for a reason of its own
 /// ([`crate::Session::prepare_refusal`]) refuses it in that reason's words
 /// before asking the tools.
-fn available(pending: bool) -> Result<(), ToolError> {
-    if pending {
-        Err(ToolError(crate::PENDING_EDIT))
+fn available(paused: bool) -> Result<(), ToolError> {
+    if paused {
+        Err(ToolError(EDITING_PAUSED))
     } else {
         Ok(())
     }

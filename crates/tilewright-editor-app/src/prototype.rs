@@ -4964,7 +4964,7 @@ impl Application {
             Control::ApplyDraft if self.tools.portal_draft().is_some() => self.apply_portal_draft(),
             Control::PaletteFilter => self.tools.focus_filter().map_err(|error| error.to_string()),
             // Enter in the focused filter keeps its text and releases focus;
-            // the filter is never reviewed.
+            // the filter is never applied.
             Control::ApplyDraft if self.tools.filter_focused() => {
                 self.tools.release_filter();
                 Ok(())

@@ -96,7 +96,7 @@ fn the_filter_needs_no_selection_or_revision_and_never_becomes_an_action() {
         revision,
     );
     let error = tools.build_action(&inspected, false).unwrap_err();
-    assert_eq!(error.0, "The palette filter is never reviewed");
+    assert_eq!(error.0, "The palette filter is never applied");
     assert!(session.history().pending().is_none());
     assert_eq!(session.generation(), generation);
     assert_eq!(session.history().document().revision(), revision);

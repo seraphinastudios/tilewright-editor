@@ -987,7 +987,7 @@ fn a_paused_string_field_review_says_why() {
     assert!(app.session.history().pending().is_none());
 }
 
-/// The palette filter is never reviewed, paused or not: Enter keeps its
+/// The palette filter is never applied, paused or not: Enter keeps its
 /// text and releases its focus.
 #[test]
 fn a_paused_palette_filter_enter_keeps_its_text() {
