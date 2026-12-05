@@ -27,16 +27,22 @@ bypass anything the desktop app enforces. See
   catalog and resources) after preparation and before anything is
   retained; a refusal from `check` refuses the action and publishes
   nothing. The desktop refuses a change it cannot draw at its view this
-  way. `Session::dry_run(action, inspect)` prepares an edit, Undo or Redo
-  exactly as a dispatch would, hands the `Prepared` change to `inspect`
-  and drops it: nothing is retained or published. It is for tests and
+  way; an edit that changes nothing is refused with change.none before
+  `check` runs. `Session::dry_run(action, inspect)` prepares an edit, Undo
+  or Redo exactly as a dispatch would, refuses it as a dispatch would
+  before publication (change.none included), hands the `Prepared` change
+  to `inspect` and drops it: nothing is retained or published, and the
+  World, History, selection, status and notes stay as they were. As in a
+  dispatch, a placement draws its uids and the frame generation moves, so
+  a selection made for an earlier frame is stale. It is for tests and
   tools.
 - **Notes and warnings.** `Session::notes` gives the notes and warnings of
-  the change the last dispatch published, judged against the World before
+  the last change a dispatch published, judged against the World before
   it: a note for every object it adds, a warning for every object it
   removes that something still names, and so on. They never refuse
-  anything; Undo reverses the change. A dispatch that published nothing
-  leaves them empty. The desktop shows them in its status panel, and the
+  anything; Undo reverses the change. They stay until the next published
+  edit, Undo or Redo replaces them: a selection or a refused action
+  leaves them. The desktop shows them in its status panel, and the
   sandbox runner returns them in its `warnings` member.
 - **No review gate.** The engine no longer builds review text or refuses
   anything for it: the review gate of

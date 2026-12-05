@@ -1436,3 +1436,54 @@ fn a_check_refusal_publishes_nothing_and_a_dry_run_changes_nothing() {
     let error = session.dry_run(Action::ClearSelection, |_| ()).unwrap_err();
     assert_eq!(error.code(), RefusalCode::InputInvalid);
 }
+
+#[test]
+fn notes_stay_through_selections_until_the_next_published_change() {
+    // Publication is checked on Linux only; other platforms refuse it.
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    let dir = fixture_with(|_| {});
+    let mut session = open(dir.path(), AGENT_ACTOR);
+    let mut records = Records::default();
+    let place = Action::Place {
+        plane: main_plane(),
+        layer: 0,
+        x: 2,
+        y: 2,
+        proto: "stone".into(),
+        expected: revision(&session),
+    };
+    session.dispatch(place, &mut records).unwrap();
+    let notes = session.notes().to_vec();
+    assert!(!notes.is_empty());
+    // A selection and a clear, and a refused edit, leave them.
+    session
+        .dispatch(
+            Action::Select {
+                generation: session.generation(),
+                key: SelectionKey::Cell {
+                    plane: main_plane(),
+                    layer: 0,
+                    grid: "floor".into(),
+                    x: 0,
+                    y: 0,
+                },
+            },
+            &mut records,
+        )
+        .unwrap();
+    session
+        .dispatch(Action::ClearSelection, &mut records)
+        .unwrap();
+    let stale = Action::Remove {
+        uid: "marker_1".into(),
+        expected: [7; 32],
+    };
+    assert!(session.dispatch(stale, &mut records).is_err());
+    assert_eq!(session.notes(), notes);
+    // The next published change replaces them: Undo of the placement has
+    // notes of its own, or none.
+    session.dispatch(Action::Undo, &mut records).unwrap();
+    assert_ne!(session.notes(), notes);
+}

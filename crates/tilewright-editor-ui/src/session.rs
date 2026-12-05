@@ -527,7 +527,7 @@ pub struct Session {
     selection: Option<SelectionKey>,
     generation: u64,
     status: SessionStatus,
-    /// The notes and warnings of the change the last dispatch published.
+    /// The notes and warnings of the last change a dispatch published.
     notes: Vec<String>,
     /// The actor of every transaction this session prepares.
     actor: Actor,
@@ -689,10 +689,11 @@ impl Session {
             .ok_or_else(|| refuse(RefusalCode::Internal, "frame generation exhausted"))?;
         Ok(())
     }
-    /// The notes and warnings of the change the last dispatch published,
+    /// The notes and warnings of the last change a dispatch published,
     /// judged against the World before it: a note for every object it
     /// adds, a warning for every object it removes that something still
-    /// names, and so on. Empty after a dispatch that published nothing.
+    /// names, and so on. They stay until the next published edit, Undo or
+    /// Redo replaces them; a selection or a refused action leaves them.
     /// They never refuse anything; Undo reverses the change.
     pub fn notes(&self) -> &[String] {
         &self.notes
@@ -1320,10 +1321,13 @@ impl Session {
         self.run(action, recovery, check, false)
     }
     /// Prepares `action`, an edit, Undo or Redo, exactly as
-    /// [`Self::dispatch`] would, hands the [`Prepared`] change to `inspect`
-    /// and drops it: nothing is retained or published, and the World,
-    /// History and selection stay as they were. A placement still draws
-    /// its uids, as a dispatch would, so the next draws differ. For tests
+    /// [`Self::dispatch`] would, refuses it as dispatch would before
+    /// publishing (an edit that changes nothing is change.none), hands the
+    /// [`Prepared`] change to `inspect` and drops it: nothing is retained
+    /// or published, and the World, History, selection, status and notes
+    /// stay as they were. Two things move as in a dispatch: a placement
+    /// draws its uids, so the next draws differ, and the frame generation
+    /// is bumped, so selections of an earlier frame are stale. For tests
     /// and tools that want to see what an action would do.
     ///
     /// # Errors
@@ -1378,9 +1382,6 @@ impl Session {
         };
         let depths = self.history.depths();
         let status = dry.then(|| self.status.clone());
-        if !dry {
-            self.notes.clear();
-        }
         let mut result = self.dispatch_inner(action);
         if result.is_ok() && self.history.pending().is_some() {
             if let Some(Preparing::Edit(origin)) = &mut preparing {
@@ -1392,30 +1393,28 @@ impl Session {
                     .collect();
             }
             let notes = self.change_notes(preparing.as_ref());
-            result = self
-                .history
-                .pending()
-                .map_or(Ok(()), |change| {
-                    check(&Prepared {
-                        change,
-                        notes: &notes,
-                        catalog: &self.catalog,
-                        resources: &self.resources,
+            // An edit that would change no file publishes nothing and adds
+            // no step, so it is refused as such, before any check.
+            let unchanged = matches!(preparing, Some(Preparing::Edit(_)))
+                && self
+                    .history
+                    .pending()
+                    .is_some_and(|change| change.changed().next().is_none());
+            result = if unchanged {
+                Err(refuse(RefusalCode::ChangeNone, "the edit changes nothing"))
+            } else {
+                self.history
+                    .pending()
+                    .map_or(Ok(()), |change| {
+                        check(&Prepared {
+                            change,
+                            notes: &notes,
+                            catalog: &self.catalog,
+                            resources: &self.resources,
+                        })
                     })
-                })
-                .and_then(|()| {
-                    // An edit that would change no file publishes nothing
-                    // and adds no step, so it is refused as such.
-                    let unchanged = self
-                        .history
-                        .pending()
-                        .is_some_and(|change| change.changed().next().is_none());
-                    if unchanged && matches!(preparing, Some(Preparing::Edit(_))) {
-                        Err(refuse(RefusalCode::ChangeNone, "the edit changes nothing"))
-                    } else {
-                        self.publish(recovery)
-                    }
-                });
+                    .and_then(|()| self.publish(recovery))
+            };
             if result.is_ok() {
                 self.notes = notes;
             }

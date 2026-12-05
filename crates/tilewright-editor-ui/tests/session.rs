@@ -1037,32 +1037,31 @@ fn move_changes_only_scalar_tokens_preserving_coordinate_comments_and_spelling()
             y: if change_y { 3 } else { 0 },
             expected: session.history().document().revision(),
         };
-        session
-            .dry_run(action.clone(), |prepared| {
-                let pending = prepared.change;
-                let transaction: serde_json::Value =
-                    serde_json::from_str(pending.sealed()).unwrap();
-                let operations = transaction["operations"].as_array().unwrap();
-                assert_eq!(
-                    operations.len(),
-                    3 + usize::from(change_x) + usize::from(change_y)
-                );
-                for operation in &operations[3..] {
-                    assert_eq!(operation["op"], "set");
-                    let axis = operation["pointer"][3].as_u64().unwrap();
-                    assert!((axis == 0 && change_x) || (axis == 1 && change_y));
-                }
-                assert_eq!(fs::read_to_string(&path).unwrap(), original);
-                if change_x || change_y {
-                    assert_eq!(
-                        pending.changed().next().unwrap().after.as_deref(),
-                        Some(expected.as_str())
-                    );
-                } else {
-                    assert_eq!(pending.changed().count(), 0);
-                }
-            })
-            .unwrap();
+        if change_x || change_y {
+            session
+                .dry_run(action.clone(), |prepared| {
+                    let pending = prepared.change;
+                    let transaction: serde_json::Value =
+                        serde_json::from_str(pending.sealed()).unwrap();
+                    let operations = transaction["operations"].as_array().unwrap();
+                    let sets = usize::from(change_x) + usize::from(change_y);
+                    assert_eq!(operations.len(), 3 + sets);
+                    for operation in &operations[3..] {
+                        assert_eq!(operation["op"], "set");
+                        let axis = operation["pointer"][3].as_u64().unwrap();
+                        assert!((axis == 0 && change_x) || (axis == 1 && change_y));
+                    }
+                    assert_eq!(fs::read_to_string(&path).unwrap(), original);
+                    let after = pending.changed().next().unwrap().after.as_deref();
+                    assert_eq!(after, Some(expected.as_str()));
+                })
+                .unwrap();
+        } else {
+            // A move to the same tile changes nothing: a dry run refuses it
+            // as dispatch does, before showing it.
+            let error = session.dry_run(action.clone(), |_| ()).unwrap_err();
+            assert_eq!(error.code(), tilewright_editor_ui::RefusalCode::ChangeNone);
+        }
         // Publication is checked, which only Linux provides; an unchanged
         // move is refused everywhere.
         if (change_x || change_y) && !cfg!(target_os = "linux") {
@@ -1143,12 +1142,10 @@ fn same_tile_move_preserves_coordinate_whitespace_without_publication_or_recover
     let mut recovery = Records::default();
     let path = dir.path().join("planes/main/layers/0/0_0.jsonc");
     let original = fs::read(&path).unwrap();
-    let action = movement(&session, 3);
-    let changed = session
-        .dry_run(action, |prepared| prepared.change.changed().count())
-        .unwrap();
-    assert_eq!(changed, 0);
-    // An edit that changes nothing is refused: it would publish nothing.
+    // An edit that changes nothing is refused, by a dry run as by a
+    // dispatch: it would publish nothing.
+    let error = session.dry_run(movement(&session, 3), |_| ()).unwrap_err();
+    assert_eq!(error.code(), tilewright_editor_ui::RefusalCode::ChangeNone);
     let error = session
         .dispatch(movement(&session, 3), &mut recovery)
         .unwrap_err();
