@@ -14,7 +14,7 @@
 //! can see is inside the world (`docs/CLI.md` lists what it cannot see). A
 //! world is
 //! opened with
-//! `WorldDocument::open`, its catalog with the preview loader, and nothing
+//! `WorldDocument::open_unindexed`, its catalog with the preview loader, and nothing
 //! here holds a session, a recovery store, a transaction or any other write
 //! authority: this crate never builds a `Session` and does not depend
 //! directly on the transaction, history or recovery crates.

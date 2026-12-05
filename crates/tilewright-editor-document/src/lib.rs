@@ -55,14 +55,19 @@ pub fn load_options() -> LoadOptions {
     }
 }
 
-/// A world source tree, opened and validated, with World's index of its
-/// references from the same load.
+/// A world source tree, opened and validated. A document opened for
+/// editing ([`WorldDocument::open`], [`WorldDocument::open_prototype`],
+/// [`WorldDocument::open_with_options`]) also keeps World's index of its
+/// references from the same load; one opened only to read and report
+/// ([`WorldDocument::open_unindexed`],
+/// [`WorldDocument::open_prototype_unindexed`]) builds none. A reload keeps
+/// the choice.
 #[derive(Clone, Debug)]
 pub struct WorldDocument {
     root: PathBuf,
     source: Arc<SourceRoot>,
     world: Arc<World>,
-    references: Arc<ReferenceIndex>,
+    references: Option<Arc<ReferenceIndex>>,
     options: LoadOptions,
 }
 
@@ -84,26 +89,78 @@ impl WorldDocument {
 
     /// Opens with explicit toolkit limits, retained by every reload and edit.
     pub fn open_with_options(root: &Path, options: LoadOptions) -> Result<Self, Error> {
-        Self::load(root.to_path_buf(), Arc::new(SourceRoot::new(root)), options)
+        Self::load(
+            root.to_path_buf(),
+            Arc::new(SourceRoot::new(root)),
+            options,
+            true,
+        )
+    }
+
+    /// Opens as [`WorldDocument::open`] does, but builds no reference
+    /// index: for reports that only read the World.
+    ///
+    /// # Errors
+    /// As [`WorldDocument::open`].
+    pub fn open_unindexed(root: &Path) -> Result<Self, Error> {
+        Self::load(
+            root.to_path_buf(),
+            Arc::new(SourceRoot::new(root)),
+            load_options(),
+            false,
+        )
+    }
+
+    /// Opens as [`WorldDocument::open_prototype`] does, but builds no
+    /// reference index: for reports that only read the World.
+    ///
+    /// # Errors
+    /// As [`WorldDocument::open_prototype`].
+    pub fn open_prototype_unindexed(root: &Path) -> Result<Self, Error> {
+        Self::load(
+            root.to_path_buf(),
+            Arc::new(SourceRoot::new(root)),
+            prototype_load_options(),
+            false,
+        )
     }
 
     /// Reload the originally opened toolkit root, never re-resolving its display path.
+    /// The reloaded document has a reference index when this one has.
     pub fn reload(&self) -> Result<Self, Error> {
-        Self::load(self.root.clone(), self.source.clone(), self.options)
+        Self::load(
+            self.root.clone(),
+            self.source.clone(),
+            self.options,
+            self.references.is_some(),
+        )
     }
 
-    /// One indexed load: the World and its reference index come from the
-    /// same read of the tree, so they always describe the same revision.
-    /// The index is built here, once per document, and never per query.
-    fn load(root: PathBuf, source: Arc<SourceRoot>, options: LoadOptions) -> Result<Self, Error> {
-        let (world, references) =
-            tilewright_source::load_indexed_in(&source, &options, &Overlay::new())
+    /// One load. When `indexed`, the World and its reference index come
+    /// from the same read of the tree, so they always describe the same
+    /// revision; the index is built here, once per document, and never per
+    /// query.
+    fn load(
+        root: PathBuf,
+        source: Arc<SourceRoot>,
+        options: LoadOptions,
+        indexed: bool,
+    ) -> Result<Self, Error> {
+        let (world, references) = if indexed {
+            let (world, references) =
+                tilewright_source::load_indexed_in(&source, &options, &Overlay::new())
+                    .map_err(Error::Invalid)?;
+            (world, Some(Arc::new(references)))
+        } else {
+            let world = tilewright_source::load_edited_in(&source, &options, &Overlay::new())
                 .map_err(Error::Invalid)?;
+            (world, None)
+        };
         Ok(Self {
             root,
             source,
             world: Arc::new(world),
-            references: Arc::new(references),
+            references,
             options,
         })
     }
@@ -144,10 +201,10 @@ impl WorldDocument {
     }
 
     /// World's index of every reference in [`WorldDocument::world`], from
-    /// the same load.
+    /// the same load; `None` for a document opened unindexed.
     #[must_use]
-    pub fn references(&self) -> &ReferenceIndex {
-        &self.references
+    pub fn references(&self) -> Option<&ReferenceIndex> {
+        self.references.as_deref()
     }
 
     /// SHA-256 over every file the load read, as the toolkit defines it: the
@@ -384,6 +441,7 @@ mod tests {
         let named = |document: &WorldDocument| {
             document
                 .references()
+                .unwrap()
                 .to(Target::Anchor {
                     plane: "main",
                     id: "arrival",
@@ -396,6 +454,16 @@ mod tests {
         let reopened = document.reload().unwrap();
         assert_eq!(reopened.references(), document.references());
         assert_eq!(named(&reopened), named(&document));
+        // A report's open builds no index, and its reload builds none.
+        let plain =
+            WorldDocument::open_prototype_unindexed(&fixture_world("prototype-neutral")).unwrap();
+        assert!(plain.references().is_none());
+        assert_eq!(plain.revision(), document.revision());
+        assert_eq!(plain.load_options(), super::prototype_load_options());
+        assert!(plain.reload().unwrap().references().is_none());
+        let plain = WorldDocument::open_unindexed(&fixture_world("prototype-neutral")).unwrap();
+        assert!(plain.references().is_none());
+        assert_eq!(plain.load_options(), load_options());
     }
 
     #[test]

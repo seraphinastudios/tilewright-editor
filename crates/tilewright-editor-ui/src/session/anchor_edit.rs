@@ -171,7 +171,13 @@ impl Session {
                 "unknown anchor: it is not in this plane's anchors.jsonc",
             ));
         }
-        let holders = crate::anchors::references(world, document.references(), plane, anchor);
+        let index = document.references().ok_or_else(|| {
+            refuse(
+                RefusalCode::Internal,
+                "the session's document was opened without its reference index",
+            )
+        })?;
+        let holders = crate::anchors::references(world, index, plane, anchor);
         if !holders.is_empty() {
             return Err(SessionError::new(
                 RefusalCode::TargetInUse,
