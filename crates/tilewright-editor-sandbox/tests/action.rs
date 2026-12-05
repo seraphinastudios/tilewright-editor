@@ -225,8 +225,6 @@ fn actions_that_are_not_edits_have_no_form() {
     for action in [
         select,
         Action::ClearSelection,
-        Action::Accept,
-        Action::Cancel,
         Action::Undo,
         Action::Redo,
         Action::Reopen,

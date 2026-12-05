@@ -1403,7 +1403,19 @@ impl Session {
                         resources: &self.resources,
                     })
                 })
-                .and_then(|()| self.publish(recovery));
+                .and_then(|()| {
+                    // An edit that would change no file publishes nothing
+                    // and adds no step, so it is refused as such.
+                    let unchanged = self
+                        .history
+                        .pending()
+                        .is_some_and(|change| change.changed().next().is_none());
+                    if unchanged && matches!(preparing, Some(Preparing::Edit(_))) {
+                        Err(refuse(RefusalCode::ChangeNone, "the edit changes nothing"))
+                    } else {
+                        self.publish(recovery)
+                    }
+                });
             if result.is_ok() {
                 self.notes = notes;
             }

@@ -7,7 +7,7 @@
 //! only as `true` and left out for `false` (so steps recorded before it
 //! existed keep their form). Revisions are 64 lowercase hexadecimal digits;
 //! coordinates and layers are integers within their types and the World
-//! format's integer range. Selection, review, history and reopen actions
+//! format's integer range. Selection, history and reopen actions
 //! have no form: an agent sends only edits.
 //!
 //! This is the form the runner's `edit` request and the MCP editing
@@ -327,8 +327,6 @@ pub fn encode_action(action: &Action) -> Result<Value, ActionError> {
         }
         Action::Select { .. }
         | Action::ClearSelection
-        | Action::Accept
-        | Action::Cancel
         | Action::Undo
         | Action::Redo
         | Action::Reopen => {

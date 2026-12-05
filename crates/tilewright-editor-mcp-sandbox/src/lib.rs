@@ -5,7 +5,7 @@
 
 //! The MCP editing server (`docs/MCP-EDITING.md`): the sandbox runner's
 //! requests offered as Model Context Protocol tools over stdio, so an MCP
-//! client can edit inside one provisioned sandbox; what it accepts stays in
+//! client can edit inside one provisioned sandbox; what it publishes stays in
 //! the sandbox copy, and a person reviews the difference afterwards.
 //! `tools/provision-sandbox.py --mcp` makes the sandbox and starts
 //! `tilewright-editor sandbox-mcp` in it.
@@ -107,8 +107,8 @@ impl<R: RecoveryStore> Editing<R> {
     }
 
     /// The observer, loaded again first when the sandbox revision moved
-    /// since it was last loaded: after an accepted step, an accepted undo
-    /// or redo. A pending change is not observed: it is not published.
+    /// since it was last loaded: after every published edit, undo or
+    /// redo.
     fn observer(&mut self) -> &mut Observer {
         let revision = self.sandbox.revision();
         if revision != self.observed {

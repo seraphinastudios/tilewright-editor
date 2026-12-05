@@ -30,9 +30,6 @@ fn random_request_lines_each_get_exactly_one_well_formed_reply() {
     let base = driver.revision();
     let seeds: Vec<String> = [
         r#"{"request":"status"}"#.to_owned(),
-        r#"{"request":"review"}"#.to_owned(),
-        r#"{"request":"accept"}"#.to_owned(),
-        r#"{"request":"cancel"}"#.to_owned(),
         r#"{"request":"undo"}"#.to_owned(),
         r#"{"request":"redo"}"#.to_owned(),
         format!(
@@ -105,7 +102,7 @@ fn random_request_lines_each_get_exactly_one_well_formed_reply() {
             succeeded += 1;
         }
     }
-    // The mix is not all refusals: some edits, accepts and undos ran.
+    // The mix is not all refusals: some edits and undos ran.
     assert!(succeeded > 50, "{succeeded}");
     assert!(ok(driver.simple("status"))["state"]["revision"].is_string());
 }

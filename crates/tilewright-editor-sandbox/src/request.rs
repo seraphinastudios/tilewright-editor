@@ -10,9 +10,7 @@ use tilewright_editor_ui::Action;
 use tilewright_jsonc::{Document, Limits, Value};
 
 /// Every request, in documentation order.
-pub const REQUESTS: [&str; 8] = [
-    "status", "edit", "review", "accept", "cancel", "undo", "redo", "quit",
-];
+pub const REQUESTS: [&str; 5] = ["status", "edit", "undo", "redo", "quit"];
 
 /// The runner's own refusal codes, for lines it cannot read as a request.
 pub const TOO_LARGE: &str = "request.too_large";
@@ -47,9 +45,6 @@ const REQUEST_LIMITS: Limits = Limits {
 pub enum Request {
     Status,
     Edit(Action),
-    Review,
-    Accept,
-    Cancel,
     Undo,
     Redo,
     Quit,
@@ -135,9 +130,6 @@ pub fn read(line: &[u8]) -> Result<Request, Refused> {
     Ok(match known {
         "status" => Request::Status,
         "edit" => edit(document.root().get("action").expect("members were checked"))?,
-        "review" => Request::Review,
-        "accept" => Request::Accept,
-        "cancel" => Request::Cancel,
         "undo" => Request::Undo,
         "redo" => Request::Redo,
         _ => Request::Quit,
@@ -226,6 +218,9 @@ mod tests {
             (b"{}", "request.invalid"),
             (b"{\"request\":\"\"}", "request.unknown"),
             (b"{\"request\":\"Status\"}", "request.unknown"),
+            (b"{\"request\":\"accept\"}", "request.unknown"),
+            (b"{\"request\":\"cancel\"}", "request.unknown"),
+            (b"{\"request\":\"review\"}", "request.unknown"),
             (b"{\"request\":\"status\",\"action\":{}}", "request.invalid"),
             (b"{\"request\":\"edit\"}", "request.invalid"),
             (

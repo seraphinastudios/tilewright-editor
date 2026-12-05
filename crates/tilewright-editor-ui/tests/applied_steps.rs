@@ -124,7 +124,8 @@ fn applied_steps_follow_edits_undo_redo_and_new_edits() {
         y: i64::from(location[1]),
         expected: revision(&session),
     };
-    run(&mut session, still);
+    let none = session.dispatch(still, &mut Records).unwrap_err();
+    assert_eq!(none.code(), RefusalCode::ChangeNone);
     assert_eq!(actions(&session), std::slice::from_ref(&first));
     let second = place(&session);
     run(&mut session, second.clone());

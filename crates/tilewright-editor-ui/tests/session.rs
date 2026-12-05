@@ -1042,7 +1042,15 @@ fn move_changes_only_scalar_tokens_preserving_coordinate_comments_and_spelling()
                 }
             })
             .unwrap();
-        session.dispatch(action, &mut records).unwrap();
+        let published = session.dispatch(action, &mut records);
+        if change_x || change_y {
+            published.unwrap();
+        } else {
+            assert_eq!(
+                published.unwrap_err().code(),
+                tilewright_editor_ui::RefusalCode::ChangeNone
+            );
+        }
         assert_eq!(fs::read_to_string(&path).unwrap(), expected);
         if change_x || change_y {
             session.dispatch(Action::Undo, &mut records).unwrap();
@@ -1114,14 +1122,15 @@ fn same_tile_move_preserves_coordinate_whitespace_without_publication_or_recover
         .dry_run(action, |prepared| prepared.change.changed().count())
         .unwrap();
     assert_eq!(changed, 0);
-    session
+    // An edit that changes nothing is refused: it would publish nothing.
+    let error = session
         .dispatch(movement(&session, 3), &mut recovery)
-        .unwrap();
+        .unwrap_err();
+    assert_eq!(error.code(), tilewright_editor_ui::RefusalCode::ChangeNone);
     assert!(session.history().pending().is_none());
     assert_eq!(fs::read(path).unwrap(), original);
     assert!(recovery.inverses.is_empty());
     assert_eq!(session.history().depths(), (0, 0));
-    assert_eq!(session.status().applied, Some(false));
 }
 
 #[test]
