@@ -395,6 +395,8 @@ struct Draft {
     /// `None` for the palette filter.
     stamp: Option<SnapshotStamp>,
     kind: DraftKind,
+    /// The text the draft opened with: the stored value it edits.
+    opened: String,
     input: FieldInput,
 }
 
@@ -731,6 +733,7 @@ impl ToolState {
                 zone,
                 expected,
             },
+            opened: input.text().to_owned(),
             input,
         });
         Ok(())
@@ -766,6 +769,7 @@ impl ToolState {
                 parent,
                 expected,
             },
+            opened: input.text().to_owned(),
             input,
         });
         Ok(())
@@ -944,6 +948,7 @@ impl ToolState {
                 at,
                 expected,
             },
+            opened: input.text().to_owned(),
             input,
         });
         Ok(())
@@ -1248,6 +1253,7 @@ impl ToolState {
         self.draft = Some(Draft {
             stamp: None,
             kind: DraftKind::PortalLocation { uid, own, expected },
+            opened: input.text().to_owned(),
             input,
         });
         Ok(())
@@ -1634,6 +1640,7 @@ impl ToolState {
         self.draft = Some(Draft {
             stamp: None,
             kind: DraftKind::Filter,
+            opened: input.text().to_owned(),
             input,
         });
         Ok(())
@@ -1739,6 +1746,7 @@ impl ToolState {
         self.draft = Some(Draft {
             stamp: Some(stamp),
             kind: DraftKind::Field(field.into()),
+            opened: input.text().to_owned(),
             input,
         });
         Ok(())
@@ -1762,6 +1770,7 @@ impl ToolState {
         self.draft = Some(Draft {
             stamp: Some(stamp),
             kind: DraftKind::Move,
+            opened: input.text().to_owned(),
             input,
         });
         Ok(())
@@ -1797,6 +1806,13 @@ impl ToolState {
         {
             input.text().clone_into(&mut self.filter);
         }
+    }
+    /// Whether the open draft's text differs from the text it opened with:
+    /// leaving a draft that was not edited applies nothing.
+    pub fn draft_edited(&self) -> bool {
+        self.draft
+            .as_ref()
+            .is_some_and(|draft| draft.input.text() != draft.opened)
     }
     pub fn draft_text(&self) -> Option<&str> {
         self.draft.as_ref().map(|draft| draft.input.text())
