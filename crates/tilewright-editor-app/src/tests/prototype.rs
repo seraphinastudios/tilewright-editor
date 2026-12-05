@@ -706,7 +706,7 @@ fn long_display_labels_elide_using_shared_measurements_and_keep_full_draft() {
 }
 
 #[test]
-fn blocked_render_reason_precedes_source_excerpt_and_ready_status_is_plain() {
+fn a_blocked_render_pauses_editing_and_its_reason_leads_the_details() {
     let (_temporary, mut app) = application();
     assert!(!app.status_label().contains("applied"));
     app.blocked = Some(super::Blocked::new(

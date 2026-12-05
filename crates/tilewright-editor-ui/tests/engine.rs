@@ -512,6 +512,12 @@ fn oversized_label() -> (tempfile::TempDir, Session, Action) {
 fn an_edit_of_a_large_file_is_published() {
     let (dir, mut session, action) = oversized_label();
     let original = fs::read(dir.path().join(CHUNK)).unwrap();
+    // It prepares on every platform, as one changed file.
+    session
+        .dry_run(action.clone(), |prepared| {
+            assert_eq!(prepared.change.changed().count(), 1);
+        })
+        .unwrap();
     // Publishing is checked on Linux only; elsewhere World refuses it.
     if !cfg!(target_os = "linux") {
         return;
