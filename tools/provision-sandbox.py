@@ -388,15 +388,19 @@ def valid_component(name, link=False):
     """A name git itself would put in an index (as observed of git's own
     path checks, NTFS protection on, its default): not empty, `.` or
     `..`, no slash or NUL; not `.git` or its short name `git~1`, in any
-    case, followed by spaces, dots or an NTFS stream (`:...`); and for a
-    link, not `.gitmodules` or its short names (`gitmod~1` to `~4`,
-    `gi7eba~1` to `~9`) in the same way."""
+    case, followed by spaces, dots or an NTFS stream (`:...`), as a whole
+    or as any backslash-separated part; and for a link, its last such
+    part not `.gitmodules` or its short names (`gitmod~1` to `~4`,
+    `gi7eba~1` to `~9`) in the same way. Checked against git 2.53's
+    read-tree over some 3,000 names: the same answer for each."""
     if name in (b'', b'.', b'..') or b'/' in name or b'\0' in name:
         return False
-    base = name.split(b':', 1)[0].rstrip(b' .').lower()
-    if base in (b'.git', b'git~1'):
+    # NTFS also separates components with a backslash: each part counts.
+    parts = [part.split(b':', 1)[0].rstrip(b' .').lower() for part in name.split(b'\\')]
+    if any(base in (b'.git', b'git~1') for base in parts):
         return False
-    return not (link and (base == b'.gitmodules' or re.fullmatch(rb'gitmod~[1-4]|gi7eba~[1-9]', base)))
+    # A link's name: its last part, as git checks it.
+    return not (link and (parts[-1] == b'.gitmodules' or re.fullmatch(rb'gitmod~[1-4]|gi7eba~[1-9]', parts[-1])))
 
 
 def list_tree(git, directory, commit, world):
@@ -654,44 +658,62 @@ class RolledBack(ValueError):
         super().__init__(text)
 
 
-def roll_back(git, repository, parent, parent_identity, name, branch, commit):
+def open_same(name, dir_fd, identity):
+    """The directory `name` below `dir_fd`, not following a link, if it is
+    the directory whose (device, inode) is `identity`; else None."""
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=dir_fd)
+    except OSError:
+        return None
+    value = os.fstat(fd)
+    if (value.st_dev, value.st_ino) != identity:
+        os.close(fd)
+        return None
+    return fd
+
+
+def roll_back(git, repository, parent, parent_identity, name, ids, branch, commit):
     """Undo what this run made after a late failure: its worktree entry
     and checkout (worktree remove --force, which runs no status), its
     branch if it is still at the base commit, and its sandbox child (the
-    empty recovery store, the receipt). The parent is opened again by
-    path (the run's descriptors may all be closed by then) and must be the
-    directory the run used. Returns what was removed and what was left."""
+    empty recovery store, the receipt). First the parent is opened again
+    by path (the run's descriptors may all be closed by then), and it,
+    the sandbox child and its checkout must each be the directory the run
+    made (`parent_identity`, and `ids` for the session and the checkout);
+    if one is not, nothing is removed. Returns what was removed and what
+    was left."""
     removed, left = [], []
-    path = parent / name / 'checkout'
+    where = parent / name
+    path = where / 'checkout'
+    def same(entry):
+        return (ids[entry]['device'], ids[entry]['inode'])
+    parent_fd = task_fd = checkout_fd = None
     try:
-        _, listed = git.run(repository, 'worktree', 'list', '--porcelain', '-z')
-        if b'\0worktree ' + os.fsencode(path) + b'\0' in b'\0' + listed:
-            git.run(repository, 'worktree', 'remove', '--force', '--', str(path))
-            removed.append('the worktree entry and its checkout')
-    except (OSError, ValueError):
-        left.append(f'the worktree entry for {path}')
-    try:
-        code, output = git.run(repository, 'rev-parse', '--verify', '--quiet', '--end-of-options',
-                               f'refs/heads/{branch}', allowed=(0, 1), limit=1 << 16)
-        if code == 0:
-            if output.strip().decode('ascii', 'replace') != commit:
-                left.append(f'the branch {branch}, which moved')
-            else:
-                git.run(repository, 'branch', '-D', '--', branch)
-                removed.append(f'the branch {branch}')
-    except (OSError, ValueError):
-        left.append(f'the branch {branch}')
-    try:
-        parent_fd = provision.directory(parent)
-    except OSError:
-        left.append(f'the sandbox {parent / name}')
-        return removed, left
-    try:
-        value = os.fstat(parent_fd)
-        if (value.st_dev, value.st_ino) != parent_identity:
-            left.append(f'the sandbox {parent / name} (its parent path changed)')
+        parent_fd = open_same(parent, None, parent_identity)
+        task_fd = parent_fd is not None and open_same(name, parent_fd, same('session')) or None
+        checkout_fd = task_fd is not None and open_same('checkout', task_fd, same('checkout')) or None
+        if checkout_fd is None:
+            left.append(f'everything: {where} or its checkout is not the directory this run made, '
+                        f'so the sandbox, the worktree entry for {path} and the branch {branch} are left')
             return removed, left
-        task_fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
+        try:
+            _, listed = git.run(repository, 'worktree', 'list', '--porcelain', '-z')
+            if b'\0worktree ' + os.fsencode(path) + b'\0' in b'\0' + listed:
+                git.run(repository, 'worktree', 'remove', '--force', '--', str(path))
+                removed.append('the worktree entry and its checkout')
+        except (OSError, ValueError):
+            left.append(f'the worktree entry for {path}')
+        try:
+            code, output = git.run(repository, 'rev-parse', '--verify', '--quiet', '--end-of-options',
+                                   f'refs/heads/{branch}', allowed=(0, 1), limit=1 << 16)
+            if code == 0:
+                if output.strip().decode('ascii', 'replace') != commit:
+                    left.append(f'the branch {branch}, which moved')
+                else:
+                    git.run(repository, 'branch', '-D', '--', branch)
+                    removed.append(f'the branch {branch}')
+        except (OSError, ValueError):
+            left.append(f'the branch {branch}')
         try:
             if 'checkout' in os.listdir(task_fd):
                 shutil.rmtree('checkout', dir_fd=task_fd)
@@ -699,16 +721,14 @@ def roll_back(git, repository, parent, parent_identity, name, branch, commit):
                 os.unlink('provision.json', dir_fd=task_fd)
             if 'recovery' in os.listdir(task_fd):
                 os.rmdir('recovery', dir_fd=task_fd)
-        finally:
-            os.close(task_fd)
-        os.rmdir(name, dir_fd=parent_fd)
-        removed.append(f'the sandbox {parent / name}')
-    except FileNotFoundError:
-        pass
-    except OSError:
-        left.append(f'the sandbox {parent / name}')
+            os.rmdir(name, dir_fd=parent_fd)
+            removed.append(f'the sandbox {where}')
+        except OSError:
+            left.append(f'the sandbox {where}')
     finally:
-        os.close(parent_fd)
+        for fd in (checkout_fd, task_fd, parent_fd):
+            if fd is not None:
+                os.close(fd)
     return removed, left
 
 
@@ -889,7 +909,7 @@ def provision_worktree(args, executable, actor, label):
         for fd in (*reversed(held), parent_fd):
             close_quietly(fd)
         held, parent_fd = [], None
-        removed, left = roll_back(git, repository, parent, parent_identity, made, branch, found['commit'])
+        removed, left = roll_back(git, repository, parent, parent_identity, made, ids, branch, found['commit'])
         raise RolledBack(error, removed, left) from error
     finally:
         for fd in reversed(held):

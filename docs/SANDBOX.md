@@ -198,8 +198,10 @@ its checked-out form, showing changes the agent never made. So a
 repository is refused if any file in its tree has a `filter` attribute,
 except `filter=lfs` outside the world (cleaning a stored LFS pointer
 gives the same pointer), or a `working-tree-encoding`; a world file is
-refused with any filter, LFS among them. Line-ending conversions only
-normalise, so they show no change.
+refused with any filter, LFS among them. Line-ending conversions are
+not refused: a file stored with LF shows no change, but one stored with
+CRLF and marked `text` shows as modified in the person's `git status`,
+as it does in a plain `git worktree add` of the same commit.
 
 ### Checks before anything is created
 
@@ -216,8 +218,8 @@ executable file), the helper checks:
   itself would put in an index (as observed of git's own path check,
   with its default NTFS protection: no empty, `.` or `..` part, no
   `.git` or `git~1` in any case, nor followed by spaces, dots or an NTFS
-  stream `:...`, and no link named `.gitmodules` or one of its short
-  names), no path twice, at most 128 parts, links at most 4,095 bytes,
+  stream `:...`, also as a part between backslashes, and no link named
+  `.gitmodules` or one of its short names), no path twice, at most 128 parts, links at most 4,095 bytes,
   and no object missing (a missing object is refused as an incomplete
   repository; it is never fetched). The listing is read up to 64 MiB,
   so a repository of more than about 600,000 entries is refused too;
@@ -266,20 +268,24 @@ Every directory it makes is set to 0700 whatever the caller's umask.
 If any of this, or anything up to starting the runner (the runner's
 `exec` among it), fails, the helper rolls back what this run made, and
 only that: the worktree entry and its checkout, the branch (if it still
-points at the base commit), and the sandbox's child, which it reaches by
-opening the destination parent again by path and checking it is the
-same directory. The refusal says `refused and rolled back`, what was
+points at the base commit), and the sandbox's child. It first opens the
+destination parent again by path, and checks that it, the sandbox's
+child and its `checkout/` are each the directory this run made; if one
+is not, it removes nothing, not even the worktree entry or the branch,
+and says so. The refusal says `refused and rolled back`, what was
 removed, and what was left.
 
 A limit: the helper holds the sandbox's directories by descriptor, but
 git is given the checkout's path. A process running as the same user
 that swaps one of the path's directories in the instant between the two
 could make git register the worktree elsewhere; the helper then finds no
-`.git` file in the directory it holds, refuses and rolls back. If the
-path still leads to the other place at that moment, the rollback's
-`git worktree remove --force` removes the checkout git made there, which
-is whatever that place then holds; otherwise the refusal names the
-worktree entry it left. This is the same-user boundary the rest of this
+`.git` file in the directory it holds and refuses. Its rollback checks
+the directories' identities first: if the path still leads to the other
+place, it removes nothing and says so; if it leads back to the run's
+own directories, the rollback goes on by path, and the refusal names
+whatever git would not remove. In the instant between that check and
+`git worktree remove --force`, the same swap could still point git at
+the other place. This is the same-user boundary the rest of this
 page describes.
 
 The receipt is `tilewright.sandbox-provision/2`. It records what `/1`

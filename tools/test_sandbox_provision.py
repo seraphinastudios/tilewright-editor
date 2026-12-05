@@ -928,7 +928,9 @@ class WorktreeSandboxTests(unittest.TestCase):
                         '040000 tree {inner}\t.Git.', '040000 tree {inner}\t..', '040000 tree {inner}\t.',
                         '040000 tree {inner}\tGIT~1', '100644 blob {blob}\tgit~1.', '100644 blob {blob}\t.git::$DATA',
                         '120000 blob {blob}\t.gitmodules', '120000 blob {blob}\t.GitModules ',
-                        '120000 blob {blob}\tgitmod~1', '120000 blob {blob}\tGI7EBA~2'):
+                        '120000 blob {blob}\tgitmod~1', '120000 blob {blob}\tGI7EBA~2',
+                        '100644 blob {blob}\ta\\.git', '040000 tree {inner}\t.git\\x',
+                        '100644 blob {blob}\tx\\git~1:x', '120000 blob {blob}\tx\\.gitmodules'):
                 bad = bad.format(inner=inner, blob=blob)
                 other = git(repo, 'mktree', stdin=f'{bad}\n'.encode()).strip()
                 listing = git(repo, 'ls-tree', base_tree) + f'040000 tree {other}\tother\n'
@@ -996,6 +998,85 @@ class WorktreeSandboxTests(unittest.TestCase):
                 self.assertEqual(repository_state(repo), before, step)
                 self.assertEqual(git(repo, 'worktree', 'list', '--porcelain').count('worktree '), 1, step)
 
+    def fail_after_writing(self, then):
+        """write_checkout, then `then()` (a swap, a moved branch), then a
+        failure: the rollback runs on what `then` left."""
+        real = sandbox.write_checkout
+        def failing(*arguments):
+            real(*arguments)
+            then()
+            raise ValueError('injected')
+        sandbox.write_checkout = failing
+        return real
+
+    def test_a_rollback_removes_nothing_that_is_not_the_runs(self):
+        for swapped in ('child', 'parent'):
+            with self.subTest(swapped=swapped), persistent_root(self) as temporary:
+                root = Path(temporary)
+                repo = repository(root)
+                parent = root / 'sandboxes'
+                parent.mkdir()
+                def swap():
+                    [name] = [path.name for path in parent.iterdir()]
+                    if swapped == 'child':
+                        (parent / name).rename(parent / 'moved-away')
+                    else:
+                        parent.rename(root / 'sandboxes-moved')
+                    decoy = parent / name / 'checkout'
+                    decoy.mkdir(parents=True)
+                    (decoy / 'precious').write_bytes(b'decoy')
+                    swap.name = name
+                real = self.fail_after_writing(swap)
+                try:
+                    with self.assertRaisesRegex(ValueError, '^injected; rolled back: removed nothing; left everything: '
+                                                '.* is not the directory this run made'):
+                        self.provision_here(*worktree_arguments(repo, parent))
+                finally:
+                    sandbox.write_checkout = real
+                self.assertEqual((parent / swap.name / 'checkout' / 'precious').read_bytes(), b'decoy')
+                # The run's branch and worktree entry are left, as said.
+                self.assertIn('refs/heads/agent/tester/', git(repo, 'for-each-ref', 'refs/heads/agent'))
+                self.assertEqual(git(repo, 'worktree', 'list', '--porcelain').count('worktree '), 2)
+
+    def test_a_branch_that_moved_is_left_and_named(self):
+        with persistent_root(self) as temporary:
+            root = Path(temporary)
+            repo = repository(root)
+            parent = root / 'sandboxes'
+            parent.mkdir()
+            main = git(repo, 'rev-parse', 'main').strip()
+            def move():
+                [branch] = git(repo, 'for-each-ref', '--format=%(refname)', 'refs/heads/agent').split()
+                git(repo, 'update-ref', branch, main)
+                move.branch = branch
+            real = self.fail_after_writing(move)
+            try:
+                with self.assertRaisesRegex(ValueError, 'rolled back: removed the worktree entry and its checkout, '
+                                            'the sandbox [^;]+; left the branch agent/tester/[^ ]+, which moved$'):
+                    self.provision_here(*worktree_arguments(repo, parent))
+            finally:
+                sandbox.write_checkout = real
+            self.assertEqual(git(repo, 'rev-parse', move.branch).strip(), main)
+            self.assertEqual(list(parent.iterdir()), [])
+
+    def test_old_python_or_git_is_refused_before_any_state(self):
+        with persistent_root(self) as temporary:
+            root = Path(temporary)
+            repo = repository(root)
+            parent = root / 'sandboxes'
+            parent.mkdir()
+            before = repository_state(repo)
+            for name, words in (('MIN_PYTHON', 'Python 3.11 or later'), ('MIN_GIT', 'git 2.40 or later')):
+                original = getattr(sandbox, name)
+                setattr(sandbox, name, (99, 0))
+                try:
+                    with self.assertRaisesRegex(ValueError, words):
+                        self.provision_here(*worktree_arguments(repo, parent))
+                finally:
+                    setattr(sandbox, name, original)
+                self.assertEqual(list(parent.iterdir()), [], name)
+                self.assertEqual(repository_state(repo), before, name)
+
     def test_an_editor_that_cannot_run_is_refused_before_any_state(self):
         with persistent_root(self) as temporary:
             root = Path(temporary)
@@ -1041,7 +1122,9 @@ class WorktreeSandboxTests(unittest.TestCase):
         for name, link, valid in ((b'git~2', False, True), (b'GIT~1', False, False), (b'git~1 .', False, False),
                                   (b'.gitmodules', False, True), (b'.gitmodules', True, False),
                                   (b'gitmod~4', True, False), (b'gitmod~5', True, True), (b'gi7eba~9', True, False),
-                                  (b'gi7eba~10', True, True), (b'.gitattributes', True, True)):
+                                  (b'gi7eba~10', True, True), (b'.gitattributes', True, True),
+                                  (b'a\\.git', False, False), (b'x\\git~1:x', False, False),
+                                  (b'.gitmodules\\x', True, True), (b'a\\b', False, True)):
             self.assertEqual(sandbox.valid_component(name, link=link), valid, name)
         for bad in ('', '.', '..', '/w', 'w/', 'a//b', 'a/./b', 'a/../b', 'a\\b', '.git/x', 'a/.GIT', 'a\nb',
                     'x' * 4097):
