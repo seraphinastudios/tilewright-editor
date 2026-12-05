@@ -1807,6 +1807,29 @@ impl ToolState {
             input.text().clone_into(&mut self.filter);
         }
     }
+    /// Put back the draft `before` held, after a dispatch of its action
+    /// was refused and the frame rebuilt: a refused draft stays open with
+    /// its text. A field or move draft is stamped again for `inspector`'s
+    /// frame, and is not put back when the selection or the source
+    /// revision changed. Nothing happens when a draft is open already or
+    /// `before` held none.
+    pub fn reopen_draft(&mut self, before: &Self, inspector: &Inspector<'_>) {
+        if self.draft.is_some() {
+            return;
+        }
+        let Some(mut draft) = before.draft.clone() else {
+            return;
+        };
+        if let Some(stamp) = &mut draft.stamp {
+            match &inspector.stamp {
+                Some(now) if now.key == stamp.key && now.revision == stamp.revision => {
+                    *stamp = now.clone();
+                }
+                _ => return,
+            }
+        }
+        self.draft = Some(draft);
+    }
     /// Whether the open draft's text differs from the text it opened with:
     /// leaving a draft that was not edited applies nothing.
     pub fn draft_edited(&self) -> bool {

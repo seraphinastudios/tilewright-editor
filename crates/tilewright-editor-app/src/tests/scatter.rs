@@ -159,13 +159,9 @@ fn a_scatter_drag_previews_exactly_the_change_its_release_saves() {
     assert_eq!(covered.len(), 18);
     let preview = marked(&mut app);
     let label = app.status_label();
-    // MIGRATION: the terrain, zone and scatter stroke line in
-    // `Application::status_label` still ends "release to review." while
-    // every other release line says "release to apply."; this asserts what
-    // the source prints until that line is changed.
     assert!(
         label.starts_with(&format!(
-            "Painting 18 cells from palette speckle (seed {seed}), {} to change; release to review.",
+            "Painting 18 cells from palette speckle (seed {seed}), {} to change; release to apply.",
             preview.len()
         )),
         "{label}"

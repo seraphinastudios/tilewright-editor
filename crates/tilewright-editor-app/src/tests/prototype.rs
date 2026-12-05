@@ -101,6 +101,7 @@ fn application_with_source(prepare: impl FnOnce(&Path)) -> (tempfile::TempDir, A
         favourites: None,
         shared_field: crate::shared_field::SharedField::new().unwrap(),
         roads: tilewright_editor_ui::road::RoadMemory::default(),
+        applying_draft: false,
     };
     (temporary, app)
 }

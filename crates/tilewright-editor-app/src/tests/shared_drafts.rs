@@ -643,10 +643,9 @@ fn a_refused_draft_stays_open_with_its_refusal_also_when_left_by_a_press() {
 
 /// A draft the engine refuses (a move off the view) is refused in the
 /// engine's own words, by Enter as by a press elsewhere, and that press
-/// does nothing else; nothing is saved. The draft should stay open with
-/// its text, as `native_pointer_selection` says it does.
+/// does nothing else; nothing is saved. The draft stays open with its
+/// text.
 #[test]
-#[ignore = "MIGRATION: the funnel's rebuild closes the draft after an engine refusal; see the report"]
 fn a_draft_the_engine_refuses_stays_open_with_its_refusal_also_when_left_by_a_press() {
     use super::zones::{key, route, zone_application};
     use tilewright_editor_ui::tools::ToolMode;
@@ -675,8 +674,6 @@ fn a_draft_the_engine_refuses_stays_open_with_its_refusal_also_when_left_by_a_pr
     // Enter.
     let refused = route(&mut app, &key(Keycode::Return)).unwrap_err();
     assert_eq!(refused, engine);
-    // MIGRATION: today the draft is closed here (`Application::funnel`
-    // rebuilds, and `rebuild_inner` calls `ToolState::cancel`).
     assert_eq!(app.tools.draft_text(), Some("40,40"));
     assert_eq!(app.session.history().depths(), (0, 0));
     // A press on another control: the same refusal; the draft stays and

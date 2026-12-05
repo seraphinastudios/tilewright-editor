@@ -578,6 +578,9 @@ struct Application {
     /// the road a pending change comes from ([`RoadMemory`]); settled by
     /// every dispatch in [`Self::funnel`].
     roads: RoadMemory,
+    /// While an open draft's action is being applied, so its refusal puts
+    /// the draft back ([`Control::ApplyDraft`]).
+    applying_draft: bool,
 }
 
 /// This command is intentionally a deployment seam, not arbitrary recovery-path
@@ -665,6 +668,7 @@ pub fn run(arguments: &[String]) -> Result<()> {
         favourites: None,
         shared_field: crate::shared_field::SharedField::new()?,
         roads: RoadMemory::default(),
+        applying_draft: false,
     };
     if let Some(root) = palettes_root {
         let personal = favourites_view::Personal::open(SourceRoot::new(&root))?;
@@ -4563,7 +4567,7 @@ impl Application {
                 StrokeTarget::Smooth { .. } => "smooth".into(),
             };
             return format!(
-                "Painting {} cells {target}, {changes} to change; release to review.{}{}",
+                "Painting {} cells {target}, {changes} to change; release to apply.{}{}",
                 stroke.len(),
                 if stroke.capped() {
                     " Brush limit reached."
@@ -4868,6 +4872,25 @@ impl Application {
             | Control::ZoneParent(_)
             | Control::ZoneCreate(_)
             | Control::ZoneDelete => self.zone_control(control),
+            // A draft whose action is refused stays open with its text.
+            Control::ApplyDraft if !self.tools.filter_focused() && !self.applying_draft => {
+                let before = self.tools.clone();
+                self.applying_draft = true;
+                let result = self.control(Control::ApplyDraft);
+                self.applying_draft = false;
+                if result.is_err() {
+                    let inspected = inspector::inspect(
+                        self.session.world(),
+                        self.session.catalog(),
+                        self.session.selection(),
+                        self.session.generation(),
+                        self.session.history().document().revision(),
+                    );
+                    self.tools.reopen_draft(&before, &inspected);
+                    self.presented_generation = None;
+                }
+                result
+            }
             Control::ApplyDraft if self.tools.zone_draft().is_some() => self.apply_zone_draft(),
             Control::AnchorChoose(_)
             | Control::AnchorCreate
@@ -7253,9 +7276,6 @@ fn native_key(app: &mut Application, key: Keycode) -> Result<()> {
     }
 }
 
-/// What Esc ends before it drops a copy: an
-/// open portal step, then Copy area, then a non-empty palette filter.
-/// Whether it ended one.
 /// The status line after a change was saved: its first warning, or else
 /// its first note, and that Undo reverses it. The details below list them
 /// all.
@@ -7270,6 +7290,8 @@ fn saved_status(notes: &[String]) -> String {
     }
 }
 
+/// What Esc ends before it drops a copy: an open portal step, then Copy
+/// area, then a non-empty palette filter. Whether it ended one.
 fn escape_step(app: &mut Application) -> bool {
     let ended = app.tools.retire_portal() || app.escape_capture() || app.tools.clear_filter();
     if ended {
