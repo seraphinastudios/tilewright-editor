@@ -179,22 +179,36 @@ points, easy to revisit
 ([docs/SANDBOX.md](../docs/SANDBOX.md#a-sandbox-that-is-a-git-worktree)
 has the details):
 
-- **The runner keeps its rules.** Only the Python helper runs git, with
-  a fixed argument list, a clean environment, umask 077, no hooks, no
-  fsmonitor, no transports, and every configured filter driver switched
-  off by name, so the repository's configuration runs nothing. The
-  runner protocol does not change; `--mcp` works the same way.
-- **The worktree is made in two steps:** `git worktree add
-  --no-checkout` on the new branch, into a directory the helper made
-  0700, then `git read-tree --reset -u` of the resolved commit, under the
-  same configuration. The helper then makes every file 0600 (0700 when
-  executable) and every directory 0700, since World refuses a
-  transaction whose files reach different audiences.
+- **The runner keeps its rules.** Only the Python helper runs git; the
+  runner protocol does not change, and `--mcp` works the same way.
+- **Git never writes the checkout.** A repository's configuration can
+  make git run commands (hooks, an fsmonitor, filter drivers,
+  transports), also conditionally, through an `includeIf` that matches
+  only in a new worktree or on an `agent/` branch; a first design that
+  switched settings off by name was shown to miss such a filter in
+  review. So git runs only plumbing that applies no filter and writes no
+  work-tree file: `rev-parse`, `for-each-ref`, `ls-tree`, `cat-file
+  --batch`, `check-attr`, `worktree add --no-checkout`, `read-tree`
+  without `-u`, and for a rollback `worktree remove --force` and
+  `branch -D`. The helper writes every file of the commit itself, as
+  stored, through descriptors (directories 0700, files 0600 or 0700 when
+  executable, since World refuses a transaction whose files reach
+  different audiences). Git runs with a clean environment, no transport
+  (`GIT_ALLOW_PROTOCOL` empty), no lazy fetch, umask 077 and bounded
+  output; hooks, fsmonitor and the rest are switched off on its command
+  line as defence in depth. Checkout conversions (filters, line endings,
+  encodings) do not apply, and a world with a `filter` attribute is
+  refused.
 - **Everything is checked before anything is created:** the repository,
-  the commit, the world path (a tree at the commit, within the copy's
-  limits, with no link, submodule or Git LFS pointer), the free branch
-  name and where the sandbox goes (on persistent local storage, not
-  inside the repository or its git directories).
+  the commit, every path of the commit's tree (as git's own path check,
+  at most 128 parts, nothing missing), the world path (a tree at the
+  commit, within the copy's limits, with no link, submodule, Git LFS
+  pointer or filter attribute), the free branch name and where the
+  sandbox goes (on persistent local storage, not inside the repository
+  or its git directories).
+- **A late failure rolls back** what that run made (its worktree entry
+  and checkout, its branch, its sandbox child) and names anything it
+  could not remove. A run that started is never removed automatically.
 - **The branch is `agent/<name>/<UTC time>-<8 hex digits>`**, from the
   operator's actor, sanitised to a valid branch name.
 - **Receipt `/2` only for worktrees.** A worktree sandbox's receipt is
@@ -202,8 +216,7 @@ has the details):
   base commit, the branch and the world path; a copy's stays `/1`, byte
   for byte as before.
 - **What a run leaves:** the sandbox, its branch and its `git worktree
-  list` entry, none removed automatically; the docs say how to remove
-  them by hand. Recovery stays in `<sandbox>/recovery/`, outside the
+  list` entry; the docs say how to remove them by hand. Recovery stays in `<sandbox>/recovery/`, outside the
   checkout.
 - **The prototype helper does not change.**
 

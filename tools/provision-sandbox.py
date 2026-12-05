@@ -12,8 +12,9 @@ With --repository, --base and --world-path instead of --world, the
 sandbox's world is a new git worktree of that repository at that commit,
 on a new branch, in checkout/ (made private as the copy is), and the
 runner edits checkout/<world path>. Only this helper runs git, with a
-fixed argument list, a clean environment, and no hooks, filters,
-fsmonitor or credentials; nothing commits.
+fixed argument list and a clean environment, and only plumbing that
+applies no filter and writes no work-tree file: the helper writes every
+file of the commit itself, as stored. Nothing commits.
 
 Standard output belongs to the runner's protocol: this helper prints
 nothing there. It writes one escaped line to standard error naming the
@@ -27,6 +28,7 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import secrets
+import selectors
 import shutil
 import stat
 import subprocess
@@ -46,22 +48,27 @@ MAX_CLIENT_LABEL = 256
 MAX_NOTICE = 8192
 CHILDREN = ('world', 'recovery')
 ATTEMPTS = 8
-# A worktree sandbox: the checkout (git makes it, in the directory this
-# helper made) and the recovery store. The world is a directory inside the
-# checkout.
+# A worktree sandbox: the checkout (this helper writes it; git adds only
+# its .git file and the index) and the recovery store. The world is a
+# directory inside the checkout.
 GIT_CHILDREN = ('checkout', 'recovery')
+# The most git output read for one command (the whole tree's listing
+# among them), and the deepest path a commit's tree may hold.
 MAX_GIT_OUTPUT = 64 << 20
+MAX_TREE_DEPTH = 128
+# The longest link target Linux takes.
+LINK_SIZE = 4095
 MAX_GIT_ERROR = 1024
 MAX_WORLD_PATH = 4096
 MAX_BRANCH_NAME = 64
 # Git LFS pointer files are smaller than this and begin with one of these.
 LFS_POINTER_SIZE = 1024
 LFS_PREFIXES = (b'version https://git-lfs.github.com/spec/', b'version https://hawser.github.com/spec/')
-# Settings that win over every configuration file the repository brings:
-# no hook, no fsmonitor, no sparse checkout, no transport (so no lazy
-# fetch and no credential helper), no automatic maintenance, no
-# submodule recursion. Filter drivers are switched off one by one by
-# name (git_filters).
+# Defence in depth: settings that win over every configuration file the
+# repository brings, conditional includes among them: no hook, no
+# fsmonitor, no sparse checkout, no transport, no credential helper, no
+# automatic maintenance, no submodule recursion. The real guard is that
+# git runs no command that writes work-tree files or applies a filter.
 GIT_HARDENING = (
     ('core.hooksPath', os.devnull),
     ('core.fsmonitor', 'false'),
@@ -211,70 +218,149 @@ def branch_name(actor, stamp, token):
 class Git:
     """git, run with a fixed argument list (never a shell), a clean
     environment (none of the caller's GIT_* variables, no system or
-    global configuration), umask 077, no input but what is given, and its
-    output captured: nothing reaches this helper's standard streams. Every
-    run carries GIT_HARDENING and, once known, the repository's filter
-    drivers switched off."""
+    global configuration, no transport, no lazy fetch), umask 077, and its
+    output read as it comes and bounded: nothing reaches this helper's
+    standard streams. Only plumbing that applies no filter and writes no
+    work-tree file is run (rev-parse, for-each-ref, ls-tree, cat-file
+    --batch, check-attr, worktree add --no-checkout, read-tree without
+    -u, worktree remove --force and branch -D for a rollback);
+    GIT_HARDENING is defence in depth."""
 
     def __init__(self, executable):
         self.executable = executable
-        self.overrides = list(GIT_HARDENING)
 
     def environment(self):
         name, email = GIT_IDENTITY
         environment = {
             'PATH': '/usr/bin:/bin', 'HOME': os.devnull, 'LC_ALL': 'C', 'LANG': 'C',
             'GIT_CONFIG_NOSYSTEM': '1', 'GIT_CONFIG_GLOBAL': os.devnull, 'GIT_ATTR_NOSYSTEM': '1',
-            'GIT_TERMINAL_PROMPT': '0', 'GIT_NO_LAZY_FETCH': '1', 'GIT_NO_REPLACE_OBJECTS': '1',
-            'GIT_OPTIONAL_LOCKS': '0', 'GIT_AUTHOR_NAME': name, 'GIT_AUTHOR_EMAIL': email,
+            'GIT_TERMINAL_PROMPT': '0', 'GIT_NO_LAZY_FETCH': '1', 'GIT_ALLOW_PROTOCOL': '',
+            'GIT_NO_REPLACE_OBJECTS': '1', 'GIT_OPTIONAL_LOCKS': '0',
+            'GIT_AUTHOR_NAME': name, 'GIT_AUTHOR_EMAIL': email,
             'GIT_COMMITTER_NAME': name, 'GIT_COMMITTER_EMAIL': email,
-            'GIT_CONFIG_COUNT': str(len(self.overrides)),
+            'GIT_CONFIG_COUNT': str(len(GIT_HARDENING)),
         }
-        for index, (key, value) in enumerate(self.overrides):
+        for index, (key, value) in enumerate(GIT_HARDENING):
             environment[f'GIT_CONFIG_KEY_{index}'] = key
             environment[f'GIT_CONFIG_VALUE_{index}'] = value
         return environment
 
-    def run(self, directory, *arguments, stdin=b'', allowed=(0,)):
+    def start(self, directory, *arguments, stdin=subprocess.DEVNULL, stderr=subprocess.PIPE):
+        return subprocess.Popen([self.executable, '-C', str(directory), *arguments], stdin=stdin,
+                                stdout=subprocess.PIPE, stderr=stderr, env=self.environment(), cwd='/',
+                                umask=0o077)
+
+    def run(self, directory, *arguments, stdin=b'', allowed=(0,), limit=MAX_GIT_OUTPUT):
         """The exit status and standard output of `git -C directory
-        arguments`; an exit status not in `allowed` refuses, with git's
-        own words, bounded (they are escaped where they are printed)."""
-        result = subprocess.run([self.executable, '-C', str(directory), *arguments], input=stdin,
-                                capture_output=True, env=self.environment(), cwd='/', umask=0o077,
-                                check=False)
-        if result.returncode not in allowed:
-            detail = result.stderr[-MAX_GIT_ERROR:].decode('utf-8', 'replace').strip()
-            raise ValueError(f'git {arguments[0]} failed ({result.returncode}): {detail}')
-        if len(result.stdout) > MAX_GIT_OUTPUT:
-            raise ValueError(f'git {arguments[0]} answered more than this helper reads')
-        return result.returncode, result.stdout
+        arguments`. Output is read as it comes; past `limit` bytes git is
+        stopped and the call refuses, before anything else is read. An
+        exit status not in `allowed` refuses, with git's own last words,
+        bounded (they are escaped where they are printed)."""
+        process = self.start(directory, *arguments, stdin=subprocess.PIPE)
+        output, error = bytearray(), bytearray()
+        pending = memoryview(stdin)
+        with selectors.DefaultSelector() as selector:
+            if pending:
+                os.set_blocking(process.stdin.fileno(), False)
+                selector.register(process.stdin, selectors.EVENT_WRITE)
+            else:
+                process.stdin.close()
+            selector.register(process.stdout, selectors.EVENT_READ)
+            selector.register(process.stderr, selectors.EVENT_READ)
+            try:
+                while selector.get_map():
+                    for key, _ in selector.select():
+                        if key.fileobj is process.stdin:
+                            try:
+                                pending = pending[os.write(process.stdin.fileno(), pending[:1 << 16]):]
+                            except BrokenPipeError:
+                                pending = pending[:0]
+                            if not pending:
+                                selector.unregister(process.stdin)
+                                process.stdin.close()
+                            continue
+                        chunk = os.read(key.fileobj.fileno(), 1 << 16)
+                        if not chunk:
+                            selector.unregister(key.fileobj)
+                        elif key.fileobj is process.stdout:
+                            output += chunk
+                            if len(output) > limit:
+                                raise ValueError(f'git {arguments[0]} answered more than this helper reads')
+                        else:
+                            error = (error + chunk)[-MAX_GIT_ERROR:]
+            finally:
+                if process.poll() is None and selector.get_map():
+                    process.kill()
+                code = process.wait()
+                for stream in (process.stdin, process.stdout, process.stderr):
+                    if not stream.closed:
+                        stream.close()
+        if code not in allowed:
+            detail = bytes(error).decode('utf-8', 'replace').strip()
+            raise ValueError(f'git {arguments[0]} failed ({code}): {detail}')
+        return code, bytes(output)
 
     def text(self, directory, *arguments):
         """One line of output, without its newline."""
-        output = self.run(directory, *arguments)[1].decode('utf-8', 'surrogateescape')
+        output = self.run(directory, *arguments, limit=1 << 16)[1].decode('utf-8', 'surrogateescape')
         if output.count('\n') != 1 or not output.endswith('\n'):
             raise ValueError(f'git {arguments[0]} gave an unexpected answer')
         return output[:-1]
 
-    def switch_off_filters(self, directory):
-        """Every filter driver the repository's configuration defines
-        (its own file, its includes, its worktree file) gets an empty
-        smudge, clean and process command and is not required, so git
-        writes each blob as it is stored and runs nothing."""
-        code, output = self.run(directory, 'config', '-z', '--name-only', '--get-regexp', r'^filter\.',
-                                allowed=(0, 1))
-        names = set()
-        for key in output.decode('utf-8', 'surrogateescape').split('\0') if code == 0 else ():
-            if key:
-                section, _, rest = key.partition('.')
-                subsection, _, _variable = rest.rpartition('.')
-                if section.lower() != 'filter' or not subsection:
-                    raise ValueError('the repository configures a filter git cannot name')
-                names.add(subsection)
-        for name in sorted(names):
-            for variable, value in (('smudge', ''), ('clean', ''), ('process', ''), ('required', 'false')):
-                self.overrides.append((f'filter.{name}.{variable}', value))
-        return sorted(names)
+
+class Blobs:
+    """`git cat-file --batch` (no --filters, so the bytes as stored), one
+    object at a time: each request is answered and flushed before the
+    next is sent, so neither side waits on the other."""
+
+    def __init__(self, git, directory):
+        self.process = git.start(directory, 'cat-file', '--batch', stdin=subprocess.PIPE,
+                                 stderr=subprocess.DEVNULL)
+
+    def read(self, name, size, sink):
+        """Pass blob `name`, which the listing says is `size` bytes, to
+        `sink` in chunks."""
+        try:
+            self.process.stdin.write(name + b'\n')
+            self.process.stdin.flush()
+        except BrokenPipeError as error:
+            raise ValueError('git cat-file ended early') from error
+        header = self.process.stdout.readline(256)
+        fields = header.split()
+        if len(fields) == 2 and fields[1] == b'missing':
+            raise MissingObject()
+        if len(fields) != 3 or fields[0] != name or fields[1] != b'blob' or fields[2] != str(size).encode():
+            raise ValueError('git cat-file gave an unexpected answer')
+        remaining = size
+        while remaining:
+            chunk = self.process.stdout.read(min(remaining, 1 << 20))
+            if not chunk:
+                raise ValueError('git cat-file ended early')
+            remaining -= len(chunk)
+            sink(chunk)
+        if self.process.stdout.read(1) != b'\n':
+            raise ValueError('git cat-file gave an unexpected answer')
+
+    def close(self):
+        for stream in (self.process.stdin, self.process.stdout):
+            try:
+                stream.close()
+            except OSError:
+                pass
+        if self.process.poll() is None:
+            self.process.kill()
+        self.process.wait()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.close()
+
+
+class MissingObject(ValueError):
+    def __init__(self):
+        super().__init__('an object is missing; the repository is incomplete')
 
 
 def find_git():
@@ -285,12 +371,107 @@ def find_git():
     return str(Path(found).resolve(strict=True))
 
 
+def valid_component(name):
+    """A name git itself would check out: not empty, `.` or `..`, no
+    slash or NUL, and not `.git` in any case, nor `.git` followed by
+    spaces or dots (git's verify_path)."""
+    if name in (b'', b'.', b'..') or b'/' in name or b'\0' in name:
+        return False
+    return name.rstrip(b' .').lower() != b'.git'
+
+
+def list_tree(git, directory, commit, world):
+    """The commit's whole tree, from one bounded `ls-tree -r -t -l -z`,
+    checked before anything is created: every path valid, no path twice,
+    at most MAX_TREE_DEPTH levels; the world a directory in it, holding
+    only regular files and directories within the copy's limits (entries,
+    files, bytes, depth), and no link or submodule; links elsewhere at most
+    LINK_SIZE bytes. Returns the entries as (mode, kind, object, size,
+    path), path as bytes."""
+    _, listing = git.run(directory, 'ls-tree', '-r', '-t', '-l', '-z', '--full-tree', commit)
+    entries, seen = [], set()
+    prefix = world + b'/'
+    counts = {'entries': 0, 'files': 0, 'bytes': 0}
+    world_found = False
+    for record in listing.split(b'\0'):
+        if not record:
+            continue
+        meta, tab, path = record.partition(b'\t')
+        fields = meta.split()
+        if not tab or len(fields) != 4:
+            raise ValueError('git ls-tree gave an unexpected answer')
+        mode, kind, name, size = fields
+        if kind == b'blob' and not size.isdigit():
+            raise MissingObject()
+        parts = path.split(b'/')
+        if not all(valid_component(part) for part in parts):
+            raise ValueError('the base commit holds a path git would not check out (empty, ".", "..", ".git")')
+        if path in seen:
+            raise ValueError('the base commit holds a path twice')
+        seen.add(path)
+        if len(parts) > MAX_TREE_DEPTH:
+            raise ValueError('the base commit exceeds the directory depth bound')
+        if path == world:
+            world_found = kind == b'tree'
+        elif path.startswith(prefix):
+            counts['entries'] += 1
+            if counts['entries'] > provision.MAX_FILES:
+                raise ValueError('the world path exceeds the entry bound')
+            if kind == b'tree' and len(parts) - len(world.split(b'/')) > 32:
+                raise ValueError('the world path exceeds the directory depth bound')
+            if mode == b'120000':
+                raise ValueError('the world path contains a link')
+            if kind == b'commit':
+                raise ValueError('the world path contains a submodule')
+            if kind == b'blob':
+                counts['files'] += 1
+                counts['bytes'] += int(size)
+                if counts['files'] > provision.MAX_FILES or counts['bytes'] > provision.MAX_BYTES:
+                    raise ValueError('the world path exceeds provisioning bounds')
+        if (kind, mode) not in ((b'tree', b'040000'), (b'blob', b'100644'), (b'blob', b'100755'),
+                                (b'blob', b'120000'), (b'commit', b'160000')):
+            raise ValueError('the base commit holds an entry of an unknown kind')
+        if mode == b'120000' and int(size) > LINK_SIZE:
+            raise ValueError('the base commit holds a link longer than a link can be')
+        entries.append((mode, kind, name, int(size) if size.isdigit() else 0, path))
+    if not world_found:
+        raise ValueError('the world path is not a directory at the base commit')
+    return entries, counts
+
+
+def check_world(git, directory, commit, world, entries):
+    """No world file has a `filter` attribute at the commit (git
+    check-attr, which runs nothing), so the bytes as stored are the
+    world; and none is a Git LFS pointer, whose content is not in git."""
+    prefix = world + b'/'
+    files = [entry for entry in entries if entry[1] == b'blob' and entry[4].startswith(prefix)]
+    if not files:
+        return
+    _, output = git.run(directory, 'check-attr', '-z', '--stdin', f'--source={commit}', 'filter',
+                        stdin=b''.join(entry[4] + b'\0' for entry in files))
+    fields = output.split(b'\0')
+    if fields[-1] != b'' or (len(fields) - 1) % 3:
+        raise ValueError('git check-attr gave an unexpected answer')
+    for index in range(0, len(fields) - 1, 3):
+        if fields[index + 1] != b'filter':
+            raise ValueError('git check-attr gave an unexpected answer')
+        if fields[index + 2] not in (b'unspecified', b'unset'):
+            raise ValueError('a file in the world path has a filter attribute; its stored bytes are not its content')
+    with Blobs(git, directory) as blobs:
+        for _mode, _kind, name, size, _path in files:
+            if size < LFS_POINTER_SIZE:
+                content = bytearray()
+                blobs.read(name, size, content.extend)
+                if content.startswith(LFS_PREFIXES):
+                    raise ValueError('the world path contains a Git LFS pointer; its content is not in git')
+
+
 def inspect_repository(git, directory, ref, parts):
     """Everything checked before anything is created: that `directory`
-    is the top of a git work tree, that `ref` names a commit, and that the
-    world path is a tree at that commit within the copy's limits (entries,
-    files, bytes, depth), with no link, submodule or Git LFS pointer in
-    it. Returns the repository's top, its git directories and the commit."""
+    is the top of a git work tree, that `ref` names a commit, and that its
+    tree and the world in it pass list_tree and check_world. Returns the
+    repository's top, its git directories, the commit, its entries and
+    the world's counts."""
     if git.text(directory, 'rev-parse', '--is-inside-work-tree') != 'true':
         raise ValueError('the repository must be a git work tree')
     top = Path(git.text(directory, 'rev-parse', '--show-toplevel')).resolve(strict=True)
@@ -298,54 +479,16 @@ def inspect_repository(git, directory, ref, parts):
         raise ValueError('the repository must be the top of its git work tree')
     git_dirs = {Path(git.text(directory, 'rev-parse', '--path-format=absolute', what)).resolve(strict=True)
                 for what in ('--git-dir', '--git-common-dir')}
-    git.switch_off_filters(directory)
     code, output = git.run(directory, 'rev-parse', '--verify', '--quiet', '--end-of-options', f'{ref}^{{commit}}',
-                           allowed=(0, 1))
+                           allowed=(0, 1), limit=1 << 16)
     commit = output.decode('ascii', 'replace').strip()
     if code != 0 or not commit or not all(character in '0123456789abcdef' for character in commit):
         raise ValueError('the base does not name a commit in the repository')
-    kind = git.run(directory, 'cat-file', '-t', f'{commit}:{"/".join(parts)}', allowed=(0, 128))
-    if kind != (0, b'tree\n'):
-        raise ValueError('the world path is not a directory at the base commit')
-    _, listing = git.run(directory, 'ls-tree', '-r', '-t', '-l', '-z', '--full-tree', f'{commit}:{"/".join(parts)}')
-    entries = files = total = 0
-    small = []
-    for record in listing.split(b'\0'):
-        if not record:
-            continue
-        meta, _, path = record.partition(b'\t')
-        mode, kind, name, size = meta.split()
-        entries += 1
-        if entries > provision.MAX_FILES:
-            raise ValueError('the world path exceeds the entry bound')
-        if path.count(b'/') + 1 > 32 and kind == b'tree':
-            raise ValueError('the world path exceeds the directory depth bound')
-        if mode == b'120000':
-            raise ValueError('the world path contains a link')
-        if kind == b'commit' or mode == b'160000':
-            raise ValueError('the world path contains a submodule')
-        if kind == b'blob':
-            if mode not in (b'100644', b'100755'):
-                raise ValueError('the world path contains a special entry')
-            files += 1
-            total += int(size)
-            if files > provision.MAX_FILES or total > provision.MAX_BYTES:
-                raise ValueError('the world path exceeds provisioning bounds')
-            if int(size) < LFS_POINTER_SIZE:
-                small.append(name)
-        elif kind != b'tree':
-            raise ValueError('the world path contains a special entry')
-    if small:
-        _, batch = git.run(directory, 'cat-file', '--batch', stdin=b''.join(name + b'\n' for name in small))
-        view = memoryview(batch)
-        for _ in small:
-            header_end = bytes(view[:200]).index(b'\n')
-            size = int(bytes(view[:header_end]).split()[2])
-            content = bytes(view[header_end + 1:header_end + 1 + size])
-            if content.startswith(LFS_PREFIXES):
-                raise ValueError('the world path contains a Git LFS pointer; its content is not in git')
-            view = view[header_end + 1 + size + 1:]
-    return {'top': top, 'git_dirs': git_dirs, 'commit': commit, 'files': files, 'bytes': total}
+    world = '/'.join(parts).encode('utf-8')
+    entries, counts = list_tree(git, directory, commit, world)
+    check_world(git, directory, commit, world, entries)
+    return {'top': top, 'git_dirs': git_dirs, 'commit': commit, 'entries': entries,
+            'files': counts['files'], 'bytes': counts['bytes']}
 
 
 def new_branch(git, directory, branch):
@@ -356,60 +499,6 @@ def new_branch(git, directory, branch):
     for line in output.decode('utf-8', 'surrogateescape').splitlines():
         if line == wanted or line.startswith(wanted + '/') or wanted.startswith(line + '/'):
             raise ValueError('the branch for this sandbox exists already')
-
-
-def private_checkout(checkout_fd, parts):
-    """Make every directory of the checkout 0700 and every file 0600 (0700
-    when git made it executable, so git sees no mode change), through
-    descriptors and never following a link; and check the world path as
-    the copy checks a world: regular files and directories only, at most
-    the copy's entries, files, bytes and depth. Links elsewhere in the
-    checkout are left as git made them; special files are refused. The
-    world's files and directories, and those that lead to it, are synced,
-    as the copy syncs what it writes."""
-    counts = {'entries': 0, 'files': 0, 'bytes': 0}
-
-    def visit(fd, place):
-        inside = place[:len(parts)] == parts
-        if inside and len(place) - len(parts) > 32:
-            raise ValueError('the world exceeds the directory depth bound')
-        for name in sorted(os.listdir(fd)):
-            if inside:
-                counts['entries'] += 1
-                if counts['entries'] > provision.MAX_FILES:
-                    raise ValueError('the world exceeds the entry bound')
-            value = os.stat(name, dir_fd=fd, follow_symlinks=False)
-            if stat.S_ISDIR(value.st_mode):
-                child = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
-                try:
-                    os.fchmod(child, 0o700)
-                    visit(child, place + (name,))
-                    if inside or place + (name,) == parts[:len(place) + 1]:
-                        os.fsync(child)
-                finally:
-                    os.close(child)
-            elif stat.S_ISREG(value.st_mode):
-                child = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
-                try:
-                    opened = os.fstat(child)
-                    if (opened.st_dev, opened.st_ino) != (value.st_dev, value.st_ino) or not stat.S_ISREG(opened.st_mode):
-                        raise ValueError('the checkout changed while it was made private')
-                    os.fchmod(child, 0o700 if opened.st_mode & stat.S_IXUSR else 0o600)
-                    if inside:
-                        os.fsync(child)
-                finally:
-                    os.close(child)
-                if inside:
-                    counts['files'] += 1
-                    counts['bytes'] += value.st_size
-                    if counts['files'] > provision.MAX_FILES or counts['bytes'] > provision.MAX_BYTES:
-                        raise ValueError('the world exceeds provisioning bounds')
-            elif stat.S_ISLNK(value.st_mode) and not inside:
-                continue
-            else:
-                raise ValueError('the checkout contains a link or special file in the world')
-    visit(checkout_fd, ())
-    return counts
 
 
 def open_inside(fd, parts):
@@ -427,17 +516,134 @@ def open_inside(fd, parts):
     return current
 
 
-def make_worktree(git, repository, path, branch, commit):
-    """A new worktree of `repository` at `commit` on the new `branch`, in
-    the existing empty directory `path`: added without a checkout, then
-    its index and files written from that commit by git's read-tree, all
-    under the same hardened configuration, umask 077."""
+def write_all(fd, data):
+    view = memoryview(data)
+    while view:
+        view = view[os.write(fd, view):]
+
+
+def write_checkout(git, repository, checkout_fd, entries):
+    """Every entry of the commit's tree, written by this helper through
+    descriptors from `cat-file --batch` as stored: directories 0700 (a
+    submodule an empty one, as git leaves it), files new (O_EXCL, never
+    following a link) 0600, or 0700 when executable, links as links, in
+    an order that makes each parent first; then every file and directory
+    synced. Git writes no file of the checkout, so no filter runs."""
+    directories = sorted((entry[4].split(b'/') for entry in entries if entry[1] in (b'tree', b'commit')),
+                         key=lambda parts: (len(parts), parts))
+    for parts in directories:
+        parent = open_inside(checkout_fd, parts[:-1])
+        try:
+            os.mkdir(parts[-1], 0o700, dir_fd=parent)
+        finally:
+            os.close(parent)
+    current, current_fd = None, None
+    try:
+        with Blobs(git, repository) as blobs:
+            for mode, _kind, name, size, path in sorted((entry for entry in entries if entry[1] == b'blob'),
+                                                         key=lambda entry: entry[4]):
+                folder, _, leaf = path.rpartition(b'/')
+                if folder != current:
+                    if current_fd is not None:
+                        os.close(current_fd)
+                        current_fd = None
+                    current_fd = open_inside(checkout_fd, folder.split(b'/') if folder else [])
+                    current = folder
+                if mode == b'120000':
+                    target = bytearray()
+                    blobs.read(name, size, target.extend)
+                    if not target or b'\0' in target:
+                        raise ValueError('the base commit holds a link git could not check out')
+                    os.symlink(bytes(target), leaf, dir_fd=current_fd)
+                    continue
+                fd = os.open(leaf, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+                             0o700 if mode == b'100755' else 0o600, dir_fd=current_fd)
+                try:
+                    os.fchmod(fd, 0o700 if mode == b'100755' else 0o600)
+                    blobs.read(name, size, lambda chunk: write_all(fd, chunk))
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
+    finally:
+        if current_fd is not None:
+            os.close(current_fd)
+    for parts in reversed(directories):
+        fd = open_inside(checkout_fd, parts)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    os.fsync(checkout_fd)
+
+
+def add_worktree(git, repository, path, checkout_fd, branch, commit):
+    """git worktree add --no-checkout on the new branch, into the empty
+    directory this helper made and holds: git writes only its `.git` file
+    there, which is checked through the held descriptor, so a path that
+    no longer leads to it is refused."""
     git.run(repository, 'worktree', 'add', '--no-checkout', '-b', branch, '--', str(path), commit)
-    git.run(path, 'read-tree', '--reset', '-u', commit)
+    if os.listdir(checkout_fd) != ['.git']:
+        raise ValueError('the worktree was not made in the directory this helper made')
+    fd = os.open('.git', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=checkout_fd)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError('the worktree was not made in the directory this helper made')
+        os.fchmod(fd, 0o600)
+    finally:
+        os.close(fd)
+
+
+def finish_worktree(git, repository, path, branch, commit):
+    """The index from the commit (read-tree without -u: no work-tree file
+    is read or written), then HEAD and the branch checked at it."""
+    git.run(path, 'read-tree', '--end-of-options', commit)
     if git.text(path, 'rev-parse', '--verify', 'HEAD') != commit:
         raise ValueError('the worktree is not at the base commit')
     if git.text(repository, 'rev-parse', '--verify', '--end-of-options', f'refs/heads/{branch}') != commit:
         raise ValueError('the new branch is not at the base commit')
+
+
+def roll_back(git, repository, parent_fd, name, path, branch, commit):
+    """Undo what this run made after a late failure: its worktree entry
+    and checkout (worktree remove --force, which runs no status), its
+    branch if it is still at the base commit, and its sandbox child (the
+    empty recovery store, the receipt). Returns what could not be
+    removed, for the refusal to name."""
+    left = []
+    try:
+        _, listed = git.run(repository, 'worktree', 'list', '--porcelain', '-z')
+        if b'\0worktree ' + os.fsencode(path) + b'\0' in b'\0' + listed:
+            git.run(repository, 'worktree', 'remove', '--force', '--', str(path))
+    except (OSError, ValueError):
+        left.append(f'the worktree entry for {path} (git worktree prune removes it once the checkout is gone)')
+    try:
+        code, output = git.run(repository, 'rev-parse', '--verify', '--quiet', '--end-of-options',
+                               f'refs/heads/{branch}', allowed=(0, 1), limit=1 << 16)
+        if code == 0:
+            if output.strip().decode('ascii', 'replace') != commit:
+                left.append(f'the branch {branch}, which moved')
+            else:
+                git.run(repository, 'branch', '-D', '--', branch)
+    except (OSError, ValueError):
+        left.append(f'the branch {branch}')
+    try:
+        task_fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
+        try:
+            if 'checkout' in os.listdir(task_fd):
+                shutil.rmtree('checkout', dir_fd=task_fd)
+            for entry in ('provision.json',):
+                if entry in os.listdir(task_fd):
+                    os.unlink(entry, dir_fd=task_fd)
+            if 'recovery' in os.listdir(task_fd):
+                os.rmdir('recovery', dir_fd=task_fd)
+        finally:
+            os.close(task_fd)
+        os.rmdir(name, dir_fd=parent_fd)
+    except FileNotFoundError:
+        pass
+    except OSError:
+        left.append(f'the sandbox {path.parent}')
+    return left
 
 
 def write_receipt(task_fd, receipt):
@@ -569,14 +775,17 @@ def provision_worktree(args, executable, actor, label):
             raise ValueError('the destination parent may not be inside the repository or its git directory')
     parent_fd = provision.directory(parent)
     held = []
+    made = None
     try:
         provision.persistent_mount(parent_fd)
         name, task_fd, children, ids = make_children(parent_fd, GIT_CHILDREN)
         held += [task_fd, *children.values()]
         where = parent / name
-        make_worktree(git, repository, where / 'checkout', branch, found['commit'])
-        counted = private_checkout(children['checkout'], parts)
-        os.fsync(children['checkout'])
+        made = name
+        checkout = where / 'checkout'
+        add_worktree(git, repository, checkout, children['checkout'], branch, found['commit'])
+        write_checkout(git, repository, children['checkout'], found['entries'])
+        finish_worktree(git, repository, checkout, branch, found['commit'])
         world_fd = open_inside(children['checkout'], parts)
         held.append(world_fd)
         ids['world'] = provision.identity(world_fd)
@@ -588,13 +797,23 @@ def provision_worktree(args, executable, actor, label):
                    'roots': ids,
                    'git': {'repository': str(repository), 'base': found['commit'], 'branch': branch,
                            'world_path': '/'.join(parts), 'checkout': 'checkout'},
-                   'world': {'files': counted['files'], 'bytes': counted['bytes']},
+                   'world': {'files': found['files'], 'bytes': found['bytes']},
                    'actor': actor, 'client_label': label,
                    'scope': ('fresh distinct retained roots for one agent run; nothing is reused, deleted or '
                              'committed; the worktree and its branch stay in the repository')}
         retained = {**children, 'world': world_fd}
         return launch(where, task_fd, retained, ids, receipt,
                       (world_fd, children['recovery']), executable, args, actor, label)
+    except BaseException as error:
+        if made is None:
+            raise
+        for fd in reversed(held):
+            close_quietly(fd)
+        held = []
+        left = roll_back(git, repository, parent_fd, made, parent / made / 'checkout', branch, found['commit'])
+        if left:
+            raise ValueError(f'{error}; rolling back left {", ".join(left)}') from error
+        raise
     finally:
         for fd in reversed(held):
             close_quietly(fd)

@@ -411,6 +411,8 @@ fn a_worktree_sandbox_run_leaves_its_change_in_git() {
     for line in changed.lines() {
         assert!(line.starts_with(" M content/world/"), "{changed}");
     }
+    // The index is the base commit's: nothing is staged.
+    assert_eq!(git(&checkout, &["diff", "--cached", "--name-only"]), "");
     let diff = git(&checkout, &["diff", "--no-ext-diff", "--no-color"]);
     assert_eq!(
         diff.lines()

@@ -711,48 +711,247 @@ class WorktreeSandboxTests(unittest.TestCase):
                 self.assertFalse((repo / '.git' / 'worktrees').exists(), existing)
                 git(repo, 'branch', '-D', existing)
 
+    def armed(self, root, repo, how):
+        """Arm `repo` with commands that leave a mark in `ran` when they
+        run: hooks, an fsmonitor and a required smudge, clean and process
+        filter on README and tools/, defined directly or only through a
+        conditional include that matches a sandbox's checkout."""
+        (repo / '.gitattributes').write_bytes(b'README filter=evil\ntools/** filter=evil\n')
+        git(repo, 'add', '-A')
+        git(repo, 'commit', '-q', '-m', 'attributes')
+        ran = root / 'ran'
+        ran.mkdir()
+        def script(name):
+            # A filter passes its input through; nothing else reads any.
+            path = root / f'{name}.sh'
+            path.write_text(f'#!/bin/sh\ntouch "{ran}/{name}"\n' + ('cat\n' if name in ('smudge', 'clean') else ''))
+            path.chmod(0o700)
+            return path
+        hooks = root / 'hooks'
+        hooks.mkdir()
+        for hook in ('post-checkout', 'reference-transaction', 'post-index-change'):
+            for directory in (hooks, repo / '.git' / 'hooks'):
+                target = directory / hook
+                target.write_text(f'#!/bin/sh\ntouch "{ran}/hook-{hook}-{directory.name}"\n')
+                target.chmod(0o700)
+        settings = [('core.hooksPath', str(hooks)), ('core.fsmonitor', str(script('fsmonitor'))),
+                    ('filter.evil.smudge', str(script('smudge'))), ('filter.evil.clean', str(script('clean'))),
+                    ('filter.evil.process', str(script('process'))), ('filter.evil.required', 'true'),
+                    ('core.sparseCheckout', 'true')]
+        if how == 'direct':
+            for key, value in settings:
+                git(repo, 'config', key, value)
+        else:
+            included = root / 'included.cfg'
+            for key, value in settings:
+                git(root, 'config', '--file', str(included), key, value)
+            condition = {'onbranch': 'onbranch:agent/**', 'gitdir': 'gitdir:**/worktrees/**'}[how]
+            git(repo, 'config', f'includeIf.{condition}.path', str(included))
+        return ran
+
     def test_a_hostile_repository_configuration_runs_nothing(self):
+        for how in ('direct', 'onbranch', 'gitdir'):
+            with self.subTest(how=how), persistent_root(self) as temporary:
+                root = Path(temporary)
+                repo = repository(root)
+                ran = self.armed(root, repo, how)
+                parent = root / 'sandboxes'
+                parent.mkdir()
+                result = run(*worktree_arguments(repo, parent, base='main'))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(list(ran.iterdir()), [])
+                checkout = Path(notice(result)['sandbox']) / 'checkout'
+                # Each blob is written as git stores it, all of it.
+                self.assertEqual((checkout / 'content/world/world.jsonc').read_bytes(), b'{"original": "later"}\n')
+                self.assertEqual((checkout / 'README').read_bytes(), b'readme\n')
+                self.assertEqual((checkout / 'tools/run.sh').read_bytes(), b'#!/bin/sh\n')
+                # The control: plain git in a checkout of such a branch
+                # does run it.
+                control = root / 'control'
+                subprocess.run(['git', '-C', str(repo), 'worktree', 'add', '-b', 'agent/control', str(control)],
+                               capture_output=True, stdin=subprocess.DEVNULL, env=GIT_ENVIRONMENT, check=False,
+                               timeout=60)
+                self.assertTrue({'smudge', 'process'} & {path.name for path in ran.iterdir()},
+                                sorted(path.name for path in ran.iterdir()))
+
+    def test_a_world_file_with_a_filter_attribute_is_refused(self):
         with persistent_root(self) as temporary:
             root = Path(temporary)
             repo = repository(root)
-            (repo / '.gitattributes').write_bytes(b'* filter=evil\n')
+            (repo / '.gitattributes').write_bytes(b'*.jsonc filter=anything\n')
             git(repo, 'add', '-A')
             git(repo, 'commit', '-q', '-m', 'attributes')
-            ran = root / 'ran'
-            ran.mkdir()
-            def script(name):
-                # A filter passes its input through; nothing else reads any.
-                path = root / f'{name}.sh'
-                path.write_text(f'#!/bin/sh\ntouch "{ran}/{name}"\n' + ('cat\n' if name in ('smudge', 'clean') else ''))
-                path.chmod(0o700)
-                return str(path)
-            hooks = root / 'hooks'
-            hooks.mkdir()
-            for hook in ('post-checkout', 'reference-transaction', 'post-index-change'):
-                for directory in (hooks, repo / '.git' / 'hooks'):
-                    target = directory / hook
-                    target.write_text(f'#!/bin/sh\ntouch "{ran}/hook-{hook}-{directory.name}"\n')
-                    target.chmod(0o700)
-            # Armed only now, so the fixture's own commits ran none of it.
-            for key, value in (('core.hooksPath', str(hooks)), ('core.fsmonitor', script('fsmonitor')),
-                               ('filter.evil.smudge', script('smudge')), ('filter.evil.clean', script('clean')),
-                               ('filter.evil.process', script('process')), ('filter.evil.required', 'true'),
-                               ('core.sparseCheckout', 'true')):
-                git(repo, 'config', key, value)
             parent = root / 'sandboxes'
             parent.mkdir()
+            before = repository_state(repo)
             result = run(*worktree_arguments(repo, parent, base='main'))
-            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(b'filter attribute', result.stderr)
+            self.assertEqual(list(parent.iterdir()), [])
+            self.assertEqual(repository_state(repo), before)
+            # An attribute that unsets the filter is no filter.
+            (repo / '.gitattributes').write_bytes(b'*.jsonc -filter\n')
+            git(repo, 'commit', '-q', '-a', '-m', 'unset')
+            self.assertEqual(run(*worktree_arguments(repo, parent, base='main')).returncode, 0)
+
+    def test_a_missing_object_is_refused_and_nothing_is_fetched(self):
+        with persistent_root(self) as temporary:
+            root = Path(temporary)
+            repo = repository(root)
+            ran = root / 'ran'
+            ran.mkdir()
+            # A world whose blob is not in the repository, in a partial
+            # clone whose promisor remote would run a command, allowed by
+            # the repository's own protocol.ext.allow.
+            base_tree = git(repo, 'rev-parse', 'base^{tree}').strip()
+            world = git(repo, 'rev-parse', 'base:content/world').strip()
+            listing = git(repo, 'ls-tree', world) + f'100644 blob {"1" * 40}\tmissing.jsonc\n'
+            world = git(repo, 'mktree', '--missing', stdin=listing.encode()).strip()
+            content = git(repo, 'mktree', stdin=f'040000 tree {world}\tworld\n'.encode()).strip()
+            root_listing = ''.join(line + '\n' for line in git(repo, 'ls-tree', base_tree).splitlines()
+                                   if not line.endswith('\tcontent')) + f'040000 tree {content}\tcontent\n'
+            tree_id = git(repo, 'mktree', stdin=root_listing.encode()).strip()
+            commit = git(repo, 'commit-tree', tree_id, '-m', 'missing').strip()
+            parent = root / 'sandboxes'
+            parent.mkdir()
+            result = run(*worktree_arguments(repo, parent, base=commit))
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(b'object is missing; the repository is incomplete', result.stderr)
+            self.assertEqual(list(parent.iterdir()), [])
+            for key, value in (('core.repositoryformatversion', '1'), ('extensions.partialClone', 'origin'),
+                               ('remote.origin.promisor', 'true'),
+                               ('remote.origin.url', f'ext::sh -c touch% {ran}/fetched'),
+                               ('remote.origin.partialclonefilter', 'blob:none'), ('protocol.ext.allow', 'always')):
+                git(repo, 'config', key, value)
+            result = run(*worktree_arguments(repo, parent, base=commit))
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(b'object is missing', result.stderr)
             self.assertEqual(list(ran.iterdir()), [])
-            checkout = Path(notice(result)['sandbox']) / 'checkout'
-            # Each blob is written as git stores it, all of it.
-            self.assertEqual((checkout / 'content/world/world.jsonc').read_bytes(), b'{"original": "later"}\n')
-            self.assertEqual((checkout / 'README').read_bytes(), b'readme\n')
-            # The control: plain git with this configuration does run it.
-            control = root / 'control'
-            subprocess.run(['git', '-C', str(repo), 'worktree', 'add', str(control)], capture_output=True,
+            self.assertEqual(list(parent.iterdir()), [])
+            # The control: plain git fetches, running the command.
+            subprocess.run(['git', '-C', str(repo), 'cat-file', '-p', '1' * 40], capture_output=True,
                            stdin=subprocess.DEVNULL, env=GIT_ENVIRONMENT, check=False, timeout=60)
-            self.assertNotEqual(list(ran.iterdir()), [])
+            self.assertEqual([path.name for path in ran.iterdir()], ['fetched'])
+
+    def provision_here(self, *arguments):
+        """main() in this process, so a test can change its limits or
+        make a late step fail."""
+        argv = sys.argv
+        sys.argv = [str(SCRIPT), *map(str, arguments)]
+        try:
+            with open(os.devnull, 'w') as quiet, contextlib.redirect_stderr(quiet):
+                return sandbox.main()
+        finally:
+            sys.argv = argv
+
+    def test_the_limits_hold_at_their_boundaries(self):
+        with persistent_root(self) as temporary:
+            root = Path(temporary)
+            repo = repository(root)
+            parent = root / 'sandboxes'
+            parent.mkdir()
+            # The base's world: 3 entries (world.jsonc, nested, nested/data),
+            # 2 files, 23 bytes.
+            limits = (sandbox.provision.MAX_FILES, sandbox.provision.MAX_BYTES)
+            try:
+                for files, size, fits in ((3, 23, True), (2, 23, False), (3, 22, False)):
+                    sandbox.provision.MAX_FILES, sandbox.provision.MAX_BYTES = files, size
+                    count = len(list(parent.iterdir()))
+                    if fits:
+                        self.assertEqual(self.provision_here(*worktree_arguments(repo, parent)), 0)
+                        self.assertEqual(len(list(parent.iterdir())), count + 1)
+                    else:
+                        with self.assertRaisesRegex(ValueError, 'bound'):
+                            self.provision_here(*worktree_arguments(repo, parent))
+                        self.assertEqual(len(list(parent.iterdir())), count, (files, size))
+            finally:
+                sandbox.provision.MAX_FILES, sandbox.provision.MAX_BYTES = limits
+            # 32 levels of directories in the world fit, 33 do not; and
+            # in the whole tree a path of 128 parts fits and one of 129
+            # does not, outside the world too.
+            for name, base, levels, fits in (('world32', 'content/world', 32, True),
+                                             ('world33', 'content/world', 33, False),
+                                             ('tree128', 'other', 126, True),
+                                             ('tree129', 'other', 127, False)):
+                git(repo, 'checkout', '-q', '-b', name, 'base')
+                deep = repo / base / '/'.join(['d'] * levels)
+                deep.mkdir(parents=True)
+                (deep / 'leaf').write_bytes(b'x')
+                git(repo, 'add', '-A')
+                git(repo, 'commit', '-q', '-m', name)
+                git(repo, 'checkout', '-q', 'main')
+                count = len(list(parent.iterdir()))
+                result = run(*worktree_arguments(repo, parent, base=name))
+                self.assertEqual(result.returncode == 0, fits, (name, result.stderr))
+                self.assertEqual(len(list(parent.iterdir())), count + fits, name)
+                if not fits:
+                    self.assertIn(b'depth bound', result.stderr)
+
+    def test_paths_git_would_not_check_out_are_refused_anywhere(self):
+        with persistent_root(self) as temporary:
+            root = Path(temporary)
+            repo = repository(root)
+            parent = root / 'sandboxes'
+            parent.mkdir()
+            blob = git(repo, 'hash-object', '-w', '--stdin', stdin=b'[core]\n').strip()
+            base_tree = git(repo, 'rev-parse', 'base^{tree}').strip()
+            before = repository_state(repo)
+            for bad in ('.git', '.GIT', '.git ', '.Git.', '..', '.'):
+                inner = git(repo, 'mktree', stdin=f'100644 blob {blob}\tconfig\n'.encode()).strip()
+                other = git(repo, 'mktree', stdin=f'040000 tree {inner}\t{bad}\n'.encode()).strip()
+                listing = git(repo, 'ls-tree', base_tree) + f'040000 tree {other}\tother\n'
+                commit = git(repo, 'commit-tree', git(repo, 'mktree', stdin=listing.encode()).strip(),
+                             '-m', 'bad').strip()
+                result = run(*worktree_arguments(repo, parent, base=commit))
+                self.assertNotEqual(result.returncode, 0, bad)
+                self.assertIn(b'would not check out', result.stderr, bad)
+                self.assertEqual(list(parent.iterdir()), [], bad)
+                self.assertEqual(repository_state(repo), before, bad)
+                self.assertFalse((repo / '.git' / 'worktrees').exists(), bad)
+
+    def test_links_and_submodules_outside_the_world_are_written_as_git_writes_them(self):
+        with persistent_root(self) as temporary:
+            root = Path(temporary)
+            repo = repository(root)
+            git(repo, 'checkout', '-q', '-b', 'extras', 'base')
+            (repo / 'tools' / 'link').symlink_to('run.sh')
+            git(repo, 'add', '-A')
+            git(repo, 'update-index', '--add', '--cacheinfo',
+                f'160000,{git(repo, "rev-parse", "base").strip()},vendor/module')
+            git(repo, 'commit', '-q', '-m', 'extras')
+            git(repo, 'checkout', '-q', '-f', 'main')
+            parent = root / 'sandboxes'
+            parent.mkdir()
+            result = run(*worktree_arguments(repo, parent, base='extras'))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            checkout = Path(notice(result)['sandbox']) / 'checkout'
+            self.assertEqual(os.readlink(checkout / 'tools/link'), 'run.sh')
+            self.assertTrue((checkout / 'vendor/module').is_dir())
+            self.assertEqual(list((checkout / 'vendor/module').iterdir()), [])
+            self.assertEqual(git(checkout, 'status', '--porcelain', '--untracked-files=all'), '')
+
+    def test_a_late_failure_rolls_back_only_what_the_run_made(self):
+        with persistent_root(self) as temporary:
+            root = Path(temporary)
+            repo = repository(root)
+            parent = root / 'sandboxes'
+            parent.mkdir()
+            (parent / 'kept').mkdir()
+            before = repository_state(repo)
+            for step in ('write_checkout', 'finish_worktree'):
+                real = getattr(sandbox, step)
+                def failing(*arguments, real=real):
+                    real(*arguments)
+                    raise ValueError('injected')
+                setattr(sandbox, step, failing)
+                try:
+                    with self.assertRaisesRegex(ValueError, '^injected$'):
+                        self.provision_here(*worktree_arguments(repo, parent))
+                finally:
+                    setattr(sandbox, step, real)
+                self.assertEqual([path.name for path in parent.iterdir()], ['kept'], step)
+                self.assertEqual(repository_state(repo), before, step)
+                self.assertEqual(git(repo, 'worktree', 'list', '--porcelain').count('worktree '), 1, step)
 
     def test_branch_names_and_world_paths(self):
         stamp = '20261205T000000Z'
