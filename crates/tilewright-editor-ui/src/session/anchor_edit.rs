@@ -159,7 +159,8 @@ impl Session {
         anchor: &str,
     ) -> Result<Vec<String>, SessionError> {
         let plane = self.catalog.view().0;
-        let world = self.history.document().world();
+        let document = self.history.document();
+        let world = document.world();
         if !world
             .planes()
             .get(plane)
@@ -170,7 +171,13 @@ impl Session {
                 "unknown anchor: it is not in this plane's anchors.jsonc",
             ));
         }
-        let holders = crate::anchors::references(world, plane, anchor);
+        let index = document.references().ok_or_else(|| {
+            refuse(
+                RefusalCode::Internal,
+                "the session's document was opened without its reference index",
+            )
+        })?;
+        let holders = crate::anchors::references(world, index, plane, anchor);
         if !holders.is_empty() {
             return Err(SessionError::new(
                 RefusalCode::TargetInUse,

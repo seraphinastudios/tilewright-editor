@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 //! Opening a world for observation: World loads and validates it through
-//! [`WorldDocument::open`], and the editor catalog, when the world has one,
+//! [`WorldDocument::open_unindexed`], which builds no reference index, as
+//! no report reads one, and the editor catalog, when the world has one,
 //! loads through the preview loader. Nothing here holds a session, a
 //! recovery store or any write authority.
 use crate::limits::MAXIMUM_DIAGNOSTICS;
@@ -46,7 +47,7 @@ impl Observed {
     /// # Errors
     /// World's diagnostics, when the world does not load.
     pub fn open(root: &Path) -> Result<Self, Vec<Diagnostic>> {
-        let document = WorldDocument::open(root).map_err(diagnostics)?;
+        let document = WorldDocument::open_unindexed(root).map_err(diagnostics)?;
         Ok(Self::with_catalog(document, None))
     }
 
@@ -66,7 +67,7 @@ impl Observed {
     /// World's diagnostics under default bounds, when the world does not
     /// load.
     pub fn open_for_lint(root: &Path) -> Result<Self, Vec<Diagnostic>> {
-        match WorldDocument::open_prototype(root) {
+        match WorldDocument::open_prototype_unindexed(root) {
             Ok(document) => Ok(Self::with_catalog(document, None)),
             Err(error) => {
                 let mut codes: Vec<&'static str> = diagnostics(error)
@@ -75,7 +76,7 @@ impl Observed {
                     .collect();
                 codes.sort_unstable();
                 codes.dedup();
-                let document = WorldDocument::open(root).map_err(diagnostics)?;
+                let document = WorldDocument::open_unindexed(root).map_err(diagnostics)?;
                 Ok(Self::with_catalog(document, Some(codes)))
             }
         }
