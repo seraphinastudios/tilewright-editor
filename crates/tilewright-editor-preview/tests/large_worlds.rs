@@ -138,6 +138,89 @@ fn median(mut samples: Vec<f64>) -> f64 {
     samples[samples.len() / 2]
 }
 
+/// The fastest of `rounds` runs of `run`, in milliseconds: noise only adds
+/// time, so the fastest run is the steadiest measure of the work itself.
+fn fastest(rounds: usize, run: &mut dyn FnMut()) -> f64 {
+    (0..rounds)
+        .map(|_| {
+            let start = Instant::now();
+            run();
+            milliseconds(start)
+        })
+        .fold(f64::INFINITY, f64::min)
+}
+
+/// The edit path plans and checks from the document's World (World's
+/// `plan_from` and `load_next`), under the options that World was loaded
+/// with, so the chunks whose bytes did not change are taken from it rather
+/// than parsed again. World gives no count of the chunks it takes and its
+/// results are those of full loads, so the proof is time: with reuse, the
+/// edit preview and the revision check cost well under the full loads they
+/// replace, whose parsing of about 600 dense chunks dominates them. A base
+/// loaded under other limits would take nothing and cost the same as a
+/// full load.
+#[test]
+fn the_edit_path_reuses_the_chunks_that_did_not_change() {
+    use tilewright_edit::{Options, Transaction};
+    use tilewright_source::Overlay;
+    let (_directory, root) = generated(24, 64);
+    let document = WorldDocument::open_prototype(&root).unwrap();
+    let load = document.load_options();
+    let full =
+        || tilewright_source::load_edited_in(document.source(), &load, &Overlay::new()).unwrap();
+    // The same results as full loads.
+    assert_eq!(document.load_next(&Overlay::new()).unwrap(), full());
+    assert_eq!(document.current_revision().unwrap(), full().source_digest());
+    let preview = tilewright_editor_commands::preview(&document, "reuse", PAINT).unwrap();
+    let transaction = Transaction::parse("reuse", PAINT).unwrap();
+    let options = Options {
+        load,
+        rebase: false,
+    };
+    // What the edit preview did before World 0.2.5: the plan and the
+    // baseline check from full loads.
+    let full_preview = || {
+        let plan = tilewright_edit::plan_in(document.source(), &transaction, &options).unwrap();
+        let before: Overlay = plan
+            .files()
+            .iter()
+            .map(|file| (file.path.clone(), file.before.clone()))
+            .collect();
+        let baseline =
+            tilewright_source::load_edited_in(document.source(), &load, &before).unwrap();
+        assert_eq!(baseline.source_digest(), document.revision());
+        plan.check_undo().unwrap();
+        plan
+    };
+    let planned = full_preview();
+    assert_eq!(preview.world(), planned.world());
+    assert_eq!(preview.sealed(), planned.sealed());
+    assert_eq!(preview.inverse(), planned.inverse());
+    let full_revision = fastest(5, &mut || {
+        full();
+    });
+    let revision = fastest(5, &mut || {
+        document.current_revision().unwrap();
+    });
+    let full_edit = fastest(5, &mut || {
+        full_preview();
+    });
+    let edit = fastest(5, &mut || {
+        tilewright_editor_commands::preview(&document, "reuse", PAINT).unwrap();
+    });
+    println!(
+        "revision {revision:.1} ms (full load {full_revision:.1} ms), edit preview {edit:.1} ms (full loads {full_edit:.1} ms)"
+    );
+    assert!(
+        revision < 0.6 * full_revision,
+        "the revision check took {revision:.1} ms, a full load {full_revision:.1} ms"
+    );
+    assert!(
+        edit < 0.6 * full_edit,
+        "the edit preview took {edit:.1} ms, from full loads {full_edit:.1} ms"
+    );
+}
+
 /// Accepts every inverse: the benchmark's worlds are disposable.
 struct Discard;
 impl RecoveryStore for Discard {

@@ -59,13 +59,20 @@ impl Preview {
 /// preconditions are its own: cell and value expectations, tests, and the
 /// file digests of its `base`.
 ///
+/// The plan and the baseline check start from `document`'s World (World's
+/// `plan_from` and `load_next`), under the options it was loaded with, so
+/// chunks whose bytes did not change since it was loaded are not parsed
+/// again. Every file is still read and hashed, and the result, or the
+/// refusal, is the one full loads give.
+///
 /// # Errors
 /// Returns the transaction's problems, each at its operation, or the
 /// diagnostics of the edited world.
 pub fn preview(document: &WorldDocument, name: &str, text: &str) -> Result<Preview, Error> {
     let transaction = Transaction::parse(name, text).map_err(Error::Rejected)?;
-    let plan = tilewright_edit::plan_in(
+    let plan = tilewright_edit::plan_from(
         document.source(),
+        document.world(),
         &transaction,
         &Options {
             load: document.load_options(),
@@ -80,9 +87,7 @@ pub fn preview(document: &WorldDocument, name: &str, text: &str) -> Result<Previ
         .iter()
         .map(|file| (file.path.clone(), file.before.clone()))
         .collect();
-    let baseline =
-        tilewright_source::load_edited_in(document.source(), &document.load_options(), &before)
-            .map_err(Error::Rejected)?;
+    let baseline = document.load_next(&before).map_err(Error::Rejected)?;
     if baseline.source_digest() != document.revision() {
         return Err(Error::StaleRevision);
     }

@@ -100,8 +100,10 @@ verbatim from Seraphina Studios' own MIT
 <https://github.com/seraphinastudios/tilewright-world>, file
 `fixtures/movement/vectors.json` at revision
 `567702f58b05508d27805d8d8a5f6e26b84ff830` (2026-12-01, the source of the
-`tilewright-source` 0.2.4 crate the editor pins; the crate does not package
-the file). SHA-256
+`tilewright-source` 0.2.4 crate; the crate does not package the file). The
+file is byte-identical at `3a143e596a0cbea575ec8c72f76c30e6d9f970b4`
+(2026-12-05), the source of the `tilewright-source` 0.2.5 crate the editor
+pins now. SHA-256
 `542e94d9fe7314eefe8dbfa814e85d88889af7c1e3aa20528bd04c2be4675777`. It holds
 the test vectors of World's reference movement rule (FORMAT.md section 5.1,
 format `tilewright.movement-vectors/1`), generated there by its
