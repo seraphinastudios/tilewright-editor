@@ -324,6 +324,7 @@ fn git(directory: &Path, arguments: &[&str]) -> String {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn a_worktree_sandbox_run_leaves_its_change_in_git() {
     let scratch = scratch();
     let root = scratch.path();
