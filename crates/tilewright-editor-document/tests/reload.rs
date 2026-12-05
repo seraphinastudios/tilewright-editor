@@ -97,10 +97,11 @@ fn an_indexed_reload_gives_the_world_and_index_a_full_indexed_load_gives() {
         )
     };
     let mut document = WorldDocument::open_prototype(&root).unwrap();
-    // The unchanged tree; then the chunk without references changes, so
-    // the one with references is taken and its references copied; then
-    // that chunk changes, from a base that was itself loaded incrementally;
-    // then a file that is not a chunk changes, so nothing is taken.
+    // The unchanged tree, where every chunk is taken with its references;
+    // then one chunk changes, so the other is taken and its references
+    // copied; then that other chunk changes, from a base and index that
+    // were themselves loaded incrementally; then a file that is not a
+    // chunk changes, so nothing is taken.
     let append = |path: &str| {
         let path = root.join(path);
         let text = std::fs::read_to_string(&path).unwrap() + "\n";
