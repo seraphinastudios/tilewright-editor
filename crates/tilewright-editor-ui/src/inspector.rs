@@ -62,7 +62,7 @@ pub struct Inspector<'a> {
 }
 
 /// `observed_revision` is the document revision observed with this frame, not
-/// a revision looked up later at submission time (including for pending views).
+/// a revision looked up later at submission time.
 pub fn inspect<'a>(
     world: &'a World,
     catalog: &'a PreviewCatalog,

@@ -73,7 +73,7 @@ pub enum Action {
         proto: String,
         expected: [u8; 32],
     },
-    /// One brush gesture: every covered cell in one reviewed `terrain.set`.
+    /// One brush gesture: every covered cell in one `terrain.set`.
     PaintStroke {
         plane: String,
         layer: i32,
@@ -88,7 +88,7 @@ pub enum Action {
     /// `contiguous`, the cells reachable from the start tile through edge
     /// neighbours that hold its value, within the view; without, every cell
     /// of the view holding that value. Those cells then go through the brush
-    /// stroke's planner: one reviewed `terrain.set` setting `proto`, each
+    /// stroke's planner: one `terrain.set` setting `proto`, each
     /// cell expecting its committed value, cells already holding `proto`
     /// left out.
     FillTerrain {
@@ -104,7 +104,7 @@ pub enum Action {
     /// One scatter brush gesture: each covered cell of the active view on
     /// ground grid `grid` gets a value of the catalog palette `palette`
     /// (`editing.palettes`), drawn by weight for that cell from `seed`
-    /// ([`crate::scatter`]), in one reviewed `terrain.set`. The palette is
+    /// ([`crate::scatter`]), in one `terrain.set`. The palette is
     /// named, not copied: it is read from the catalog when the action is
     /// prepared. Cells whose drawn value they already hold are left out;
     /// every other cell expects its committed value.
@@ -119,7 +119,7 @@ pub enum Action {
     },
     /// Raise (`amount > 0`) or lower (`amount < 0`) the tile heights of the
     /// covered cells of the active view by `amount`, once each, in one
-    /// reviewed `terrain.set` on the grid `height`
+    /// `terrain.set` on the grid `height`
     /// ([`crate::sculpt::plan`]). Needs `editing.heights`: each cell
     /// becomes `clamp(height + amount, min, max)`, and cells already at the
     /// end it moves toward, or in chunks that do not exist, are left out;
@@ -137,7 +137,7 @@ pub enum Action {
         expected: [u8; 32],
     },
     /// Flatten the tile heights of the covered cells of the active view to
-    /// `target`, in one reviewed `terrain.set` on the grid `height`
+    /// `target`, in one `terrain.set` on the grid `height`
     /// ([`crate::sculpt::flatten_plan`]). Needs `editing.heights` holding
     /// `target`: each cell becomes `target`, wherever it was, and cells
     /// already at it, or in chunks that do not exist, are left out; every
@@ -155,7 +155,7 @@ pub enum Action {
         expected: [u8; 32],
     },
     /// Smooth the tile heights of the covered cells of the active view with
-    /// smooth kernel `kernel`, in one reviewed `terrain.set` on the grid
+    /// smooth kernel `kernel`, in one `terrain.set` on the grid
     /// `height` ([`crate::sculpt::smooth_plan`]). Needs `editing.heights`:
     /// each cell becomes the rounded weighted mean of the committed heights
     /// of the 5 × 5 tiles centred on it, each clamped into the range
@@ -176,7 +176,7 @@ pub enum Action {
     },
     /// One zone brush gesture: every covered cell of the active view gets
     /// `zone`, or is emptied (`None`, the plane's default zone), in one
-    /// reviewed `terrain.set` on the grid `zone`. Needs `editing.zones.paint`.
+    /// `terrain.set` on the grid `zone`. Needs `editing.zones.paint`.
     PaintZones {
         plane: String,
         layer: i32,
@@ -185,13 +185,13 @@ pub enum Action {
         expected: [u8; 32],
     },
     /// Delete one placed object in the active view, with its inventory, as
-    /// one reviewed `object.remove`.
+    /// one `object.remove`.
     Remove {
         uid: String,
         expected: [u8; 32],
     },
     /// Place one new object of a granted prototype on plane tile `x, y` of
-    /// the active view, as one reviewed `object.insert` on top of the tile's
+    /// the active view, as one `object.insert` on top of the tile's
     /// stack, with a new uid and the grant's render layer and defaults.
     Place {
         plane: String,
@@ -203,7 +203,7 @@ pub enum Action {
     },
     /// Place a stamp: one new object per member of `objects`, each of a
     /// granted prototype on the plane tile at its offset from the anchor
-    /// tile `x, y` of the active view, as one reviewed transaction of one
+    /// tile `x, y` of the active view, as one transaction of one
     /// `object.insert` per member, in member order, each on top of its
     /// tile's stack with a new uid and its grant's render layer and
     /// defaults, exactly as [`Action::Place`] writes one. 1 to
@@ -445,13 +445,13 @@ pub struct AppliedStep<'s> {
     /// `None` for a step that was already in the History the session was
     /// constructed with.
     pub origin: Option<&'s StepOrigin>,
-    /// The sealed forward transaction exactly as accepted.
+    /// The sealed forward transaction exactly as published.
     pub transaction: &'s str,
     pub before: [u8; 32],
     pub after: [u8; 32],
 }
 
-/// What the pending change will do to the undo stack when accepted.
+/// What a prepared change will do to the undo stack when published.
 #[derive(Clone, Debug)]
 enum Preparing {
     Edit(StepOrigin),

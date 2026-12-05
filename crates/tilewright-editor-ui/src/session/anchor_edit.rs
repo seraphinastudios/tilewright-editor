@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 //! Anchor editing: create, move and delete the anchors of the active view's
-//! plane in `planes/<p>/anchors.jsonc`, each one reviewed World
+//! plane in `planes/<p>/anchors.jsonc`, each one World
 //! transaction. Anchor ids are fixed; nothing here changes one. The editor
 //! checks only what it must to refuse clearly (the grant, the view, the
 //! identifier's shape, duplicates and the portals that name an anchor);

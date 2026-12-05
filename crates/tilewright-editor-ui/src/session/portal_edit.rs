@@ -2,12 +2,12 @@
 // SPDX-License-Identifier: MIT
 
 //! Portal editing: set, change or clear the `portal` member of one placed
-//! object, addressed by its uid, as one reviewed World transaction. The
+//! object, addressed by its uid, as one World transaction. The
 //! editor checks only what it must to refuse clearly (the grant, the
 //! object's view scope, that the target plane and anchor exist, and that
 //! something changes); World validates the result when it is prepared, and
 //! its refusal leaves nothing pending. World does not check that a
-//! location target has a chunk or ground: the review warns about that.
+//! location target has a chunk or ground: its notes warn about that.
 use super::{PortalTarget, RefusalCode, Session, SessionError, refuse};
 use crate::anchors::{Target, resolve};
 use serde_json::Value;

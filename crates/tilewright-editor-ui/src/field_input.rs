@@ -9,7 +9,7 @@
 //! It answers the editor's calls in the editor's terms (its
 //! [`TextInputSnapshot`], selections and revisions) and with the editor's
 //! [`ToolError`] wording, so every caller (native events, the clipboard,
-//! review) stays one path. The shared field is a `tilewright_ui::Ui` in its
+//! applying) stays one path. The shared field is a `tilewright_ui::Ui` in its
 //! single-field composition, bound to the stored value and focused for its
 //! whole life; only its composer is used here. Drawing it is the host's job
 //! ([`FieldInput::shared`] lends the state to the app's compiler).

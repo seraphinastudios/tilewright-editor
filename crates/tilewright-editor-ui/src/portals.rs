@@ -1,12 +1,12 @@
 // Copyright 2026 Seraphina Studios
 // SPDX-License-Identifier: MIT
 
-//! Read-only portal review notes and the anchor list portal editing offers.
+//! Read-only portal notes and the anchor list portal editing offers.
 //! A portal is one-ended: it sits on one object, and a way back is another
 //! object's own portal, so a target tile without a way back is normal and
 //! never warned about. World checks that a target plane and a target anchor
 //! exist; it does not check that a location target has a map chunk or
-//! ground, so the review warns about those. Nothing here edits anything or
+//! ground, so the notes warn about those. Nothing here edits anything or
 //! validates World data beyond what a warning needs.
 use crate::anchors::{PortalHolder, Target, portals, short, target_tile};
 use std::collections::BTreeMap;
@@ -193,11 +193,11 @@ fn by_uid(world: &World) -> BTreeMap<&str, PortalHolder<'_>> {
         .collect()
 }
 
-/// Review notes for every object whose portal the pending World adds,
+/// Notes for every object whose portal the prepared World adds,
 /// changes or clears against the committed World, in uid order, with the
 /// warnings about each new target. They compare portals, not operations,
-/// so they describe undo and redo too, and they never block Accept. An
-/// object the pending World adds or removes is left to the placement and
+/// so they describe undo and redo too, and they never refuse anything. An
+/// object the prepared World adds or removes is left to the placement and
 /// deletion notes.
 pub(crate) fn notes(committed: &World, pending: &World, catalog: &PreviewCatalog) -> Vec<String> {
     let (before, after) = (by_uid(committed), by_uid(pending));

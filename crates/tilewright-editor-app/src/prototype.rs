@@ -45,7 +45,7 @@ const HEIGHTS_AND_OVERLAY_UNAVAILABLE: &str =
 const PROJECT_ART_LABEL: &str = "Project art loaded";
 const STROKE_INTERRUPTED: &str = "Brush stroke ended before release; nothing was prepared.";
 /// The Road rule's words: Esc dropped the road; a mode, rule or grid change
-/// ended it; a key that edits or reviews was refused while it is drawn; a
+/// ended it; a key that edits was refused while it is drawn; a
 /// click that hit no tile of the view.
 const ROAD_DROPPED: &str = "Road dropped; nothing was prepared.";
 const ROAD_ENDED_BY_MODE: &str = "Road dropped: the mode changed; nothing was prepared.";
@@ -243,7 +243,7 @@ enum Capability {
 /// The cells a fill or replace from the hovered cell would change: the
 /// engine's own answer ([`Session::fill_changes`]) for `action`, computed
 /// for frame `frame` and session generation `generation` (which moves with
-/// every prepared, cancelled or accepted change).
+/// every published change).
 struct FillPreview {
     frame: u64,
     generation: u64,
@@ -272,7 +272,7 @@ struct SculptPreview {
 /// depends on, and the answer.
 struct StrokePlan {
     /// The session generation (it moves with every prepared, cancelled or
-    /// accepted change), the committed revision, the active view and the
+    /// published change), the committed revision, the active view and the
     /// height range.
     generation: u64,
     revision: [u8; 32],
@@ -309,7 +309,7 @@ struct SculptCounts {
     /// holds at their height; 0 without it.
     held: usize,
     /// The changes whose tiles this view does not draw, so no mark shows
-    /// them (a height far outside the range); Accept writes them too.
+    /// them (a height far outside the range); the release writes them too.
     undrawn: Vec<[i64; 2]>,
 }
 
@@ -415,7 +415,7 @@ struct Hover {
     /// How many hover masks were built, for tests: one per frame hovered.
     masks: u64,
     /// The physical pixel the pointer last hovered over the map, so a
-    /// rebuilt frame (after Cancel, Accept or a pan) picks its hovered cell
+    /// rebuilt frame (after an edit, Undo or a pan) picks its hovered cell
     /// again without waiting for the pointer to move.
     pixel: Option<(u32, u32)>,
     /// What the hovered fill would change, computed when the hover, the
@@ -574,8 +574,8 @@ struct Application {
     favourites: Option<favourites_view::Personal>,
     /// The shared text field's compiler.
     shared_field: crate::shared_field::SharedField,
-    /// The last accepted road, which Grade road flattens or smooths, and
-    /// the road a pending change comes from ([`RoadMemory`]); settled by
+    /// The last road built, which Grade road flattens or smooths, and the
+    /// road the change being dispatched comes from ([`RoadMemory`]); settled by
     /// every dispatch in [`Self::funnel`].
     roads: RoadMemory,
     /// While an open draft's action is being applied, so its refusal puts
@@ -978,12 +978,12 @@ impl Application {
     /// The tools' `paused` for an edit, or for opening or applying a text
     /// draft: whether the session cannot prepare an edit. While rendering
     /// pauses editing each is refused here, in the pause's own words; then
-    /// as [`Self::edit_pending`] refuses it.
+    /// as [`Self::edit_paused`] refuses it.
     /// Nothing is changed, so an open draft keeps its text.
     fn edit_unavailable(&self) -> Result<bool> {
         self.refuse_while_paused()?;
         self.refuse_view_only()?;
-        self.edit_pending()
+        self.edit_paused()
     }
 
     /// Whether the session cannot edit now, for the tools' `paused`. When
@@ -991,7 +991,7 @@ impl Application {
     /// refused here in that reason's words
     /// ([`tilewright_editor_ui::Session::prepare_refusal`]). Nothing is
     /// changed.
-    fn edit_pending(&self) -> Result<bool> {
+    fn edit_paused(&self) -> Result<bool> {
         match self.session.prepare_refusal() {
             None => Ok(!self.session.can_edit()),
             Some(refusal) => Err(refusal.reason().into()),
@@ -1153,7 +1153,7 @@ impl Application {
     fn nudge(&mut self, delta: [i64; 2]) -> Result<()> {
         self.refuse_while_paused()?;
         self.refuse_view_only()?;
-        if self.edit_pending()? {
+        if self.edit_paused()? {
             return Err(tilewright_editor_ui::tools::EDITING_PAUSED.into());
         }
         let Some(SelectionKey::Object { uid }) = self.session.selection().cloned() else {
@@ -1230,7 +1230,7 @@ impl Application {
             .paint_action(
                 &inspected,
                 key,
-                self.blocked.is_some() || self.edit_pending()?,
+                self.blocked.is_some() || self.edit_paused()?,
             )
             .map_err(|error| error.to_string())?;
         self.action(action)
@@ -1279,7 +1279,7 @@ impl Application {
                 self.session.catalog(),
                 &cell,
                 self.session.history().document().revision(),
-                self.blocked.is_some() || self.edit_pending()?,
+                self.blocked.is_some() || self.edit_paused()?,
             )
             .map_err(|error| error.to_string())?;
         self.action(action)
@@ -1344,14 +1344,14 @@ impl Application {
             return self.click(x, y);
         }
         self.click(x, y)?;
-        let pending = self.blocked.is_some() || self.edit_pending()?;
+        let paused = self.blocked.is_some() || self.edit_paused()?;
         // A scatter stroke gets a fresh seed at its press, from the
         // session's random source; the stroke and its action record it, so
         // the preview, the release and a replay all draw the same values.
         let seed = if self.tools.mode() == ToolMode::Terrain
             && self.tools.scatter_choice().is_some()
             && !self.tools.filling()
-            && !pending
+            && !paused
         {
             self.session
                 .draw_seed()
@@ -1375,7 +1375,7 @@ impl Application {
         // its action keep it however the drag goes on.
         if self.tools.mode() == ToolMode::Sculpt
             && self.tools.sculpt_tool() == SculptTool::Flatten
-            && !pending
+            && !paused
         {
             let SelectionKey::Cell {
                 plane, layer, x, y, ..
@@ -1391,11 +1391,11 @@ impl Application {
                 [*x, *y],
             )?;
             self.tools
-                .begin_flatten_stroke(&inspected, key, pending, target)
+                .begin_flatten_stroke(&inspected, key, paused, target)
                 .map_err(|error| error.to_string())?;
         } else {
             self.tools
-                .begin_seeded_stroke(&inspected, key, pending, seed)
+                .begin_seeded_stroke(&inspected, key, paused, seed)
                 .map_err(|error| error.to_string())?;
         }
         match self.prepared.mask(self.view.frame_revision, true) {
@@ -1455,8 +1455,8 @@ impl Application {
         }
         // A session that cannot prepare for another reason (blocked, say)
         // refuses in that reason's words, and the stroke ends too.
-        let pending = match self.edit_pending() {
-            Ok(pending) => self.blocked.is_some() || pending,
+        let paused = match self.edit_paused() {
+            Ok(paused) => self.blocked.is_some() || paused,
             Err(reason) => {
                 self.tools.cancel_stroke();
                 return Err(reason);
@@ -1464,7 +1464,7 @@ impl Application {
         };
         let action = self
             .tools
-            .finish_stroke(self.view.frame_revision, pending)
+            .finish_stroke(self.view.frame_revision, paused)
             .map_err(|error| error.to_string())?;
         match action {
             Some(action) => self.action(action),
@@ -1540,7 +1540,7 @@ impl Application {
     /// Hover in Terrain mode's Fill and Replace rules: the cell under
     /// physical pixel `(x, y)`, picked from the frame's one hover mask, or
     /// none off the map. Nothing is computed while the session cannot
-    /// prepare a change (a change pending, or blocked), and nothing more
+    /// prepare a change (paused or blocked), and nothing more
     /// than the pick while the pointer stays in the same cell.
     fn hover_at(&mut self, pixel: Option<(u32, u32)>) {
         self.hover.pixel = pixel;
@@ -1743,7 +1743,7 @@ impl Application {
                 self.session.catalog(),
                 &cell,
                 self.session.history().document().revision(),
-                self.blocked.is_some() || self.edit_pending()?,
+                self.blocked.is_some() || self.edit_paused()?,
             )
             .map_err(|error| error.to_string())?;
         self.action(action)
@@ -1769,7 +1769,7 @@ impl Application {
             .map_err(|error| error.to_string())?
             .ok_or(ROAD_OFF_VIEW)?;
         self.tools
-            .add_road_point(self.session.catalog(), &cell, self.edit_pending()?)
+            .add_road_point(self.session.catalog(), &cell, self.edit_paused()?)
             .map_err(|error| error.to_string())?;
         self.seed_road()?;
         self.notice = None;
@@ -1802,7 +1802,7 @@ impl Application {
                 self.session.catalog(),
                 self.session.history().document().revision(),
                 self.view.frame_revision,
-                self.edit_pending()?,
+                self.edit_paused()?,
             )
             .map_err(|error| error.to_string())?;
         // The road's cells are remembered for Grade road once this change
@@ -1913,8 +1913,7 @@ impl Application {
 
     /// The status line while a road is drawn.
     fn road_status(&self) -> Option<String> {
-        // A pending change keeps its own status line (unreachable while the
-        // fence holds: no change can be prepared while a road is drawn).
+        // A session that cannot edit keeps its own status line.
         if !self.session.can_edit() {
             return None;
         }
@@ -2106,7 +2105,7 @@ impl Application {
 
     /// The status line while hovering with the Fill or Replace rule.
     fn fill_status(&self) -> Option<String> {
-        // A pending change or a block keeps its own status line.
+        // A pause or a block keeps its own status line.
         if self.blocked.is_some() || !self.session.can_edit() {
             return None;
         }
@@ -2600,8 +2599,8 @@ impl Application {
         heights::legend(self.height_view().0, zone_line)
     }
 
-    /// The height range of the active view's tiles in the shown World (the
-    /// pending one while a change is reviewed) and each tile's tint: none
+    /// The height range of the active view's tiles in the shown World and
+    /// each tile's tint: none
     /// for a flat view, and none for tiles of chunks that do not exist.
     fn height_view(
         &self,
@@ -2616,8 +2615,8 @@ impl Application {
     }
 
     /// The profile's movement limits and how World's movement rule judges
-    /// each side of the active view's tiles in the shown World (the pending
-    /// one while a change is reviewed), recomputed on every call like the
+    /// each side of the active view's tiles in the shown World, recomputed
+    /// on every call like the
     /// tint, so edits show at once: see [`movement::judged_sides`].
     fn movement_view(
         &self,
@@ -2995,13 +2994,12 @@ impl Application {
         }
     }
 
-    /// The tint of every zone the view's plane defines in the shown World
-    /// (the pending one while a change is reviewed): a zone's colour depends
-    /// only on the plane's zone definitions, never on a stroke, the tiles'
-    /// zones or what is in view. A pending change that creates or deletes a
-    /// zone can move other zones' tints, and the legend, the overlay and
-    /// the swatches all follow it, then the committed World again after
-    /// Accept, Cancel or Undo.
+    /// The tint of every zone the view's plane defines in the shown World:
+    /// a zone's colour depends only on the plane's zone definitions, never
+    /// on a stroke, the tiles' zones or what is in view. A change that
+    /// creates or deletes a zone can move other zones' tints, and the
+    /// legend, the overlay and the swatches all follow it, and follow its
+    /// Undo too.
     fn zone_tints(&self) -> std::collections::BTreeMap<String, usize> {
         self.session
             .world()
@@ -3524,7 +3522,7 @@ impl Application {
     }
 
     /// Terrain mode's Grade road rows, after the rules: what the last
-    /// accepted road is, or why grading is unavailable, then one row per
+    /// road built is, or why grading is unavailable, then one row per
     /// grade, laid out disabled while it is unavailable (and, by the road
     /// fence, while a road is drawn).
     fn grade_rows(&self, rows: &mut UiRows) {
@@ -4874,22 +4872,7 @@ impl Application {
             | Control::ZoneDelete => self.zone_control(control),
             // A draft whose action is refused stays open with its text.
             Control::ApplyDraft if !self.tools.filter_focused() && !self.applying_draft => {
-                let before = self.tools.clone();
-                self.applying_draft = true;
-                let result = self.control(Control::ApplyDraft);
-                self.applying_draft = false;
-                if result.is_err() {
-                    let inspected = inspector::inspect(
-                        self.session.world(),
-                        self.session.catalog(),
-                        self.session.selection(),
-                        self.session.generation(),
-                        self.session.history().document().revision(),
-                    );
-                    self.tools.reopen_draft(&before, &inspected);
-                    self.presented_generation = None;
-                }
-                result
+                self.apply_draft_or_keep_it()
             }
             Control::ApplyDraft if self.tools.zone_draft().is_some() => self.apply_zone_draft(),
             Control::AnchorChoose(_)
@@ -4963,6 +4946,28 @@ impl Application {
                 self.draft_control(control)
             }
         }
+    }
+
+    /// Apply the open draft; when its action is refused, by the tools or
+    /// by the engine, the draft stays open with its text, stamped again for
+    /// the rebuilt frame.
+    fn apply_draft_or_keep_it(&mut self) -> Result<()> {
+        let before = self.tools.clone();
+        self.applying_draft = true;
+        let result = self.control(Control::ApplyDraft);
+        self.applying_draft = false;
+        if result.is_err() {
+            let inspected = inspector::inspect(
+                self.session.world(),
+                self.session.catalog(),
+                self.session.selection(),
+                self.session.generation(),
+                self.session.history().document().revision(),
+            );
+            self.tools.reopen_draft(&before, &inspected);
+            self.presented_generation = None;
+        }
+        result
     }
 
     /// Place mode's stamp controls: choose a stamp, turn it, mirror it.
@@ -5162,7 +5167,7 @@ impl Application {
         self.action(action)
     }
 
-    /// Review the open new-anchor draft: its glyphs must all be in the
+    /// Apply the open new-anchor draft: its glyphs must all be in the
     /// font, as for field drafts, then it becomes one Session action.
     fn apply_anchor_draft(&mut self) -> Result<()> {
         let snapshot = self.tools.draft_snapshot().ok_or("no draft")?;
@@ -5257,7 +5262,7 @@ impl Application {
             .pick(self.view.frame_revision, x, y, true)
             .map_err(|error| error.to_string())?
             .ok_or("no tile at this pixel: click a tile of the view, or press Esc")?;
-        let unavailable = self.blocked.is_some() || self.edit_pending()?;
+        let unavailable = self.blocked.is_some() || self.edit_paused()?;
         let action = self
             .tools
             .portal_pick_action(
@@ -5271,7 +5276,7 @@ impl Application {
         self.action(action)
     }
 
-    /// Review the open typed portal location: its glyphs must all be in
+    /// Apply the open typed portal location: its glyphs must all be in
     /// the font, as for field drafts, then it becomes one Session action.
     fn apply_portal_draft(&mut self) -> Result<()> {
         let snapshot = self.tools.draft_snapshot().ok_or("no draft")?;
@@ -5295,7 +5300,7 @@ impl Application {
         self.action(action)
     }
 
-    /// Review the open zone draft: its glyphs must all be in the font, as
+    /// Apply the open zone draft: its glyphs must all be in the font, as
     /// for field drafts, then it becomes one Session action.
     fn apply_zone_draft(&mut self) -> Result<()> {
         let snapshot = self.tools.draft_snapshot().ok_or("no draft")?;

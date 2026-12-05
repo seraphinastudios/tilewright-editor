@@ -1,10 +1,10 @@
 // Copyright 2026 Seraphina Studios
 // SPDX-License-Identifier: MIT
 
-//! Read-only review notes for pending object insertions: what is added
+//! Read-only notes for the object insertions of a prepared change: what is added
 //! where, and a warning when an object of the same prototype already stands
 //! on that tile. They inform the author and never refuse or block the
-//! reviewed transaction.
+//! transaction.
 use tilewright_source::World;
 
 /// At most this many insertions in one transaction are described.
