@@ -26,6 +26,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 from pathlib import Path, PurePosixPath
 import secrets
 import selectors
@@ -56,6 +57,9 @@ GIT_CHILDREN = ('checkout', 'recovery')
 # among them), and the deepest path a commit's tree may hold.
 MAX_GIT_OUTPUT = 64 << 20
 MAX_TREE_DEPTH = 128
+# shutil.rmtree(dir_fd=) for a rollback, and check-attr --source.
+MIN_PYTHON = (3, 11)
+MIN_GIT = (2, 40)
 # The longest link target Linux takes.
 LINK_SIZE = 4095
 MAX_GIT_ERROR = 1024
@@ -300,6 +304,15 @@ class Git:
             raise ValueError(f'git {arguments[0]} failed ({code}): {detail}')
         return code, bytes(output)
 
+    def check_version(self):
+        """git 2.40 or later, for check-attr --source."""
+        words = self.text('/', 'version').split()
+        numbers = re.match(r'([0-9]+)\.([0-9]+)', words[2]) if len(words) > 2 else None
+        if words[:2] != ['git', 'version'] or numbers is None:
+            raise ValueError('git gave an unexpected version')
+        if tuple(map(int, numbers.groups())) < MIN_GIT:
+            raise ValueError('a worktree sandbox needs git 2.40 or later')
+
     def text(self, directory, *arguments):
         """One line of output, without its newline."""
         output = self.run(directory, *arguments, limit=1 << 16)[1].decode('utf-8', 'surrogateescape')
@@ -371,13 +384,19 @@ def find_git():
     return str(Path(found).resolve(strict=True))
 
 
-def valid_component(name):
-    """A name git itself would check out: not empty, `.` or `..`, no
-    slash or NUL, and not `.git` in any case, nor `.git` followed by
-    spaces or dots (git's verify_path)."""
+def valid_component(name, link=False):
+    """A name git itself would put in an index (as observed of git's own
+    path checks, NTFS protection on, its default): not empty, `.` or
+    `..`, no slash or NUL; not `.git` or its short name `git~1`, in any
+    case, followed by spaces, dots or an NTFS stream (`:...`); and for a
+    link, not `.gitmodules` or its short names (`gitmod~1` to `~4`,
+    `gi7eba~1` to `~9`) in the same way."""
     if name in (b'', b'.', b'..') or b'/' in name or b'\0' in name:
         return False
-    return name.rstrip(b' .').lower() != b'.git'
+    base = name.split(b':', 1)[0].rstrip(b' .').lower()
+    if base in (b'.git', b'git~1'):
+        return False
+    return not (link and (base == b'.gitmodules' or re.fullmatch(rb'gitmod~[1-4]|gi7eba~[1-9]', base)))
 
 
 def list_tree(git, directory, commit, world):
@@ -404,8 +423,10 @@ def list_tree(git, directory, commit, world):
         if kind == b'blob' and not size.isdigit():
             raise MissingObject()
         parts = path.split(b'/')
-        if not all(valid_component(part) for part in parts):
-            raise ValueError('the base commit holds a path git would not check out (empty, ".", "..", ".git")')
+        if not (all(valid_component(part) for part in parts[:-1])
+                and valid_component(parts[-1], link=mode == b'120000')):
+            raise ValueError('the base commit holds a path git would not check out '
+                             '(empty, ".", "..", ".git", "git~1", a link named ".gitmodules")')
         if path in seen:
             raise ValueError('the base commit holds a path twice')
         seen.add(path)
@@ -439,24 +460,38 @@ def list_tree(git, directory, commit, world):
     return entries, counts
 
 
-def check_world(git, directory, commit, world, entries):
-    """No world file has a `filter` attribute at the commit (git
-    check-attr, which runs nothing), so the bytes as stored are the
-    world; and none is a Git LFS pointer, whose content is not in git."""
+def check_attributes(git, directory, commit, world, entries):
+    """No file anywhere in the commit's tree has a `filter` attribute
+    (but `filter=lfs` outside the world: cleaning a stored pointer gives
+    it back) or a `working-tree-encoding`, as `git check-attr` reports
+    them from `directory` at the commit; it runs nothing. Files are
+    written as stored, and a person's git that cleaned or re-encoded them
+    would see changes the agent never made."""
     prefix = world + b'/'
-    files = [entry for entry in entries if entry[1] == b'blob' and entry[4].startswith(prefix)]
+    files = [entry[4] for entry in entries if entry[1] == b'blob']
     if not files:
         return
     _, output = git.run(directory, 'check-attr', '-z', '--stdin', f'--source={commit}', 'filter',
-                        stdin=b''.join(entry[4] + b'\0' for entry in files))
+                        'working-tree-encoding', stdin=b''.join(path + b'\0' for path in files))
     fields = output.split(b'\0')
     if fields[-1] != b'' or (len(fields) - 1) % 3:
         raise ValueError('git check-attr gave an unexpected answer')
     for index in range(0, len(fields) - 1, 3):
-        if fields[index + 1] != b'filter':
+        path, attribute, value = fields[index:index + 3]
+        if attribute not in (b'filter', b'working-tree-encoding'):
             raise ValueError('git check-attr gave an unexpected answer')
-        if fields[index + 2] not in (b'unspecified', b'unset'):
-            raise ValueError('a file in the world path has a filter attribute; its stored bytes are not its content')
+        if value in (b'unspecified', b'unset'):
+            continue
+        if attribute == b'working-tree-encoding':
+            raise ValueError('a file in the repository has a working-tree-encoding; its stored bytes are not its content')
+        if value != b'lfs' or path.startswith(prefix):
+            raise ValueError('a file in the repository has a filter attribute; its stored bytes are not its content')
+
+
+def check_world(git, directory, entries, world):
+    """No world file is a Git LFS pointer, whose content is not in git."""
+    prefix = world + b'/'
+    files = [entry for entry in entries if entry[1] == b'blob' and entry[4].startswith(prefix)]
     with Blobs(git, directory) as blobs:
         for _mode, _kind, name, size, _path in files:
             if size < LFS_POINTER_SIZE:
@@ -486,8 +521,9 @@ def inspect_repository(git, directory, ref, parts):
         raise ValueError('the base does not name a commit in the repository')
     world = '/'.join(parts).encode('utf-8')
     entries, counts = list_tree(git, directory, commit, world)
-    check_world(git, directory, commit, world, entries)
-    return {'top': top, 'git_dirs': git_dirs, 'commit': commit, 'entries': entries,
+    check_attributes(git, directory, commit, world, entries)
+    check_world(git, directory, entries, world)
+    return {'top': top, 'git_dirs': git_dirs, 'commit': commit, 'entries': entries, 'world': world,
             'files': counts['files'], 'bytes': counts['bytes']}
 
 
@@ -535,6 +571,11 @@ def write_checkout(git, repository, checkout_fd, entries):
         parent = open_inside(checkout_fd, parts[:-1])
         try:
             os.mkdir(parts[-1], 0o700, dir_fd=parent)
+            made = os.open(parts[-1], os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+            try:
+                os.fchmod(made, 0o700)
+            finally:
+                os.close(made)
         finally:
             os.close(parent)
     current, current_fd = None, None
@@ -603,19 +644,32 @@ def finish_worktree(git, repository, path, branch, commit):
         raise ValueError('the new branch is not at the base commit')
 
 
-def roll_back(git, repository, parent_fd, name, path, branch, commit):
+class RolledBack(ValueError):
+    """A refusal after state existed, rolled back: says what was removed
+    and what was left."""
+
+    def __init__(self, error, removed, left):
+        text = f'{error}; rolled back: removed {", ".join(removed) or "nothing"}'
+        text += f'; left {", ".join(left)}' if left else '; nothing left'
+        super().__init__(text)
+
+
+def roll_back(git, repository, parent, parent_identity, name, branch, commit):
     """Undo what this run made after a late failure: its worktree entry
     and checkout (worktree remove --force, which runs no status), its
     branch if it is still at the base commit, and its sandbox child (the
-    empty recovery store, the receipt). Returns what could not be
-    removed, for the refusal to name."""
-    left = []
+    empty recovery store, the receipt). The parent is opened again by
+    path (the run's descriptors may all be closed by then) and must be the
+    directory the run used. Returns what was removed and what was left."""
+    removed, left = [], []
+    path = parent / name / 'checkout'
     try:
         _, listed = git.run(repository, 'worktree', 'list', '--porcelain', '-z')
         if b'\0worktree ' + os.fsencode(path) + b'\0' in b'\0' + listed:
             git.run(repository, 'worktree', 'remove', '--force', '--', str(path))
+            removed.append('the worktree entry and its checkout')
     except (OSError, ValueError):
-        left.append(f'the worktree entry for {path} (git worktree prune removes it once the checkout is gone)')
+        left.append(f'the worktree entry for {path}')
     try:
         code, output = git.run(repository, 'rev-parse', '--verify', '--quiet', '--end-of-options',
                                f'refs/heads/{branch}', allowed=(0, 1), limit=1 << 16)
@@ -624,26 +678,38 @@ def roll_back(git, repository, parent_fd, name, path, branch, commit):
                 left.append(f'the branch {branch}, which moved')
             else:
                 git.run(repository, 'branch', '-D', '--', branch)
+                removed.append(f'the branch {branch}')
     except (OSError, ValueError):
         left.append(f'the branch {branch}')
     try:
+        parent_fd = provision.directory(parent)
+    except OSError:
+        left.append(f'the sandbox {parent / name}')
+        return removed, left
+    try:
+        value = os.fstat(parent_fd)
+        if (value.st_dev, value.st_ino) != parent_identity:
+            left.append(f'the sandbox {parent / name} (its parent path changed)')
+            return removed, left
         task_fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
         try:
             if 'checkout' in os.listdir(task_fd):
                 shutil.rmtree('checkout', dir_fd=task_fd)
-            for entry in ('provision.json',):
-                if entry in os.listdir(task_fd):
-                    os.unlink(entry, dir_fd=task_fd)
+            if 'provision.json' in os.listdir(task_fd):
+                os.unlink('provision.json', dir_fd=task_fd)
             if 'recovery' in os.listdir(task_fd):
                 os.rmdir('recovery', dir_fd=task_fd)
         finally:
             os.close(task_fd)
         os.rmdir(name, dir_fd=parent_fd)
+        removed.append(f'the sandbox {parent / name}')
     except FileNotFoundError:
         pass
     except OSError:
-        left.append(f'the sandbox {path.parent}')
-    return left
+        left.append(f'the sandbox {parent / name}')
+    finally:
+        os.close(parent_fd)
+    return removed, left
 
 
 def write_receipt(task_fd, receipt):
@@ -703,11 +769,14 @@ def make_children(parent_fd, names):
     task_fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
     children = {}
     try:
+        # The caller's umask may have taken bits from the mode asked for.
+        os.fchmod(task_fd, 0o700)
         ids = {'session': provision.identity(task_fd)}
         for child in names:
             os.mkdir(child, mode=0o700, dir_fd=task_fd)
             fd = os.open(child, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=task_fd)
             children[child] = fd
+            os.fchmod(fd, 0o700)
             ids[child] = provision.identity(fd)
         if len({(v['device'], v['inode']) for v in ids.values()}) != 1 + len(names):
             raise ValueError('provisioned directory identity collision')
@@ -756,7 +825,10 @@ def provision_worktree(args, executable, actor, label):
     """A new git worktree of --repository at --base, on a new branch,
     whose --world-path the runner edits."""
     parts = world_path(args.world_path)
+    if sys.version_info < MIN_PYTHON:
+        raise ValueError('a worktree sandbox needs Python 3.11 or later')
     git = Git(find_git())
+    git.check_version()
     try:
         repository = args.repository.resolve(strict=True)
     except OSError as error:
@@ -774,6 +846,8 @@ def provision_worktree(args, executable, actor, label):
         if parent.is_relative_to(inside):
             raise ValueError('the destination parent may not be inside the repository or its git directory')
     parent_fd = provision.directory(parent)
+    value = os.fstat(parent_fd)
+    parent_identity = (value.st_dev, value.st_ino)
     held = []
     made = None
     try:
@@ -784,6 +858,9 @@ def provision_worktree(args, executable, actor, label):
         made = name
         checkout = where / 'checkout'
         add_worktree(git, repository, checkout, children['checkout'], branch, found['commit'])
+        # The attributes again, as the person's git will see them in the
+        # checkout (its own conditional includes among them).
+        check_attributes(git, checkout, found['commit'], found['world'], found['entries'])
         write_checkout(git, repository, children['checkout'], found['entries'])
         finish_worktree(git, repository, checkout, branch, found['commit'])
         world_fd = open_inside(children['checkout'], parts)
@@ -807,17 +884,18 @@ def provision_worktree(args, executable, actor, label):
     except BaseException as error:
         if made is None:
             raise
-        for fd in reversed(held):
+        # Every descriptor of the run is closed before the rollback opens
+        # any (after a failed exec, close_others already closed them).
+        for fd in (*reversed(held), parent_fd):
             close_quietly(fd)
-        held = []
-        left = roll_back(git, repository, parent_fd, made, parent / made / 'checkout', branch, found['commit'])
-        if left:
-            raise ValueError(f'{error}; rolling back left {", ".join(left)}') from error
-        raise
+        held, parent_fd = [], None
+        removed, left = roll_back(git, repository, parent, parent_identity, made, branch, found['commit'])
+        raise RolledBack(error, removed, left) from error
     finally:
         for fd in reversed(held):
             close_quietly(fd)
-        close_quietly(parent_fd)
+        if parent_fd is not None:
+            close_quietly(parent_fd)
 
 
 def main():
@@ -847,6 +925,9 @@ def main():
     if sys.platform != 'linux':
         raise ValueError('sandbox editing is supported only on Linux')
     executable = args.editor.resolve(strict=True) if args.editor else None
+    # The runner must start, or the sandbox would be made for nothing.
+    if executable is not None and not (executable.is_file() and os.access(executable, os.X_OK)):
+        raise ValueError('the editor must be an executable file')
     if args.world is not None:
         return provision_copy(args, executable, actor, label)
     return provision_worktree(args, executable, actor, label)
@@ -858,4 +939,6 @@ if __name__ == '__main__':
     except (OSError, ValueError) as error:
         # Escaped: an error can quote a path, and stderr may be a terminal.
         detail = json.dumps(str(error), ensure_ascii=True)[:MAX_NOTICE]
+        if isinstance(error, RolledBack):
+            raise SystemExit(f'sandbox provisioning refused and rolled back: {detail}') from error
         raise SystemExit(f'sandbox provisioning refused; preserve any created state for inspection: {detail}') from error

@@ -114,7 +114,8 @@ escaped the same way, and a non-zero exit.
 
 A sandbox is never reused, adopted or deleted, not even after a failure
 part-way: what was made is kept for inspection. (A worktree sandbox that
-fails before the runner starts is rolled back instead, below.) Remove old sandboxes by
+fails before the runner starts is rolled back instead,
+[below](#making-it).) Remove old sandboxes by
 hand when they are no longer wanted.
 
 ```text
@@ -189,26 +190,39 @@ helpers, automatic maintenance and submodule recursion.
 
 Because files are written as stored, nothing of the repository's
 checkout conversions applies: no filter, and no `core.autocrlf`,
-`core.eol`, `text`, `eol` or `working-tree-encoding`. A world whose files
-have a `filter` attribute at the base commit is refused, since its stored
-bytes are not its content. The person's own git looks at the files again
-later (the index is written without their status, so the first
-`git status` reads each file), under their own configuration; that is
-their decision, as it is in their own checkout.
+`core.eol`, `text` or `eol` (a file keeps the line endings it is stored
+with). The person's own git looks at every file again later (the index
+is written without the files' status, so the first `git status` reads
+each one) and would clean or re-encode a file whose stored bytes are not
+its checked-out form, showing changes the agent never made. So a
+repository is refused if any file in its tree has a `filter` attribute,
+except `filter=lfs` outside the world (cleaning a stored LFS pointer
+gives the same pointer), or a `working-tree-encoding`; a world file is
+refused with any filter, LFS among them. Line-ending conversions only
+normalise, so they show no change.
 
 ### Checks before anything is created
 
-Besides what it checks for a copy, the helper checks:
+Besides what it checks for a copy (and, for both, that the editor is an
+executable file), the helper checks:
 
+- that it runs on Python 3.11 or later and git 2.40 or later
+  (`shutil.rmtree` on a descriptor for a rollback, and
+  `git check-attr --source`);
 - that the repository is the top of a git work tree, and that the base
   resolves to a commit (it is resolved once, and everything after uses
   the commit);
 - the commit's whole tree, from one bounded listing: every path one git
-  itself would check out (no empty, `.` or `..` part, and no `.git` in
-  any case, nor followed by spaces or dots, as git's own path check), no
-  path twice, at most 128 parts, links at most 4,095 bytes, and no object
-  missing (a missing object is refused as an incomplete repository; it is
-  never fetched);
+  itself would put in an index (as observed of git's own path check,
+  with its default NTFS protection: no empty, `.` or `..` part, no
+  `.git` or `git~1` in any case, nor followed by spaces, dots or an NTFS
+  stream `:...`, and no link named `.gitmodules` or one of its short
+  names), no path twice, at most 128 parts, links at most 4,095 bytes,
+  and no object missing (a missing object is refused as an incomplete
+  repository; it is never fetched). The listing is read up to 64 MiB,
+  so a repository of more than about 600,000 entries is refused too;
+- every file's `filter` and `working-tree-encoding` attributes at the
+  commit, as above (`git check-attr`, which runs nothing);
 - that the world path is valid and is a directory at that commit,
   holding only regular files and directories within the copy's limits
   (65,536 entries, 65,536 files, 160 MiB counted as the stored blobs'
@@ -233,30 +247,40 @@ in it, and:
    digits, `_` and `-` made `-`, at most 64 characters, or `agent` if
    none is left), and checks, through the descriptor it holds, that git's
    `.git` file is all that appeared in the directory it made;
-2. writes the commit's tree into `checkout/` through descriptors, never
+2. checks the attributes again from the checkout, so that what the
+   person's git will see there (a conditional include, for example, that
+   only matches in the checkout) is checked too;
+3. writes the commit's tree into `checkout/` through descriptors, never
    following a link: directories 0700, files new (exclusive create) 0600,
    or 0700 for a file stored as executable, so git sees no mode change,
    as World's transactions need (they refuse files that reach different
    audiences); then syncs every file and directory;
-3. runs `git read-tree COMMIT` in the checkout for its index, and checks
+4. runs `git read-tree COMMIT` in the checkout for its index, and checks
    that HEAD and the branch are at the commit;
-4. passes `<sandbox>/checkout/<world path>`, opened through descriptors
+5. passes `<sandbox>/checkout/<world path>`, opened through descriptors
    one directory at a time, to the runner as its world, with
    `recovery/`.
 
-If any of this, or anything up to starting the runner, fails, the helper
-rolls back what this run made, and only that: the worktree entry and its
-checkout, the branch (if it still points at the base commit), and the
-sandbox's child. The refusal names anything the rollback could not
-remove.
+Every directory it makes is set to 0700 whatever the caller's umask.
+
+If any of this, or anything up to starting the runner (the runner's
+`exec` among it), fails, the helper rolls back what this run made, and
+only that: the worktree entry and its checkout, the branch (if it still
+points at the base commit), and the sandbox's child, which it reaches by
+opening the destination parent again by path and checking it is the
+same directory. The refusal says `refused and rolled back`, what was
+removed, and what was left.
 
 A limit: the helper holds the sandbox's directories by descriptor, but
 git is given the checkout's path. A process running as the same user
 that swaps one of the path's directories in the instant between the two
 could make git register the worktree elsewhere; the helper then finds no
-`.git` file in the directory it holds, refuses and rolls back, and what
-git made at the other place is left (the refusal names the worktree
-entry). This is the same-user boundary the rest of this page describes.
+`.git` file in the directory it holds, refuses and rolls back. If the
+path still leads to the other place at that moment, the rollback's
+`git worktree remove --force` removes the checkout git made there, which
+is whatever that place then holds; otherwise the refusal names the
+worktree entry it left. This is the same-user boundary the rest of this
+page describes.
 
 The receipt is `tilewright.sandbox-provision/2`. It records what `/1`
 does, with the roots `session`, `checkout`, `world` (the world path in
@@ -566,8 +590,10 @@ descriptors and streams the runner gets; and for a worktree sandbox, on a
 repository the test makes: the commit, the branch and the private modes,
 that `git diff` shows exactly what the runner wrote, that the source
 repository's work tree and branches are untouched, every refusal before
-any state (invalid paths, links, submodules, LFS pointers, filter
-attributes, missing objects, the limits at their boundaries), that a
+any state (invalid paths, NTFS names, links, submodules, LFS pointers,
+filter and encoding attributes anywhere, missing objects, the limits at
+their boundaries, an editor that cannot run), modes under a restrictive
+umask, that a
 hostile repository configuration, conditional includes among it, runs no
 hook, filter or fsmonitor and fetches nothing, and that a late failure
 is rolled back); the `tilewright-editor-sandbox`

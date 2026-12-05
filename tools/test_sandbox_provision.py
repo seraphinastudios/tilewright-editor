@@ -714,11 +714,10 @@ class WorktreeSandboxTests(unittest.TestCase):
     def armed(self, root, repo, how):
         """Arm `repo` with commands that leave a mark in `ran` when they
         run: hooks, an fsmonitor and a required smudge, clean and process
-        filter on README and tools/, defined directly or only through a
-        conditional include that matches a sandbox's checkout."""
-        (repo / '.gitattributes').write_bytes(b'README filter=evil\ntools/** filter=evil\n')
-        git(repo, 'add', '-A')
-        git(repo, 'commit', '-q', '-m', 'attributes')
+        filter, defined directly or only through a conditional include
+        that matches a sandbox's checkout. With an include, the filter is
+        also given to README through an attributes file only that include
+        names, so only the checkout's context sees it."""
         ran = root / 'ran'
         ran.mkdir()
         def script(name):
@@ -732,7 +731,8 @@ class WorktreeSandboxTests(unittest.TestCase):
         for hook in ('post-checkout', 'reference-transaction', 'post-index-change'):
             for directory in (hooks, repo / '.git' / 'hooks'):
                 target = directory / hook
-                target.write_text(f'#!/bin/sh\ntouch "{ran}/hook-{hook}-{directory.name}"\n')
+                where = 'configured' if directory == hooks else 'default'
+                target.write_text(f'#!/bin/sh\ntouch "{ran}/hook-{hook}-{where}"\n')
                 target.chmod(0o700)
         settings = [('core.hooksPath', str(hooks)), ('core.fsmonitor', str(script('fsmonitor'))),
                     ('filter.evil.smudge', str(script('smudge'))), ('filter.evil.clean', str(script('clean'))),
@@ -742,8 +742,10 @@ class WorktreeSandboxTests(unittest.TestCase):
             for key, value in settings:
                 git(repo, 'config', key, value)
         else:
+            attributes = root / 'attributes'
+            attributes.write_bytes(b'README filter=evil\n')
             included = root / 'included.cfg'
-            for key, value in settings:
+            for key, value in settings + [('core.attributesFile', str(attributes))]:
                 git(root, 'config', '--file', str(included), key, value)
             condition = {'onbranch': 'onbranch:agent/**', 'gitdir': 'gitdir:**/worktrees/**'}[how]
             git(repo, 'config', f'includeIf.{condition}.path', str(included))
@@ -754,45 +756,70 @@ class WorktreeSandboxTests(unittest.TestCase):
             with self.subTest(how=how), persistent_root(self) as temporary:
                 root = Path(temporary)
                 repo = repository(root)
+                # Taken before arming: the test's own git would run them.
+                before = repository_state(repo)
                 ran = self.armed(root, repo, how)
                 parent = root / 'sandboxes'
                 parent.mkdir()
                 result = run(*worktree_arguments(repo, parent, base='main'))
-                self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(list(ran.iterdir()), [])
-                checkout = Path(notice(result)['sandbox']) / 'checkout'
-                # Each blob is written as git stores it, all of it.
-                self.assertEqual((checkout / 'content/world/world.jsonc').read_bytes(), b'{"original": "later"}\n')
-                self.assertEqual((checkout / 'README').read_bytes(), b'readme\n')
-                self.assertEqual((checkout / 'tools/run.sh').read_bytes(), b'#!/bin/sh\n')
+                if how == 'direct':
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    checkout = Path(notice(result)['sandbox']) / 'checkout'
+                    self.assertEqual((checkout / 'content/world/world.jsonc').read_bytes(),
+                                     b'{"original": "later"}\n')
+                    self.assertEqual((checkout / 'README').read_bytes(), b'readme\n')
+                else:
+                    # The filter only the checkout's context sees is found
+                    # there, after the worktree was added, and the run is
+                    # rolled back; nothing ran on the way.
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(b'filter attribute', result.stderr)
+                    self.assertIn(b'rolled back', result.stderr)
+                    self.assertIn(b'nothing left', result.stderr)
+                    self.assertEqual(list(parent.iterdir()), [])
+                    # (The test's own git status here may run the default
+                    # hooks; the helper's never did, as checked above.)
+                    self.assertEqual(repository_state(repo), before)
                 # The control: plain git in a checkout of such a branch
                 # does run it.
                 control = root / 'control'
                 subprocess.run(['git', '-C', str(repo), 'worktree', 'add', '-b', 'agent/control', str(control)],
                                capture_output=True, stdin=subprocess.DEVNULL, env=GIT_ENVIRONMENT, check=False,
                                timeout=60)
-                self.assertTrue({'smudge', 'process'} & {path.name for path in ran.iterdir()},
-                                sorted(path.name for path in ran.iterdir()))
+                self.assertNotEqual(list(ran.iterdir()), [])
 
-    def test_a_world_file_with_a_filter_attribute_is_refused(self):
+    def test_filter_and_encoding_attributes_are_refused_anywhere_but_lfs_outside_the_world(self):
         with persistent_root(self) as temporary:
             root = Path(temporary)
             repo = repository(root)
-            (repo / '.gitattributes').write_bytes(b'*.jsonc filter=anything\n')
-            git(repo, 'add', '-A')
-            git(repo, 'commit', '-q', '-m', 'attributes')
             parent = root / 'sandboxes'
             parent.mkdir()
-            before = repository_state(repo)
-            result = run(*worktree_arguments(repo, parent, base='main'))
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn(b'filter attribute', result.stderr)
-            self.assertEqual(list(parent.iterdir()), [])
-            self.assertEqual(repository_state(repo), before)
-            # An attribute that unsets the filter is no filter.
-            (repo / '.gitattributes').write_bytes(b'*.jsonc -filter\n')
-            git(repo, 'commit', '-q', '-a', '-m', 'unset')
-            self.assertEqual(run(*worktree_arguments(repo, parent, base='main')).returncode, 0)
+            cases = (('*.jsonc filter=anything', False, b'filter attribute'),
+                     ('README filter=rot', False, b'filter attribute'),
+                     ('content/world/** filter=lfs', False, b'filter attribute'),
+                     ('README working-tree-encoding=ISO-8859-1', False, b'working-tree-encoding'),
+                     ('README filter=lfs', True, None),
+                     ('*.jsonc -filter', True, None),
+                     ('README -working-tree-encoding text eol=crlf', True, None))
+            for line, fits, words in cases:
+                (repo / '.gitattributes').write_bytes(line.encode() + b'\n')
+                git(repo, 'add', '-A')
+                git(repo, 'commit', '-q', '-m', line)
+                before = repository_state(repo)
+                count = len(list(parent.iterdir()))
+                result = run(*worktree_arguments(repo, parent, base='main'))
+                if fits:
+                    self.assertEqual(result.returncode, 0, (line, result.stderr))
+                    checkout = Path(notice(result)['sandbox']) / 'checkout'
+                    self.assertEqual((checkout / 'README').read_bytes(), b'readme\n', line)
+                    # The person's git sees no change the agent did not make.
+                    self.assertEqual(git(checkout, 'status', '--porcelain', '--untracked-files=all'), '', line)
+                    continue
+                self.assertNotEqual(result.returncode, 0, line)
+                self.assertIn(words, result.stderr, line)
+                self.assertEqual(len(list(parent.iterdir())), count, line)
+                self.assertEqual(repository_state(repo), before, line)
 
     def test_a_missing_object_is_refused_and_nothing_is_fetched(self):
         with persistent_root(self) as temporary:
@@ -896,9 +923,14 @@ class WorktreeSandboxTests(unittest.TestCase):
             blob = git(repo, 'hash-object', '-w', '--stdin', stdin=b'[core]\n').strip()
             base_tree = git(repo, 'rev-parse', 'base^{tree}').strip()
             before = repository_state(repo)
-            for bad in ('.git', '.GIT', '.git ', '.Git.', '..', '.'):
-                inner = git(repo, 'mktree', stdin=f'100644 blob {blob}\tconfig\n'.encode()).strip()
-                other = git(repo, 'mktree', stdin=f'040000 tree {inner}\t{bad}\n'.encode()).strip()
+            inner = git(repo, 'mktree', stdin=f'100644 blob {blob}\tconfig\n'.encode()).strip()
+            for bad in ('040000 tree {inner}\t.git', '040000 tree {inner}\t.GIT', '040000 tree {inner}\t.git ',
+                        '040000 tree {inner}\t.Git.', '040000 tree {inner}\t..', '040000 tree {inner}\t.',
+                        '040000 tree {inner}\tGIT~1', '100644 blob {blob}\tgit~1.', '100644 blob {blob}\t.git::$DATA',
+                        '120000 blob {blob}\t.gitmodules', '120000 blob {blob}\t.GitModules ',
+                        '120000 blob {blob}\tgitmod~1', '120000 blob {blob}\tGI7EBA~2'):
+                bad = bad.format(inner=inner, blob=blob)
+                other = git(repo, 'mktree', stdin=f'{bad}\n'.encode()).strip()
                 listing = git(repo, 'ls-tree', base_tree) + f'040000 tree {other}\tother\n'
                 commit = git(repo, 'commit-tree', git(repo, 'mktree', stdin=listing.encode()).strip(),
                              '-m', 'bad').strip()
@@ -938,20 +970,65 @@ class WorktreeSandboxTests(unittest.TestCase):
             parent.mkdir()
             (parent / 'kept').mkdir()
             before = repository_state(repo)
-            for step in ('write_checkout', 'finish_worktree'):
+            # The last base also puts a submodule in the index, which
+            # worktree remove --force still removes.
+            git(repo, 'checkout', '-q', '-b', 'with-module', 'base')
+            git(repo, 'update-index', '--add', '--cacheinfo',
+                f'160000,{git(repo, "rev-parse", "base").strip()},vendor/module')
+            git(repo, 'commit', '-q', '-m', 'module')
+            git(repo, 'checkout', '-q', '-f', 'main')
+            before = repository_state(repo)
+            for step, base in (('write_checkout', 'base'), ('finish_worktree', 'base'),
+                               ('finish_worktree', 'with-module')):
                 real = getattr(sandbox, step)
                 def failing(*arguments, real=real):
                     real(*arguments)
                     raise ValueError('injected')
                 setattr(sandbox, step, failing)
                 try:
-                    with self.assertRaisesRegex(ValueError, '^injected$'):
-                        self.provision_here(*worktree_arguments(repo, parent))
+                    with self.assertRaisesRegex(
+                            ValueError, '^injected; rolled back: removed the worktree entry and its checkout, '
+                            'the branch agent/tester/[^ ]+, the sandbox [^;]+; nothing left$'):
+                        self.provision_here(*worktree_arguments(repo, parent, base=base))
                 finally:
                     setattr(sandbox, step, real)
                 self.assertEqual([path.name for path in parent.iterdir()], ['kept'], step)
                 self.assertEqual(repository_state(repo), before, step)
                 self.assertEqual(git(repo, 'worktree', 'list', '--porcelain').count('worktree '), 1, step)
+
+    def test_an_editor_that_cannot_run_is_refused_before_any_state(self):
+        with persistent_root(self) as temporary:
+            root = Path(temporary)
+            repo = repository(root)
+            parent = root / 'sandboxes'
+            parent.mkdir()
+            editor = root / 'not-executable'
+            editor.write_text('#!/bin/sh\n')
+            editor.chmod(0o600)
+            before = repository_state(repo)
+            for arguments in (worktree_arguments(repo, parent),
+                              ('--world', repo / 'content/world', '--destination-parent', parent,
+                               '--actor', 'agent:tester')):
+                for path in (editor, root):
+                    result = run(*arguments, '--editor', path)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(b'the editor must be an executable file', result.stderr)
+                    self.assertEqual(list(parent.iterdir()), [])
+            self.assertEqual(repository_state(repo), before)
+
+    def test_a_restrictive_umask_does_not_change_the_modes(self):
+        with persistent_root(self) as temporary:
+            root = Path(temporary)
+            repo = repository(root)
+            parent = root / 'sandboxes'
+            parent.mkdir()
+            result = subprocess.run([sys.executable, str(SCRIPT), *map(str, worktree_arguments(repo, parent))],
+                                    capture_output=True, check=False, umask=0o377)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            path = Path(notice(result)['sandbox'])
+            for entry in (path, path / 'recovery', path / 'checkout', path / 'checkout/content/world/nested'):
+                self.assertEqual(stat.S_IMODE(entry.stat().st_mode), 0o700, entry)
+            self.assertEqual(stat.S_IMODE((path / 'checkout/README').stat().st_mode), 0o600)
 
     def test_branch_names_and_world_paths(self):
         stamp = '20261205T000000Z'
@@ -961,6 +1038,11 @@ class WorktreeSandboxTests(unittest.TestCase):
             self.assertEqual(sandbox.branch_name(actor, stamp, 'abcd1234'), f'agent/{name}/{stamp}-abcd1234')
         self.assertEqual(sandbox.world_path('content/world'), ('content', 'world'))
         self.assertEqual(sandbox.world_path('w'), ('w',))
+        for name, link, valid in ((b'git~2', False, True), (b'GIT~1', False, False), (b'git~1 .', False, False),
+                                  (b'.gitmodules', False, True), (b'.gitmodules', True, False),
+                                  (b'gitmod~4', True, False), (b'gitmod~5', True, True), (b'gi7eba~9', True, False),
+                                  (b'gi7eba~10', True, True), (b'.gitattributes', True, True)):
+            self.assertEqual(sandbox.valid_component(name, link=link), valid, name)
         for bad in ('', '.', '..', '/w', 'w/', 'a//b', 'a/./b', 'a/../b', 'a\\b', '.git/x', 'a/.GIT', 'a\nb',
                     'x' * 4097):
             with self.assertRaises(ValueError, msg=bad):

@@ -196,16 +196,20 @@ has the details):
   different audiences). Git runs with a clean environment, no transport
   (`GIT_ALLOW_PROTOCOL` empty), no lazy fetch, umask 077 and bounded
   output; hooks, fsmonitor and the rest are switched off on its command
-  line as defence in depth. Checkout conversions (filters, line endings,
-  encodings) do not apply, and a world with a `filter` attribute is
-  refused.
+  line as defence in depth. Checkout conversions do not apply, so a
+  repository with a `filter` attribute anywhere (but `filter=lfs`
+  outside the world) or a `working-tree-encoding` is refused: the
+  person's git would clean or re-encode those files and show changes the
+  agent never made. The attributes are checked before anything is made
+  and again from the new checkout.
 - **Everything is checked before anything is created:** the repository,
-  the commit, every path of the commit's tree (as git's own path check,
-  at most 128 parts, nothing missing), the world path (a tree at the
-  commit, within the copy's limits, with no link, submodule, Git LFS
-  pointer or filter attribute), the free branch name and where the
-  sandbox goes (on persistent local storage, not inside the repository
-  or its git directories).
+  the commit, every path of the commit's tree (as git's own path check
+  with NTFS protection, at most 128 parts, nothing missing), the world
+  path (a tree at the commit, within the copy's limits, with no link,
+  submodule, Git LFS pointer or filter attribute), the editor
+  (executable), Python 3.11 and git 2.40, the free branch name and where
+  the sandbox goes (on persistent local storage, not inside the
+  repository or its git directories).
 - **A late failure rolls back** what that run made (its worktree entry
   and checkout, its branch, its sandbox child) and names anything it
   could not remove. A run that started is never removed automatically.
