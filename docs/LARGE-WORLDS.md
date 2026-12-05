@@ -139,10 +139,11 @@ nothing, with no sign; so does an index that was not loaded with the base
 World. Each call uses the options the document was opened with, the ones
 its World and index were loaded under, and the document's World and index
 come from one load, so reuse is always possible. World gives no count of
-the chunks it takes, so `the_edit_path_gives_what_full_loads_give`, which
-runs with the workspace's tests, checks only that the results are the same
-(the preview, and the World and index of the reopen after a commit, undo
-and redo), as does the document crate's
+the chunks it takes, so the checks that run with the workspace's tests
+compare results only: `the_edit_path_gives_what_full_loads_give` (the
+preview), `the_reopen_after_commit_undo_and_redo_gives_what_a_full_indexed_load_gives`
+(the World and index of each reopen; Unix only, as a History continues only
+after a durable publication) and the document crate's
 `an_indexed_reload_gives_the_world_and_index_a_full_indexed_load_gives`.
 `the_edit_path_reuses_the_chunks_that_did_not_change`, ignored by default,
 shows the reuse by time. On about 600 chunks of 64 objects it runs a full

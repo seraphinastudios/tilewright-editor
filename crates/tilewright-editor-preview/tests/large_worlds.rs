@@ -208,9 +208,8 @@ fn full_preview(document: &WorldDocument) -> tilewright_edit::Plan {
 }
 
 /// The edit path plans and checks from the document's World (World's
-/// `plan_from` and `load_next`), and the reopen after a commit, undo or
-/// redo loads from the document's World and index (`load_indexed_next`),
-/// which only saves work: what they give is what full loads give.
+/// `plan_from` and `load_next`), which only saves work: what it gives is
+/// what full loads give.
 #[test]
 fn the_edit_path_gives_what_full_loads_give() {
     let (_directory, root) = generated(6, 16);
@@ -231,7 +230,20 @@ fn the_edit_path_gives_what_full_loads_give() {
     assert_eq!(preview.files(), planned.files());
     assert_eq!(preview.sealed(), planned.sealed());
     assert_eq!(preview.inverse(), planned.inverse());
-    // Commit, undo and redo each reopen the document from the one before.
+}
+
+/// The reopen after a commit, undo or redo loads from the document's World
+/// and index (World's `load_indexed_next`), which only saves work: each
+/// reopened World and index are those of a full indexed load. A History
+/// continues only after a durable publication, which Windows cannot give
+/// (`tilewright-editor-commands`' history tests), so this runs on Unix; the
+/// document crate's `an_indexed_reload_gives_the_world_and_index_a_full_indexed_load_gives`
+/// checks the same reload on every platform.
+#[cfg(unix)]
+#[test]
+fn the_reopen_after_commit_undo_and_redo_gives_what_a_full_indexed_load_gives() {
+    let (_directory, root) = generated(6, 16);
+    let document = WorldDocument::open_prototype(&root).unwrap();
     let mut history = History::new(document);
     let options = PublishOptions {
         unchecked_access: true,
