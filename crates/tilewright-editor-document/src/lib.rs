@@ -33,8 +33,8 @@ pub const MAXIMUM_DIAGNOSTICS: usize = 256;
 /// One chunk is one file, so 16,384 files hold one plane at the preview's
 /// 8,192-chunk plane budget and its definitions, or almost two such planes
 /// (the world's other files need room too). Cost follows source bytes, not
-/// files: at 64 MiB the worst accepted edit takes about 3.6 s and the
-/// benchmark peaks at about 2.7 GB (`docs/LARGE-WORLDS.md`).
+/// files: at 64 MiB the worst accepted edit takes about 2.2 s and the
+/// benchmark peaks at about 2.4 GB (`docs/LARGE-WORLDS.md`).
 pub fn prototype_load_options() -> LoadOptions {
     let mut options = load_options();
     options.maximum_files = 16_384;
