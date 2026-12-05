@@ -6,7 +6,9 @@
 //! it; a script drives the runner over its standard input and output,
 //! editing steps in the sandbox's copy; what it published stays in that
 //! copy, for a person to review as a difference, and the source tree is
-//! untouched.
+//! untouched. A second run does the same in a sandbox that is a git
+//! worktree of a repository made at test time, where `git status` and
+//! `git diff` show what the agent published.
 //!
 //! The provisioner refuses volatile storage: run with
 //! `TILEWRIGHT_CHECKED_TEST_ROOT` (or `TMPDIR`) on persistent local
@@ -15,6 +17,7 @@
 
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
@@ -84,11 +87,14 @@ struct Runner {
 
 impl Runner {
     fn start(source: &Path, parent: &Path) -> Self {
+        Self::start_with(&[OsStr::new("--world"), source.as_os_str()], parent)
+    }
+    /// The provisioner with `world` (`--world` or the git options).
+    fn start_with(world: &[&OsStr], parent: &Path) -> Self {
         let mut child = Command::new("python3")
             .arg("-I")
             .arg(repository().join("tools/provision-sandbox.py"))
-            .arg("--world")
-            .arg(source)
+            .args(world)
             .arg("--destination-parent")
             .arg(parent)
             .args(["--actor", AGENT, "--client-label", LABEL, "--editor"])
@@ -292,6 +298,157 @@ fn a_sandbox_run_edits_only_its_own_copy() {
     );
     // The fixture itself was never touched.
     assert_eq!(tree(&fixture_world("prototype-neutral")), fixture);
+}
+
+/// git for the test's own repository: none of the person's configuration.
+fn git(directory: &Path, arguments: &[&str]) -> String {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(directory)
+        .args(arguments)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_AUTHOR_NAME", "fixture")
+        .env("GIT_AUTHOR_EMAIL", "fixture@example.invalid")
+        .env("GIT_COMMITTER_NAME", "fixture")
+        .env("GIT_COMMITTER_EMAIL", "fixture@example.invalid")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "git {arguments:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap()
+}
+
+#[test]
+fn a_worktree_sandbox_run_leaves_its_change_in_git() {
+    let scratch = scratch();
+    let root = scratch.path();
+    // A content repository made here: the neutral fixture at
+    // content/world, and a file beside it.
+    let content = root.join("content-repository");
+    let world = content.join("content/world");
+    copy_tree(&fixture_world("prototype-neutral"), &world);
+    std::fs::write(content.join("README"), "readme\n").unwrap();
+    git(
+        root,
+        &["init", "-q", "-b", "main", content.to_str().unwrap()],
+    );
+    git(&content, &["add", "-A"]);
+    git(&content, &["commit", "-q", "-m", "fixture"]);
+    let base = git(&content, &["rev-parse", "HEAD"]).trim().to_owned();
+    let refs = git(
+        &content,
+        &["for-each-ref", "--format=%(refname) %(objectname)"],
+    );
+    let original = tree(&content.join("content"));
+    let parent = root.join("sandboxes");
+    std::fs::create_dir(&parent).unwrap();
+
+    let mut runner = Runner::start_with(
+        &[
+            OsStr::new("--repository"),
+            content.as_os_str(),
+            OsStr::new("--base"),
+            OsStr::new("main"),
+            OsStr::new("--world-path"),
+            OsStr::new("content/world"),
+        ],
+        &parent,
+    );
+    runner.step(json!({"kind": "move", "uid": "marker_1", "x": 4, "y": 2}));
+    let placed = runner.step(
+        json!({"kind": "place", "plane": "main", "layer": 0, "x": 2, "y": 2, "proto": "stone"}),
+    );
+    let assigned = placed["applied"]["placed"].as_str().unwrap().to_owned();
+    runner
+        .step(json!({"kind": "create_anchor", "plane": "main", "anchor": "camp", "x": 2, "y": 2}));
+    assert_eq!(runner.simple("undo")["state"]["undo"], 2);
+    let status = runner.simple("status");
+    assert_eq!(status["state"]["undo"], 2);
+    runner.simple("quit");
+    drop(runner.input);
+    let exit = runner.child.wait().unwrap();
+    let mut stderr = String::new();
+    std::io::Read::read_to_string(&mut runner.child.stderr.take().unwrap(), &mut stderr).unwrap();
+    assert!(exit.success(), "{stderr}");
+    let notice: Value = serde_json::from_str(
+        stderr
+            .lines()
+            .next()
+            .unwrap()
+            .strip_prefix("tilewright sandbox: ")
+            .unwrap(),
+    )
+    .unwrap();
+    let sandbox = PathBuf::from(notice["sandbox"].as_str().unwrap());
+    let receipt: Value =
+        serde_json::from_slice(&std::fs::read(sandbox.join("provision.json")).unwrap()).unwrap();
+    assert_eq!(receipt["format"], "tilewright.sandbox-provision/2");
+    assert_eq!(receipt["git"]["base"], base.as_str());
+    assert_eq!(receipt["git"]["world_path"], "content/world");
+    let branch = receipt["git"]["branch"].as_str().unwrap().to_owned();
+    assert!(branch.starts_with("agent/e2e/"), "{branch}");
+    let entries: Vec<String> = tree(&sandbox)
+        .into_keys()
+        .filter(|path| !path.contains('/'))
+        .collect();
+    assert_eq!(entries, ["checkout", "provision.json", "recovery"]);
+
+    // git shows what was published, and only that: modified files in the
+    // world, nothing untracked, nothing outside it, nothing committed.
+    let checkout = sandbox.join("checkout");
+    assert_eq!(git(&checkout, &["rev-parse", "HEAD"]).trim(), base);
+    let changed = git(
+        &checkout,
+        &["status", "--porcelain", "--untracked-files=all"],
+    );
+    assert!(!changed.is_empty());
+    for line in changed.lines() {
+        assert!(line.starts_with(" M content/world/"), "{changed}");
+    }
+    let diff = git(&checkout, &["diff", "--no-ext-diff", "--no-color"]);
+    assert_eq!(
+        diff.lines()
+            .filter(|line| line.starts_with('+') && line.contains(assigned.as_str()))
+            .count(),
+        1,
+        "{diff}"
+    );
+    assert!(
+        !diff.contains("\"camp\""),
+        "the undone anchor is not in the diff: {diff}"
+    );
+
+    // The source repository: its files, its branch and its other refs are
+    // as they were; it gained the sandbox's branch at the base.
+    assert_eq!(tree(&content.join("content")), original);
+    assert_eq!(
+        git(
+            &content,
+            &["status", "--porcelain", "--untracked-files=all"]
+        ),
+        ""
+    );
+    assert_eq!(
+        git(&content, &["symbolic-ref", "HEAD"]).trim(),
+        "refs/heads/main"
+    );
+    let mut expected: Vec<String> = refs.lines().map(str::to_owned).collect();
+    expected.push(format!("refs/heads/{branch} {base}"));
+    expected.sort();
+    let mut now: Vec<String> = git(
+        &content,
+        &["for-each-ref", "--format=%(refname) %(objectname)"],
+    )
+    .lines()
+    .map(str::to_owned)
+    .collect();
+    now.sort();
+    assert_eq!(now, expected);
 }
 
 fn status_receipt(notice: &Value) -> String {
