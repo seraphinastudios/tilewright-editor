@@ -917,6 +917,13 @@ fn benchmark_application() -> (tempfile::TempDir, Application) {
             chunk.as_object_mut().unwrap().remove("objects");
             let name = format!("{}_{}", to[0], to[1]);
             fs::write(path(&name), serde_json::to_vec_pretty(&chunk).unwrap()).unwrap();
+            // Private like the copied files beside them, or World refuses
+            // to save into a tree other users could reach.
+            fs::set_permissions(
+                path(&name),
+                std::os::unix::fs::PermissionsExt::from_mode(0o600),
+            )
+            .unwrap();
         }
         wide_isometric(root);
         heights(root, -1000, 1000, |x, y| {
@@ -1004,10 +1011,8 @@ fn a_large_stroke_on_bent_ground_keeps_the_tint_zones_and_marks() {
             && status.ends_with("; release to apply. Too many cells to preview."),
         "{status}"
     );
-    // Ended, the suffix goes with the stroke. (It is interrupted rather
-    // than released: a release would save it, and saving new chunks at the
-    // plane's negative corner is refused for this fixture's file modes.)
-    app.interrupt_stroke();
+    // Released and saved, the suffix goes with the stroke.
+    app.finish_stroke().unwrap();
     assert!(app.tools.stroke().is_none());
     crate::prototype::workspace_presentation(&mut app).unwrap();
     assert!(
@@ -1015,6 +1020,7 @@ fn a_large_stroke_on_bent_ground_keeps_the_tint_zones_and_marks() {
         "{}",
         app.status_label()
     );
+    app.action(Action::Undo).unwrap();
     // With the zones off the same stroke's marks fit the same budget.
     route(&mut app, &key(Keycode::O)).unwrap();
     acknowledge_ui(&mut app);
