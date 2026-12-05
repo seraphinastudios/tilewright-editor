@@ -13,10 +13,10 @@
 //! exists for roads, so nothing about a road is recorded but its cells.
 //!
 //! Grading is a second step ([`BuiltRoad`], [`RoadMemory`]): once a road's
-//! change is accepted the desktop remembers the cells that change
-//! recorded, and "Grade road" prepares an ordinary
+//! change is published the desktop remembers the cells that change
+//! recorded, and "Grade road" publishes an ordinary
 //! [`Action::FlattenHeights`] or [`Action::SmoothHeights`] over exactly
-//! those cells, for a second Review and a second Undo step. Nothing new is
+//! those cells, as a second Undo step. Nothing new is
 //! recorded for that either.
 use tilewright_editor_preview::PreviewCatalog;
 use tilewright_source::World;
@@ -276,37 +276,30 @@ struct Anchor {
     view: (String, i32, [i64; 4]),
 }
 
-/// What the desktop remembers of the last road, through Review and
-/// History: the road a change about to be prepared comes from (staged),
-/// the road the pending change comes from, and the road whose change, or
-/// a grade of it, was the last one accepted.
+/// What the desktop remembers of the last road through History: the road
+/// the change about to be dispatched comes from (staged), and the road
+/// whose change, or a grade of it, was the last one published.
 ///
 /// The remembered road is kept only while nothing could make its cells
-/// stale or surprising: it is the road of the last accepted change (or of
+/// stale or surprising: it is the road of the last published change (or of
 /// a grade of it, which leaves the cells the road's), at the committed
-/// revision and active view that Accept produced. Any other accepted
-/// change, an accepted Undo or Redo (of the road, a grade or anything
-/// else) drop it, and a committed revision or view that differs from its
-/// own hides it on every read and forgets it for good at the next
-/// [`Self::settle`]. Nothing else does: a Reopen, which only checks that
-/// the files still hold the committed World, keeps it, and a change of
-/// the World or catalog on disk pauses or blocks every edit, grades
-/// included. Cancelling a pending change, the road's own or a
-/// grade's, keeps it.
+/// revision and active view that publication produced. Any other published
+/// change, and any Undo or Redo (of the road, a grade or anything else),
+/// drop it, and a committed revision or view that differs from its own
+/// hides it on every read and forgets it for good at the next
+/// [`Self::settle`]. Nothing else does: a refused dispatch, or a Reopen,
+/// which only checks that the files still hold the committed World, keeps
+/// it, and a change of the World or catalog on disk pauses or blocks every
+/// edit, grades included.
 #[derive(Clone, Debug, Default)]
 pub struct RoadMemory {
     staged: Option<BuiltRoad>,
-    pending: Option<BuiltRoad>,
-    accepted: Option<(BuiltRoad, Anchor)>,
+    published: Option<(BuiltRoad, Anchor)>,
 }
 
 /// What one dispatch did, for [`RoadMemory::settle`].
 #[derive(Clone, Copy, Debug)]
 pub struct Settled<'a> {
-    /// Whether a change was pending before the dispatch.
-    pub was_pending: bool,
-    /// Whether a change is pending after it.
-    pub pending: bool,
     /// The committed revision before the dispatch.
     pub before: [u8; 32],
     /// The committed revision after it.
@@ -316,7 +309,7 @@ pub struct Settled<'a> {
 }
 
 impl RoadMemory {
-    /// Name `road` as the origin of the change the next dispatch prepares:
+    /// Name `road` as the origin of the change the next dispatch publishes:
     /// the road's own paint or scatter, or a grade of the remembered road.
     /// [`Self::settle`] consumes it whatever the dispatch does, and
     /// [`Self::unstage`] drops it when no dispatch follows.
@@ -327,18 +320,16 @@ impl RoadMemory {
     pub fn unstage(&mut self) {
         self.staged = None;
     }
-    /// Account for one dispatch (every edit, review and history action
-    /// goes through one): a commit (the committed
-    /// revision moved) remembers the pending change's road, if it had
-    /// one, and forgets the remembered road otherwise; a newly prepared
-    /// change takes the staged road as its origin; no pending change
-    /// leaves no pending road. Then a remembered road whose revision or
+    /// Account for one dispatch (every edit and history action goes
+    /// through one): a publication (the committed revision moved)
+    /// remembers the staged road, if the dispatch had one, and forgets the
+    /// remembered road otherwise. Then a remembered road whose revision or
     /// view is not the current one is forgotten.
     pub fn settle(&mut self, settled: Settled<'_>) {
         let staged = self.staged.take();
         if settled.after != settled.before {
             let view = settled.view;
-            self.accepted = self.pending.take().map(|road| {
+            self.published = staged.map(|road| {
                 (
                     road,
                     Anchor {
@@ -348,34 +339,22 @@ impl RoadMemory {
                 )
             });
         }
-        if settled.pending {
-            if !settled.was_pending {
-                self.pending = staged;
-            }
-        } else {
-            self.pending = None;
-        }
         if self
-            .accepted
+            .published
             .as_ref()
             .is_some_and(|(_, anchor)| !anchor.holds(settled.after, settled.view))
         {
-            self.accepted = None;
+            self.published = None;
         }
     }
     /// The remembered road, when its revision and view are `revision` and
     /// `view`: the committed World's and the active view's now.
     #[must_use]
     pub fn road(&self, revision: [u8; 32], view: (&str, i32, [i64; 4])) -> Option<&BuiltRoad> {
-        self.accepted
+        self.published
             .as_ref()
             .filter(|(_, anchor)| anchor.holds(revision, view))
             .map(|(road, _)| road)
-    }
-    /// The road the pending change comes from, if it is one.
-    #[must_use]
-    pub fn pending(&self) -> Option<&BuiltRoad> {
-        self.pending.as_ref()
     }
 }
 
@@ -481,7 +460,7 @@ mod tests {
         assert_eq!(built.first(), [3, 1]);
         assert_eq!(built.cells()[0], [0, 1]);
         // Only a paint or scatter of the road's own plane and layer.
-        assert!(BuiltRoad::of(&road, &Action::Accept).is_none());
+        assert!(BuiltRoad::of(&road, &Action::Undo).is_none());
         let Action::PaintStroke {
             plane,
             layer,
@@ -506,90 +485,72 @@ mod tests {
 
     const VIEW: (&str, i32, [i64; 4]) = ("main", 0, [0, 0, 8, 6]);
 
-    fn settled(was_pending: bool, pending: bool, before: u8, after: u8) -> Settled<'static> {
+    fn settled(before: u8, after: u8) -> Settled<'static> {
         Settled {
-            was_pending,
-            pending,
             before: [before; 32],
             after: [after; 32],
             view: VIEW,
         }
     }
 
-    /// Prepare (staged or not), then accept: the memory after the commit.
-    fn commit(memory: &mut RoadMemory, staged: Option<BuiltRoad>, from: u8, to: u8) {
+    /// Publish (staged or not): the memory after it.
+    fn publish(memory: &mut RoadMemory, staged: Option<BuiltRoad>, from: u8, to: u8) {
         if let Some(road) = staged {
             memory.stage(road);
         }
-        memory.settle(settled(false, true, from, from));
-        memory.settle(settled(true, false, from, to));
+        memory.settle(settled(from, to));
     }
 
     #[test]
     fn the_remembered_road_lives_only_as_long_as_its_cells() {
         let road = built(&[[0, 1], [3, 1]]);
         let mut memory = RoadMemory::default();
-        // Prepared and cancelled: nothing remembered, nothing pending.
+        // Refused: nothing remembered.
         memory.stage(road.clone());
-        memory.settle(settled(false, true, 1, 1));
-        assert_eq!(memory.pending(), Some(&road));
+        memory.settle(settled(1, 1));
         assert!(memory.road([1; 32], VIEW).is_none());
-        memory.settle(settled(true, false, 1, 1));
-        assert!(memory.pending().is_none());
-        assert!(memory.road([1; 32], VIEW).is_none());
-        // Accepted: remembered at the new revision and this view only.
-        commit(&mut memory, Some(road.clone()), 1, 2);
+        // Published: remembered at the new revision and this view only.
+        publish(&mut memory, Some(road.clone()), 1, 2);
         assert_eq!(memory.road([2; 32], VIEW), Some(&road));
         assert!(memory.road([1; 32], VIEW).is_none());
         assert!(memory.road([2; 32], ("main", 1, VIEW.2)).is_none());
         assert!(memory.road([2; 32], ("other", 0, VIEW.2)).is_none());
         assert!(memory.road([2; 32], ("main", 0, [0, 0, 8, 7])).is_none());
-        // A grade prepared and cancelled keeps it; a grade accepted keeps
-        // it at the grade's revision.
+        // A refused grade keeps it; a published grade keeps it at the
+        // grade's revision.
         memory.stage(road.clone());
-        memory.settle(settled(false, true, 2, 2));
-        memory.settle(settled(true, false, 2, 2));
+        memory.settle(settled(2, 2));
         assert_eq!(memory.road([2; 32], VIEW), Some(&road));
-        commit(&mut memory, Some(road.clone()), 2, 3);
+        publish(&mut memory, Some(road.clone()), 2, 3);
         assert_eq!(memory.road([3; 32], VIEW), Some(&road));
         // A refused dispatch consumes the staged road: a later change
-        // prepared without one is not the road's.
+        // published without one is not the road's.
         memory.stage(built(&[[5, 5], [6, 5]]));
-        memory.settle(settled(false, false, 3, 3));
+        memory.settle(settled(3, 3));
         assert_eq!(memory.road([3; 32], VIEW), Some(&road));
-        // Anything else accepted (an edit, an Undo, a Redo) drops it, and
+        // Anything else published (an edit, an Undo, a Redo) drops it, and
         // it does not come back when the revision does.
-        commit(&mut memory, None, 3, 2);
+        publish(&mut memory, None, 3, 2);
         assert!(memory.road([2; 32], VIEW).is_none());
         assert!(memory.road([3; 32], VIEW).is_none());
-        commit(&mut memory, None, 2, 3);
+        publish(&mut memory, None, 2, 3);
         assert!(memory.road([3; 32], VIEW).is_none());
     }
 
     #[test]
-    fn a_staged_road_never_attaches_to_a_change_already_pending() {
+    fn an_unstaged_road_is_gone_and_a_moved_view_forgets_the_road() {
         let road = built(&[[0, 1], [3, 1]]);
         let mut memory = RoadMemory::default();
-        // A stroke is pending; a road staged for a dispatch that the
-        // pending change refuses stays unattached, and accepting the
-        // stroke remembers nothing.
-        memory.settle(settled(false, true, 1, 1));
-        memory.stage(road.clone());
-        memory.settle(settled(true, true, 1, 1));
-        assert!(memory.pending().is_none());
-        memory.settle(settled(true, false, 1, 2));
-        assert!(memory.road([2; 32], VIEW).is_none());
-        // An unstaged road is gone too.
         memory.stage(road.clone());
         memory.unstage();
-        memory.settle(settled(false, true, 2, 2));
-        assert!(memory.pending().is_none());
-        // A commit seen with a revision or view that does not hold the
+        memory.settle(settled(1, 2));
+        assert!(memory.road([2; 32], VIEW).is_none());
+        // A dispatch seen with a revision or view that does not hold the
         // road forgets it at once.
-        commit(&mut memory, Some(road.clone()), 2, 3);
+        publish(&mut memory, Some(road.clone()), 2, 3);
         memory.settle(Settled {
             view: ("main", 0, [0, 0, 9, 9]),
-            ..settled(false, false, 3, 3)
+            ..settled(3, 3)
         });
         assert!(memory.road([3; 32], VIEW).is_none());
     }

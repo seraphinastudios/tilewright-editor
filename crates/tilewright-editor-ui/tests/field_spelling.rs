@@ -95,9 +95,16 @@ fn canonical(text: &str) -> String {
     document.canonical(document.root())
 }
 
-/// The canonical text of the pending transaction's first `expect`.
-fn pending_expect(session: &Session) -> String {
-    let sealed = session.history().pending().unwrap().sealed();
+/// The canonical text of the first `expect` of the transaction the
+/// session prepares for `action`, which it does not publish.
+fn prepared_expect(
+    session: &mut Session,
+    action: Action,
+) -> Result<String, tilewright_editor_ui::SessionError> {
+    session.dry_run(action, |prepared| first_expect(prepared.change.sealed()))
+}
+/// The canonical text of a sealed transaction's first `expect`.
+fn first_expect(sealed: &str) -> String {
     let document =
         tilewright_jsonc::Document::parse(sealed, &tilewright_jsonc::Limits::default()).unwrap();
     let operation = &document
@@ -162,15 +169,13 @@ fn a_stored_value_is_expected_as_the_source_spells_it() {
         let path = dir.path().join(CHUNK);
         let original = fs::read_to_string(&path).unwrap();
         let mut records = Records::default();
+        let action = set(&session, field, value.clone());
+        let expect = prepared_expect(&mut session, action)
+            .unwrap_or_else(|error| panic!("{field} stored as {stored}: {error}"));
+        assert_eq!(expect, canonical(stored), "{field} {stored}");
         session
             .dispatch(set(&session, field, value.clone()), &mut records)
-            .unwrap_or_else(|error| panic!("{field} stored as {stored}: {error}"));
-        assert_eq!(
-            pending_expect(&session),
-            canonical(stored),
-            "{field} {stored}"
-        );
-        session.dispatch(Action::Accept, &mut records).unwrap();
+            .unwrap();
         let written = serde_json::to_string(value).unwrap();
         assert_eq!(
             fs::read_to_string(&path).unwrap(),
@@ -183,22 +188,17 @@ fn a_stored_value_is_expected_as_the_source_spells_it() {
         );
         // The inverse World built restores the exact spelling.
         session.dispatch(Action::Undo, &mut records).unwrap();
-        session.dispatch(Action::Accept, &mut records).unwrap();
         assert_eq!(
             fs::read_to_string(&path).unwrap(),
             original,
             "{field} {stored}"
         );
         // And the stored spelling is expected again after the round trip.
-        session
-            .dispatch(set(&session, field, value.clone()), &mut records)
+        let action = set(&session, field, value.clone());
+        let expect = prepared_expect(&mut session, action)
             .unwrap_or_else(|error| panic!("{field} restored as {stored}: {error}"));
-        assert_eq!(
-            pending_expect(&session),
-            canonical(stored),
-            "{field} {stored}"
-        );
-        session.dispatch(Action::Cancel, &mut records).unwrap();
+        assert_eq!(expect, canonical(stored), "{field} {stored}");
+        assert_eq!(records.0.len(), 2, "{field} {stored}");
     }
 }
 
@@ -246,18 +246,16 @@ fn the_inspector_edits_a_whole_number_and_writes_numbers_as_today() {
         }
         tools.input(typed).unwrap();
         let action = tools.build_action(&view, false).unwrap();
-        session
-            .dispatch(action, &mut records)
+        let expect = prepared_expect(&mut session, action.clone())
             .unwrap_or_else(|error| panic!("{typed}: {error}"));
-        assert_eq!(pending_expect(&session), "2");
-        session.dispatch(Action::Accept, &mut records).unwrap();
+        assert_eq!(expect, "2");
+        session.dispatch(action, &mut records).unwrap();
         assert_eq!(
             fs::read_to_string(&path).unwrap(),
             original.replacen("\"weight\": 2", &format!("\"weight\": {written}"), 1),
             "{typed}"
         );
         session.dispatch(Action::Undo, &mut records).unwrap();
-        session.dispatch(Action::Accept, &mut records).unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), original);
     }
 }
@@ -299,12 +297,12 @@ fn a_stored_list_or_object_is_expected_up_to_64_kib_of_canonical_text() {
         (spaced(65_537), false),
     ] {
         let (_dir, mut session) = fixture(&format!("{{\"data\": {stored}}}"));
-        let mut records = Records::default();
-        let result = session.dispatch(set(&session, "data", serde_json::json!(1)), &mut records);
+        let action = set(&session, "data", serde_json::json!(1));
+        let result = prepared_expect(&mut session, action);
         let length = canonical(&stored).len();
         if prepares {
-            result.unwrap_or_else(|error| panic!("{length}: {error}"));
-            assert_eq!(pending_expect(&session), canonical(&stored));
+            let expect = result.unwrap_or_else(|error| panic!("{length}: {error}"));
+            assert_eq!(expect, canonical(&stored));
         } else {
             let error = result.unwrap_err();
             assert_eq!(error.code(), RefusalCode::InputBudget, "{length}: {error}");

@@ -13,7 +13,7 @@
 //! editor's frame under the editor's own scene limits. Its geometry then
 //! serves pointer selection, caret steps and the input method area. The
 //! field is laid out without the shared crate's submit control: the
-//! editor's own Review control and Enter review. It is styled with the
+//! editor's own Apply control, Enter and leaving the field apply. It is styled with the
 //! editor's field row values (`workspace_render::FIELD_ROW_HEIGHT` and its
 //! neighbours), so it sits in its row with its text at the editor's text
 //! origin and size.

@@ -11,7 +11,6 @@ use tilewright_editor_preview::{
 use tilewright_source::World;
 
 use crate::Actor;
-use crate::review::{PendingSummary, REVIEW_LIMIT_MESSAGE, Review};
 use crate::uid::{OsUidSource, UidSource};
 
 mod anchor_edit;
@@ -74,7 +73,7 @@ pub enum Action {
         proto: String,
         expected: [u8; 32],
     },
-    /// One brush gesture: every covered cell in one reviewed `terrain.set`.
+    /// One brush gesture: every covered cell in one `terrain.set`.
     PaintStroke {
         plane: String,
         layer: i32,
@@ -89,7 +88,7 @@ pub enum Action {
     /// `contiguous`, the cells reachable from the start tile through edge
     /// neighbours that hold its value, within the view; without, every cell
     /// of the view holding that value. Those cells then go through the brush
-    /// stroke's planner: one reviewed `terrain.set` setting `proto`, each
+    /// stroke's planner: one `terrain.set` setting `proto`, each
     /// cell expecting its committed value, cells already holding `proto`
     /// left out.
     FillTerrain {
@@ -105,7 +104,7 @@ pub enum Action {
     /// One scatter brush gesture: each covered cell of the active view on
     /// ground grid `grid` gets a value of the catalog palette `palette`
     /// (`editing.palettes`), drawn by weight for that cell from `seed`
-    /// ([`crate::scatter`]), in one reviewed `terrain.set`. The palette is
+    /// ([`crate::scatter`]), in one `terrain.set`. The palette is
     /// named, not copied: it is read from the catalog when the action is
     /// prepared. Cells whose drawn value they already hold are left out;
     /// every other cell expects its committed value.
@@ -120,7 +119,7 @@ pub enum Action {
     },
     /// Raise (`amount > 0`) or lower (`amount < 0`) the tile heights of the
     /// covered cells of the active view by `amount`, once each, in one
-    /// reviewed `terrain.set` on the grid `height`
+    /// `terrain.set` on the grid `height`
     /// ([`crate::sculpt::plan`]). Needs `editing.heights`: each cell
     /// becomes `clamp(height + amount, min, max)`, and cells already at the
     /// end it moves toward, or in chunks that do not exist, are left out;
@@ -138,7 +137,7 @@ pub enum Action {
         expected: [u8; 32],
     },
     /// Flatten the tile heights of the covered cells of the active view to
-    /// `target`, in one reviewed `terrain.set` on the grid `height`
+    /// `target`, in one `terrain.set` on the grid `height`
     /// ([`crate::sculpt::flatten_plan`]). Needs `editing.heights` holding
     /// `target`: each cell becomes `target`, wherever it was, and cells
     /// already at it, or in chunks that do not exist, are left out; every
@@ -156,7 +155,7 @@ pub enum Action {
         expected: [u8; 32],
     },
     /// Smooth the tile heights of the covered cells of the active view with
-    /// smooth kernel `kernel`, in one reviewed `terrain.set` on the grid
+    /// smooth kernel `kernel`, in one `terrain.set` on the grid
     /// `height` ([`crate::sculpt::smooth_plan`]). Needs `editing.heights`:
     /// each cell becomes the rounded weighted mean of the committed heights
     /// of the 5 × 5 tiles centred on it, each clamped into the range
@@ -177,7 +176,7 @@ pub enum Action {
     },
     /// One zone brush gesture: every covered cell of the active view gets
     /// `zone`, or is emptied (`None`, the plane's default zone), in one
-    /// reviewed `terrain.set` on the grid `zone`. Needs `editing.zones.paint`.
+    /// `terrain.set` on the grid `zone`. Needs `editing.zones.paint`.
     PaintZones {
         plane: String,
         layer: i32,
@@ -186,13 +185,13 @@ pub enum Action {
         expected: [u8; 32],
     },
     /// Delete one placed object in the active view, with its inventory, as
-    /// one reviewed `object.remove`.
+    /// one `object.remove`.
     Remove {
         uid: String,
         expected: [u8; 32],
     },
     /// Place one new object of a granted prototype on plane tile `x, y` of
-    /// the active view, as one reviewed `object.insert` on top of the tile's
+    /// the active view, as one `object.insert` on top of the tile's
     /// stack, with a new uid and the grant's render layer and defaults.
     Place {
         plane: String,
@@ -204,7 +203,7 @@ pub enum Action {
     },
     /// Place a stamp: one new object per member of `objects`, each of a
     /// granted prototype on the plane tile at its offset from the anchor
-    /// tile `x, y` of the active view, as one reviewed transaction of one
+    /// tile `x, y` of the active view, as one transaction of one
     /// `object.insert` per member, in member order, each on top of its
     /// tile's stack with a new uid and its grant's render layer and
     /// defaults, exactly as [`Action::Place`] writes one. 1 to
@@ -302,8 +301,6 @@ pub enum Action {
         target: Option<PortalTarget>,
         expected: [u8; 32],
     },
-    Accept,
-    Cancel,
     Undo,
     Redo,
     Reopen,
@@ -312,7 +309,6 @@ pub enum Action {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SessionPhase {
     Ready,
-    Pending,
     Retaining,
     Publishing,
     Blocked,
@@ -449,13 +445,13 @@ pub struct AppliedStep<'s> {
     /// `None` for a step that was already in the History the session was
     /// constructed with.
     pub origin: Option<&'s StepOrigin>,
-    /// The sealed forward transaction exactly as accepted.
+    /// The sealed forward transaction exactly as published.
     pub transaction: &'s str,
     pub before: [u8; 32],
     pub after: [u8; 32],
 }
 
-/// What the pending change will do to the undo stack when accepted.
+/// What a prepared change will do to the undo stack when published.
 #[derive(Clone, Debug)]
 enum Preparing {
     Edit(StepOrigin),
@@ -472,9 +468,6 @@ use crate::scatter::ScatterChange;
 pub const VIEW_ONLY: &str =
     "outside the edit area: this view only shows the world; pan back to edit";
 
-/// Why an edit is refused while a change is pending, as the tools say it.
-pub const PENDING_EDIT: &str = "Accept or cancel the pending edit first";
-
 /// Why dispatch refuses everything but Reopen in a blocked session, or one
 /// whose History needs a reload.
 const SESSION_BLOCKED: &str = "session blocked: inspect recovery and reopen explicitly";
@@ -485,24 +478,45 @@ pub enum PrepareRefusal {
     /// The session is blocked, or its History needs a reload: dispatch
     /// refuses everything but Reopen.
     Blocked,
-    /// A change is pending review.
-    Pending,
     /// Recovery information is being saved before publication.
     Retaining,
-    /// Reviewed changes are being saved.
+    /// The change is being saved.
     Publishing,
 }
 impl PrepareRefusal {
     /// The refusal in the words the editor already uses for this state:
-    /// dispatch's for a blocked session, the tools' for a pending change and
-    /// the status line's for the two saving phases.
+    /// dispatch's for a blocked session and the status line's for the two
+    /// saving phases.
     pub const fn reason(self) -> &'static str {
         match self {
             Self::Blocked => SESSION_BLOCKED,
-            Self::Pending => PENDING_EDIT,
             Self::Retaining => "Saving recovery information...",
-            Self::Publishing => "Saving reviewed changes...",
+            Self::Publishing => "Saving changes...",
         }
+    }
+}
+
+/// A change the engine prepared and has not published: what
+/// [`Session::dispatch_checked`]'s check and [`Session::dry_run`]'s
+/// inspection see.
+#[derive(Clone, Copy)]
+pub struct Prepared<'s> {
+    /// The sealed transaction, its inverse, the files it changes and the
+    /// World it would publish.
+    pub change: &'s tilewright_editor_commands::Preview,
+    /// The notes and warnings [`Session::notes`] gives once it is
+    /// published.
+    pub notes: &'s [String],
+    pub catalog: &'s PreviewCatalog,
+    pub resources: &'s ReadyResources,
+}
+
+/// The recovery store of a dry run, which never publishes: it retains
+/// nothing, and refuses if asked.
+struct DryRun;
+impl RecoveryStore for DryRun {
+    fn retain(&mut self, _inverse: &str) -> Result<(), String> {
+        Err("a dry run retains nothing".into())
     }
 }
 
@@ -513,27 +527,23 @@ pub struct Session {
     selection: Option<SelectionKey>,
     generation: u64,
     status: SessionStatus,
-    /// Review notes and warnings for the pending transaction, refreshed
-    /// after every dispatch; only dispatch changes the pending transaction.
-    warnings: Vec<String>,
-    /// The review of the pending transaction, refreshed with `warnings`.
-    review: Review,
+    /// The notes and warnings of the last change a dispatch published.
+    notes: Vec<String>,
     /// The actor of every transaction this session prepares.
     actor: Actor,
     /// Material for the uids of placed objects.
     uids: Box<dyn UidSource>,
-    /// The uid a pending placement adds; selected when it is accepted.
+    /// The uid the placement being dispatched adds; selected once it is
+    /// published.
     placing: Option<String>,
-    /// The uids a pending stamp adds, in member order. Accepting a stamp
-    /// leaves the selection as it is: it holds one object.
+    /// The uids the stamp being dispatched adds, in member order. A
+    /// published stamp leaves the selection as it is: it holds one object.
     placing_objects: Vec<String>,
     /// The origin of every undo stack entry, in the same order; `None`
     /// for entries the History already had when the session was built.
     steps: Vec<Option<StepOrigin>>,
     /// The origin of every redo stack entry, in the same order.
     undone: Vec<Option<StepOrigin>>,
-    /// The pending change's effect on the stacks, if it was prepared here.
-    preparing: Option<Preparing>,
 }
 impl Session {
     /// A session whose transactions all carry `actor`.
@@ -544,10 +554,9 @@ impl Session {
         actor: Actor,
     ) -> Self {
         let (undo, redo) = history.depths();
-        let mut session = Self {
+        Self {
             steps: vec![None; undo],
             undone: vec![None; redo],
-            preparing: None,
             history,
             catalog,
             resources,
@@ -561,15 +570,12 @@ impl Session {
                 cleaned: None,
                 recovery_descriptor: None,
             },
-            warnings: Vec::new(),
-            review: Review::of(None, &[]),
+            notes: Vec::new(),
             actor,
             uids: Box::new(OsUidSource),
             placing: None,
             placing_objects: Vec::new(),
-        };
-        session.refresh_review();
-        session
+        }
     }
     /// The actor of every transaction this session prepares.
     pub fn actor(&self) -> &Actor {
@@ -607,19 +613,11 @@ impl Session {
     /// Moves the active view to `bounds` on the catalog's plane and layer
     /// (the moving view window, [`PreviewCatalog::with_view_bounds`]):
     /// every later edit, grant and selection is scoped to it. A selected
-    /// cell outside it is no longer selected. Refused while a change is
-    /// pending, whose review was prepared under the view it has.
+    /// cell outside it is no longer selected.
     ///
     /// # Errors
-    /// [`RefusalCode::PendingExists`] while a change is pending;
     /// [`RefusalCode::InputBudget`] for bounds the cell budget refuses.
     pub fn move_view(&mut self, bounds: [i64; 4]) -> Result<(), SessionError> {
-        if self.history.pending().is_some() {
-            return Err(refuse(
-                RefusalCode::PendingExists,
-                "the view stays while a change is pending",
-            ));
-        }
         self.catalog = self
             .catalog
             .with_view_bounds(bounds, PreviewLimits::default())
@@ -656,23 +654,20 @@ impl Session {
         self.prepare_refusal().is_none()
     }
     /// Why no new edit or history preview may be prepared now, `None` when
-    /// one may ([`Self::can_prepare`]). A blocked session (or one whose
-    /// History needs a reload) says so before a pending change, as dispatch
-    /// does: it refuses Accept and Cancel too.
+    /// one may ([`Self::can_prepare`]).
     pub fn prepare_refusal(&self) -> Option<PrepareRefusal> {
         if self.status.phase == SessionPhase::Blocked || self.history.needs_reload() {
             return Some(PrepareRefusal::Blocked);
         }
-        if self.history.pending().is_some() {
-            return Some(PrepareRefusal::Pending);
-        }
         match self.status.phase {
             SessionPhase::Ready => None,
-            SessionPhase::Pending | SessionPhase::Blocked => Some(PrepareRefusal::Pending),
+            SessionPhase::Blocked => Some(PrepareRefusal::Blocked),
             SessionPhase::Retaining => Some(PrepareRefusal::Retaining),
             SessionPhase::Publishing => Some(PrepareRefusal::Publishing),
         }
     }
+    /// The World the session shows: the committed one, or, in a session
+    /// blocked by an uncertain publication, the World it tried to publish.
     pub fn world(&self) -> &World {
         self.history
             .pending()
@@ -694,28 +689,14 @@ impl Session {
             .ok_or_else(|| refuse(RefusalCode::Internal, "frame generation exhausted"))?;
         Ok(())
     }
-    /// The review of the pending transaction, as a person sees it: its
-    /// notes and warnings, then a bounded excerpt of every changed file.
-    /// Accept is refused while it is incomplete.
-    pub fn review(&self) -> &Review {
-        &self.review
-    }
-    /// A bounded structured view of the pending transaction, or `None`
-    /// when nothing is pending.
-    pub fn pending_summary(&self) -> Option<PendingSummary<'_>> {
-        let pending = self.history.pending()?;
-        Some(PendingSummary::of(
-            self.history.document().revision(),
-            pending,
-            &self.review,
-            &self.warnings,
-        ))
-    }
-    /// Review notes for every object the pending transaction adds and
-    /// warnings for every object it removes, judged against the committed
-    /// World. They never block Accept.
-    pub fn pending_warnings(&self) -> &[String] {
-        &self.warnings
+    /// The notes and warnings of the last change a dispatch published,
+    /// judged against the World before it: a note for every object it
+    /// adds, a warning for every object it removes that something still
+    /// names, and so on. They stay until the next published edit, Undo or
+    /// Redo replaces them; a selection or a refused action leaves them.
+    /// They never refuse anything; Undo reverses the change.
+    pub fn notes(&self) -> &[String] {
+        &self.notes
     }
     fn verify_catalog(&self) -> Result<(), SessionError> {
         loader::revalidate(
@@ -970,13 +951,7 @@ impl Session {
             Some(PrepareRefusal::Blocked) => {
                 return Err(refuse(RefusalCode::SessionBlocked, SESSION_BLOCKED));
             }
-            Some(PrepareRefusal::Pending) => {
-                return Err(refuse(
-                    RefusalCode::PendingExists,
-                    "review pending transaction: Accept or Cancel before another edit",
-                ));
-            }
-            Some(refusal) => return Err(refuse(RefusalCode::PendingExists, refusal.reason())),
+            Some(refusal) => return Err(refuse(RefusalCode::SessionBlocked, refusal.reason())),
         }
         if expected != self.history.document().revision() {
             return Err(refuse(RefusalCode::RevisionStale, "stale source revision"));
@@ -1312,16 +1287,90 @@ impl Session {
         self.history
             .prepare(expected, "editor:action", &text)
             .map_err(|e| SessionError::history(&e))?;
-        self.status.phase = SessionPhase::Pending;
-        self.status.message = "Pending World diff; Accept publishes, Cancel writes nothing".into();
         self.invalidate_frame()
     }
+    /// Dispatches `action`. An edit, Undo or Redo that the engine accepts
+    /// is prepared as one World transaction and published in the same
+    /// call, after its inverse is retained in `recovery`; a refused one
+    /// leaves the World as it was. Only an uncertain publication leaves
+    /// anything behind: it blocks the session ([`SessionPhase::Blocked`])
+    /// and keeps the change it tried to publish for inspection.
+    ///
+    /// # Errors
+    /// The refusal, with its stable [`RefusalCode`].
     pub fn dispatch(
         &mut self,
         action: Action,
         recovery: &mut impl RecoveryStore,
     ) -> Result<(), SessionError> {
-        let preparing = match &action {
+        self.dispatch_checked(action, recovery, |_| Ok(()))
+    }
+    /// [`Self::dispatch`], with `check` run on the [`Prepared`] change
+    /// after it is prepared and before anything is retained or published.
+    /// A refusal from `check` refuses the action and publishes nothing: the
+    /// desktop refuses a change it cannot draw at its view this way.
+    ///
+    /// # Errors
+    /// The refusal, the engine's or `check`'s.
+    pub fn dispatch_checked(
+        &mut self,
+        action: Action,
+        recovery: &mut impl RecoveryStore,
+        check: impl FnOnce(&Prepared<'_>) -> Result<(), SessionError>,
+    ) -> Result<(), SessionError> {
+        self.run(action, recovery, check, false)
+    }
+    /// Prepares `action`, an edit, Undo or Redo, exactly as
+    /// [`Self::dispatch`] would, refuses it as dispatch would before
+    /// publishing (an edit that changes nothing is change.none), hands the
+    /// [`Prepared`] change to `inspect` and drops it: nothing is retained
+    /// or published, and the World, History, selection, status and notes
+    /// stay as they were. Two things move as in a dispatch: a placement
+    /// draws its uids, so the next draws differ, and the frame generation
+    /// is bumped, so selections of an earlier frame are stale. For tests
+    /// and tools that want to see what an action would do.
+    ///
+    /// # Errors
+    /// The engine's refusal of `action`, which `inspect` then never sees;
+    /// [`RefusalCode::InputInvalid`] for an action that prepares nothing.
+    pub fn dry_run<T>(
+        &mut self,
+        action: Action,
+        inspect: impl FnOnce(&Prepared<'_>) -> T,
+    ) -> Result<T, SessionError> {
+        if !is_edit(&action) && !matches!(action, Action::Undo | Action::Redo) {
+            return Err(refuse(
+                RefusalCode::InputInvalid,
+                "a dry run takes an edit, Undo or Redo",
+            ));
+        }
+        let mut seen = None;
+        let result = self.run(
+            action,
+            &mut DryRun,
+            |prepared| {
+                seen = Some(inspect(prepared));
+                Err(refuse(
+                    RefusalCode::Internal,
+                    "dry run: nothing is published",
+                ))
+            },
+            true,
+        );
+        match (seen, result) {
+            (Some(seen), _) => Ok(seen),
+            (None, Err(error)) => Err(error),
+            (None, Ok(())) => Err(refuse(RefusalCode::Internal, "dry run prepared nothing")),
+        }
+    }
+    fn run(
+        &mut self,
+        action: Action,
+        recovery: &mut impl RecoveryStore,
+        check: impl FnOnce(&Prepared<'_>) -> Result<(), SessionError>,
+        dry: bool,
+    ) -> Result<(), SessionError> {
+        let mut preparing = match &action {
             Action::Undo => Some(Preparing::Undo),
             Action::Redo => Some(Preparing::Redo),
             action if is_edit(action) => Some(Preparing::Edit(StepOrigin {
@@ -1332,20 +1381,61 @@ impl Session {
             _ => None,
         };
         let depths = self.history.depths();
-        let result = self.dispatch_inner(action, recovery);
-        self.track_steps(depths, preparing, result.is_ok());
-        self.refresh_review();
-        if self.history.pending().is_none() {
-            self.placing = None;
-            self.placing_objects.clear();
+        let status = dry.then(|| self.status.clone());
+        let mut result = self.dispatch_inner(action);
+        if result.is_ok() && self.history.pending().is_some() {
+            if let Some(Preparing::Edit(origin)) = &mut preparing {
+                origin.placed = self
+                    .placing
+                    .iter()
+                    .chain(&self.placing_objects)
+                    .cloned()
+                    .collect();
+            }
+            let notes = self.change_notes(preparing.as_ref());
+            // An edit that would change no file publishes nothing and adds
+            // no step, so it is refused as such, before any check.
+            let unchanged = matches!(preparing, Some(Preparing::Edit(_)))
+                && self
+                    .history
+                    .pending()
+                    .is_some_and(|change| change.changed().next().is_none());
+            result = if unchanged {
+                Err(refuse(RefusalCode::ChangeNone, "the edit changes nothing"))
+            } else {
+                self.history
+                    .pending()
+                    .map_or(Ok(()), |change| {
+                        check(&Prepared {
+                            change,
+                            notes: &notes,
+                            catalog: &self.catalog,
+                            resources: &self.resources,
+                        })
+                    })
+                    .and_then(|()| self.publish(recovery))
+            };
+            if result.is_ok() {
+                self.notes = notes;
+            }
         }
-        if let Err(error) = &result {
+        // Nothing that was not published stays prepared. History keeps the
+        // change of an uncertain publication, which blocks the session.
+        if self.history.pending().is_some() && !self.history.needs_reload() {
+            self.history.cancel();
+            self.revalidate_selection();
+            self.invalidate_frame()?;
+        }
+        self.track_steps(depths, preparing);
+        self.placing = None;
+        self.placing_objects.clear();
+        if let Some(status) = status {
+            self.status = status;
+        } else if let Err(error) = &result {
             self.status.message = error.to_string();
             if self.status.phase != SessionPhase::Blocked {
                 self.status.phase = if self.history.needs_reload() {
                     SessionPhase::Blocked
-                } else if self.history.pending().is_some() {
-                    SessionPhase::Pending
                 } else {
                     SessionPhase::Ready
                 };
@@ -1355,14 +1445,14 @@ impl Session {
     }
     /// Keep [`Session::applied_steps`] paired with History's stacks:
     /// `before` are the depths before the dispatch, `preparing` what the
-    /// dispatched action would prepare. A commit moves exactly one entry;
+    /// dispatched action prepared. A publication moves exactly one entry;
     /// anything else (which History never does), or stacks of other
     /// lengths than History's, drops the pairing of every entry rather than
     /// guess.
-    fn track_steps(&mut self, before: (usize, usize), preparing: Option<Preparing>, ok: bool) {
+    fn track_steps(&mut self, before: (usize, usize), preparing: Option<Preparing>) {
         let after = self.history.depths();
         if after != before {
-            match self.preparing.take() {
+            match preparing {
                 Some(Preparing::Edit(origin)) if after == (before.0 + 1, 0) => {
                     self.steps.push(Some(origin));
                     self.undone.clear();
@@ -1389,19 +1479,6 @@ impl Session {
         if (self.steps.len(), self.undone.len()) != after {
             self.forget_origins();
         }
-        if self.history.pending().is_none() {
-            self.preparing = None;
-        } else if ok && let Some(mut preparing) = preparing {
-            if let Preparing::Edit(origin) = &mut preparing {
-                origin.placed = self
-                    .placing
-                    .iter()
-                    .chain(&self.placing_objects)
-                    .cloned()
-                    .collect();
-            }
-            self.preparing = Some(preparing);
-        }
     }
     /// Drop the pairing of every stack entry with its origin.
     fn forget_origins(&mut self) {
@@ -1409,113 +1486,69 @@ impl Session {
         self.steps = vec![None; undo];
         self.undone = vec![None; redo];
     }
-    /// Recompute the notes, warnings and review of the pending transaction.
-    /// Only dispatch changes the pending transaction, so this runs after it.
-    fn refresh_review(&mut self) {
-        self.warnings = self.history.pending().map_or_else(Vec::new, |pending| {
-            let committed = self.history.document().world();
-            // A stamp's occupied tiles first, so that a long list of
-            // insertion notes never hides it.
-            let mut lines: Vec<String> = match &self.preparing {
-                Some(Preparing::Edit(origin)) => match origin.action() {
-                    Action::PlaceObjects {
-                        plane,
-                        layer,
-                        x,
-                        y,
-                        objects,
-                        ..
-                    } => {
-                        crate::stamp::occupied_warning(committed, plane, *layer, [*x, *y], objects)
-                            .into_iter()
-                            .collect()
-                    }
-                    _ => Vec::new(),
-                },
+    /// The notes and warnings of the prepared change, judged against the
+    /// committed World; `preparing` is what prepared it.
+    fn change_notes(&self, preparing: Option<&Preparing>) -> Vec<String> {
+        let Some(pending) = self.history.pending() else {
+            return Vec::new();
+        };
+        let committed = self.history.document().world();
+        // A stamp's occupied tiles first, so that a long list of insertion
+        // notes never hides it.
+        let mut lines: Vec<String> = match preparing {
+            Some(Preparing::Edit(origin)) => match origin.action() {
+                Action::PlaceObjects {
+                    plane,
+                    layer,
+                    x,
+                    y,
+                    objects,
+                    ..
+                } => crate::stamp::occupied_warning(committed, plane, *layer, [*x, *y], objects)
+                    .into_iter()
+                    .collect(),
                 _ => Vec::new(),
-            };
-            if let Some(Preparing::Edit(origin)) = &self.preparing {
-                lines.extend(crate::walkable::note(
-                    committed,
-                    &self.catalog,
-                    origin.action(),
-                ));
-            }
-            lines.extend(crate::insertion::notes(committed, pending.sealed()));
-            lines.extend(crate::zones::notes(committed, pending.sealed()));
-            lines.extend(crate::zones::definition_notes(committed, pending.world()));
-            lines.extend(crate::anchors::notes(committed, pending.world()));
-            lines.extend(crate::portals::notes(
+            },
+            _ => Vec::new(),
+        };
+        if let Some(Preparing::Edit(origin)) = preparing {
+            lines.extend(crate::walkable::note(
                 committed,
-                pending.world(),
                 &self.catalog,
+                origin.action(),
             ));
-            lines.extend(crate::removal::warnings(committed, pending.sealed()));
-            lines
-        });
-        self.review = Review::of(self.history.pending(), &self.warnings);
+        }
+        lines.extend(crate::insertion::notes(committed, pending.sealed()));
+        lines.extend(crate::zones::notes(committed, pending.sealed()));
+        lines.extend(crate::zones::definition_notes(committed, pending.world()));
+        lines.extend(crate::anchors::notes(committed, pending.world()));
+        lines.extend(crate::portals::notes(
+            committed,
+            pending.world(),
+            &self.catalog,
+        ));
+        lines.extend(crate::removal::warnings(committed, pending.sealed()));
+        lines
     }
     #[allow(clippy::too_many_lines)]
-    fn dispatch_inner(
-        &mut self,
-        action: Action,
-        recovery: &mut impl RecoveryStore,
-    ) -> Result<(), SessionError> {
+    fn dispatch_inner(&mut self, action: Action) -> Result<(), SessionError> {
         if matches!(action, Action::Reopen) {
             return self.inspect_reopen();
         }
         if self.prepare_refusal() == Some(PrepareRefusal::Blocked) {
             return Err(refuse(RefusalCode::SessionBlocked, SESSION_BLOCKED));
         }
-        // A pending transaction is the exact diff the author is reviewing.
-        // History's general preparation API can replace it, so fence every
-        // preparation action here before any call can discard that evidence.
-        if self.history.pending().is_some()
-            && matches!(
-                action,
-                Action::Move { .. }
-                    | Action::SetField { .. }
-                    | Action::Paint { .. }
-                    | Action::PaintStroke { .. }
-                    | Action::FillTerrain { .. }
-                    | Action::ScatterTerrain { .. }
-                    | Action::AdjustHeights { .. }
-                    | Action::FlattenHeights { .. }
-                    | Action::SmoothHeights { .. }
-                    | Action::PaintZones { .. }
-                    | Action::Remove { .. }
-                    | Action::Place { .. }
-                    | Action::PlaceObjects { .. }
-                    | Action::RenameZone { .. }
-                    | Action::SetZoneParent { .. }
-                    | Action::CreateZone { .. }
-                    | Action::DeleteZone { .. }
-                    | Action::CreateAnchor { .. }
-                    | Action::MoveAnchor { .. }
-                    | Action::DeleteAnchor { .. }
-                    | Action::SetPortal { .. }
-                    | Action::Undo
-                    | Action::Redo
-            )
-        {
-            return Err(refuse(
-                RefusalCode::PendingExists,
-                "review pending transaction: Accept or Cancel before another edit",
-            ));
-        }
-        if !matches!(action, Action::Cancel | Action::ClearSelection) {
+        if !matches!(action, Action::ClearSelection) {
             self.verify_catalog()?;
         }
         // One rule for the desktop and the sandbox: a change is prepared only
         // while the active view lies in the catalog's edit area. Undo and Redo
-        // only reverse accepted steps.
+        // only reverse published steps.
         if !self.catalog.editable()
             && !matches!(
                 action,
                 Action::Select { .. }
                     | Action::ClearSelection
-                    | Action::Accept
-                    | Action::Cancel
                     | Action::Undo
                     | Action::Redo
                     | Action::Reopen
@@ -1889,21 +1922,6 @@ impl Session {
                 target,
                 expected,
             } => self.edit_portal(&uid, target.as_ref(), expected),
-            Action::Accept => {
-                // The engine's own gate: a front end cannot accept a change
-                // whose review was cut short, whatever it displays.
-                if !self.review.complete {
-                    return Err(refuse(RefusalCode::ReviewIncomplete, REVIEW_LIMIT_MESSAGE));
-                }
-                self.accept(recovery)
-            }
-            Action::Cancel => {
-                self.history.cancel();
-                self.revalidate_selection();
-                self.status.phase = SessionPhase::Ready;
-                self.status.message = "Pending action cancelled; no publication".into();
-                self.invalidate_frame()
-            }
             Action::Undo | Action::Redo => {
                 self.verify_revision(self.history.document().revision())?;
                 let result = if matches!(action, Action::Undo) {
@@ -1912,8 +1930,6 @@ impl Session {
                     self.history.prepare_redo()
                 };
                 result.map_err(|e| SessionError::history(&e))?;
-                self.status.phase = SessionPhase::Pending;
-                self.status.message = "History transaction pending; review and Accept".into();
                 self.invalidate_frame()
             }
             Action::Reopen => unreachable!(),
@@ -1951,8 +1967,6 @@ impl Session {
         let operation = insert_operation(plane, layer, [x, y], proto, grant, &uid);
         self.prepare_inserts(expected, &[operation])?;
         self.placing = Some(uid);
-        self.status.phase = SessionPhase::Pending;
-        self.status.message = "Pending World diff; Accept publishes, Cancel writes nothing".into();
         self.invalidate_frame()
     }
     /// A stamp: one `object.insert` per member, in member order, each
@@ -2025,8 +2039,6 @@ impl Session {
             .collect();
         self.prepare_inserts(expected, &operations)?;
         self.placing_objects = uids;
-        self.status.phase = SessionPhase::Pending;
-        self.status.message = "Pending World diff; Accept publishes, Cancel writes nothing".into();
         self.invalidate_frame()
     }
     /// Prepare the transaction of `operations`, each an `object.insert`
@@ -2054,7 +2066,11 @@ impl Session {
             })?;
         Ok(())
     }
-    fn accept(&mut self, recovery: &mut impl RecoveryStore) -> Result<(), SessionError> {
+    /// Publish the prepared change after retaining its inverse.
+    fn publish(&mut self, recovery: &mut impl RecoveryStore) -> Result<(), SessionError> {
+        // The catalog and source are checked again here, so one changed
+        // since preparation (or by the check) refuses before retention.
+        self.verify_catalog()?;
         self.verify_revision(self.history.document().revision())?;
         let changed = self
             .history
@@ -2081,7 +2097,7 @@ impl Session {
                 self.status.cleaned = Some(true);
                 self.status.message =
                     "Published World workspace and reloaded verified result".into();
-                // An accepted placement selects the new object by its uid,
+                // A published placement selects the new object by its uid,
                 // the same semantic key a click on it would give.
                 if let Some(uid) = self.placing.take() {
                     self.selection = Some(SelectionKey::Object { uid });
@@ -2108,8 +2124,6 @@ impl Session {
                 }
                 self.status.phase = if self.history.needs_reload() {
                     SessionPhase::Blocked
-                } else if self.history.pending().is_some() {
-                    SessionPhase::Pending
                 } else {
                     SessionPhase::Ready
                 };
@@ -2173,8 +2187,6 @@ fn is_edit(action: &Action) -> bool {
         | Action::SetPortal { .. } => true,
         Action::Select { .. }
         | Action::ClearSelection
-        | Action::Accept
-        | Action::Cancel
         | Action::Undo
         | Action::Redo
         | Action::Reopen => false,

@@ -5,7 +5,7 @@
 //! the CPU scene path: F reaches it after Raise and Lower and goes back to
 //! Raise, the target is the committed height under the press and stays
 //! fixed for the stroke, the marks are exactly the cells the release
-//! changes, the release is one reviewed `flatten_heights`, and presses
+//! changes, the release is one saved `flatten_heights`, and presses
 //! without a height to sample, or on one outside the range, are refused in
 //! words. Every world is a temporary copy of the MIT neutral sample with a
 //! grant and generated heights; the committed sample has neither.
@@ -47,10 +47,10 @@ fn widget(app: &mut Application, text: &str) -> (bool, bool) {
     (found.enabled, found.active)
 }
 
-/// The pending `terrain.set` on `height`: `at` to (expect, value).
-fn pending(app: &Application) -> BTreeSet<([i64; 2], i64, i64)> {
+/// The saved `terrain.set` on `height`: `at` to (expect, value).
+fn saved(app: &Application) -> BTreeSet<([i64; 2], i64, i64)> {
     let sealed: serde_json::Value =
-        serde_json::from_str(app.session.history().pending().unwrap().sealed()).unwrap();
+        serde_json::from_str(super::fixtures::saved(&app.session)).unwrap();
     let operation = &sealed["operations"][0];
     assert_eq!(operation["grid"], "height");
     operation["cells"]
@@ -125,8 +125,8 @@ fn f_cycles_raise_lower_flatten_smooth_and_back_and_the_steps_do_nothing_for_fla
 /// A drag of a 3 x 3 brush pressed at (3, 2) (height 1 on the `x - y`
 /// ramp) and through (5, 2) and (1, 2) (heights 3 and -1), in the
 /// projection `prepare` sets up: the target stays 1, the marks are exactly
-/// the engine's changes, the release prepares exactly those, Accept writes
-/// them, and undo and redo take the whole stroke.
+/// the engine's changes, the release saves exactly those at once, and undo
+/// and redo take the whole stroke.
 fn flatten_previews_and_applies(prepare: impl FnOnce(&Path)) {
     let (temporary, mut app) = flatten_application(|root| {
         heights(root, -64, 64, |x, y| x - y);
@@ -157,16 +157,15 @@ fn flatten_previews_and_applies(prepare: impl FnOnce(&Path)) {
     assert_eq!(marks(&mut app).len(), 3 * preview.len());
     assert_eq!(
         app.status_label(),
-        "Flattening 21 cells to 1, 18 to change, 3 already there; release to review."
+        "Flattening 21 cells to 1, 18 to change, 3 already there; release to apply."
     );
     assert!(sidebar_texts(&mut app).contains(&"Sculpt: Flatten to 1  F".to_owned()));
     let before: Vec<i32> = covered.iter().map(|&[x, y]| height(&app, x, y)).collect();
     release(&mut app, [3, 2]).unwrap();
-    assert_eq!(fs::read(&chunk).unwrap(), original);
     assert!(marks(&mut app).is_empty());
-    // Preview, pending and (below) Accept are the same cells.
+    // Preview and saved change are the same cells.
     assert_eq!(
-        pending(&app),
+        saved(&app),
         covered
             .iter()
             .zip(&before)
@@ -177,9 +176,8 @@ fn flatten_previews_and_applies(prepare: impl FnOnce(&Path)) {
     for &[x, y] in &covered {
         assert_eq!(height(&app, x, y), 1, "({x}, {y})");
     }
-    acknowledge_ui(&mut app);
-    route(&mut app, &key(Keycode::Return)).unwrap();
     assert!(app.session.history().pending().is_none());
+    assert_eq!(app.session.history().depths(), (1, 0));
     assert_ne!(fs::read(&chunk).unwrap(), original);
     assert_eq!(height(&app, 0, 0), 0, "outside the stroke");
     // The inspector line follows.
@@ -197,20 +195,18 @@ fn flatten_previews_and_applies(prepare: impl FnOnce(&Path)) {
     assert!(sidebar_texts(&mut app).contains(&"Height: 1".to_owned()));
     for (history, shown) in [(Keycode::Z, 3), (Keycode::Y, 1)] {
         route(&mut app, &key(history)).unwrap();
-        acknowledge_ui(&mut app);
-        route(&mut app, &key(Keycode::Return)).unwrap();
         assert_eq!(height(&app, 5, 2), shown);
         assert_eq!(height(&app, 1, 2), if shown == 1 { 1 } else { -1 });
     }
 }
 
 #[test]
-fn a_top_down_flatten_previews_exactly_what_accept_applies() {
+fn a_top_down_flatten_previews_exactly_what_its_release_saves() {
     flatten_previews_and_applies(|_| {});
 }
 
 #[test]
-fn an_isometric_flatten_previews_exactly_what_accept_applies() {
+fn an_isometric_flatten_previews_exactly_what_its_release_saves() {
     flatten_previews_and_applies(wide_isometric);
 }
 
@@ -223,7 +219,7 @@ fn the_target_is_sampled_once_at_the_press_and_keys_do_not_move_it() {
     drag(&mut app, [2, 0], &[[4, 0], [6, 0]]);
     assert_eq!(
         app.status_label(),
-        "Flattening 5 cells to 4, 4 to change, 1 already there; release to review."
+        "Flattening 5 cells to 4, 4 to change, 1 already there; release to apply."
     );
     // Neither the step keys nor the tool keys reach a running stroke.
     for pressed in [Keycode::_8, Keycode::_1, Keycode::F] {
@@ -234,8 +230,6 @@ fn the_target_is_sampled_once_at_the_press_and_keys_do_not_move_it() {
     for x in 2..=6 {
         assert_eq!(height(&app, x, 0), 4, "{x}");
     }
-    acknowledge_ui(&mut app);
-    route(&mut app, &key(Keycode::Return)).unwrap();
     // The keys were ignored mid-stroke: still Flatten, step 1. The next
     // press samples the now-committed height 4 at (6, 0), not the 12
     // before.
@@ -245,7 +239,7 @@ fn the_target_is_sampled_once_at_the_press_and_keys_do_not_move_it() {
     drag(&mut app, [6, 0], &[[7, 0]]);
     assert_eq!(
         app.status_label(),
-        "Flattening 2 cells to 4, 1 to change, 1 already there; release to review."
+        "Flattening 2 cells to 4, 1 to change, 1 already there; release to apply."
     );
 }
 
@@ -274,14 +268,14 @@ fn presses_without_a_height_in_the_range_are_refused_in_words() {
         "Flatten needs a starting tile with ground: tile (33, 1) has no map chunk."
     );
     assert!(app.tools.stroke().is_none());
-    assert!(app.session.history().pending().is_none());
+    assert_eq!(app.session.history().depths(), (0, 0));
     // Started inside the range, a stroke over the far tile brings it in,
     // and the tiles without a chunk are counted and left out.
     acknowledge_ui(&mut app);
     drag(&mut app, [31, 2], &[]);
     assert_eq!(
         app.status_label(),
-        "Flattening 9 cells to 0, 1 to change, 5 already there, 3 without a chunk; release to review."
+        "Flattening 9 cells to 0, 1 to change, 5 already there, 3 without a chunk; release to apply."
     );
     release(&mut app, [31, 2]).unwrap();
     assert_eq!(height(&app, 30, 2), 0);
@@ -298,7 +292,7 @@ fn a_stroke_already_at_its_target_says_why_and_prepares_nothing() {
     );
     let error = release(&mut app, [3, 3]).unwrap_err();
     assert!(label.ends_with(&error), "{error}");
-    assert!(app.session.history().pending().is_none());
+    assert_eq!(app.session.history().depths(), (0, 0));
 }
 
 #[test]
@@ -341,7 +335,7 @@ fn changed_cells_this_view_does_not_draw_are_counted_not_marked_and_written() {
     assert_eq!(marked(&mut app), BTreeSet::from([[1, 0]]));
     assert_eq!(
         app.status_label(),
-        "Flattening 12 cells to 0, 3 to change, 2 not drawn at this view, 9 already there; release to review."
+        "Flattening 12 cells to 0, 3 to change, 2 not drawn at this view, 9 already there; release to apply."
     );
     app.capture("undrawn").unwrap();
     let record: serde_json::Value =
@@ -355,15 +349,13 @@ fn changed_cells_this_view_does_not_draw_are_counted_not_marked_and_written() {
     );
     release(&mut app, [3, 1]).unwrap();
     assert_eq!(
-        pending(&app),
+        saved(&app),
         BTreeSet::from([
             ([1, 0], 5, 0),
             ([3, 0], i64::from(i32::MAX), 0),
             ([4, 0], 100_000, 0)
         ])
     );
-    acknowledge_ui(&mut app);
-    route(&mut app, &key(Keycode::Return)).unwrap();
     assert!(app.session.history().pending().is_none());
     for x in [1, 3, 4] {
         assert_eq!(height(&app, x, 0), 0, "{x}");
@@ -384,5 +376,5 @@ fn a_flatten_press_while_paused_is_refused_in_the_pauses_words() {
         crate::prototype::native_pointer(&mut app, pixel, BRUSH_WINDOW, BRUSH_WINDOW).unwrap_err();
     assert_eq!(error, "rendering blocked editing: invalid world view");
     assert!(app.tools.stroke().is_none());
-    assert!(app.session.history().pending().is_none());
+    assert_eq!(app.session.history().depths(), (0, 0));
 }

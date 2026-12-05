@@ -38,9 +38,11 @@ refusal_codes! {
     /// The session is blocked after an uncertain publication or failed
     /// reopen; only an explicit Reopen inspection is accepted.
     SessionBlocked => "session.blocked",
-    /// A change is pending review: Accept or Cancel it first.
+    /// No longer produced: there is no pending change (ADR 0013). Removed
+    /// with the review builder.
     PendingExists => "pending.exists",
-    /// Accept found no pending change.
+    /// No longer produced: publication follows preparation in one
+    /// dispatch. Removed with the review builder.
     PendingNone => "pending.none",
     /// The action names a source revision other than the open one.
     RevisionStale => "revision.stale",
@@ -80,9 +82,10 @@ refusal_codes! {
     ChangeNone => "change.none",
     /// The actor given to the session is not a valid transaction actor.
     ActorInvalid => "actor.invalid",
-    /// World refused the prepared transaction; nothing is pending.
+    /// World refused the prepared transaction; nothing was published.
     WorldRefused => "world.refused",
-    /// The pending change's review is incomplete, so Accept is refused.
+    /// No longer produced: the review gate is gone (ADR 0013). Removed
+    /// with the review builder.
     ReviewIncomplete => "review.incomplete",
     /// History has no room for another step.
     HistoryFull => "history.full",

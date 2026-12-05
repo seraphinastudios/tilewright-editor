@@ -1,7 +1,7 @@
 // Copyright 2026 Seraphina Studios
 // SPDX-License-Identifier: MIT
 
-//! Drag brush geometry, gesture accumulation and its single reviewed
+//! Drag brush geometry, gesture accumulation and its single
 //! `terrain.set` through Session, History and the World undo check.
 use std::{collections::BTreeSet, fs, path::Path};
 use tilewright_editor_commands::{History, RecoveryStore};
@@ -14,6 +14,7 @@ use tilewright_editor_ui::brush::{
 use tilewright_editor_ui::inspector;
 use tilewright_editor_ui::tools::{ToolMode, ToolState};
 use tilewright_editor_ui::{Action, SelectionKey, Session, SessionPhase};
+use tilewright_source::World;
 
 fn copy_tree(source: &Path, destination: &Path) {
     fs::create_dir_all(destination).unwrap();
@@ -75,11 +76,10 @@ fn cell(x: i64, y: i64) -> SelectionKey {
         y,
     }
 }
-fn value(session: &Session, x: i64, y: i64) -> Option<String> {
-    let chunk =
-        session.world().planes()["main"]
-            .chunks
-            .get(&(0, x.div_euclid(32), y.div_euclid(32)))?;
+fn value(world: &World, x: i64, y: i64) -> Option<String> {
+    let chunk = world.planes()["main"]
+        .chunks
+        .get(&(0, x.div_euclid(32), y.div_euclid(32)))?;
     let local = usize::try_from(y.rem_euclid(32) * 32 + x.rem_euclid(32)).unwrap();
     chunk.ground[0].value(local).map(str::to_owned)
 }
@@ -274,7 +274,7 @@ fn a_stroke_samples_only_its_own_frame_and_grid() {
 }
 
 #[test]
-fn a_stroke_needs_terrain_mode_an_explicit_choice_and_no_pending_change() {
+fn a_stroke_needs_terrain_mode_an_explicit_choice_and_editing_not_paused() {
     let (_dir, mut session) = fixture();
     let mut records = Records::default();
     session
@@ -315,7 +315,7 @@ fn a_stroke_needs_terrain_mode_an_explicit_choice_and_no_pending_change() {
 }
 
 #[test]
-fn one_stroke_is_one_pending_diff_with_one_undo_check_and_nothing_written() {
+fn one_stroke_is_one_diff_with_one_undo_check_and_a_dry_run_writes_nothing() {
     let (dir, mut session) = fixture();
     let chunk = dir.path().join("planes/main/layers/0/0_0.jsonc");
     let original = fs::read(&chunk).unwrap();
@@ -333,40 +333,33 @@ fn one_stroke_is_one_pending_diff_with_one_undo_check_and_nothing_written() {
         panic!("{action:?}");
     };
     assert_eq!(cells, &(0..6).map(|x| [x, 1]).collect::<Vec<_>>());
-    session.dispatch(action, &mut records).unwrap();
-    assert_eq!(session.status().phase, SessionPhase::Pending);
-    let pending = session.history().pending().unwrap();
-    // One World transaction with one operation for every covered cell, one
-    // changed file and one planned inverse, which History has already proven
-    // with the toolkit undo check before showing the diff.
-    assert_eq!(pending.changed().count(), 1);
-    assert_eq!(pending.sealed().matches(r#""op":"terrain.set""#).count(), 1);
-    // Cells 4 and 5 already hold sand, so only the four grass cells change.
-    assert_eq!(pending.sealed().matches(r#""at":"#).count(), 4);
-    assert!(pending.inverse().contains("tilewright.transaction/1"));
-    for x in 0..6 {
-        assert_eq!(value(&session, x, 1).as_deref(), Some("sand"));
-    }
-    assert_eq!(value(&session, 0, 2).as_deref(), Some("grass"));
+    session
+        .dry_run(action, |prepared| {
+            let change = prepared.change;
+            // One World transaction with one operation for every covered
+            // cell, one changed file and one planned inverse, which History
+            // has already proven with the toolkit undo check.
+            assert_eq!(change.changed().count(), 1);
+            assert_eq!(change.sealed().matches(r#""op":"terrain.set""#).count(), 1);
+            // Cells 4 and 5 already hold sand, so only the four grass cells
+            // change.
+            assert_eq!(change.sealed().matches(r#""at":"#).count(), 4);
+            assert!(change.inverse().contains("tilewright.transaction/1"));
+            for x in 0..6 {
+                assert_eq!(value(change.world(), x, 1).as_deref(), Some("sand"));
+            }
+            assert_eq!(value(change.world(), 0, 2).as_deref(), Some("grass"));
+        })
+        .unwrap();
+    assert_eq!(session.status().phase, SessionPhase::Ready);
+    assert!(session.history().pending().is_none());
+    // The next stroke is prepared as usual.
+    session
+        .dry_run(stroke_action(&session, vec![[0, 3]], "sand"), |_| ())
+        .unwrap();
     assert_eq!(fs::read(&chunk).unwrap(), original);
     assert!(records.0.is_empty());
-    // The pending stroke fences every further preparation, including strokes.
-    let pending_inverse = pending.inverse().to_owned();
-    assert!(
-        session
-            .dispatch(stroke_action(&session, vec![[0, 3]], "sand"), &mut records)
-            .unwrap_err()
-            .message()
-            .contains("Accept or Cancel")
-    );
-    assert_eq!(
-        session.history().pending().unwrap().inverse(),
-        pending_inverse
-    );
-    session.dispatch(Action::Cancel, &mut records).unwrap();
-    assert_eq!(fs::read(&chunk).unwrap(), original);
-    assert!(records.0.is_empty());
-    assert_eq!(value(&session, 1, 1).as_deref(), Some("grass"));
+    assert_eq!(value(session.world(), 1, 1).as_deref(), Some("grass"));
 }
 
 #[test]
@@ -399,7 +392,7 @@ fn stroke_actions_refuse_invalid_cells_and_omit_unchanged_ones() {
         *expected = [0; 32];
     }
     assert!(session.dispatch(stale, &mut records).is_err());
-    // Every covered cell already holds sand: nothing to review.
+    // Every covered cell already holds sand: nothing to change.
     assert!(
         session
             .dispatch(
@@ -412,13 +405,15 @@ fn stroke_actions_refuse_invalid_cells_and_omit_unchanged_ones() {
     );
     assert!(session.history().pending().is_none());
     // Mixed: grass at x=3 changes; sand at x=4 is left out of the operation.
-    session
-        .dispatch(
-            stroke_action(&session, vec![[3, 0], [4, 0], [6, 4]], "sand"),
-            &mut records,
-        )
+    let action = stroke_action(&session, vec![[3, 0], [4, 0], [6, 4]], "sand");
+    let (sealed, painted) = session
+        .dry_run(action, |prepared| {
+            (
+                prepared.change.sealed().to_owned(),
+                value(prepared.change.world(), 6, 4),
+            )
+        })
         .unwrap();
-    let sealed = session.history().pending().unwrap().sealed().to_owned();
     assert!(
         sealed.contains(r#"{"at":[3,0],"expect":"grass","value":"sand"}"#),
         "{sealed}"
@@ -428,12 +423,12 @@ fn stroke_actions_refuse_invalid_cells_and_omit_unchanged_ones() {
         "{sealed}"
     );
     assert!(!sealed.contains("[4,0]"), "{sealed}");
-    assert_eq!(value(&session, 6, 4).as_deref(), Some("sand"));
+    assert_eq!(painted.as_deref(), Some("sand"));
 }
 
 #[cfg(target_os = "linux")]
 #[test]
-fn accepting_a_cross_chunk_stroke_retains_one_inverse_and_undoes_in_one_step() {
+fn a_cross_chunk_stroke_retains_one_inverse_and_undoes_in_one_step() {
     let (dir, mut session) = fixture_with(widen_view);
     let east = dir.path().join("planes/main/layers/0/0_0.jsonc");
     let west = dir.path().join("planes/main/layers/0/-1_0.jsonc");
@@ -451,45 +446,51 @@ fn accepting_a_cross_chunk_stroke_retains_one_inverse_and_undoes_in_one_step() {
         .finish_stroke(session.generation(), false)
         .unwrap()
         .unwrap();
-    session.dispatch(action, &mut records).unwrap();
-    assert_eq!(session.history().pending().unwrap().changed().count(), 2);
+    let changed = session
+        .dry_run(action.clone(), |prepared| prepared.change.changed().count())
+        .unwrap();
+    assert_eq!(changed, 2);
     assert_eq!(
         (fs::read(&east).unwrap(), fs::read(&west).unwrap()),
         original
     );
-    session.dispatch(Action::Accept, &mut records).unwrap();
+    // Publication is checked, which only Linux provides (see `session.rs`).
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    session.dispatch(action, &mut records).unwrap();
     assert_eq!(records.0.len(), 1, "one stroke retains one exact inverse");
     assert_eq!(session.history().depths(), (1, 0));
     let painted = (fs::read(&east).unwrap(), fs::read(&west).unwrap());
     assert_ne!(painted.0, original.0);
     assert_ne!(painted.1, original.1);
     for x in -3..=2 {
-        assert_eq!(value(&session, x, 2).as_deref(), Some("sand"), "{x}");
+        assert_eq!(value(session.world(), x, 2).as_deref(), Some("sand"), "{x}");
     }
+    let changed = session
+        .dry_run(Action::Undo, |prepared| prepared.change.changed().count())
+        .unwrap();
+    assert_eq!(changed, 2);
     session.dispatch(Action::Undo, &mut records).unwrap();
-    assert_eq!(session.history().pending().unwrap().changed().count(), 2);
-    session.dispatch(Action::Accept, &mut records).unwrap();
     assert_eq!(
         (fs::read(&east).unwrap(), fs::read(&west).unwrap()),
         original
     );
     assert_eq!(session.history().depths(), (0, 1));
     session.dispatch(Action::Redo, &mut records).unwrap();
-    session.dispatch(Action::Accept, &mut records).unwrap();
     assert_eq!(
         (fs::read(&east).unwrap(), fs::read(&west).unwrap()),
         painted
     );
     assert_eq!(records.0.len(), 3);
     session.dispatch(Action::Reopen, &mut records).unwrap();
-    assert_eq!(value(&session, -1, 2).as_deref(), Some("sand"));
+    assert_eq!(value(session.world(), -1, 2).as_deref(), Some("sand"));
 }
 
-/// The `at` of every cell in the prepared transaction's single
+/// The `at` of every cell in the sealed transaction's single
 /// `terrain.set`, in transaction order.
-fn prepared_cells(session: &Session) -> Vec<[i64; 2]> {
-    let sealed: serde_json::Value =
-        serde_json::from_str(session.history().pending().unwrap().sealed()).unwrap();
+fn prepared_cells(sealed: &str) -> Vec<[i64; 2]> {
+    let sealed: serde_json::Value = serde_json::from_str(sealed).unwrap();
     let operations = sealed["operations"].as_array().unwrap();
     assert_eq!(operations.len(), 1, "{sealed}");
     assert_eq!(operations[0]["op"], "terrain.set");
@@ -505,12 +506,11 @@ fn prepared_cells(session: &Session) -> Vec<[i64; 2]> {
 }
 
 /// Release the running stroke and return what its live preview showed just
-/// before and the cells the prepared `terrain.set` changes. Leaves no
-/// pending change behind.
+/// before and the cells the prepared `terrain.set` changes, from a dry run
+/// of the release.
 fn preview_then_release(
     session: &mut Session,
     tools: &mut ToolState,
-    records: &mut Records,
 ) -> (Vec<[i64; 2]>, Vec<[i64; 2]>) {
     let stroke = tools.stroke().unwrap().clone();
     let preview = session.stroke_changes(&stroke).unwrap();
@@ -521,9 +521,9 @@ fn preview_then_release(
         .finish_stroke(session.generation(), !session.can_prepare())
         .unwrap()
         .unwrap();
-    session.dispatch(action, records).unwrap();
-    let prepared = prepared_cells(session);
-    session.dispatch(Action::Cancel, records).unwrap();
+    let prepared = session
+        .dry_run(action, |prepared| prepared_cells(prepared.change.sealed()))
+        .unwrap();
     (preview, prepared)
 }
 
@@ -540,7 +540,7 @@ fn the_live_preview_is_exactly_the_cells_the_release_prepares() {
     let mut tools = sand_tools(square(0));
     press(&mut session, &mut tools, &mut records, [0, 1]);
     tools.extend_stroke(&cell(5, 1), generation).unwrap();
-    let (preview, prepared) = preview_then_release(&mut session, &mut tools, &mut records);
+    let (preview, prepared) = preview_then_release(&mut session, &mut tools);
     assert_eq!(preview, prepared);
     assert_eq!(preview, [[0, 1], [1, 1], [2, 1], [3, 1]]);
 
@@ -551,7 +551,7 @@ fn the_live_preview_is_exactly_the_cells_the_release_prepares() {
     press(&mut session, &mut tools, &mut records, [2, 3]);
     tools.extend_stroke(&cell(3, 3), generation).unwrap();
     assert_eq!(tools.stroke().unwrap().len(), 12 * 6);
-    let (preview, prepared) = preview_then_release(&mut session, &mut tools, &mut records);
+    let (preview, prepared) = preview_then_release(&mut session, &mut tools);
     assert_eq!(preview, prepared);
     assert!(preview.iter().any(|&[x, _]| x < 0) && preview.iter().any(|&[x, _]| x >= 0));
     assert!(!preview.contains(&[5, 0]), "sand cells are not marked");
@@ -569,14 +569,14 @@ fn the_live_preview_is_exactly_the_cells_the_release_prepares() {
         shape: BrushShape::Circle,
         radius: 2,
     });
-    let (preview, prepared) = preview_then_release(&mut session, &mut tools, &mut records);
+    let (preview, prepared) = preview_then_release(&mut session, &mut tools);
     assert_eq!(preview, prepared);
     assert!(preview.iter().all(|&[x, y]| x <= 7 && (0..6).contains(&y)));
     // The same circle on grass at the west edge of the widened view.
     let generation = session.generation();
     press(&mut session, &mut tools_west, &mut records, [-4, 0]);
     tools_west.extend_stroke(&cell(-4, 5), generation).unwrap();
-    let (preview, prepared) = preview_then_release(&mut session, &mut tools_west, &mut records);
+    let (preview, prepared) = preview_then_release(&mut session, &mut tools_west);
     assert_eq!(preview, prepared);
     assert!(preview.iter().all(|&[x, _]| x >= -4));
 
@@ -586,7 +586,7 @@ fn the_live_preview_is_exactly_the_cells_the_release_prepares() {
     let mut tools = sand_tools(square(1));
     press(&mut session, &mut tools, &mut records, [-3, 4]);
     tools.extend_stroke(&cell(2, 4), generation).unwrap();
-    let (preview, prepared) = preview_then_release(&mut session, &mut tools, &mut records);
+    let (preview, prepared) = preview_then_release(&mut session, &mut tools);
     assert_eq!(preview, prepared);
     assert!((-3..=2).all(|x| preview.contains(&[x, 4])));
 
@@ -620,20 +620,21 @@ fn the_live_preview_is_exactly_the_cells_the_release_prepares() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn a_preview_needs_a_ready_session_and_the_strokes_own_revision() {
+fn a_preview_needs_the_strokes_own_revision() {
     let (_dir, mut session) = fixture();
     let mut records = Records::default();
     let mut tools = sand_tools(Brush::default());
     press(&mut session, &mut tools, &mut records, [0, 0]);
     let stroke = tools.stroke().unwrap().clone();
     assert_eq!(session.stroke_changes(&stroke).unwrap(), [[0, 0]]);
-    // While another change is pending no preview is drawn (and no stroke
-    // could begin), and an accepted change makes the stroke stale.
+    // Publication is checked, which only Linux provides (see `session.rs`).
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    // A published change makes the stroke stale.
     session
         .dispatch(stroke_action(&session, vec![[1, 0]], "sand"), &mut records)
         .unwrap();
-    assert!(session.stroke_changes(&stroke).is_err());
-    session.dispatch(Action::Accept, &mut records).unwrap();
     assert!(
         session
             .stroke_changes(&stroke)

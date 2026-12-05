@@ -3,8 +3,8 @@
 
 //! Anchor mode through real SDL pointer, key and text events, on the CPU
 //! scene path the scripted demonstration captures: the badges, the anchor
-//! list and inspector lines, and create, move and delete, each reviewed and
-//! accepted as one World change.
+//! list and inspector lines, and create, move and delete, each saved at
+//! once as one World change.
 // Colours are copied, never computed, so they compare exactly.
 #![allow(clippy::float_cmp)]
 use super::acknowledge_ui;
@@ -239,7 +239,7 @@ fn the_list_inspector_and_legend_name_anchors_portals_and_their_targets() {
     // inspector lists its anchors.
     click_tile(&mut app, 7, 3);
     assert!(app.tools.stroke().is_none());
-    assert!(app.session.history().pending().is_none());
+    assert_eq!(app.session.history().depths(), (0, 0));
     let texts = sidebar_texts(&mut app);
     assert!(has(&texts, "Anchor here: arrival, 1 portal"));
     assert!(has(&texts, "New anchor at (7, 3)"));
@@ -291,7 +291,7 @@ fn the_list_inspector_and_legend_name_anchors_portals_and_their_targets() {
 
 #[test]
 #[allow(clippy::too_many_lines)]
-fn create_move_and_delete_through_sdl_events_are_each_one_reviewed_change() {
+fn create_move_and_delete_through_sdl_events_are_each_one_saved_change() {
     let (temporary, mut app) = zone_application(|_| {});
     let path = temporary.path().join(ANCHORS);
     let original = fs::read(&path).unwrap();
@@ -311,14 +311,11 @@ fn create_move_and_delete_through_sdl_events_are_each_one_reviewed_change() {
     app.tools.select_all().unwrap();
     type_text(&mut app, "camp");
     enter(&mut app);
-    assert!(app.session.history().pending().is_some());
+    assert!(app.session.history().pending().is_none());
     assert!(review_has(
         &mut app,
         "Creates anchor camp on layer 0 at (2, 3)."
     ));
-    assert_eq!(fs::read(&path).unwrap(), original, "nothing written yet");
-    enter(&mut app);
-    assert!(app.session.history().pending().is_none());
     let text = fs::read_to_string(&path).unwrap();
     assert!(
         text.contains("{\"id\": \"camp\", \"layer\": 0, \"at\": [2, 3]}"),
@@ -340,7 +337,6 @@ fn create_move_and_delete_through_sdl_events_are_each_one_reviewed_change() {
         &mut app,
         "Warning: scripts or saves outside the world may refer to the anchor id camp"
     ));
-    enter(&mut app);
     assert!(
         fs::read_to_string(&path)
             .unwrap()
@@ -356,8 +352,9 @@ fn create_move_and_delete_through_sdl_events_are_each_one_reviewed_change() {
         &mut app,
         "Portals naming it now lead to the new tile (1 portal: object gate_east on main layer 0 (7, 0))."
     ));
-    route(&mut app, &key(Keycode::Escape)).unwrap();
-    assert!(app.session.history().pending().is_none());
+    // Z undoes that move.
+    route(&mut app, &key(Keycode::Z)).unwrap();
+    assert_eq!(app.session.history().depths(), (2, 1));
     // Delete: the referenced one stays disabled; the new one goes.
     assert_eq!(row_enabled(&mut app, &Control::AnchorDelete), Some(false));
     press(&mut app, &Control::AnchorChoose("camp".into()));
@@ -370,17 +367,16 @@ fn create_move_and_delete_through_sdl_events_are_each_one_reviewed_change() {
         &mut app,
         "may still use the anchor id camp; they will no longer find it"
     ));
-    enter(&mut app);
     assert_eq!(fs::read(&path).unwrap(), original, "back to the sample");
     assert_eq!(
         app.tools.anchor_choice(),
         None,
         "a deleted anchor is not chosen"
     );
-    assert_eq!(app.recovery.records().len(), 3);
-    // Undo brings it back as one reviewed change.
+    // Create, move, the move of arrival, its Undo and the delete.
+    assert_eq!(app.recovery.records().len(), 5);
+    // Undo brings it back as one saved change.
     route(&mut app, &key(Keycode::Z)).unwrap();
-    enter(&mut app);
     assert!(fs::read_to_string(&path).unwrap().contains("\"camp\""));
 }
 
@@ -418,7 +414,7 @@ fn without_the_grant_anchor_mode_shows_and_lists_but_edits_nothing() {
     assert!(error.contains("editing.anchors.edit"), "{error}");
     let error = app.control(Control::AnchorDelete).unwrap_err();
     assert!(error.contains("editing.anchors.edit"), "{error}");
-    assert!(app.session.history().pending().is_none());
+    assert_eq!(app.session.history().depths(), (0, 0));
     assert!(app.status_label().contains("does not grant anchor editing"));
 }
 
@@ -547,8 +543,11 @@ fn the_anchor_list_shows_the_first_256_and_states_the_real_total() {
     assert_eq!((listed[0], listed[255]), ("a000", "a255"));
 }
 
+/// A tile click leaves an open id draft: typed in, it is applied, and the
+/// click ends there (the frame was rebuilt, and nobody has seen it yet):
+/// the selection stays on the anchor's tile until the next click.
 #[test]
-fn a_tile_click_ends_an_open_id_draft() {
+fn a_tile_click_applies_an_open_id_draft_and_ends_there() {
     let (_temporary, mut app) = zone_application(|_| {});
     route(&mut app, &key(Keycode::K)).unwrap();
     click_tile(&mut app, 2, 3);
@@ -558,8 +557,21 @@ fn a_tile_click_ends_an_open_id_draft() {
     click_tile(&mut app, 4, 4);
     assert_eq!(app.tools.anchor_draft(), None);
     assert!(app.tools.draft_text().is_none());
-    assert!(app.session.history().pending().is_none());
-    // The next draft is for the newly selected tile.
+    assert_eq!(app.session.history().depths(), (1, 0));
+    assert_eq!(
+        app.session.world().planes()["main"].anchors["camp"],
+        tilewright_source::Anchor {
+            layer: 0,
+            at: [2, 3]
+        }
+    );
+    // The press selected nothing: the next draft is still for (2, 3).
+    press(&mut app, &Control::AnchorCreate);
+    assert_eq!(app.tools.anchor_draft(), Some([2, 3]));
+    press(&mut app, &Control::CancelDraft);
+    // The next click selects.
+    acknowledge_ui(&mut app);
+    click_tile(&mut app, 4, 4);
     press(&mut app, &Control::AnchorCreate);
     assert_eq!(app.tools.anchor_draft(), Some([4, 4]));
 }

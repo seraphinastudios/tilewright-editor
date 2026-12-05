@@ -116,10 +116,10 @@ fn previewed(app: &Application) -> Vec<[i64; 2]> {
         .stroke_changes(app.tools.stroke().unwrap())
         .unwrap()
 }
-/// The `at` of every cell in the pending `terrain.set`, in order.
-fn prepared_cells(app: &Application) -> Vec<[i64; 2]> {
+/// The `at` of every cell in the saved `terrain.set`, in order.
+fn saved_cells(app: &Application) -> Vec<[i64; 2]> {
     let sealed: serde_json::Value =
-        serde_json::from_str(app.session.history().pending().unwrap().sealed()).unwrap();
+        serde_json::from_str(super::fixtures::saved(&app.session)).unwrap();
     sealed["operations"][0]["cells"]
         .as_array()
         .unwrap()
@@ -207,12 +207,12 @@ fn a_drag_previews_what_its_release_prepares_without_preparing_the_world_again()
     assert!(covered.contains(&[5, 2]) && !preview.contains(&[5, 2]));
     assert!(preview.contains(&[6, 4]) && preview.contains(&[0, 1]));
     assert_eq!(fs::read(&chunk).unwrap(), original);
-    // Release prepares exactly the previewed cells, and the preview ends.
+    // Release saves exactly the previewed cells, and the preview ends.
     route(&mut app, &button(false, points[3])).unwrap();
     assert!(app.tools.stroke().is_none());
-    assert_eq!(prepared_cells(&app), preview);
+    assert_eq!(saved_cells(&app), preview);
     assert!(presented_overlay(&mut app).is_empty());
-    assert_eq!(fs::read(&chunk).unwrap(), original);
+    assert_ne!(fs::read(&chunk).unwrap(), original);
 }
 
 fn next_is_unpickable_world(overlay: &[Quad]) -> bool {
@@ -222,7 +222,7 @@ fn next_is_unpickable_world(overlay: &[Quad]) -> bool {
 }
 
 #[test]
-fn escape_removes_the_preview_and_a_pending_change_allows_none() {
+fn escape_removes_the_preview_and_a_saved_change_fences_no_new_stroke() {
     let (_temporary, mut app) = brush_application();
     let revision = app.session.world().source_digest();
     let start = cell_pixel(&mut app, 1, 1);
@@ -236,24 +236,25 @@ fn escape_removes_the_preview_and_a_pending_change_allows_none() {
     assert!(presented_overlay(&mut app).is_empty());
     // The release that follows Esc does nothing either.
     route(&mut app, &button(false, end)).unwrap();
-    assert!(app.session.history().pending().is_none());
+    assert_eq!(app.session.history().depths(), (0, 0));
     assert_eq!(app.session.world().source_digest(), revision);
     assert_eq!(app.prepared_scenes, prepared);
     assert!(app.notice.as_deref().unwrap().contains("cancelled"));
 
-    // While a released stroke is pending, no new stroke (and so no preview)
-    // can begin, and the pending diff is untouched.
+    // A released stroke is saved at once and fences nothing: the next
+    // stroke begins with its preview, and the saved change is untouched.
     acknowledge_ui(&mut app);
     route(&mut app, &button(true, start)).unwrap();
     route(&mut app, &button(false, start)).unwrap();
-    let pending = app.session.history().pending().unwrap().sealed().to_owned();
+    assert_eq!(app.session.history().depths(), (1, 0));
+    let saved = super::fixtures::saved(&app.session).to_owned();
     acknowledge_ui(&mut app);
-    let error = route(&mut app, &button(true, end)).unwrap_err();
-    assert!(error.contains("Accept or cancel"), "{error}");
+    route(&mut app, &button(true, end)).unwrap();
     route(&mut app, &drag(start)).unwrap();
-    assert!(app.tools.stroke().is_none());
-    assert!(presented_overlay(&mut app).is_empty());
-    assert_eq!(app.session.history().pending().unwrap().sealed(), pending);
+    assert!(app.tools.stroke().is_some());
+    assert!(!presented_overlay(&mut app).is_empty());
+    assert_eq!(super::fixtures::saved(&app.session), saved);
+    assert_eq!(app.session.history().depths(), (1, 0));
 }
 
 #[test]
@@ -705,7 +706,7 @@ fn the_status_line_says_when_the_preview_is_too_large_to_draw() {
     assert_eq!(presented_overlay(&mut app).len(), preview.len());
     assert!(!app.status_label().contains("preview"));
     route(&mut app, &button(false, start)).unwrap();
-    assert_eq!(prepared_cells(&app), preview);
+    assert_eq!(saved_cells(&app), preview);
 }
 
 #[test]

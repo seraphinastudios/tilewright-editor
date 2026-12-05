@@ -4,7 +4,7 @@
 //! Copy area in Place mode through real SDL pointer and key events, on the
 //! CPU scene path: C arms it, a drag spans the rectangle, the release
 //! copies, and the copy is then stamped exactly as a catalog stamp is (the
-//! same preview, review, recorded step and undo). Every world is a
+//! same preview, saved change, recorded step and undo). Every world is a
 //! temporary copy of the MIT neutral sample (view 8 x 6); the catalog
 //! stamps of `stamps::with_stamps` are there so a copy can be seen
 //! replacing one.
@@ -17,9 +17,7 @@ use super::stamps::{
 };
 use super::zones::{button, key, route, sidebar_texts, zone_application};
 use super::{acknowledge_ui, cell_pixel, input_key};
-use crate::prototype::capture_view::{
-    CAPTURE_ARMED, CAPTURE_OFF_VIEW, CAPTURE_PENDING, capture_overlay,
-};
+use crate::prototype::capture_view::{CAPTURE_ARMED, CAPTURE_OFF_VIEW, capture_overlay};
 use crate::prototype::{Application, ROAD_IN_PROGRESS, STAMP_BLOCKED};
 use crate::workspace_ui::{Control, Hit, WorkspaceUi};
 use sdl3::{event::Event, keyboard::Keycode};
@@ -223,14 +221,14 @@ fn a_dragged_copy_stamps_exactly_a_direct_place_objects_in_every_turn_and_mirror
     );
     route(&mut app, &button(false, end)).unwrap();
     // The copy is the chosen stamp now, in its captured layout, and Copy
-    // area has ended; nothing was written or prepared.
+    // area has ended; nothing was written or saved.
     assert_eq!(app.tools.capture_gesture(), None);
     assert!(rectangle(&mut app).is_empty());
     assert_eq!(
         app.tools.copy_choice().unwrap().objects(),
         copied(0, false).as_slice()
     );
-    assert!(app.session.history().pending().is_none());
+    assert_eq!(app.session.history().depths(), (0, 0));
     assert_eq!(every_file(&planes), original);
     let texts = sidebar_texts(&mut app);
     assert!(texts.contains(&"Copied 3 objects".to_owned()), "{texts:?}");
@@ -286,7 +284,7 @@ fn a_dragged_copy_stamps_exactly_a_direct_place_objects_in_every_turn_and_mirror
         assert_eq!(
             app.status_label(),
             format!(
-                "Stamp the copy at ({}, {}): 3 objects; click to review.",
+                "Stamp the copy at ({}, {}): 3 objects; click to place.",
                 anchor[0], anchor[1]
             )
         );
@@ -294,24 +292,18 @@ fn a_dragged_copy_stamps_exactly_a_direct_place_objects_in_every_turn_and_mirror
         assert_eq!(preview.action, place_objects(&app, anchor, objects.clone()));
         click(&mut app, anchor).unwrap();
         // The twin dispatches the same objects directly: the same sealed
-        // transaction and the same review.
+        // transaction and the same notes, each saved at once.
         let direct = place_objects(&twin, anchor, objects.clone());
         twin.action(direct).unwrap();
-        let sealed = app.session.history().pending().unwrap().sealed().to_owned();
-        assert_eq!(
-            twin.session.history().pending().unwrap().sealed(),
-            sealed,
-            "{turn:?}"
-        );
+        let sealed = super::fixtures::saved(&app.session).to_owned();
+        assert_eq!(super::fixtures::saved(&twin.session), sealed, "{turn:?}");
         assert_eq!(
             sealed.matches(r#""op":"object.insert""#).count(),
             3,
             "{turn:?}"
         );
-        assert_eq!(twin.diff_lines(), app.diff_lines(), "{turn:?}");
-        for app in [&mut app, &mut twin] {
-            acknowledge_ui(app);
-            route(app, &key(Keycode::Return)).unwrap();
+        assert_eq!(twin.session.notes(), app.session.notes(), "{turn:?}");
+        for app in [&app, &twin] {
             assert!(app.session.history().pending().is_none());
         }
         // The copy stays chosen for the next stamp.
@@ -354,7 +346,6 @@ fn a_dragged_copy_stamps_exactly_a_direct_place_objects_in_every_turn_and_mirror
     // Undo restores the source exactly.
     for _ in 0..8 {
         press(&mut app, Keycode::Z).unwrap();
-        press(&mut app, Keycode::Return).unwrap();
     }
     assert_eq!(every_file(&planes), original);
 }
@@ -461,7 +452,7 @@ fn a_rectangle_is_any_shape_clipped_to_the_view_and_refusals_copy_nothing() {
     assert_eq!(app.tools.copy_choice().unwrap().objects().len(), 1);
     assert_eq!(app.tools.capture_gesture(), None);
     // No copy ever wrote anything.
-    assert!(app.session.history().pending().is_none());
+    assert_eq!(app.session.history().depths(), (0, 0));
     assert_eq!(fs::read(&chunk).unwrap(), original);
 }
 
@@ -617,17 +608,15 @@ fn c_and_esc_act_only_where_they_should() {
     press(&mut app, Keycode::R).unwrap();
     press(&mut app, Keycode::M).unwrap();
     assert_eq!(app.tools.stamp_turn(), StampTurn::NONE.turned().flipped());
-    // A pending change: Esc cancels it first, and the copy stays.
+    // A stamp of the copy is saved at once and the copy stays chosen; it
+    // fences nothing, so C arms Copy area again, and Esc ends that first.
     click(&mut app, [4, 1]).unwrap();
-    assert!(app.session.history().pending().is_some());
-    // C is refused while it is pending, and the review line stays.
-    let review = app.status_label();
-    assert_eq!(review, "Review changes, then Accept or Cancel.");
-    assert_eq!(press(&mut app, Keycode::C).unwrap_err(), CAPTURE_PENDING);
-    assert_eq!(app.tools.capture_gesture(), None);
-    assert_eq!(app.status_label(), review);
+    assert_eq!(app.session.history().depths(), (1, 0));
+    assert!(app.tools.copy_choice().is_some());
+    press(&mut app, Keycode::C).unwrap();
+    assert_eq!(app.tools.capture_gesture(), Some(CaptureGesture::Armed));
     route(&mut app, &key(Keycode::Escape)).unwrap();
-    assert!(app.session.history().pending().is_none());
+    assert_eq!(app.tools.capture_gesture(), None);
     assert!(app.tools.copy_choice().is_some());
     // A non-empty filter is cleared first.
     press(&mut app, Keycode::Slash).unwrap();
@@ -661,7 +650,7 @@ fn c_and_esc_act_only_where_they_should() {
     press(&mut app, Keycode::Escape).unwrap();
     assert_eq!(app.tools.palette_filter(), "");
     assert!(app.tools.copy_choice().is_some());
-    // With nothing pending, Esc drops the copy: back to the prototype.
+    // With nothing else to end, Esc drops the copy: back to the prototype.
     press(&mut app, Keycode::Escape).unwrap();
     assert!(app.tools.copy_choice().is_none());
     assert!(capture_row(&mut app).is_empty());
@@ -716,8 +705,8 @@ fn a_portal_pick_step_and_copy_area_end_each_other() {
     app.control(Control::PortalPick).unwrap();
     assert_eq!(app.tools.capture_gesture(), None);
     click(&mut app, [3, 2]).unwrap();
-    let pending = app.session.history().pending().unwrap();
-    assert!(!pending.sealed().contains("object.insert"));
+    assert_eq!(app.session.history().depths(), (1, 0));
+    assert!(!super::fixtures::saved(&app.session).contains("object.insert"));
     assert!(app.tools.copy_choice().is_none());
 }
 
@@ -938,9 +927,9 @@ fn without_copy_area_place_mode_is_as_before() {
     acknowledge_ui(&mut app);
     hover(&mut app, [3, 2]);
     assert!(capture_overlay(&app).is_empty());
-    // Esc with nothing to drop cancels as before: nothing is pending.
+    // Esc with nothing to drop does nothing.
     route(&mut app, &key(Keycode::Escape)).unwrap_or_default();
-    assert!(app.session.history().pending().is_none());
+    assert_eq!(app.session.history().depths(), (0, 0));
     assert_eq!(app.status_label(), "Ready. Click a tile to place bush.");
 }
 
@@ -955,19 +944,18 @@ fn window(win_event: sdl3::event::WindowEvent) -> Event {
 
 #[test]
 #[allow(clippy::too_many_lines)]
-fn a_drag_copies_nothing_once_a_change_is_pending_paused_blocked_or_focus_is_lost() {
-    use crate::prototype::capture_view::{
-        CAPTURE_BECAME_PENDING, CAPTURE_BLOCKED, CAPTURE_INTERRUPTED,
-    };
+fn a_drag_copies_the_world_as_shown_and_nothing_once_paused_blocked_or_focus_is_lost() {
+    use crate::prototype::capture_view::{CAPTURE_BLOCKED, CAPTURE_INTERRUPTED};
     let (temporary, mut app) = stamp_application();
-    // Something to undo: one accepted crate.
+    // Something to undo: one saved crate.
     app.control(Control::PlacePalette("crate".into())).unwrap();
     click(&mut app, [5, 5]).unwrap();
-    press(&mut app, Keycode::Return).unwrap();
+    assert_eq!(app.session.history().depths(), (1, 0));
     copy(&mut app, [0, 2], [3, 4]);
     let held = app.tools.copy_choice().cloned();
 
-    // Z during the drag makes an undo pending: the release copies nothing.
+    // Z during the drag saves the Undo at once, and the release copies the
+    // World as it is now shown: the crate is gone, so nothing is copied.
     press(&mut app, Keycode::C).unwrap();
     acknowledge_ui(&mut app);
     let start = cell_pixel(&mut app, 4, 4);
@@ -975,16 +963,16 @@ fn a_drag_copies_nothing_once_a_change_is_pending_paused_blocked_or_focus_is_los
     let end = cell_pixel(&mut app, 5, 5);
     motion(&mut app, end, true).unwrap();
     press(&mut app, Keycode::Z).unwrap();
-    assert!(app.session.history().pending().is_some());
+    assert!(app.session.history().pending().is_none());
+    assert_eq!(app.session.history().depths(), (0, 1));
     assert_eq!(
         route(&mut app, &button(false, end)).unwrap_err(),
-        CAPTURE_BECAME_PENDING
+        CaptureRefusal::Empty.to_string()
     );
     assert_eq!(app.tools.copy_choice().cloned(), held);
     assert_eq!(app.tools.capture_gesture(), Some(CaptureGesture::Armed));
     route(&mut app, &key(Keycode::Escape)).unwrap();
-    route(&mut app, &key(Keycode::Escape)).unwrap();
-    assert!(app.session.history().pending().is_none());
+    assert_eq!(app.tools.capture_gesture(), None);
 
     // A pause during the drag: the same, in the pause's words.
     press(&mut app, Keycode::C).unwrap();

@@ -3,8 +3,8 @@
 
 //! Raise, lower, flatten and smooth through the editing server: on a temporary copy of the
 //! neutral sample with a height range and generated heights, `catalog`
-//! reports the range, `adjust_heights` prepares one change, and `tile` shows the
-//! new heights after Accept. Linux only, as the sandbox server tests are.
+//! reports the range, `adjust_heights` publishes one change at once, and `tile`
+//! shows the new heights. Linux only, as the sandbox server tests are.
 #![cfg(target_os = "linux")]
 
 mod common;
@@ -56,8 +56,7 @@ fn an_agent_raises_and_lowers_heights_and_tile_shows_them() {
     let edited = client.edit(
         json!({"kind": "adjust_heights", "plane": "main", "layer": 0, "cells": cells, "amount": 3}),
     );
-    edited.ok();
-    client.simple("accept").ok();
+    assert_eq!(edited.ok()["state"]["undo"], 1);
     // Each plus 3, kept at most 4.
     for (x, after) in [(0, 0), (2, 2), (3, 3), (6, 4)] {
         assert_eq!(tile_height(&mut client, x, 0), after);
@@ -72,7 +71,6 @@ fn an_agent_raises_and_lowers_heights_and_tile_shows_them() {
     client
         .edit(json!({"kind": "adjust_heights", "plane": "main", "layer": 0, "cells": cells, "amount": -8.0}))
         .ok();
-    client.simple("accept").ok();
     for x in [0, 2, 3, 6] {
         assert_eq!(tile_height(&mut client, x, 0), -4);
     }
@@ -102,7 +100,6 @@ fn an_agent_flattens_heights_to_a_target_in_the_range() {
     client
         .edit(json!({"kind": "flatten_heights", "plane": "main", "layer": 0, "cells": cells, "target": 2}))
         .ok();
-    client.simple("accept").ok();
     for x in [0, 2, 3, 6] {
         assert_eq!(tile_height(&mut client, x, 0), 2);
     }
@@ -121,7 +118,6 @@ fn an_agent_flattens_heights_to_a_target_in_the_range() {
     client
         .edit(json!({"kind": "flatten_heights", "plane": "main", "layer": 0, "cells": [[0, 0], [1, 0]], "target": -4.0}))
         .ok();
-    client.simple("accept").ok();
     assert_eq!(tile_height(&mut client, 0, 0), -4);
     assert_eq!(tile_height(&mut client, 1, 0), -4);
     assert_eq!(client.simple("status").ok()["state"]["undo"], 2);
@@ -139,7 +135,6 @@ fn an_agent_smooths_heights_toward_their_neighbours() {
     client
         .edit(json!({"kind": "smooth_heights", "plane": "main", "layer": 0, "cells": cells, "kernel": 1}))
         .ok();
-    client.simple("accept").ok();
     assert_eq!(tile_height(&mut client, 3, 1), 0);
     assert_eq!(tile_height(&mut client, 3, 2), 0);
     // Only kernel 1 exists; 1.0 is 1.
@@ -151,12 +146,11 @@ fn an_agent_smooths_heights_toward_their_neighbours() {
     client
         .edit(json!({"kind": "smooth_heights", "plane": "main", "layer": 0, "cells": [[3, 2], [3, 3]], "kernel": 1.0}))
         .ok();
-    client.simple("cancel").ok();
     // Outside the view: refused.
     client
         .edit(json!({"kind": "smooth_heights", "plane": "main", "layer": 0, "cells": [[3, 6]], "kernel": 1}))
         .refused("scope.outside_view");
-    assert_eq!(client.simple("status").ok()["state"]["undo"], 1);
+    assert_eq!(client.simple("status").ok()["state"]["undo"], 2);
 }
 
 #[test]
@@ -185,16 +179,19 @@ fn an_agent_keeps_a_raise_walkable_when_it_asks() {
         [3, 2],
         [3, 3]
     ]);
-    // false is the rule alone, the same as leaving it out.
+    // false is the rule alone, the same as leaving it out: every cell
+    // raised by 4. It is undone before the walkable raise.
     client
         .edit(json!({"kind": "adjust_heights", "plane": "main", "layer": 0, "cells": cells, "amount": 4, "walkable": false}))
         .ok();
-    client.simple("cancel").ok();
+    assert_eq!(tile_height(&mut client, 1, 1), 4);
+    assert_eq!(tile_height(&mut client, 2, 2), 4);
+    client.simple("undo").ok();
+    assert_eq!(tile_height(&mut client, 1, 1), 0);
     // true: a ramp, 2 on the ring and 4 in the centre.
     client
         .edit(json!({"kind": "adjust_heights", "plane": "main", "layer": 0, "cells": cells, "amount": 4, "walkable": true}))
         .ok();
-    client.simple("accept").ok();
     assert_eq!(tile_height(&mut client, 1, 1), 2);
     assert_eq!(tile_height(&mut client, 2, 2), 4);
     // Not a member of other kinds.

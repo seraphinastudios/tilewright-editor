@@ -44,7 +44,7 @@ python3 tools/provision-prototype.py --world samples/prototype-neutral \
 ```
 
 `--actor human:<name>` makes the person the actor of every change the
-session accepts (default `editor:prototype`) and is recorded in the
+session saves (default `editor:prototype`) and is recorded in the
 receipt. Without it the session, the receipt and the editor's arguments
 are as before; only the standard streams and the session's directories
 reach the editor. (`--proposal FILE`, which opened an agent's proposal, is
@@ -117,7 +117,7 @@ favourites, then the scatter favourites; Place mode the prototypes, which
 the Place filter does not narrow. A favourite the catalog grants is the
 catalog's own row of that value, with the same words, thumbnail, marking and
 control: choosing it is choosing that value in the catalog's list, so what
-the brush, Fill, Replace, a scatter stroke or a placement prepares is byte
+the brush, Fill, Replace, a scatter stroke or a placement saves is byte
 for byte the same, and nothing about favourites is recorded in the change
 or the recovery records. A favourite this catalog does not
 grant (the catalog changed, or another world) cannot be chosen: its row
@@ -199,7 +199,7 @@ redirecting an already-open root. The app does not offer arbitrary recovery
 path selection as an equivalent guarantee. Same-UID hostile writers remain
 outside this private-directory/advisory-lock model.
 
-## Controls and review
+## Controls and saving
 
 The native window presents the prepared scene through the shared wgpu/SDL3
 adapter and remains open until the user closes it. A toolbar selects Select,
@@ -214,7 +214,13 @@ editable; structured values remain read-only.
 
 Click an editable field or position and type. Place the caret by clicking
 (Shift-click extends), with the arrows (Shift extends), Home/End or
-select-all; edit with Backspace/Delete or the clipboard, then choose Review. Long focused input keeps its tail and caret visible.
+select-all; edit with Backspace/Delete or the clipboard. Enter, the "Apply"
+button, or a press anywhere else applies the draft as one change, saved at
+once; a press that applies a draft does nothing else. A draft that was not
+edited is just closed by any of them (and a press elsewhere then does what
+it does).
+Escape or "Discard" restores the stored value. A draft whose change is
+refused stays open with its refusal. Long focused input keeps its tail and caret visible.
 Fields are single-line: typed, pasted or composed text containing a control
 character, U+2028 LINE SEPARATOR or U+2029 PARAGRAPH SEPARATOR is rejected as a
 whole and leaves the draft unchanged. A stored value that already contains them
@@ -224,11 +230,11 @@ marker on the same line: `⏎` for a line break (LF, CR, VT, FF, NEL, U+2028
 and a CR LF pair, which editing treats as one character), `¶` for U+2029,
 `→` for a tab and `⬚` for any other control character. A row below the field
 counts them ("Contains 2 line breaks"). The marker is display only: the draft,
-the clipboard, the comparison with the stored value, the reviewed `SetField`
-value and the source review keep the real characters. The caret moves over a
+the clipboard, the comparison with the stored value and the applied
+`SetField` value keep the real characters. The caret moves over a
 marker as over one character, and Backspace or Delete beside it removes
 exactly that stored character (both characters of a CR LF pair). A draft that
-still contains one can be reviewed as it is. When a prepended or combining
+still contains one can be applied as it is. When a prepended or combining
 character next to the stored break would otherwise join the marker, a
 zero-width space is drawn between them; it is part of the marker and never
 stored. A stored character that is itself one of the marker symbols (`⏎`, `¶`,
@@ -243,14 +249,24 @@ original value and prevent a lossy visual replacement. Exact native input,
 selection, bidirectional and composition behavior require the corresponding
 interactive acceptance evidence.
 
-The source review panel shows change-centered before/after sections and can
-scroll. Unchanged omitted context is marked explicitly. Complete changed spans
-must fit the 64 KiB escaped-review budget and 32-file bound; an oversized review
-disables acceptance and retains the pending plan for cancellation. The review
-text, these limits and the refusal of an incomplete Accept belong to the
-editing engine, not the window; see [the engine guide](ENGINE.md). The complete
-sealed source images remain authoritative. The terminal also prints a bounded
-planned source diff and diagnostics; the sealed plan retains the exact images.
+Every edit is saved at once, as one transaction and one undo step, and
+Undo and Redo are saved at once too: there is no review step, Accept or
+Cancel, and Enter and Esc no longer accept or cancel anything
+([ADR 0013](../decisions/0013-no-review-step.md)). Maps and content live in
+a versioned copy, so a person reviews the difference afterwards, and Z
+undoes the last change. A change whose World cannot be drawn at the
+current view is refused before it is saved. After a saved change the
+status line says "Changes saved.", then the change's first warning (or
+else its first note) and "Z undoes it." ("Y redoes it." after an Undo),
+or "Changes saved. Ready to edit." when the change has none; the details
+below it list every note and warning of the change, for example that a
+deleted object was still named. They stay through selections until the
+next saved edit, Undo or Redo, and they never refuse anything. The terminal prints
+the session state and each note after every action, and diagnostics; only
+a session blocked by an uncertain publication keeps the change it tried to
+publish, and the terminal then prints its bounded source diff. Saving,
+the notes and the blocked state belong to the editing engine, not the
+window; see [the engine guide](ENGINE.md).
 Selection uses exact reference-renderer semantic masks for the matching frame;
 terrain mode uses a separate opaque cell-reference scene. SDL logical pointer
 positions convert to physical pixels once. Opaque panel hit regions consume
@@ -285,8 +301,8 @@ coordinates draft ("Edit position (x,y)"); "New anchor at (x, y)", see
 [Anchors](#anchors); and "Type a location", see [Portals](#portals). A shared
 draft keeps the same refusals and messages, stored line breaks as the same
 markers (now drawn by the shared field), the same keys, clipboard and input
-method events, and Enter or Review hands the engine the same action with the
-shared field's committed text: `SetField` for an inspector field, `RenameZone` or
+method events, and Enter, "Apply" or a press elsewhere hands the engine the
+same action with the shared field's committed text, saved at once: `SetField` for an inspector field, `RenameZone` or
 `CreateZone` for a zone draft, `Move` for coordinates, `CreateAnchor` for an
 anchor id and `SetPortal` for a typed location. An inspector field keeps its
 type's own parsing and refusals ("Enter true or false" for a boolean, which
@@ -294,30 +310,30 @@ takes exactly `true` or `false`; "Enter an integer" and "Integer is outside
 schema range"; "Enter a finite number" and "Number is non-finite or outside
 schema range"; "Reference does not name an authoritative definition"; and the
 string's length and choices), its 4,096-byte limit refused in the editor's own
-words, its hint ("Ctrl+A selects / Enter reviews") and the rows below it (the
+words, its hint ("Ctrl+A selects / Enter applies") and the rows below it (the
 type and range, or "Optional: enter a value to add", and the choices), and the
 same road fence and pause. A zone draft keeps its own byte
 limit (1,024 bytes for a display name, 1,153 for a new zone's id, space and
 name), refused in the editor's own words, its own hint ("Name of meadow; empty
-= none", "New zone under meadow: id, name"), the review-time checks (an empty
+= none", "New zone under meadow: id, name"), the checks when it is applied (an empty
 name is no name; the id's syntax, a used id and the 256-character name, each
 with its message; text the font pack cannot draw) and the same road fence and
 pause: no zone draft opens while a road is drawn or editing is paused. The
 coordinates, a new anchor's id and a typed location keep theirs too: their byte
 limits (4,096 bytes for coordinates, 128 for an anchor id, 191 for a location)
-refused in the same words; their hints ("Ctrl+A selects / Enter reviews", "New
-anchor id at (2, 3); Enter reviews", "Portal of gate_west: [plane] layer x y");
-their review-time checks, each with its message (`x,y` and whole numbers; the
+refused in the same words; their hints ("Ctrl+A selects / Enter applies", "New
+anchor id at (2, 3); Enter applies", "Portal of gate_west: [plane] layer x y");
+their checks when applied, each with its message (`x,y` and whole numbers; the
 id's syntax and an id the plane uses; three or four values, the plane, a 32-bit
 layer, x and y within World's range, and a target where the portal already
 leads; text the font pack cannot draw); opening one ends an open portal step;
 and the same road fence and pause: none opens while a road is drawn or editing
-is paused, and an open one is not reviewed while paused. The shared filter
+is paused, and an open one is not applied while paused. The shared filter
 keeps the filter's own rules: the 64-byte limit with the same refusal, every
 key is text while it is focused (N and O type, they do not act), `/` or a click
 focuses it, Enter or a click elsewhere releases it and keeps the text, Esc
 clears and releases it, a composition is dropped on release, and it is never
-reviewed and never makes a change. Each committed edit filters the palette and
+applied and never makes a change. Each committed edit filters the palette and
 pulls the sidebar's scroll back as before. It cannot be focused while a road is
 drawn (a road is only drawn in Terrain mode), and while editing is paused it is
 focused, edited, released and cleared as before. The arrows step the caret with
@@ -336,7 +352,7 @@ preedit underline in the field accent, and long text scrolling once the caret
 comes within the scroll margin of the row's end. The caret and the underline
 are drawn over the text. It has no button of its own: the shared field's
 Apply control is switched off, its text area takes the row's whole width, and
-Enter or the editor's Review control reviews.
+Enter, the editor's own "Apply" control or a press elsewhere applies.
 
 The shared field is composed into the editor's frame under the editor's own
 scene limits, quads and raster samples both. The field is compiled first
@@ -346,8 +362,8 @@ its raster samples (`tilewright-ui-render`'s `quad_count` and
 checked against the editor's whole limits as a backstop. If the frame cannot
 be drawn (no room even for the editor's share, or a structural refusal from
 the shared renderer), editing pauses with the draft kept. Esc discards the
-draft (or clears and releases the filter); a second Esc, a zoom or a pan
-then ends the pause (if the cause is the frame budget, zooming in avoids
+draft (or clears and releases the filter); a zoom or a pan then ends the
+pause (if the cause is the frame budget, zooming in avoids
 it next time).
 
 What only a person can check, in a real window. Select a marker and click its
@@ -358,7 +374,7 @@ in the coordinates, a new anchor's id and a typed location, with step 15,
 and 2, 6, 9, 11 and 12 in the inspector's typed fields, with step 16.
 
 1. **Looks.** The row is 30 px high with a blue fill; the hint and the
-   Review and Discard buttons sit directly below it, and the text starts
+   Apply and Discard buttons sit directly below it, and the text starts
    at the same inset as the other rows' text. The caret is a thin blue
    line drawn over the glyphs. There is no button of the field's own: the
    text runs the width of the row. Every row below stays reachable, in a
@@ -379,32 +395,37 @@ and 2, 6, 9, 11 and 12 in the inspector's typed fields, with step 16.
    underline and the candidate window sits next to the caret, also when the
    text is long and scrolled. Commit inserts the text once; Esc cancels the
    composition without closing the field; Enter while composing does not
-   review.
+   apply.
 7. **Dead keys.** `´` then `e` gives `é` once.
 8. **Right-to-left.** Hebrew or Arabic with digits: Left, Right, Home, End,
    Shift with the arrows, clicks and Shift-clicks. Some back-and-forth in
    mixed text is known.
-9. **Review.** Enter and Review each show the same pending change. A click
-   at the right end of the field places the caret; it does not review.
-   Accept, then Undo: the label returns exactly. In the other drafts Undo
+9. **Apply.** Enter and Apply each save the same change at once, and a
+   press anywhere outside the field and its buttons applies an edited
+   draft too, and does nothing else (a draft that was not edited just
+   closes). A click at the right
+   end of the field places the caret; it does not apply. Then Undo: the
+   label returns exactly. A draft whose change is refused (a used anchor
+   id, say) stays open with its refusal. In the other drafts Undo
    brings back what they changed: the marker's position after the
    coordinates, the anchor list without the new anchor after an anchor id,
    and the portal's earlier target (the Portal line in the inspector) after
    a typed location.
 10. **Unsupported text.** Paste a character the font pack lacks: the hint
-    says "Unsupported text; cannot review", and Enter and Review refuse with
+    says "Unsupported text; cannot apply", and Enter and Apply refuse with
     the same reason.
 11. **Scaling.** At 125 % or 150 % display scaling the caret, clicks and the
     candidate window line up with the text.
-12. **Esc.** Esc discards the draft. The inspector's numbers, booleans and
+12. **Esc.** Esc (or Discard) discards the draft and restores the stored
+    value. The inspector's numbers, booleans and
     references use the shared field too; the sample grants only `label`, so
     try them in a copy (step 16).
 13. **Zone drafts.** "Edit display name" shows the name with "Name of
-    meadow; empty = none" below; clearing it and pressing Enter reviews
-    "Removes the display name 'Quiet meadow' of zone meadow; it shows no
+    meadow; empty = none" below; clearing it and pressing Enter saves it,
+    and the status line gives its note, "Removes the display name 'Quiet meadow' of zone meadow; it shows no
     display name.". In "New zone
     under meadow", `Bridge` and Enter keep the draft open with the id
-    message; `meadow.bridge Old bridge` reviews "Creates zone meadow.bridge
+    message; `meadow.bridge Old bridge` saves, noted "Creates zone meadow.bridge
     under meadow, named 'Old bridge'.".
 14. **Palette filter.** In Place mode press `/` and type `a`: the palette
     narrows as you type, and in a 720×480 window scrolled down it scrolls
@@ -414,19 +435,19 @@ and 2, 6, 9, 11 and 12 in the inspector's typed fields, with step 16.
     is empty and the whole palette is back. Start a composition and click a
     row: the composed text is dropped. Paste more than 64 bytes: refused
     with the same message, and the filter is as it was. In steps 1 and 6
-    the filter has no Review or Discard: check that only its hint, "Enter
+    the filter has no Apply or Discard: check that only its hint, "Enter
     keeps the filter / Esc clears it", sits below the row, and that Enter
     while composing does not release the field.
 15. **Coordinates, anchor ids and locations.** Select marker_1 and press
     "Edit position (x,y)": the draft shows its position (`3,2`) with
-    "Ctrl+A selects / Enter reviews" below; `4,x` and Enter keep the draft
-    open with "Invalid y coordinate", `4,4` reviews the move. Press K, click
+    "Ctrl+A selects / Enter applies" below; `4,x` and Enter keep the draft
+    open with "Invalid y coordinate", `4,4` saves the move. Press K, click
     a tile and "New anchor at (x, y)": `Camp` and Enter keep the draft open
-    with the id message, `camp` reviews "Creates anchor camp on layer 0 at
-    …". Select gate_west, press "Type a location": the hint is "Portal of
+    with the id message, `camp` saves, noted "Creates anchor camp on layer 0
+    at …". Select gate_west, press "Type a location": the hint is "Portal of
     gate_west: [plane] layer x y"; `1 1` keeps the draft open with "Type
     three or four values: layer x y, or plane layer x y", `main 0, 5, 5`
-    reviews "gate_west now leads to main, layer 0, (5, 5)". With "Target a
+    saves, noted "gate_west now leads to main, layer 0, (5, 5)". With "Target a
     tile in view" open, "Type a location" ends the pick step and its prompt.
 16. **Typed fields, in a copy.** Copy
     `crates/tilewright-editor-testkit/fixtures/prototype-neutral` to a
@@ -456,16 +477,16 @@ and 2, 6, 9, 11 and 12 in the inspector's typed fields, with step 16.
     <absent>", each with "Optional: enter a value to add" below, "Choices:
     true, false" under flag and "Choices: bush, crate, gate, grass,..."
     under kind. Each row opens an empty draft with "Ctrl+A selects / Enter
-    reviews" below. `yes` and Enter keep the flag draft open with "Enter
-    true or false"; select all (Ctrl+A) and type `true`, and Enter reviews
+    applies" below. `yes` and Enter keep the flag draft open with "Enter
+    true or false"; select all (Ctrl+A) and type `true`, and Enter saves
     the added `"flag": true`. In the same way, in count `8` gives "Integer
-    is outside schema range" and `-2` reviews; in weight `inf` gives
-    "Number is non-finite or outside schema range" and `1.5` reviews; in
+    is outside schema range" and `-2` saves; in weight `inf` gives
+    "Number is non-finite or outside schema range" and `1.5` saves; in
     kind `unknown` gives "Reference does not name an authoritative
-    definition" and `stone` reviews. Accept each (Enter): the rows read
+    definition" and `stone` saves. Then the rows read
     "flag = true", "count = -2" with "Integer (-2 to 7)" below, "weight =
     1.5" with "Number (-1 to 2)" and "kind = stone" with "Reference:
-    proto". Then Undo and Accept (Z, then Enter), four times: all four are
+    proto". Then Undo (Z) four times: all four are
     absent again, and the session's chunk file
     (`<session>/world/planes/main/layers/0/0_0.jsonc`; your copy itself is
     never written) is as it was.
@@ -490,8 +511,8 @@ variants around it. So on the profile's terrain layer a row reads, in full:
 
 On a grid that is not the terrain layer, or in a world whose profile has no
 transitions, a row names the grid and the value, as before. Choosing a row
-chooses exactly its granted value: what the brush, Fill, Replace and the
-review write is unchanged, and the rows are in the same order as before.
+chooses exactly its granted value: what the brush, Fill and Replace write
+is unchanged, and the rows are in the same order as before.
 A row too wide for the sidebar keeps the value it writes, which tells two
 rows apart: it drops the grid first ("lawn variant: grass_tall"), then the
 words ("lawn: grass_tall"), then shortens a terrain id of more than 16
@@ -565,25 +586,25 @@ the stroke's 4,096-cell cap and is a subset of a scene that already met the
 renderer's scene limits; should the World, the overlay and the interface
 together still exceed them, the frame is drawn without the overlay and the
 status line says the cells are too many to preview, while the release still
-reviews every cell. Nothing is prepared, written or added to History until
+saves every cell. Nothing is prepared, written or added to History until
 release, and Escape (or anything else that abandons the stroke) removes the
 preview. Release turns the whole gesture into one
 semantic `terrain.set` operation in one World transaction, with each changed
 cell expecting its committed value; cells that already hold the chosen value
-are left out, and a stroke that changes nothing prepares nothing. That one
-transaction becomes the pending diff: the scene shows it and the review panel
-lists it, and only Accept publishes it. History's World undo check covers the
-whole stroke before the diff is shown, Accept retains one exact inverse
-recovery record for it, and Undo and Redo restore or repeat the whole stroke
-in one reviewed step.
+are left out, and a stroke that changes nothing saves nothing. That one
+transaction is saved on release, and the scene shows the result. History's
+World undo check covers the whole stroke before it is saved, one exact
+inverse recovery record is retained for it first, and Undo and Redo restore
+or repeat the whole stroke in one step.
 
-A stroke can start only when no change is pending; it never merges into an
-existing pending diff. Escape abandons a running stroke, and other world
+A stroke never merges into an earlier change: each release is its own
+transaction and undo step. Escape abandons a running stroke, and other world
 shortcuts are ignored until release. A resize, rebuild, focus loss or
 minimize ends the stroke without preparing anything. A new press (after a
 missed release) also ends it and does nothing else. Motion that arrives
 without the button held finishes the stroke where the release was missed.
-The brush never saves on release: there is no autosave.
+Nothing is saved while the button is held: there is no autosave of a
+running stroke.
 
 ### Fill and replace
 
@@ -612,28 +633,26 @@ While hovering the map with Fill or Replace, the cells a click there would
 change are marked like a stroke preview's (white at 45 %, through the same
 unpickable copies of the exact cell-reference quads), and the status line
 says how many: "Fill from (1, 1) with sand: 24 cells to change; click to
-review." The preview is the engine's own answer for that cell, rule and
-terrain (`Session::fill_changes`), worked out when one of them, the World,
-the pending change or the frame changes, never per frame; hovering
+apply." The preview is the engine's own answer for that cell, rule and
+terrain (`Session::fill_changes`), worked out when one of them, the World
+or the frame changes, never per frame; hovering
 prepares nothing, writes nothing and rebuilds nothing. Over a panel or off
 the map there is no preview. When a click would be refused (already that
 terrain, an ungranted terrain) nothing is marked and the status line gives
 the reason. When the cell overlay cannot be drawn for the view, the line
 adds "Preview unavailable for this view."
 
-A click selects the cell through the exact cell mask and prepares the fill
-as one pending change: one World transaction with one `terrain.set` that
-sets every covered cell, each expecting the value it holds now, reviewed,
-accepted, undone and redone whole like a stroke. A full 64 by 64 view, the
-largest the catalog allows, is 4,096 cells, the stroke cap: its review
-(four changed chunk files, about 14 KB of excerpt) is complete, so it can
-be accepted.
+A click selects the cell through the exact cell mask and saves the fill
+as one change: one World transaction with one `terrain.set` that
+sets every covered cell, each expecting the value it holds now, saved,
+undone and redone whole like a stroke. A full 64 by 64 view, the
+largest the catalog allows, is 4,096 cells, the stroke cap.
 
 Hovering picks the cell from one exact cell mask per presented frame, built
 on the first hover of that frame and dropped when the frame is rebuilt, as
-a stroke's samples do; while a change is pending, or editing is blocked,
-hovering does nothing at all, and the status line stays the pending
-change's or the review limit's. A change of mode or
+a stroke's samples do; while editing is paused or the session is blocked,
+hovering does nothing at all, and the status line keeps the pause's or the
+blocked session's words. A change of mode or
 rule, a pointer leaving the window and a window losing focus forget the
 hover, and release the mask when the rule is Brush or the mode is not
 Terrain: no preview shows until the pointer moves over the map again, so a
@@ -645,11 +664,13 @@ To try it by hand in a real window:
 1. In Terrain mode press F until the rule row says Fill, then move the
    pointer around a large grass area: the pointer and the white preview
    should keep up, also on a HiDPI screen or a large view.
-2. Click to fill. Without pressing anything, move the pointer over the map:
-   the status line stays "Review changes, then Accept or Cancel." Accept,
-   then Undo, and check that one step restores the area.
+2. Click to fill: the area is saved at once and the status line says
+   "Changes saved." Move the pointer over the filled area: nothing is
+   marked, since it already holds that terrain, and the status line says
+   so. Undo, and check that one step restores the area.
 3. Replace from a cell with no terrain in a sparse view: every empty cell of
-   the view, and only of the view, is marked. Cancel.
+   the view, and only of the view, is marked. Move the pointer off the map
+   without clicking.
 
 ### Scatter palettes
 
@@ -690,18 +711,17 @@ value again goes back to painting. Fill and Replace paint one terrain, so
 with a palette chosen they ask for a terrain value.
 
 A scatter stroke is a brush stroke in every other way: the same brush,
-footprint, 4,096-cell cap, live preview, one pending change and one undo
-step. When the press begins it, the editor draws a fresh seed from the
+footprint, 4,096-cell cap, live preview, one change saved on release and
+one undo step. When the press begins it, the editor draws a fresh seed from the
 operating system's random source; each covered cell then gets one of the
 palette's values, drawn by weight from the seed and the cell alone
 ([docs/ENGINE.md](ENGINE.md#scatter)), so a value is as likely as its
 weight's share of the total. The status line names the palette and the
 seed ("Painting 18 cells from palette speckle (seed 1234), 11 to change;
-release to review."). The preview marks exactly the cells the release will
+release to apply."). The preview marks exactly the cells the release will
 change, computed by the engine from the same seed: cells that already hold
 their drawn value stay unmarked, as for a stroke. It marks which cells
-change, not which value each gets; the review and the pending scene show
-the values. The seed is part of the recorded action, so the same action draws
+change, not which value each gets; the saved scene shows the values. The seed is part of the recorded action, so the same action draws
 the same values again; another stroke draws another seed, and stroking
 the same cells again usually changes some of them again.
 
@@ -711,8 +731,8 @@ palette above, with no catalog editing:
 1. In Terrain mode choose "floor / speckle", then drag across the grass
    columns: the white preview marks about a quarter of the cells (those
    that draw sand) and the status line names the seed.
-2. Release: the pending scene shows grass and sand mixed about 3 to 1 where
-   the preview was. Accept, then Undo: one step restores the area.
+2. Release: the saved scene shows grass and sand mixed about 3 to 1 where
+   the preview was. Undo: one step restores the area.
 3. Drag the same area again: another seed gives another mix.
 
 ### Roads
@@ -733,14 +753,14 @@ a drag stroke with this rule.
 
 Keys while a road is drawn, before the global keys:
 
-- **Enter** finishes it: it becomes one ordinary pending change for Review,
-  a `paint_stroke` over the corridor with the chosen terrain, or a
-  `scatter_terrain` with the chosen palette. Enter again, on the review
-  shown, accepts as for every edit; one Enter never does both.
+- **Enter** builds it: it becomes one ordinary change, saved at once, a
+  `paint_stroke` over the corridor with the chosen terrain, or a
+  `scatter_terrain` with the chosen palette. A road whose change is
+  refused stays, so it can be changed and built again.
 - **Backspace** removes the last point; removing the only point ends the
   road.
-- **Esc** drops the road and does nothing else: no pending change is
-  cancelled and the mode stays.
+- **Esc** drops the road and does nothing else: nothing is saved or undone
+  and the mode stays.
 - `[`, `]` and `B` change the corridor, and the preview follows; H, O, pans
   and zooms keep the points, which are tiles, not pixels.
 - F (another rule), a key or button of another mode, and a terrain or
@@ -762,8 +782,7 @@ Keys while a road is drawn, before the global keys:
 A road needs two points: with one, Enter prepares nothing and the road
 stays. A click on the last point adds none. A click that hits no tile of
 the view adds nothing and says so; it never picks a nearby tile. The road
-does not select anything. While a change is pending a click adds no point,
-refused in the words a brush press gets. While editing is paused clicks,
+does not select anything. While editing is paused clicks,
 Enter and Backspace are refused in the pause's words and the road's marks
 are not drawn; Esc still drops it. A road and a text draft never exist
 together: the first road point discards an open draft (its text is not
@@ -776,9 +795,9 @@ brush press is. A window losing focus keeps the road.
 While a road is drawn its points are marked with ringed amber centre marks
 (the shape of Sculpt mode's marks, which never show in Terrain mode), and
 the cells finishing it would change are marked as a stroke's are, white at
-45 %: the engine's own plan for the same stroke Enter prepares, so cells
+45 %: the engine's own plan for the same stroke Enter saves, so cells
 that already hold the terrain stay unmarked. The status line counts them:
-"Road of sand: 3 points, 212 cells, 180 to change; Enter to review,
+"Road of sand: 3 points, 212 cells, 180 to change; Enter builds it,
 Backspace removes a point, Esc drops it." When finishing would change
 nothing, or be refused, nothing is marked and the line gives the engine's
 reason after "Enter prepares nothing:"; the road stays so it can be
@@ -805,24 +824,24 @@ To try it by hand in a real window on the unedited neutral sample:
    white marks cover the grass the road crosses, and the status line counts
    3 points.
 3. Press Backspace (the mark on (3,4) goes), click (0,4), then press Enter:
-   the status line says "Review changes, then Accept or Cancel." and the
-   pending scene shows the sand road.
-4. Press Enter to accept, then Z and Enter: one step takes the road away.
+   the road is saved at once, the status line says "Changes saved." and
+   the scene shows the sand road.
+4. Press Z: one step takes the road away.
 
 #### Grading a road
 
-Once a road's change is accepted, the editor remembers the cells that
+Once a road's change is saved, the editor remembers the cells that
 change recorded (every cell of the corridor, also those that already held
 the terrain) and the road's first point. Under a catalog with a
 [height range](#height-range), Terrain mode's sidebar then offers, after
 the rules, "Road from (0, 1), 21 cells" (the first point, then the
 cells) and two rows:
 
-- **Grade road: Flatten** (`L`, for level) prepares a `flatten_heights`
+- **Grade road: Flatten** (`L`, for level) saves a `flatten_heights`
   over exactly those cells to the committed height at the road's first
   point, read once, when the row or key is pressed, as a Flatten stroke
   reads its start tile at the press ([Sculpt mode](#sculpt-mode)).
-- **Grade road: Smooth** (`E`, for even out) prepares a `smooth_heights`
+- **Grade road: Smooth** (`E`, for even out) saves a `smooth_heights`
   over exactly those cells with kernel 1. It reads only inside the active
   view ([ADR 0008](../decisions/0008-smooth-heights.md)): a road's cells
   within two tiles of the view's edge depend on where the view ends, as
@@ -835,9 +854,9 @@ clamped into a ramp; without movement limits it reads "Keep walkable: no
 movement". Without a height range there are no grades and it is not
 shown.
 
-Either goes to Review like every other change: Enter accepts, Esc
-cancels, and Undo and Redo take it as one step of its own, so a graded road
-is two Reviews and two Undo steps (the grade, then the road). Nothing new
+Either is saved at once like every other change, and Undo and Redo take it
+as one step of its own, so a graded road is two Undo steps (the grade,
+then the road). Nothing new
 is recorded: the sandbox runner, the MCP editing server and the World see an
 ordinary `flatten_heights` or `smooth_heights` with the road's cells (and
 `walkable` when kept walkable), which replays exactly. The keys work in Terrain mode only. Every refusal of
@@ -846,7 +865,7 @@ height is outside it refuses the flatten: "Grade road refused: the road's
 first point (1, 1) has height 20, outside the granted range -8 to 8; a
 flatten target must lie inside it."), nothing to change, the cell cap (a
 road never has more cells than an edit may cover), and a result that cannot
-be drawn at this view, which is cancelled as any edit is, with a grade's
+be drawn at this view, which is refused before saving as any edit is, with a grade's
 own advice: its target and cells are the road's, so "Zoom out and grade
 again, or smooth the road instead." for a flatten and "Zoom out and grade
 again." for a smooth. The road stays remembered.
@@ -854,23 +873,22 @@ again." for a smooth. The road stays remembered.
 The rows are laid out disabled, and the line above them says why, when the
 catalog grants no heights ("Grading needs editing.heights"), when no road
 is remembered ("Grading: no road since last edit": grading needs a road
-accepted since the last other accepted change, Undo or Redo, even when an
-older road is still on the map), while a change is pending,
-the grade's own too ("Grading: a change is pending"), in a blocked session
+built since the last other change, Undo or Redo, even when an
+older road is still on the map), in a blocked session
 ("Grading: editing unavailable", refused with "session blocked: inspect
-recovery and reopen explicitly", even with a change pending), and while
+recovery and reopen explicitly"), and while
 editing is paused ("Grading: editing is paused"); the keys and controls are then
 refused in the words of the cause. While a road is drawn they are fenced
 like every other edit.
 
-The remembered road is one road, the last accepted, and is kept only while
+The remembered road is one road, the last built, and is kept only while
 its cells are still what it covers:
 
-- accepting a grade of it keeps it (its cells are still the road's), so it
-  can be smoothed again, or flattened and then smoothed; cancelling a grade
+- saving a grade of it keeps it (its cells are still the road's), so it
+  can be smoothed again, or flattened and then smoothed; a refused grade
   keeps it too;
-- accepting any other change forgets it, and so does accepting an Undo or
-  a Redo of any step, including the road's own Undo; a Redo never brings it
+- saving any other change forgets it, and so does an Undo or a Redo of any
+  step, including the road's own Undo; a Redo never brings it
   back;
 - any change of the committed World that did not come from its grade
   forgets it, and so does the next action (an edit, a history action, a
@@ -879,10 +897,8 @@ its cells are still what it covers:
   moves the [view window](#moving-view-window) only hides it until the view
   comes back; a World or catalog
   changed on disk pauses or blocks every edit, grades included;
-- leaving Terrain mode, zooms and pans, a Reopen (also during the road's
-  or a grade's Review: the change accepted after it is remembered as
-  usual), drawing another road (until that one is accepted) and dropping
-  it keep it.
+- leaving Terrain mode, zooms and pans, a Reopen, a refused edit,
+  drawing another road (until that one is built) and dropping it keep it.
 
 The scripted demonstration does not grade: the neutral sample grants no
 height range.
@@ -896,17 +912,16 @@ To try it by hand on a copy (the sample has no heights grant):
    `x - y`, written as in the [Heights](#heights) hand test, and provision
    it as above.
 2. Press T, choose "floor / sand", press F until the rule row says Road,
-   press `]` once (3 x 3), click (0,1) and (5,1), and press Enter twice:
-   the road is accepted, and the sidebar's last rows read "Road from (0,
+   press `]` once (3 x 3), click (0,1) and (5,1), and press Enter:
+   the road is saved, and the sidebar's last rows read "Road from (0,
    1), 21 cells", "Grade road: Flatten  L" and "Grade road: Smooth  E".
-3. Press L: the review shows the chunk's `height` rows; press Enter. Press
-   H: the road's three rows from x 0 to 6 are one band, height -1, the
+3. Press L: the flatten is saved at once. Press H: the road's three rows from x 0 to 6 are one band, height -1, the
    height of (0,1); the inspector on (6,2) reads "Height: -1" and on (7,2)
    "Height: 5".
-4. Press Z and Enter: the heights come back ((2,1) reads "Height: 1")
+4. Press Z: the heights come back ((2,1) reads "Height: 1")
    and the sand stays, but the Undo forgot the road: the line above the
    grade rows reads "Grading: no road since last edit" and L is refused.
-   Z and Enter again: the road goes too.
+   Z again: the road goes too.
 
 ### Deleting objects
 
@@ -918,13 +933,13 @@ with its tile inside the view bounds); otherwise the control is disabled and
 the key reports why. A focused text draft keeps the Delete key for itself. One
 deletion is one World transaction with one `object.remove` addressed by uid
 and guarded by the object's prototype; the object's inventory goes with it.
-It joins the pending fence like every other edit. The review panel shows the
-diff with warnings above it: when the object holds inventory objects, when a
-portal anywhere or an anchor in its plane targets its tile (they keep targeting
-that tile), and always that its uid, and any uids in its inventory, are removed
-and must not be reused. The warnings have their own small allowance outside
-the review budget; they inform and never refuse the deletion or disable
-Accept. Accept retains one inverse recovery record;
+It is saved at once like every other edit. The status line then gives its
+first warning, and the details below list them all: when the object holds
+inventory objects, when a portal anywhere or an anchor in its plane targets
+its tile (they keep targeting that tile), and always that its uid, and any
+uids in its inventory, are removed and must not be reused. The warnings
+inform and never refuse the deletion; Z undoes it. Saving retains one
+inverse recovery record first;
 Undo reinserts the object with its exact source bytes, and when the deletion
 emptied a chunk, its file is deleted and Undo restores it.
 
@@ -955,8 +970,8 @@ both ends are darker and lighter than any zone tint. The range is the lowest
 and highest stored height among the view's tiles: the active view's bounds,
 including tiles drawn outside the window (panned or zoomed away, or lifted
 out of the frame); tiles of chunks that do not exist are neither tinted nor
-counted. It is taken in the shown World (the pending one while a change is
-reviewed, then the committed one after Accept, Cancel or Undo). A tile's band is the nearest of the eight evenly spaced
+counted. It is taken in the shown World, the committed one after every
+saved change, Undo or Redo. A tile's band is the nearest of the eight evenly spaced
 band positions, a half rounded up, computed in integers:
 `((h - min) × 14 + (max - min)) div (2 × (max - min))`. The lowest height is
 always band 0 and the highest band 7, whatever the span. A flat view (every
@@ -1042,8 +1057,7 @@ fall 2" and "Moves y+1 blocked, y-1 none" (`none`: the edge is not judged),
 or "Moves: none judged here" for a tile of a missing or empty chunk;
 nothing without `movement`.
 
-The marks, like the tint, are recomputed from the shown World (the pending
-one during Review) whenever a frame or the sidebar is built, from the
+The marks, like the tint, are recomputed from the shown World whenever a frame or the sidebar is built, from the
 chunks the view touches and those one tile beyond it, so an edit shows at
 once: in the edited chunk, along its borders, and when a chunk becomes
 empty (its last raised tile back to 0 with nothing else in it) or gains
@@ -1103,8 +1117,9 @@ art twice the diamond's height (the neutral sample's 32 × 32 on a 32 × 16
 diamond) up to about ±460; art four times its height (64 × 128 on 64 × 32)
 up to about ±129. [ADR 0006](../decisions/0006-catalog-heights.md) has the
 table. If an edit's result cannot be drawn at the current view, the
-desktop cancels it and says so, with the renderer's reason ("Change
-refused: it cannot be drawn at this view, so it was cancelled.", then
+desktop refuses it before saving and says so, with the renderer's reason
+("Change refused: it cannot be drawn at this view, so nothing was saved.",
+then
 "Zoom out, or raise or lower by less." for a height adjustment, "Zoom
 out, or flatten to a height nearer the tiles around it." for a flatten,
 "Zoom out." for a smooth, and "Zoom out or pan and
@@ -1123,7 +1138,7 @@ range's ends ([docs/ENGINE.md](ENGINE.md#raise-and-lower)). Hand test with
 the copy above, its catalog given `"heights": {"min": -8, "max": 32}`: in a
 sandbox of it ([docs/SANDBOX.md](SANDBOX.md)), `edit` the action
 `{"kind": "adjust_heights", "plane": "main", "layer": 0, "cells": [[3, 2]], "amount": 8}`
-with its `expected`, then `accept`: `tile` at (3, 2) reports `height` 15,
+with its `expected` (it is published at once): `tile` at (3, 2) reports `height` 15,
 and the sandbox's copy opened in the desktop shows the raised tile under
 H.
 
@@ -1132,14 +1147,14 @@ height the range holds, wherever they were, also cells outside the range,
 which is how a tile too far outside for a raise or lower is brought back
 ([docs/ENGINE.md](ENGINE.md#flatten)). In the same sandbox, `edit`
 `{"kind": "flatten_heights", "plane": "main", "layer": 0, "cells": [[2, 2], [3, 2]], "target": -4}`
-with its `expected`, then `accept`: `tile` reports `height` -4 at both.
+with its `expected`: `tile` reports `height` -4 at both.
 
 A `smooth_heights` action moves each covered cell toward the weighted mean
 of the committed heights of the 5 × 5 tiles centred on it, inside the
 view, with the fixed rule `kernel` 1 ([docs/ENGINE.md](ENGINE.md#smooth)).
 In the same sandbox, `edit`
 `{"kind": "smooth_heights", "plane": "main", "layer": 0, "cells": [[3, 2]], "kernel": 1}`
-with its `expected`, then `accept`: (3, 2), at -4 among heights from -4 to
+with its `expected`: (3, 2), at -4 among heights from -4 to
 15, reads 2228 / 256 = 8.7 above itself on average, so `tile` reports
 `height` 5.
 
@@ -1158,10 +1173,10 @@ once per stroke: the brush collects the cells exactly as the terrain brush
 does (the same square or circle, `[`, `]` and B, the same clipping to the
 view and 4,096-cell cap, and the same interruptions), and a cell the brush
 passes twice changes once. There is no falloff and nothing accumulates
-while dragging. The release prepares one `adjust_heights` action
+while dragging. The release saves one `adjust_heights` action
 ([docs/ENGINE.md](ENGINE.md#raise-and-lower)) with the stroke's cells and
-the signed step, for the ordinary Review, Accept or Cancel; during Review
-the tint shows the pending heights, and Undo and Redo take the whole stroke.
+the signed step, like every edit; the tint then shows the new heights, and
+Undo and Redo take the whole stroke.
 
 The sidebar's rows: above the scrolled rows, "Sculpt: Raise by 8  F" names
 the tool and step (pressing it, or F, switches between Raise and Lower);
@@ -1173,9 +1188,9 @@ status line reads "Ready. Drag to raise heights by 8."
 The third tool, Flatten (F after Lower; F again goes on to Smooth), sets
 every cell a drag covers to one height: the height of the tile where the
 drag starts. That target is read once, at the press, from the committed
-World (a stroke cannot start while a change is pending), and stays fixed
+World, and stays fixed
 for the whole stroke, whatever heights the drag passes over; the release
-prepares one `flatten_heights` action ([docs/ENGINE.md](ENGINE.md#flatten))
+saves one `flatten_heights` action ([docs/ENGINE.md](ENGINE.md#flatten))
 that records it. Its rows read "Flatten: drag levels to the start tile",
 and the pinned row "Sculpt: Flatten  F", then "Sculpt: Flatten to 8  F"
 while a stroke runs. The step rows are dimmed and keys 1 and 8 do nothing
@@ -1203,7 +1218,7 @@ tiles outside the stroke are read too, but not those outside the view or
 in chunks that do not exist, so cells within two tiles of the view's edge
 depend on where the view ends. Every height read counts as if clamped
 into the granted range, so a smooth never writes outside it, and a tile
-far outside it is brought in. The release prepares one `smooth_heights`
+far outside it is brought in. The release saves one `smooth_heights`
 action ([docs/ENGINE.md](ENGINE.md#smooth)) with kernel 1, the only
 version of that rule. Its row reads "Smooth: drag evens out heights", the
 pinned row "Sculpt: Smooth  F", and the status line "Ready. Drag to smooth
@@ -1228,7 +1243,7 @@ second time 0, 1, 3, 5, 7, 8, and then rests. To see it on a copy with the
 range -8 to 8: in Raise by 8 with a 7x7 brush (`]` three times from the
 1x1), click tile (7, 2): columns 4 to 7 rise to 8. Press F three times
 for Smooth and drag from (3, 2) to (4, 2): "Smoothing 48 cells, 12 to
-change, 36 already even"; after Enter every row reads 0, 0, 0, 2, 6, 8,
+change, 36 already even"; after the release every row reads 0, 0, 0, 2, 6, 8,
 8, 8 (the inspector shows each tile's height). The same drag again: "24 to change, 24 already
 even", then 0, 0, 1, 3, 5, 7, 8, 8. A third: "Smoothing 48 cells refused:
 smooth changes no cell: 48 covered cells already even, ...".
@@ -1253,22 +1268,22 @@ status line but not marked. Each marked tile costs three quads however bent
 its ground. When a very large stroke, with the height tint and zones shown,
 would take the frame past what one frame can draw, all overlays (tint,
 zones, badges and marks) are left out for that frame and the status line
-ends "Too many cells to preview."; the release still prepares every cell.
+ends "Too many cells to preview."; the release still saves every cell.
 Turning the zones off (O, between strokes) or zooming in brings the marks
 back.
 The marked cells are the engine's own answer
 (`tilewright_editor_ui::sculpt::plan`, `flatten_plan` for Flatten, or
-`smooth_plan` for Smooth, on the committed World): the cells Accept writes that this view draws. A changed
+`smooth_plan` for Smooth, on the committed World): the cells the release writes that this view draws. A changed
 cell whose tile is not drawn at this view (a height far outside the range,
 which only a flatten or a smooth changes) has nothing to mark; the status line counts
-it ("…, 35 to change, 2 not drawn at this view; release to review.", only
-when there are any) and Accept writes it too. For Flatten the status line reads
+it ("…, 35 to change, 2 not drawn at this view; release to apply.", only
+when there are any) and the release writes it too. For Flatten the status line reads
 "Flattening 37 cells to 8, 35 to change, 2 already there; release to
-review.", cells already at the target being left out and counted; for
+apply.", cells already at the target being left out and counted; for
 Smooth "Smoothing 37 cells, 30 to change, 7 already even; release to
-review.", cells whose height would not change being left out and
+apply.", cells whose height would not change being left out and
 counted. The status line says what the release would do: "Raising 37
-cells by 8, 35 to change, 2 at or above the top; release to review." Cells
+cells by 8, 35 to change, 2 at or above the top; release to apply." Cells
 at or beyond the end the step moves toward ("at or above the top", "at or
 below the bottom") and cells of chunks that do not exist ("without a
 chunk") are left out and counted. When the engine would refuse the stroke,
@@ -1279,7 +1294,7 @@ whole ("Release prepares nothing: ..."), and the release is refused the same
 way and prepares nothing; avoid that cell, or use the larger step. A stroke
 that would change no cell is refused with the engine's count of the cells at
 the end and without a chunk. A release whose result cannot be drawn at the
-current view is cancelled, as for any edit ("Change refused: ..., Zoom out,
+current view is refused before saving, as for any edit ("Change refused: ..., Zoom out,
 or raise or lower by less.", for Flatten "Zoom out, or flatten to a
 height nearer the tiles around it.", and for Smooth, which has no amount
 to lessen though a stroke's edge can come out steeper, "Zoom out."), and
@@ -1313,10 +1328,10 @@ ground with a 3 × 3 brush and `max_step` 2 comes out 2 on the ring and 4
 in the centre, and a stroke across a cliff keeps the cliff, holding the
 cells at its edge, and grades the ground on either side. The marks show the clamped plan, and the status line
 says so and counts the held cells: "Raising 3 cells by 1 (kept walkable),
-2 to change, 1 held to keep it walkable; release to review." When the
+2 to change, 1 held to keep it walkable; release to apply." When the
 clamp holds every cell the stroke is refused in the engine's words
-("keeping it walkable leaves no cell to change: ..."). Review notes how
-the clamp changed the tool's result ("Kept walkable (steps of at most 2):
+("keeping it walkable leaves no cell to change: ..."). After the release,
+the change's note says how the clamp changed the tool's result ("Kept walkable (steps of at most 2):
 9 cells eased."). Without movement limits the row reads "Keep walkable: no
 movement", laid out disabled, and J and the row are refused: "Keep walkable
 needs movement limits in the World profile (movement.max_step): without
@@ -1328,7 +1343,7 @@ the edge, or move the view, where that matters.
 The scripted demonstration has no sculpt step: the neutral sample grants no
 height range, and it stays that way. Hand test on a copy (every height of the
 sample is 0, so the tint shows nothing, "Heights: all 0, no tint", until the
-first Accept; for the look of the marks over many bands, give the copy
+first stroke; for the look of the marks over many bands, give the copy
 heights as in the [Heights](#heights) hand test):
 
 1. Copy `crates/tilewright-editor-testkit/fixtures/prototype-neutral` to a
@@ -1345,29 +1360,29 @@ heights as in the [Heights](#heights) hand test):
    status line "Ready. Drag to raise heights by 1." Press 8.
 2. Drag from tile (1, 1) to (3, 1) with the 1x1 brush and keep the button
    down: three magenta marks with dark and light rims appear, and the status
-   line reads "Raising 3 cells by 8, 3 to change; release to review."
-   Release: the review shows the chunk's new `height` rows. Press Enter: the
+   line reads "Raising 3 cells by 8, 3 to change; release to apply."
+   Release: the stroke is saved at once, the
    three tiles turn the lightest band ("Heights 0 to 8"), and the inspector,
    on (1, 1) where the drag began, reads "Height: 8".
 3. Drag from (2, 1) to (4, 1) and hold: only (4, 1) is marked, and the status
    line reads "Raising 3 cells by 8, 1 to change, 2 at or above the top;
-   release to review." Press Esc while holding, then release: nothing is
-   pending.
+   release to apply." Press Esc while holding, then release: nothing is
+   saved.
 4. Press F (the pinned row reads "Sculpt: Lower by 8  F"), then click tile
-   (1, 1): a click is a one-cell stroke, and the review shows its height
-   going from 8 to 0. Press Esc to cancel it.
+   (1, 1): a click is a one-cell stroke, saved at once, and the inspector
+   shows its height going from 8 to 0. Press Z to undo it.
 5. Press F (the pinned row reads "Sculpt: Flatten  F" and the step rows
    dim). Press on tile (1, 1), height 8, and drag to (1, 3) with the 1x1
    brush, holding the button: the pinned row reads "Sculpt: Flatten to 8
    F", (1, 2) and (1, 3) are marked, and the status line reads "Flattening
-   3 cells to 8, 2 to change, 1 already there; release to review."
-   Release and press Enter: the inspector, on (1, 1), still reads "Height:
+   3 cells to 8, 2 to change, 1 already there; release to apply."
+   Release: the inspector, on (1, 1), still reads "Height:
    8", and (1, 3) now has the lightest band too.
 6. Press F (the pinned row reads "Sculpt: Smooth  F"). Drag from (2, 2) to
    (4, 2) with the 1x1 brush and hold: all three are marked, and the
-   status line reads "Smoothing 3 cells, 3 to change; release to review."
-   (4, 2) moves too: the raised tiles two tiles away count. Release and
-   press Enter: the inspector, on (2, 2), reads "Height: 3" (its 5 × 5
+   status line reads "Smoothing 3 cells, 3 to change; release to apply."
+   (4, 2) moves too: the raised tiles two tiles away count. Release: the
+   inspector, on (2, 2), reads "Height: 3" (its 5 × 5
    mean is 768 / 256 = 3 exactly), (3, 2) reads 2 and (4, 2) 1. Press F to
    go back to Raise, then T: the tint goes off again, as it was before U.
 
@@ -1402,15 +1417,13 @@ are unchanged.
 
 Colours come from eight fixed tints (the Okabe-Ito colour-blind-safe set with
 black replaced by indigo) at 40 % opacity. They are assigned over all zone
-definitions of the plane in the shown World (the pending one while a change
-is reviewed), sorted by id: each zone prefers the tint a stable hash of its
+definitions of the plane in the shown World, sorted by id: each zone prefers the tint a stable hash of its
 id selects, and a zone whose preferred tint an earlier zone took gets the
 next free one. A zone's colour therefore changes only when the plane's zone
 definitions change, never because of a stroke or what is in view. Creating
 or deleting a zone can move other zones' tints (a zone sorted after it whose
 preferred tint collides); the overlay, the legend and its swatches follow the
-pending definitions while the change is reviewed, and the committed ones
-again after Accept, Cancel or Undo. Two zones may also get similar tints
+committed definitions after every saved change, Undo or Redo. Two zones may also get similar tints
 (the set has two oranges); the legend's ids and the inspector stay the
 reliable cue. Zones share a tint only when the
 plane defines more than eight, and the legend then says "shared tint" on
@@ -1451,7 +1464,7 @@ ids, so the catalog keeps loading when zones change. `manage` grants zone
 management (below). Without `paint` or `manage` the zone rows are disabled, a press
 only selects the tile and the status line says painting is not granted.
 With it, choose a zone row (or the default-zone row) and drag: the gesture,
-brush size and shape keys, caps, view clipping and pending fence are those of
+brush size and shape keys, caps and view clipping are those of
 the terrain brush. Samples come from the ground cell mask; the release writes
 the `zone` grid. Tiles whose chunk does not exist are left out of a zone
 stroke like tiles outside the view, because painting them would create a
@@ -1466,7 +1479,7 @@ shows the plane's default zone again). Cells are compared by their own
 value, not the zone they display, so painting the default zone onto an empty
 cell writes it explicitly and is a change. World adds or removes the chunk's
 zone palette entries and the zone grid itself as needed; Undo and Redo
-restore the exact bytes. The review shows a neutral note per kind of change,
+restore the exact bytes. The change's notes give a neutral note per kind of change,
 such as "Zones: 5 tiles move to path (Stone path).", "Zones: 1 tile returns
 to the default zone, meadow (Quiet meadow)." or, for empty cells given the
 default zone explicitly, "Zones: 2 tiles now hold meadow (Quiet meadow)
@@ -1496,12 +1509,12 @@ exist in the shown World (deleted, or its creation undone) ends them, and the
 choice itself is dropped when the zone no longer exists. The draft's hint
 names the zone it edits ("Name of meadow; empty = none") or the parent a new
 zone goes under. Each is an
-edit of the plane's `zones.jsonc` reviewed as one World transaction, with
-one recovery record when accepted and byte-exact Undo and Redo:
+edit of the plane's `zones.jsonc` saved as one World transaction, with
+one recovery record and byte-exact Undo and Redo:
 
 - **Zone ids are fixed.** Nothing changes an id; "Edit display name" opens
   the text draft with the current name (the single-line rules of field
-  drafts apply, and stored line breaks show as markers). Review writes one
+  drafts apply, and stored line breaks show as markers). Applying it writes one
   `set` of `["zones", {"id": X}, "name"]` expecting the old name, or an
   absent `test` and a `set` when the zone had none. An empty draft means no
   name: the member is removed (expecting the old name) and the zone shows
@@ -1519,7 +1532,7 @@ one recovery record when accepted and byte-exact Undo and Redo:
   type the id, then optionally a space and the display name (ids cannot hold
   spaces). The name part is trimmed, and only whitespace means no name; a
   display-name draft keeps its text exactly, as field drafts do. The id must be a World identifier (`^[a-z0-9][a-z0-9_.-]{0,127}$`)
-  the plane does not use; the draft stays open until it is. Review writes an
+  the plane does not use; the draft stays open until it is. Applying it writes an
   absent `test` of `["zones", {"id": new}]` and an `insert` at the end of the
   `zones` array, or `document.create` of `zones.jsonc` when the plane has
   none (Undo deletes that document again). A new zone holds no tile; it is
@@ -1540,7 +1553,7 @@ one recovery record when accepted and byte-exact Undo and Redo:
   expecting its exact canonical JSON. Deleting the last zone leaves an empty
   `zones` array; the document stays.
 
-The review lists one neutral note per definition change, worked out by
+The change's notes give one neutral note per definition change, worked out by
 comparing the zone definitions before and after, so Undo and Redo are
 described too: "Renames zone meadow from 'Quiet meadow' to 'Open meadow'.",
 "Names zone X 'N'.", "Removes the display name 'N' of zone X; it shows 'M'
@@ -1550,7 +1563,7 @@ under Y, named 'N'." and "Deletes unused zone X.". Editing `properties` or
 `custom`, setting the plane's default zone, and merging or splitting zones
 are not offered; a profile whose `zone_properties` schema requires a
 property makes World refuse a new zone, and the refusal is shown with
-nothing pending.
+nothing saved.
 
 ### Anchors
 
@@ -1597,8 +1610,8 @@ true}`: a capability flag, never a list of anchor ids, so the catalog keeps
 loading when anchors change. Without it the editing rows are absent and the
 status line says anchor editing is not granted. Every edit is limited to the
 active view's plane (create and move to tiles of the view; delete works on any
-anchor of the plane, in view or not, as zone deletion does), needs no pending change, and is one World transaction on
-`anchors.jsonc` with one recovery record when accepted and byte-exact Undo
+anchor of the plane, in view or not, as zone deletion does), and is one World transaction on
+`anchors.jsonc`, saved at once with one recovery record, with byte-exact Undo
 and Redo; the Session checks the grant, the plane, the view and the revision
 again whatever the window offered, and World's validation stands behind it.
 
@@ -1613,7 +1626,7 @@ again whatever the window offered, and World's validation stands behind it.
 - **Move.** Choose an anchor that is on a tile of the view, select its new
   tile and press "Move here: (x, y)": one `set` of its `at`, expecting the old
   position (its `layer` stays). Every portal that names it now leads to the
-  new tile; the review lists them.
+  new tile; the change's note lists them.
 - **Delete.** Only an anchor no portal names can be deleted. Portals are
   looked for everywhere: every plane, layer and chunk, placed objects and
   inventory entries at any depth, with or without a uid. Otherwise the row
@@ -1627,16 +1640,16 @@ again whatever the window offered, and World's validation stands behind it.
   same effect, create a new anchor, point the portals at it (see Portals),
   then delete the old one.
 
-The review notes compare the anchors before and after, so Undo and Redo are
+The change's notes compare the anchors before and after, so Undo and Redo are
 described too: "Creates anchor camp on layer 0 at (2, 3).", "Moves anchor
 arrival from layer 0 (7, 3) to layer 0 (6, 2)." with "Portals naming it now
 lead to the new tile (1 portal: object gate_east on main layer 0 (7, 0))." or
 "No portal in the world names it.", and "Deletes anchor camp (layer 0, (3,
 4)); no portal in the world names it.". A move or a delete also warns,
-without blocking Accept, that scripts or saves outside the world may refer to
-the anchor id. The counts, the lists of naming objects, the Delete row and
-the badges follow the World shown: a pending portal change moves them
-before it is accepted.
+without refusing anything, that scripts or saves outside the world may refer
+to the anchor id. The counts, the lists of naming objects, the Delete row and
+the badges follow the World shown, so a saved portal change moves them at
+once.
 
 ### Portals
 
@@ -1651,7 +1664,7 @@ says where its portal leads: "Portal: none", "Portal: to main, layer 0, (-2,
 2)", or "Portal: to anchor arrival" with the anchor's plane, layer and tile on
 the next row ("Not defined in its plane" when the plane lacks it). With the
 grant it then offers four rows; each edit is one World transaction on the
-object, addressed by its uid, with one recovery record when accepted and
+object, addressed by its uid, saved at once with one recovery record, with
 byte-exact Undo and Redo:
 
 - **Target an anchor** opens a list under it: a hint naming the object, the
@@ -1659,11 +1672,11 @@ byte-exact Undo and Redo:
   view's plane first and the others in id order, each with its layer and tile.
   At most 256 are listed; then "First 256 anchors shown" follows the real
   total. Ids are elided in the middle when a row is too narrow. The anchor the
-  portal names already is marked and disabled. A row prepares the change.
+  portal names already is marked and disabled. A row saves the change.
 - **Target a tile in view** starts a pick step: the row reads "Click a tile
   in the view (Esc ends)" and the status line names the object. The next
   click on the view picks the tile under it through the exact cell mask,
-  objects on it included, and prepares a portal to that tile on the view's
+  objects on it included, and saves a portal to that tile on the view's
   spatial layer; the object stays selected. A click that hits no tile keeps
   the step open; Esc or pressing the row again ends it.
 - **Type a location** opens a one-line draft: `layer x y` for the object's
@@ -1672,7 +1685,7 @@ byte-exact Undo and Redo:
   within plus or minus 2^53 - 1, as World accepts. An error (and a target
   where the portal already leads) keeps the draft open with its text. The shared text field edits the draft, by the same
   rules (see [Shared text field](#shared-text-field)).
-- **Clear portal** prepares its removal; disabled when there is none.
+- **Clear portal** saves its removal; disabled when there is none.
 
 The written portal leaves `plane` out when the target is in the object's own
 plane, as the format defaults it, and names it otherwise. Setting a portal on
@@ -1683,20 +1696,20 @@ it. World removes a last member with the separator before it, and a comment
 between them goes with it; the rest of the file stays byte for byte.
 
 An open list, pick step or typed draft is for one object and one World. It
-ends with the next action of any kind (a choice, Accept, Cancel, Undo, Redo,
-Reopen, another selection, Clear, deleting the object), a click on the view
-outside a pick step, Esc, another step or draft, and a mode switch, so none
-can act on an object that changed or is gone. The rows are disabled while a
-change is pending.
+ends with the next action of any kind (a choice, Undo, Redo, Reopen, another
+selection, Clear, deleting the object), a click on the view outside a pick
+step, Esc, another step or draft, and a mode switch, so none can act on an
+object that changed or is gone. The rows are disabled while editing is
+paused or the session is blocked.
 
-The review notes compare every object's portal before and after, so Undo and
+The change's notes compare every object's portal before and after, so Undo and
 Redo are described too: "gate_east now leads to anchor lookout (main, layer
 0, (-2, 0)); it led to anchor arrival (main, layer 0, (7, 3)).", "gate_west
 now has a portal to main, layer 0, (4, 3).", "gate_west no longer has a
 portal; it led to main, layer 0, (4, 3).". World checks that a target plane
 and a target anchor exist, but not that a location target has a map chunk or
-ground, so the review warns, never refuses, using the warnings' own review
-allowance:
+ground, so the change's notes warn, never refuse, and the status line shows
+the first warning after the change is saved:
 
 - "Warning: gate_west's portal target is in a map chunk that does not exist;
   World does not check portal targets."
@@ -1708,7 +1721,7 @@ allowance:
   anchor targets too).
 
 A location on another plane or layer is checked the same way in the loaded
-World, which holds every plane, and the review adds that the view cannot
+World, which holds every plane, and a note adds that the view cannot
 show it.
 
 Editing needs `"portal": true` on the `editing.objects` entry of the object's
@@ -1718,11 +1731,11 @@ inside the view bounds). The target may be anywhere. An entry without
 `portal`, or with `false`, grants no portal editing and the object shows its
 target only; a catalog without `editing.objects` loads and behaves as before.
 The Session checks again whatever the window offered: the grant, that the
-object is placed (not carried in an inventory) and in the view, that no
-change is pending, the source revision, that the target plane exists, that a
+object is placed (not carried in an inventory) and in the view, the source
+revision, that the target plane exists, that a
 target anchor exists in that plane, and that the portal does not already
-lead there; World's validation stands behind it, and a World refusal leaves
-nothing pending. Objects without a uid cannot be selected, so their portals
+lead there; World's validation stands behind it, and a World refusal saves
+nothing. Objects without a uid cannot be selected, so their portals
 are not editable here; neither are carried objects' portals or those of
 objects on other planes or layers. Creating a pair of portals in one step is
 not offered: set each end on its own object.
@@ -1740,9 +1753,9 @@ picks it, as in Terrain mode. One click is one World transaction with one
 spatial layer, inside the view bounds), appended on top of the tile's
 stack. The new object carries a new uid, the entry's render `layer` and the
 field values of the entry's optional `defaults`; World validates it against
-the profile schema before the diff is shown, and refuses it, writing
+the profile schema before it is saved, and refuses it, writing
 nothing, when the defaults do not satisfy the schema. Nothing can be placed
-while a change is pending.
+while editing is paused or the session is blocked.
 
 A filter field sits at the top of the sidebar in Place mode, above the
 scrolled rows. Click it, or press `/` (or keypad divide) in Place mode, to
@@ -1761,16 +1774,16 @@ and keeps the filter; the click also does what it normally does (a tile
 click in Place mode places, a row click chooses, a toolbar click acts). Esc
 clears the filter and releases focus. With the field
 unfocused, Esc first clears a non-empty filter, and only the next Esc
-cancels a pending change as before. The filter is view state only: it is
+does what it otherwise does (it drops a held copy). The filter is view state only: it is
 bound to no selection or World revision, never creates a transaction, and
 never changes what may be placed. Under the filter field a pinned row, which
 never scrolls and is not clickable, always names the chosen prototype in
 full with its thumbnail, `Placing: crate`, so the choice stays visible when
-the filter hides its palette row; it is dimmed while a pending change blocks
-placing. A hidden choice stays chosen and a tile click still places it; its
+the filter hides its palette row; it is dimmed while a blocked session
+refuses placing. A hidden choice stays chosen and a tile click still places it; its
 palette row is marked only while shown. When nothing matches, one neutral
 "No prototype matches the filter." row stands in for the list. The filter
-stays editable while a change is pending, when the rows are disabled as
+stays editable while editing is paused, when the rows are disabled as
 before. Re-entering Place keeps the filter; switching to another tool clears
 it, so Place opens with the whole palette. The shared
 text field edits the filter, by the same rules (see [Shared text
@@ -1783,7 +1796,7 @@ aspect ratio kept, centred and snapped to whole physical pixels. Thumbnails
 are extra textured quads in the composed workspace scene and need no
 renderer change. Only rows laid out in the sidebar get one, and rows are
 laid out only when they fit whole, so a thumbnail never reaches the toolbar,
-the review panel or the World view; scrolling never cuts one in half. They
+the status panel or the World view; scrolling never cuts one in half. They
 are not pickable and are not in the World scene, so the exact semantic masks
 used for selection, painting and placement are unchanged by them; a press
 on a thumbnail is a press on its row. Disabled rows show a grey, faded
@@ -1796,9 +1809,10 @@ object in the World is drawn again, a bounded number of times. The scripted
 demonstration uses a fixed, seeded sequence instead, so its evidence is
 reproducible.
 
-The review panel names the prototype, the tile and the new uid above the
-diff, and warns, without refusing, when an object of the same prototype
-already stands on the tile. Accept retains one inverse recovery record and
+The placement is saved at once. Its note names the prototype, the tile and
+the new uid, and it warns, without refusing, when an object of the same
+prototype already stands on the tile; the status line shows the warning,
+or else the note. Saving retains one inverse recovery record first and
 selects the new object. It is then an ordinary object of its prototype:
 the same entry lets the author select, move, relabel and delete it. Undo
 removes it with byte-exact source, and a placement that created a chunk
@@ -1891,31 +1905,30 @@ not unblock the session. M does nothing there, and the Turn and Mirror
 buttons are disabled. A focused text draft or palette
 filter takes R and M as text. A road is drawn only in Terrain mode, so a
 stamp control is never laid out while one is drawn; its fence refuses them
-all the same. R and M touch no World, so they work while a change is
-pending or editing is paused. While a portal tile pick is open the next
+all the same. R and M touch no World, so they work while editing is
+paused. While a portal tile pick is open the next
 click picks the portal's target, so no stamp is previewed or promised
 then.
 
 Over the map the stamp's preview follows the pointer: the tile of every
 object a click would put down is marked in the brush preview's white, the
 same copies of the exact cell quads, and the status line says where and how
-many ("Stamp camp at (3, 2): 3 objects; click to review."). Objects that
+many ("Stamp camp at (3, 2): 3 objects; click to place."). Objects that
 would land outside the view are not drawn and are counted instead ("Stamp
 camp at (7, 5): 2 of 3 objects outside the view."). The preview is the
 click's own action, so the marked tiles are exactly the recorded ones.
 
-A click prepares one `place_objects` change anchored on the clicked tile,
-with the turned and mirrored offsets ([ENGINE.md](ENGINE.md#stamps)), and
-goes to Review like any edit: one transaction, one review, one undo step,
-the same uids and bytes as the same objects placed by an agent. Every
-refusal and warning is the engine's, in its own words: a stamp that
-reaches outside the view is refused whole and prepares nothing; one whose
-objects land on occupied tiles shows the engine's warning first in the
-review and is still accepted. While a change is pending the rows are
-disabled, the pinned row is dimmed and a click prepares nothing, and while
-editing is paused nothing is previewed and a click is refused with the
-pause's reason, as for a prototype. An accepted stamp leaves the selection
-as it was.
+A click saves one `place_objects` change anchored on the clicked tile,
+with the turned and mirrored offsets ([ENGINE.md](ENGINE.md#stamps)), at
+once like any edit: one transaction, one undo step, the same uids and
+bytes as the same objects placed by an agent. Every refusal and warning is
+the engine's, in its own words: a stamp that reaches outside the view is
+refused whole and saves nothing; one whose objects land on occupied tiles
+is saved, and the status line shows the engine's warning. In a blocked
+session the rows are disabled, the pinned row is dimmed and a click saves
+nothing, and while editing is paused nothing is previewed and a click is
+refused with the pause's reason, as for a prototype. A saved stamp leaves
+the selection as it was.
 
 To try it by hand on a temporary copy of the neutral sample (the sample
 itself has no stamps): copy `crates/tilewright-editor-testkit/fixtures/prototype-neutral`
@@ -1923,7 +1936,7 @@ somewhere outside the checkout, add the `stamps` member above to the copy's
 `preview.jsonc` `editing` section (its `objects` already grant crate and
 lamp), and provision the copy. In Place mode choose "3 objects: camp",
 hover the map and press R and M to watch the marked tiles turn and flip,
-click a tile, read the review, Accept, then Undo.
+click a tile, read the status line and the notes below it, then Undo.
 
 #### Copying an area
 
@@ -1939,9 +1952,7 @@ release on one tile copies that tile. C again, or Esc, stops without
 copying; so does a mode change, and opening a portal step (C in turn ends
 an open portal step, so a press is never both). C is Place mode's own key:
 elsewhere it does nothing, and a focused text draft or palette filter
-takes it as text; Ctrl or Cmd with C never arms it. While a change is
-pending C is refused ("Accept or cancel the pending change before copying
-an area."), so the review line stays on the status line.
+takes it as text; Ctrl or Cmd with C never arms it.
 
 What a copy holds:
 
@@ -1966,8 +1977,7 @@ What a copy holds:
   is new: a new uid, the grant's render `layer` and the grant's `defaults`,
   exactly what one Place click of that prototype writes.
 - **1 to 64 objects.** A rectangle with no object, more than 64 (the
-  engine's limit; a dense copy stamped into dense chunks can still exceed
-  the review's visible limit, which refuses Accept as for any change), or
+  engine's limit), or
   any prototype `editing.objects` does not grant
   copies nothing: the status line says so while it is dragged ("…: 65
   objects, more than 64; release copies nothing.", "…: not granted:
@@ -1978,11 +1988,10 @@ What a copy holds:
   within a session, so a copy with an ungranted prototype could never be
   stamped; refusing the copy says so once, before any click, instead of on
   every click.
-- Nothing can be copied while a change is pending, editing is paused or
-  the session is blocked: a press is refused with the reason, and a
-  release whose drag saw one of them arise (Z while holding the button,
-  for example) copies nothing and says why ("Nothing copied: a change
-  became pending during the drag. …"). So a copy is always of the
+- Nothing can be copied while editing is paused or the session is
+  blocked: a press is refused with the reason, and a release whose drag
+  saw one of them arise copies nothing and says why ("Nothing copied:
+  editing became unavailable during the drag; copy again."). So a copy is always of the
   committed World as shown. A focus loss in the middle of a drag ends it
   as it ends a brush stroke, copying nothing ("Copy area interrupted: the
   window lost focus, so nothing was copied."); a press while dragging
@@ -1998,17 +2007,15 @@ is held, so a session that never copies looks exactly as before). From
 here it behaves exactly like a catalog stamp, through the same code: R and
 M turn and mirror it by the same convention, starting from the layout as
 copied; the hover marks the tiles a click would fill and the status line
-says "Stamp the copy at (4, 1): 3 objects; click to review."; a click
-prepares one `place_objects` change for Review, with the engine's own
-refusals and warnings; Accept, Undo and the recorded step are those of
-any stamp, and the copy stays chosen for the next click.
+says "Stamp the copy at (4, 1): 3 objects; click to place."; a click
+saves one `place_objects` change, with the engine's own refusals and
+warnings; Undo and the recorded step are those of any stamp, and the copy
+stays chosen for the next click.
 Choosing a prototype row or a catalog stamp replaces the copy, and a new
-copy replaces a chosen catalog stamp. Esc drops the copy when nothing is
-pending (a pending change is cancelled first, and the copy stays), as does
-the Drop copy button; Place mode then puts down the chosen prototype
+copy replaces a chosen catalog stamp. Esc drops the copy, as does the
+Drop copy button; Place mode then puts down the chosen prototype
 again. Esc's order is: a focused field, a running stroke or road, an open
-portal step, Copy area, a non-empty palette filter, a pending change, then
-the copy. While a copy is held the favourites' star row is disabled as for
+portal step, Copy area, a non-empty palette filter, then the copy. While a copy is held the favourites' star row is disabled as for
 a catalog stamp. The road fence refuses Copy area and Drop copy, and in a
 blocked session Copy area is inert and its button disabled; Drop copy
 still drops the session's own copy. The choices behind these rules are in
@@ -2017,16 +2024,15 @@ still drops the session's own copy. The choices behind these rules are in
 To try it by hand on the neutral sample (no catalog change needed):
 provision a copy, press P, then C, and drag from tile (0, 2) to tile
 (3, 4): "Copied 3 objects" (the two markers and the west gate). Hover the
-map, press R and M, click a tile, read the review (three inserts, no
-label, no portal), Accept, then Undo. Press Esc to drop the copy.
+map, press R and M, click a tile: three new objects are saved, with no
+label and no portal. Undo, then press Esc to drop the copy.
 
-Planned edits are visible before acceptance. Accept retains the exact inverse
-before World publication; Cancel publishes nothing. Undo and redo prepare World
-transactions and require acceptance through the same path. A pending plan must
-be accepted or cancelled before another edit, undo or redo is prepared. Valid
-semantic selections survive acceptance. Native input cannot accept a pending
-change before its current frame has been presented. An uncertain
-applied/durable/cleaned result blocks further editing and preserves its record.
+Every edit, Undo and Redo is saved at once: the exact inverse is retained
+before World publication, and a refused one publishes nothing. Undo and Redo
+are World transactions published through the same path. Valid semantic
+selections survive a saved change. Enter waits until the current frame has
+been presented. An uncertain applied/durable/cleaned result blocks further
+editing and preserves its record, the change it tried to publish included.
 Reopen is explicit inspection/reload, never blind recovery or retry.
 
 Some views cannot be drawn: steep heights under isometric ground art taller
@@ -2039,33 +2045,28 @@ reason, and editing continues. A later refused input's notice replaces that
 line; the next zoom, pan or control clears it.
 
 Rendering can still pause editing, and the status line and the details say
-which of three causes it is and how it ends. An edit whose result cannot be drawn at the current view is cancelled when it is
-prepared ("Change refused: it cannot be drawn at this view, so it was
-cancelled.", see [Height range](#height-range)), so a pause from a
-pending change only arises when the view changes after the change was
-prepared. When the session's World itself cannot be drawn at the current
-view ("Editing paused: this view cannot be drawn."), zooming out, panning or Cancel (key or button) rebuild
-the frame; while paused, zoom and pan steps are kept even when their view
+which of three causes it is and how it ends. An edit whose result cannot be drawn at the current view is refused before it is
+saved ("Change refused: it cannot be drawn at this view, so nothing was
+saved.", see [Height range](#height-range)), so a saved change never
+pauses editing at the view it was made at. When the session's World itself
+cannot be drawn at the current view ("Editing paused: this view cannot be
+drawn."), zooming out or panning rebuilds the frame; while paused, zoom and pan steps are kept even when their view
 does not draw either, so stepping out one key at a time works. When the
 session's catalog or its art changed on disk ("Editing paused: catalog or
 art files changed."), editing resumes only when the files match what the
 session loaded again: put them back, then zoom or pan once to check again
 (nothing checks them on its own); otherwise quit and start a new session.
-Cancel still drops a pending change there and says "Pending change
-cancelled. Editing stays paused." When the frame could not be composed or
-shown ("Editing paused: the frame could not be shown."), the next zoom, pan
-or Cancel tries again. Every other action, Accept, Undo, Redo, Reopen and
-map clicks included, is refused with the pause's
-reason ("rendering blocked editing: ..."); so are opening a text draft and
-Review or Enter in an open one, which keeps its text (not "Accept or cancel the
-pending edit first": none need be pending). The first rebuild that succeeds ends the pause and says "The view can be drawn again. Editing is possible again." The window title reads
+When the frame could not be composed or shown ("Editing paused: the frame
+could not be shown."), the next zoom or pan tries again. Every other
+action, Undo, Redo, Reopen and map clicks included, is refused with the
+pause's reason ("rendering blocked editing: ..."); so are opening a text
+draft and Apply or Enter in an open one, which keeps its text. The first rebuild that succeeds ends the pause and says "The view can be drawn again. Editing is possible again." The window title reads
 "editing paused" meanwhile. This is separate from a blocked session (an
 uncertain publication), which only Reopen ends. There a tool edit (a click
 that places, paints or fills, a stroke's release, which ends the stroke, the arrow-key nudge, Delete),
-opening a text draft, and Review or Enter in an open one (which keeps its
+opening a text draft, and Apply or Enter in an open one (which keeps its
 text) are refused in dispatch's words, "session blocked: inspect recovery and
-reopen explicitly", even when the uncertain change is still pending: Accept
-and Cancel are refused too. A press or release of an armed Copy area keeps its
+reopen explicitly"; Undo and Redo are refused too. A press or release of an armed Copy area keeps its
 own words, "Nothing copied: editing is blocked, so nothing can be copied or
 placed.", and Grade road says
 it as above. A pause still speaks first.
@@ -2081,7 +2082,7 @@ The neutral sample also exposes a typed field and terrain paint operation.
 External-map floors remain objects; no generic terrain capability is inferred.
 
 Export is a separate explicit toolkit CLI operation on committed World data.
-Pending scenes are never export input. Keep the original content tree read-only
+A blocked session's unpublished change is never export input. Keep the original content tree read-only
 and export into a new task-owned output. See the adapter's own usage and tests
 for its manifest/stale-source/unsupported-edit rejection contract.
 
@@ -2111,8 +2112,8 @@ refused), lets the windows inside it edit. Outside the area the status line
 says "View only: outside the edit area. Pan back to edit; Undo and Redo
 still work.", the controls that would prepare a change are disabled, and
 such an action is refused ("outside the edit area: this view only shows
-the world; pan back to edit"); selection, Accept, Cancel, Undo, Redo and
-Reopen still work. The area decides which windows may edit, not which
+the world; pan back to edit"); selection, Undo, Redo and Reopen still
+work. The area decides which windows may edit, not which
 targets: from an editable window, a per-uid field edit still reaches its
 object wherever it is, and zone management and anchor deletion the whole
 plane. The member is the same in catalog formats 1 and 2:
@@ -2121,13 +2122,12 @@ refuses a catalog that has it. The sandbox's view is always the catalog's,
 so agents edit under the same rule. Frame records of a window other than the
 catalog's view carry a `view` member (plane, layer, bounds, `editable`).
 
-**When it stays.** The window does not move while a change is pending (its
-review was prepared under it), while a road is drawn or while a Copy area
-is dragged; a pan then moves the camera only up to the window's edge, so
-the camera's centre is always over the window and only a pan moves it. A
-pan stopped there says why: "The view stays here while a change is
-pending: Accept or Cancel to move on." (or while a road is drawn, or an
-area is copied). A
+**When it stays.** The window does not move while a road is drawn or
+while a Copy area is dragged; a pan then moves the camera only up to the
+window's edge, so the camera's centre is always over the window and only a
+pan moves it. A pan stopped there says why: "The view stays here while a
+road is drawn: Enter builds it, Esc drops it." (or "The view stays here
+while an area is copied: release the drag to move on."). A
 pan ends a stroke, a draft or a portal step, as it always did, and then the
 window moves. A zoom keeps it. A pan whose window cannot be drawn is
 refused whole: the camera, the window as it was before the pan and the
@@ -2197,8 +2197,8 @@ that count; the catalog revision already identifies the catalog's text.
 
 **What is marked.** While project art is loaded:
 
-- the desktop shows `Project art loaded` on the review row, beside Accept
-  and Cancel, in every mode;
+- the desktop shows `Project art loaded` on the status panel's top row, in
+  every mode;
 - every evidence frame (`<name>.png`) carries the project-art mark, and its
   `<name>.json` record gains `"project_art": {"resources": N,
   "mark_rows": R}`;
@@ -2245,51 +2245,62 @@ preparation as interactive input, including a placement with seeded uids and
 a palette search (it types `A`, captures `palette`, then places the first
 match) and, after the terrain step, a 3x3 sand drag stroke over grass and
 sand captured mid-gesture as `stroke-preview` and then cancelled with Escape,
-so it changes nothing. When the catalog grants zone painting it ends in Zone
+so it changes nothing. Every edit of the demonstration is saved at once, as
+in the window: a frame that showed a pending change before
+[ADR 0013](../decisions/0013-no-review-step.md) now shows the saved result,
+so in each pair below the first frame and the second show the same saved
+state, and where the demonstration cancelled a change it now undoes it. The
+frame names are kept; a frame's JSON record no longer has a `pending`
+member. The first steps nudge an object (`pending`, the saved nudge), undo
+it (`cancel`), nudge it again (`after`), then undo and redo it (`undo`,
+`redo`). When the
+catalog grants zone painting it ends in Zone
 mode: `zones` shows the overlay and legend, then a one-cell `path` stroke down
 column 5 is captured mid-gesture with its live preview
-(`zone-stroke-preview`), released (`zone-stroke`, pending review) and
-accepted (`zone-painted`). When it also grants zone management, it then
-renames `meadow` to "Open meadow" (`zone-rename`, pending), creates
-`meadow.grove` named "Grove" under it (`zone-create`, pending), paints the
+(`zone-stroke-preview`) and released (`zone-stroke`, `zone-painted`). When
+it also grants zone management, it then renames `meadow` to "Open meadow"
+(`zone-rename`), creates `meadow.grove` named "Grove" under it
+(`zone-create`), paints the
 tile (2,4) with it (`zone-created`), shows that it cannot be deleted while
 that tile holds it (`zone-delete-refused`: the Delete row disabled with its
 reason, as the window shows it; a press on a disabled row does nothing),
 undoes the paint and deletes it
-(`zone-delete`, pending; `zone-deleted`). When the catalog grants anchor
+(`zone-delete`, `zone-deleted`). When the catalog grants anchor
 editing it then enters Anchor mode (`anchors`: the badges and the list),
 selects the tile (2,3) and creates the anchor `camp` there (`anchor-create`,
-pending; `anchor-created`), selects (3,4) and moves `camp` there
-(`anchor-move`, pending), shows that `arrival`, which the portal of
+`anchor-created`), selects (3,4) and moves `camp` there
+(`anchor-move`), shows that `arrival`, which the portal of
 `gate_east` names, cannot be deleted (`anchor-delete-refused`: the Delete row
 disabled under the object that names it), and deletes `camp`
-(`anchor-delete`, pending; `anchor-deleted`). When an `editing.objects`
+(`anchor-delete`, `anchor-deleted`). When an `editing.objects`
 entry grants `portal`, it then selects `gate_east` (`portal`), opens its
 anchor list (`portal-anchors`) and retargets it to `lookout`
-(`portal-retarget`, pending; `portal-retargeted`); selects `gate_west`,
+(`portal-retarget`, `portal-retargeted`); selects `gate_west`,
 starts the pick step (`portal-pick`) and clicks the gate's own tile
-(`portal-tile-warning`: pending with the own-tile warning, then cancelled),
-starts it again and clicks (4,3) (`portal-tile`, pending;
-`portal-tile-set`), and clears that portal (`portal-clear`, pending;
+(`portal-tile-warning`: saved, with the own-tile warning on the status
+line, then undone), starts it again and clicks (4,3) (`portal-tile`,
+`portal-tile-set`), and clears that portal (`portal-clear`,
 `portal-cleared`). The scripted move and deletion earlier take objects whose
 portal is not editable, so the gates are left for this step. When the
 catalog grants terrain it ends in Terrain mode: with Fill and the last
 palette value it hovers (1,1) (`fill-preview`); with Replace and the first
-value it hovers (5,1) (`replace-preview`), clicks there (`replace-pending`)
-and cancels, so it changes nothing; the brush rule and terrain choice are
-restored. Those frames' JSON has a `fill_preview` member: the rule, start
+value it hovers (5,1) (`replace-preview`), clicks there (`replace-pending`,
+the saved replace) and undoes it, so the World is as it was; the brush rule
+and terrain choice are restored. Those frames' JSON has a `fill_preview`
+member: the rule, start
 cell, terrain and how many cells are marked. When the catalog names a
 scatter palette it then chooses the first (`speckle` in the sample) and
 drags a 3x3 brush from (1,1) to (2,4), over 20 cells of the grass columns,
 capturing the live preview mid-gesture (`scatter-preview`; the status line
-names the seed), the pending review (`scatter`) and the accepted result
-(`scattered`); the brush and the terrain choice are restored. Its seed comes
+names the seed) and the saved result (`scatter`, `scattered`); the brush
+and the terrain choice are restored. Its seed comes
 from the same seeded source as the placements' uids, so the drawn values
 are the same on every run. It then draws a road: with sand, the Road rule
 and a one-cell brush it clicks (0,1), (3,1) and (3,5) (`road-preview`,
 whose JSON has a `road` member with the points, the brush, the covered and
 changed cells, or, while editing is paused, `refused` with the pause's
-words in place of the changed cells), presses Enter (`road`, pending) and accepts (`road-built`);
+words in place of the changed cells) and presses Enter, which builds it
+(`road`, `road-built`);
 the rule and the brush are restored. The sample grants no height range, so the
 demonstration does not sculpt ([Sculpt mode](#sculpt-mode)) or grade the road
 ([Grading a road](#grading-a-road)). It is a

@@ -266,8 +266,8 @@ and on how many tiles are bent, so a whole view within the range can still
 be refused. A catalog without `editing.heights`, and any top-down one, has
 no such finding.
 
-The portal checks are the ones the desktop review shows when a portal is
-edited; the pick grid is the first grid the catalog grants terrain editing
+The portal checks are the ones the desktop shows as notes after a portal
+is edited; the pick grid is the first grid the catalog grants terrain editing
 on, else the profile's first ground grid. A portal carried in an inventory
 is checked from the tile of the placed object that carries it.
 

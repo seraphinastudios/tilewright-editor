@@ -160,12 +160,18 @@ impl Client {
             .to_owned()
     }
 
-    /// An edit, reviewed complete, and accepted.
+    /// An edit, published into the sandbox copy at once.
     fn step(&mut self, mut action: Value) -> Value {
-        action["expected"] = json!(self.revision());
+        let before = self.revision();
+        action["expected"] = json!(before);
         let edit = self.ok("edit", json!({ "action": action }));
-        assert_eq!(edit["pending"]["complete"], true);
-        self.ok("accept", json!({}))
+        assert_eq!(edit["applied"]["before"], before.as_str(), "{edit}");
+        assert_eq!(
+            edit["state"]["revision"], edit["applied"]["after"],
+            "{edit}"
+        );
+        assert_eq!(edit["state"]["phase"], "ready", "{edit}");
+        edit
     }
 }
 
@@ -205,7 +211,13 @@ fn an_mcp_sandbox_run_edits_only_its_own_copy() {
     );
     let listed = client.send("tools/list", json!({}));
     let tools = listed["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 12);
+    assert_eq!(tools.len(), 9);
+    // No review step: nothing accepts, cancels or reviews.
+    assert!(
+        tools
+            .iter()
+            .all(|tool| !["accept", "cancel", "review"].contains(&tool["name"].as_str().unwrap()))
+    );
     assert!(tools.iter().all(|tool| tool["name"] != "submit"));
     let status = client.ok("status", json!({}));
     assert_eq!(status["actor"], AGENT);
@@ -244,11 +256,9 @@ fn an_mcp_sandbox_run_edits_only_its_own_copy() {
         json!({"kind": "create_zone", "plane": "main", "zone": "camp", "name": "Camp",
         "parent": null}),
     );
-    // An undo and a redo, each reviewed and accepted.
-    client.ok("undo", json!({}));
-    assert_eq!(client.ok("accept", json!({}))["state"]["undo"], 3);
-    client.ok("redo", json!({}));
-    assert_eq!(client.ok("accept", json!({}))["state"]["undo"], 4);
+    // An undo and a redo, each published at once.
+    assert_eq!(client.ok("undo", json!({}))["state"]["undo"], 3);
+    assert_eq!(client.ok("redo", json!({}))["state"]["undo"], 4);
     // Every grass cell left in the view becomes sand.
     client.step(
         json!({"kind": "fill_terrain", "plane": "main", "layer": 0, "grid": "floor",
@@ -299,7 +309,7 @@ fn an_mcp_sandbox_run_edits_only_its_own_copy() {
         format!("tilewright-editor sandbox-mcp: ready actor={AGENT} revision={base}")
     );
     let sandbox = PathBuf::from(notice["sandbox"].as_str().unwrap());
-    // What the agent accepted stays in the sandbox's world copy, for a
+    // What the agent edited stays in the sandbox's world copy, for a
     // person to review as a difference; the sandbox holds its receipt and
     // its two directories, and nothing else was written.
     let entries: Vec<String> = tree(&sandbox)

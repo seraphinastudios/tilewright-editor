@@ -3,7 +3,7 @@
 
 //! Smooth (`Action::SmoothHeights`): every covered cell of an existing
 //! chunk set to kernel 1's rounded weighted mean of the committed heights
-//! around it, as one reviewed `terrain.set` on the `height` grid. The
+//! around it, as one `terrain.set` on the `height` grid. The
 //! fixture is a temporary copy of the neutral sample with a grant and
 //! generated heights; the committed sample has neither. The rule is
 //! compared, over random heights, ranges, views and strokes, with a
@@ -126,11 +126,21 @@ fn plan(session: &Session, cells: &[[i64; 2]]) -> Planned {
     )
     .map_err(|error| error.code())
 }
-/// The cells of the pending `terrain.set` on `height`, in order: `at`,
+/// The sealed transaction a dry run of `action` prepares.
+fn sealed(session: &mut Session, action: Action) -> String {
+    session
+        .dry_run(action, |prepared| prepared.change.sealed().to_owned())
+        .unwrap()
+}
+/// The cells of the `terrain.set` on `height` a dry run of `action`
+/// prepares, in order: `at`, expect, value.
+fn prepared_cells(session: &mut Session, action: Action) -> Vec<HeightChange> {
+    cells_of(&sealed(session, action))
+}
+/// The cells of the sealed `terrain.set` on `height`, in order: `at`,
 /// expect, value.
-fn pending_cells(session: &Session) -> Vec<HeightChange> {
-    let sealed: Value =
-        serde_json::from_str(session.history().pending().unwrap().sealed()).unwrap();
+fn cells_of(sealed: &str) -> Vec<HeightChange> {
+    let sealed: Value = serde_json::from_str(sealed).unwrap();
     let operations = sealed["operations"].as_array().unwrap();
     assert_eq!(operations.len(), 1);
     assert_eq!(operations[0]["op"], "terrain.set");
@@ -150,6 +160,7 @@ fn pending_cells(session: &Session) -> Vec<HeightChange> {
         .collect()
 }
 /// The committed height of plane cell `[x, y]` of chunk `0_0` or `-1_0`.
+#[cfg(target_os = "linux")]
 fn height(session: &Session, [x, y]: [i64; 2]) -> i32 {
     let chunk = &session.world().planes()["main"].chunks[&(0, x.div_euclid(32), 0)];
     chunk.heights[usize::try_from(y * 32 + x.rem_euclid(32)).unwrap()]
@@ -356,7 +367,6 @@ fn corner_cells() -> Vec<[i64; 2]> {
 fn the_rule_matches_the_reference_over_random_heights_ranges_and_strokes() {
     let ranges = [(-6, 6), (-1, 1), (0, 3), (-20, -15), (5, 40), (-1024, 1024)];
     let mut random = Random(0x5eed_cafe_f00d);
-    let mut records = Records::default();
     let mut checked = 0;
     let mut changed = 0;
     for seed in 0..6_u64 {
@@ -409,11 +419,8 @@ fn the_rule_matches_the_reference_over_random_heights_ranges_and_strokes() {
                 );
                 if let Ok((changes, _)) = &expected {
                     changed += changes.len();
-                    session
-                        .dispatch(smooth(&session, stroke.clone()), &mut records)
-                        .unwrap();
-                    assert_eq!(&pending_cells(&session), changes);
-                    session.dispatch(Action::Cancel, &mut records).unwrap();
+                    let action = smooth(&session, stroke.clone());
+                    assert_eq!(&prepared_cells(&mut session, action), changes);
                 }
                 checked += 1;
             }
@@ -421,7 +428,6 @@ fn the_rule_matches_the_reference_over_random_heights_ranges_and_strokes() {
     }
     assert!(checked >= 6 * 6 * 5, "{checked}");
     assert!(changed > 1000, "{changed}");
-    assert!(records.0.is_empty());
 }
 
 #[test]
@@ -585,7 +591,7 @@ fn nothing_to_change_says_why() {
 }
 
 #[test]
-fn refusals_carry_their_codes_and_messages_and_leave_nothing_pending() {
+fn refusals_carry_their_codes_and_messages_and_leave_nothing_prepared() {
     let (_dir, mut session) = fixture_with(|_| {});
     let mut records = Records::default();
     let expected = revision(&session);
@@ -663,14 +669,7 @@ fn refusals_carry_their_codes_and_messages_and_leave_nothing_pending() {
         }
         assert!(session.history().pending().is_none());
     }
-    // A pending change fences a smooth.
-    session
-        .dispatch(with("main", 0, vec![[0, 1]], 1), &mut records)
-        .unwrap();
-    let error = session
-        .dispatch(with("main", 0, vec![[0, 2]], 1), &mut records)
-        .unwrap_err();
-    assert_eq!(error.code(), RefusalCode::PendingExists);
+    assert!(records.0.is_empty());
 }
 
 #[test]
@@ -735,8 +734,7 @@ fn a_height_that_would_stack_past_32_bits_on_a_far_layer_is_refused() {
         walkable: false,
         expected,
     };
-    session.dispatch(on(vec![[0, 0]]), &mut records).unwrap();
-    session.dispatch(Action::Cancel, &mut records).unwrap();
+    session.dry_run(on(vec![[0, 0]]), |_| ()).unwrap();
     // (5, 5) at 8 reads as 6, the range's end, and so does every cell it
     // reads (rows 6 and 7 are outside the view): it becomes 6.
     let error = session
@@ -756,22 +754,16 @@ fn a_height_that_would_stack_past_32_bits_on_a_far_layer_is_refused() {
 fn the_same_action_prepares_the_same_bytes() {
     let (dir, mut session) = fixture_with(|_| {});
     let mut other = open(dir.path());
-    let mut records = Records::default();
     let cells: Vec<[i64; 2]> = (0..8).flat_map(|x| (0..6).map(move |y| [x, y])).collect();
     let action = smooth(&session, cells);
-    session.dispatch(action.clone(), &mut records).unwrap();
-    other.dispatch(action.clone(), &mut records).unwrap();
-    let first = session.history().pending().unwrap().sealed().to_owned();
-    assert_eq!(other.history().pending().unwrap().sealed(), first);
-    session.dispatch(Action::Cancel, &mut records).unwrap();
-    session.dispatch(action, &mut records).unwrap();
-    assert_eq!(session.history().pending().unwrap().sealed(), first);
+    let first = sealed(&mut session, action.clone());
+    assert_eq!(sealed(&mut other, action.clone()), first);
+    assert_eq!(sealed(&mut session, action), first);
 }
 
-// Publication is checked, which only Linux provides (see `session.rs`).
 #[cfg(target_os = "linux")]
 #[test]
-fn an_accepted_smooth_undoes_and_redoes_exactly_and_smooths_further_when_repeated() {
+fn a_published_smooth_undoes_and_redoes_exactly_and_smooths_further_when_repeated() {
     let (dir, mut session) = fixture_with(|root| view(root, [-2, 0, 8, 6]));
     let mut records = Records::default();
     let original = [
@@ -780,14 +772,17 @@ fn an_accepted_smooth_undoes_and_redoes_exactly_and_smooths_further_when_repeate
     ];
     let cells: Vec<[i64; 2]> = (-2..6).flat_map(|x| (0..6).map(move |y| [x, y])).collect();
     let (planned, _) = plan(&session, &cells).unwrap();
+    // Publication is checked, which only Linux provides (see `session.rs`).
+    if !cfg!(target_os = "linux") {
+        return;
+    }
     session
         .dispatch(smooth(&session, cells.clone()), &mut records)
         .unwrap();
-    session.dispatch(Action::Accept, &mut records).unwrap();
     for &(at, _, after) in &planned {
         assert_eq!(height(&session, at), after, "{at:?}");
     }
-    let accepted = fs::read(dir.path().join(CHUNK)).unwrap();
+    let published = fs::read(dir.path().join(CHUNK)).unwrap();
     let after = revision(&session);
     // Again: the ground is smoother, so fewer or smaller changes remain.
     let (again, _) = plan(&session, &cells).unwrap();
@@ -801,13 +796,12 @@ fn an_accepted_smooth_undoes_and_redoes_exactly_and_smooths_further_when_repeate
     assert!(now < spread(&generated), "{now}");
     assert!(!again.is_empty());
     session.dispatch(Action::Undo, &mut records).unwrap();
-    session.dispatch(Action::Accept, &mut records).unwrap();
     assert_eq!(fs::read(dir.path().join(CHUNK)).unwrap(), original[0]);
     assert_eq!(fs::read(dir.path().join(WEST)).unwrap(), original[1]);
     session.dispatch(Action::Redo, &mut records).unwrap();
-    session.dispatch(Action::Accept, &mut records).unwrap();
     assert_eq!(revision(&session), after);
-    assert_eq!(fs::read(dir.path().join(CHUNK)).unwrap(), accepted);
+    assert_eq!(fs::read(dir.path().join(CHUNK)).unwrap(), published);
+    assert_eq!(records.0.len(), 3);
 }
 
 #[cfg(target_os = "linux")]
@@ -822,24 +816,30 @@ fn a_smooth_to_all_zeros_removes_the_grid_and_undo_restores_it() {
     set_chunk(dir.path(), CHUNK, 0, |at| i32::from(at == [3, 3]));
     let mut session = open(dir.path());
     let mut records = Records::default();
-    session
-        .dispatch(smooth(&session, vec![[2, 2], [3, 3]]), &mut records)
-        .unwrap();
-    assert_eq!(pending_cells(&session), [([3, 3], 1, 0)]);
-    session.dispatch(Action::Accept, &mut records).unwrap();
+    let action = smooth(&session, vec![[2, 2], [3, 3]]);
+    assert_eq!(
+        prepared_cells(&mut session, action.clone()),
+        [([3, 3], 1, 0)]
+    );
+    // Publication is checked, which only Linux provides (see `session.rs`).
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    session.dispatch(action, &mut records).unwrap();
     let chunk: Value = serde_json::from_slice(&fs::read(dir.path().join(CHUNK)).unwrap()).unwrap();
     assert_eq!(chunk, plain);
     session.dispatch(Action::Undo, &mut records).unwrap();
-    session.dispatch(Action::Accept, &mut records).unwrap();
     assert_eq!(height(&session, [3, 3]), 1);
 }
 
 #[cfg(target_os = "linux")]
 #[test]
-fn a_cell_read_changed_on_disk_after_review_refuses_the_accept() {
+fn a_cell_read_changed_on_disk_after_preparation_refuses_the_publication() {
     // The smooth writes only chunk 0_0, and reads cells one and two tiles
     // west in chunk -1_0, which the transaction does not touch. A change
-    // there between Review and Accept is caught by the whole-World check.
+    // there between preparation and publication (made here by the check
+    // `dispatch_checked` runs between them) is caught by the whole-World
+    // check.
     // Column 0 reads x -1 and -2; column 1 reads only x -1, two away.
     for column in [0, 1] {
         let (dir, mut session) = fixture_with(|root| {
@@ -849,25 +849,30 @@ fn a_cell_read_changed_on_disk_after_review_refuses_the_accept() {
         });
         let mut records = Records::default();
         let cells: Vec<[i64; 2]> = (0..6).map(|y| [column, y]).collect();
-        session
-            .dispatch(smooth(&session, cells), &mut records)
-            .unwrap();
-        let pending = pending_cells(&session);
-        assert_eq!(pending.len(), 6, "{column}");
-        assert!(
-            pending
-                .iter()
-                .all(|(at, _, after)| at[0] == column && *after > 0)
-        );
         let west = fs::read(dir.path().join(WEST)).unwrap();
-        set_chunk(
-            dir.path(),
-            WEST,
-            -32,
-            |at| if at[0] == -1 { -40 } else { 40 },
-        );
         let chunk = fs::read(dir.path().join(CHUNK)).unwrap();
-        let error = session.dispatch(Action::Accept, &mut records).unwrap_err();
+        let mut checked = false;
+        let action = smooth(&session, cells);
+        let error = session
+            .dispatch_checked(action, &mut records, |prepared| {
+                let changes = cells_of(prepared.change.sealed());
+                assert_eq!(changes.len(), 6, "{column}");
+                assert!(
+                    changes
+                        .iter()
+                        .all(|(at, _, after)| at[0] == column && *after > 0)
+                );
+                set_chunk(
+                    dir.path(),
+                    WEST,
+                    -32,
+                    |at| if at[0] == -1 { -40 } else { 40 },
+                );
+                checked = true;
+                Ok(())
+            })
+            .unwrap_err();
+        assert!(checked, "{column}");
         assert_eq!(error.code(), RefusalCode::SourceChanged, "{error}");
         // Nothing was written.
         assert_eq!(fs::read(dir.path().join(CHUNK)).unwrap(), chunk);

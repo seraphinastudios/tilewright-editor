@@ -80,16 +80,14 @@ pub enum Control {
     Delete,
     Undo,
     Redo,
-    Accept,
-    Cancel,
     Coordinates,
     Nudge([i64; 2]),
     BrushSize(i8),
     BrushShape,
     /// Terrain mode: what a press does, the brush, fill or replace.
     TerrainRule(tilewright_editor_ui::tools::TerrainRule),
-    /// Terrain mode: prepare this existing height edit over the cells of
-    /// the last accepted road, for its own Review.
+    /// Terrain mode: apply this existing height edit over the cells of
+    /// the last road built.
     GradeRoad(tilewright_editor_ui::road::RoadGrade),
     Field(String),
     Palette {
@@ -119,7 +117,7 @@ pub enum Control {
     /// Copy area (C): arm it, so a drag over the map copies the objects in
     /// a rectangle, or disarm it.
     CopyArea,
-    /// Drop the copy captured from the map (Esc when nothing is pending).
+    /// Drop the copy captured from the map (Esc).
     DropCopy,
     EditDraft,
     ApplyDraft,
@@ -418,7 +416,7 @@ mod tests {
                 height: 30,
             },
             "disabled",
-            Some(Control::Accept),
+            Some(Control::Undo),
             false,
             false,
         );

@@ -78,6 +78,7 @@ fn movement(session: &Session, x: i64) -> Action {
     }
 }
 
+/// The change a blocked session keeps for inspection.
 #[derive(Debug, Eq, PartialEq)]
 struct PendingSnapshot {
     sealed: String,
@@ -100,6 +101,7 @@ fn object_key() -> SelectionKey {
         uid: "marker_1".into(),
     }
 }
+#[cfg(target_os = "linux")]
 fn cell_key() -> SelectionKey {
     SelectionKey::Cell {
         plane: "main".into(),
@@ -122,19 +124,21 @@ fn select(session: &mut Session, key: SelectionKey, records: &mut impl RecoveryS
 }
 
 #[test]
-fn pending_review_rejects_every_new_preparation_without_replacing_evidence() {
+fn a_dry_run_leaves_nothing_behind_and_the_next_edit_prepares_normally() {
     let (dir, mut session) = fixture();
     let chunk = dir.path().join("planes/main/layers/0/0_0.jsonc");
     let original = fs::read(&chunk).unwrap();
     let mut records = Records::default();
     assert!(session.can_prepare());
     select(&mut session, object_key(), &mut records);
-    session
-        .dispatch(movement(&session, 4), &mut records)
-        .unwrap();
-    let pending = pending_snapshot(&session);
-    let generation = session.generation();
-    assert!(!session.can_prepare());
+    let action = movement(&session, 4);
+    session.dry_run(action, |_| ()).unwrap();
+    assert!(session.can_prepare());
+    assert!(session.history().pending().is_none());
+    assert_eq!(session.status().phase, SessionPhase::Ready);
+    assert_eq!(session.selection(), Some(&object_key()));
+    assert_eq!(session.history().depths(), (0, 0));
+    // Every other edit prepares as it would have without the first.
     for action in [
         movement(&session, 5),
         Action::SetField {
@@ -148,29 +152,11 @@ fn pending_review_rejects_every_new_preparation_without_replacing_evidence() {
             uid: "marker_2".into(),
             expected: session.history().document().revision(),
         },
-        Action::Undo,
-        Action::Redo,
     ] {
-        let error = session.dispatch(action, &mut records).unwrap_err();
-        assert!(error.to_string().contains("review pending transaction"));
-        assert_eq!(pending_snapshot(&session), pending);
-        assert_eq!(session.status().phase, SessionPhase::Pending);
-        assert_eq!(session.generation(), generation);
+        session.dry_run(action, |_| ()).unwrap();
+        assert!(session.history().pending().is_none());
         assert_eq!(session.selection(), Some(&object_key()));
-        assert_eq!(session.history().depths(), (0, 0));
-        assert_eq!(fs::read(&chunk).unwrap(), original);
-        assert!(records.inverses.is_empty());
     }
-    // Navigation and deselection do not discard the reviewed transaction.
-    session.invalidate_frame().unwrap();
-    select(&mut session, cell_key(), &mut records);
-    session
-        .dispatch(Action::ClearSelection, &mut records)
-        .unwrap();
-    assert!(session.selection().is_none());
-    assert_eq!(pending_snapshot(&session), pending);
-    session.dispatch(Action::Cancel, &mut records).unwrap();
-    assert!(session.can_prepare());
     assert_eq!(fs::read(chunk).unwrap(), original);
     assert!(records.inverses.is_empty());
 }
@@ -229,26 +215,21 @@ fn invalid_selection_keys_preserve_selection_and_explicit_clear_is_idempotent() 
     assert!(records.inverses.is_empty());
 }
 #[test]
-fn pending_scene_diff_and_cancel_never_write() {
+fn a_dry_run_shows_the_changed_scene_and_never_writes() {
     let (dir, mut session) = fixture();
     let chunk = dir.path().join("planes/main/layers/0/0_0.jsonc");
     let bytes = fs::read(&chunk).unwrap();
-    let generation = session.generation();
-    let mut records = Records::default();
+    let action = movement(&session, 4);
     session
-        .dispatch(movement(&session, 4), &mut records)
+        .dry_run(action, |prepared| {
+            assert!(prepared.change.changed().next().is_some());
+            assert_eq!(
+                prepared.change.world().object("marker_1").unwrap().at,
+                Some([4, 2])
+            );
+            assert_eq!(fs::read(&chunk).unwrap(), bytes);
+        })
         .unwrap();
-    assert_eq!(session.status().phase, SessionPhase::Pending);
-    assert!(
-        session
-            .history()
-            .pending()
-            .unwrap()
-            .changed()
-            .next()
-            .is_some()
-    );
-    assert_eq!(session.world().object("marker_1").unwrap().at, Some([4, 2]));
     assert_eq!(
         session
             .history()
@@ -259,11 +240,7 @@ fn pending_scene_diff_and_cancel_never_write() {
             .at,
         Some([3, 2])
     );
-    assert!(session.generation() > generation);
-    assert_eq!(fs::read(&chunk).unwrap(), bytes);
-    session.dispatch(Action::Cancel, &mut records).unwrap();
     assert_eq!(fs::read(chunk).unwrap(), bytes);
-    assert!(records.inverses.is_empty());
     assert_eq!(session.world().object("marker_1").unwrap().at, Some([3, 2]));
 }
 #[test]
@@ -337,34 +314,31 @@ fn typed_strings_escape_and_invalid_types_never_publish() {
     let mut records = Records::default();
     let original = WorldDocument::open(dir.path()).unwrap().revision();
     let label = "quote \" backslash \\ newline\n snowman ☃";
-    session
-        .dispatch(
-            Action::SetField {
-                uid: "marker_1".into(),
-                field: "label".into(),
-                value: serde_json::json!(label),
-                expected: original,
-            },
-            &mut records,
-        )
+    let action = Action::SetField {
+        uid: "marker_1".into(),
+        field: "label".into(),
+        value: serde_json::json!(label),
+        expected: original,
+    };
+    let typed = session
+        .dry_run(action, |prepared| {
+            prepared
+                .change
+                .world()
+                .object("marker_1")
+                .unwrap()
+                .fields
+                .iter()
+                .any(|(name, value)| {
+                    name == "label" && *value == tilewright_source::FieldValue::String(label.into())
+                })
+        })
         .unwrap();
-    assert!(
-        session
-            .world()
-            .object("marker_1")
-            .unwrap()
-            .fields
-            .iter()
-            .any(|(name, value)| name == "label"
-                && *value == tilewright_source::FieldValue::String(label.into()))
-    );
+    assert!(typed);
     assert_eq!(
         WorldDocument::open(dir.path()).unwrap().revision(),
         original
     );
-    // Finish reviewing the valid draft first so the next action exercises
-    // World's type validation, rather than the one-pending-action fence.
-    session.dispatch(Action::Cancel, &mut records).unwrap();
     assert!(
         session
             .dispatch(
@@ -443,11 +417,14 @@ fn optional_field_addition_handles_absent_or_commented_empty_parents_and_nested_
         assert!(session.history().pending().is_none());
         assert_eq!(fs::read(&path).unwrap(), original);
         assert!(records.inverses.is_empty());
-        session
-            .dispatch(action(serde_json::json!("new label")), &mut records)
+        let (transaction, fields) = session
+            .dry_run(action(serde_json::json!("new label")), |prepared| {
+                (
+                    serde_json::from_str::<serde_json::Value>(prepared.change.sealed()).unwrap(),
+                    prepared.change.world().object(uid).unwrap().fields.clone(),
+                )
+            })
             .unwrap();
-        let transaction: serde_json::Value =
-            serde_json::from_str(session.history().pending().unwrap().sealed()).unwrap();
         if empty_container {
             assert_eq!(transaction["operations"].as_array().unwrap().len(), 1);
             assert_eq!(
@@ -467,14 +444,20 @@ fn optional_field_addition_handles_absent_or_commented_empty_parents_and_nested_
             );
         }
         assert_eq!(
-            session.world().object(uid).unwrap().fields,
+            fields,
             vec![(
                 "label".into(),
                 tilewright_source::FieldValue::String("new label".into())
             )]
         );
         assert_eq!(fs::read(&path).unwrap(), original);
-        session.dispatch(Action::Accept, &mut records).unwrap();
+        // Publication is checked, which only Linux provides; World refuses it elsewhere.
+        if !cfg!(target_os = "linux") {
+            continue;
+        }
+        session
+            .dispatch(action(serde_json::json!("new label")), &mut records)
+            .unwrap();
         let added = fs::read(&path).unwrap();
         let added_text = std::str::from_utf8(&added).unwrap();
         assert!(added_text.starts_with("// retained chunk comment\n"));
@@ -490,10 +473,8 @@ fn optional_field_addition_handles_absent_or_commented_empty_parents_and_nested_
         );
         assert!(session.history().pending().is_none());
         session.dispatch(Action::Undo, &mut records).unwrap();
-        session.dispatch(Action::Accept, &mut records).unwrap();
         assert_eq!(fs::read(&path).unwrap(), original);
         session.dispatch(Action::Redo, &mut records).unwrap();
-        session.dispatch(Action::Accept, &mut records).unwrap();
         assert_eq!(fs::read(&path).unwrap(), added);
         assert_eq!(records.inverses.len(), 3);
     }
@@ -504,42 +485,53 @@ fn changed_catalog_and_source_refuse_before_retention() {
     for catalog in [true, false] {
         let (dir, mut session) = fixture();
         let mut records = Records::default();
-        session
-            .dispatch(paint(&session, 6, 4), &mut records)
-            .unwrap();
         let path = if catalog {
             dir.path().join("preview.jsonc")
         } else {
             dir.path().join("planes/main/layers/0/0_0.jsonc")
         };
-        let changed = format!(
-            "// changed externally\n{}",
-            fs::read_to_string(&path).unwrap()
-        );
+        let root = dir.path().to_path_buf();
+        let original = fs::read_to_string(&path).unwrap();
+        let changed = format!("// changed externally\n{original}");
+        // Changed before the edit is dispatched: refused before retention.
         fs::write(&path, &changed).unwrap();
-        assert!(session.dispatch(Action::Accept, &mut records).is_err());
+        let result = session.dispatch(paint(&session, 6, 4), &mut records);
+        assert!(result.is_err(), "catalog {catalog}");
+        assert!(session.history().pending().is_none());
+        assert!(records.inverses.is_empty());
+        assert_eq!(fs::read_to_string(&path).unwrap(), changed);
+        // Changed after the edit is prepared and before it is retained.
+        let (dir, mut session) = fixture();
+        let path = dir.path().join(path.strip_prefix(&root).unwrap());
+        let action = paint(&session, 6, 4);
+        let result = session.dispatch_checked(action, &mut records, |_| {
+            fs::write(&path, &changed).unwrap();
+            Ok(())
+        });
+        assert!(result.is_err(), "catalog {catalog}");
+        assert!(session.history().pending().is_none());
         assert!(records.inverses.is_empty());
         assert_eq!(fs::read_to_string(path).unwrap(), changed);
     }
 }
 #[test]
-fn retention_failure_keeps_reviewable_pending_and_source() {
+fn retention_failure_publishes_nothing_and_keeps_the_source() {
     let (dir, mut session) = fixture();
     let revision = session.history().document().revision();
     let mut records = Records {
         fail: true,
         ..Records::default()
     };
-    session
-        .dispatch(paint(&session, 6, 4), &mut records)
-        .unwrap();
-    let pending = pending_snapshot(&session);
-    assert!(session.dispatch(Action::Accept, &mut records).is_err());
-    assert_eq!(session.status().phase, SessionPhase::Pending);
+    assert!(
+        session
+            .dispatch(paint(&session, 6, 4), &mut records)
+            .is_err()
+    );
+    // A refused edit leaves nothing prepared, and the session ready.
+    assert_eq!(session.status().phase, SessionPhase::Ready);
     assert!(session.status().message.contains("retention failure"));
-    assert!(session.history().pending().is_some());
-    assert_eq!(pending_snapshot(&session), pending);
-    assert!(!session.can_prepare());
+    assert!(session.history().pending().is_none());
+    assert!(session.can_prepare());
     assert_eq!(
         WorldDocument::open(dir.path()).unwrap().revision(),
         revision
@@ -549,17 +541,20 @@ fn retention_failure_keeps_reviewable_pending_and_source() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn semantic_selection_survives_accept_undo_and_redo_with_original_revision_fences() {
+fn semantic_selection_survives_an_edit_undo_and_redo_with_original_revision_fences() {
     for key in [object_key(), cell_key()] {
         let (_dir, mut session) = fixture();
         let mut records = Records::default();
         select(&mut session, key.clone(), &mut records);
         let stale_draft = movement(&session, 5);
+        let stale_frame = session.generation();
+        // Publication is checked, which only Linux provides; World refuses it elsewhere.
+        if !cfg!(target_os = "linux") {
+            continue;
+        }
         session
             .dispatch(movement(&session, 4), &mut records)
             .unwrap();
-        let stale_frame = session.generation();
-        session.dispatch(Action::Accept, &mut records).unwrap();
         assert_eq!(session.selection(), Some(&key));
         assert!(session.can_prepare());
         assert!(
@@ -585,15 +580,6 @@ fn semantic_selection_survives_accept_undo_and_redo_with_original_revision_fence
         for action in [Action::Undo, Action::Redo] {
             session.dispatch(action, &mut records).unwrap();
             assert_eq!(session.selection(), Some(&key));
-            let pending = pending_snapshot(&session);
-            assert!(
-                session
-                    .dispatch(movement(&session, 5), &mut records)
-                    .is_err()
-            );
-            assert_eq!(pending_snapshot(&session), pending);
-            session.dispatch(Action::Accept, &mut records).unwrap();
-            assert_eq!(session.selection(), Some(&key));
             assert!(session.can_prepare());
         }
         assert_eq!(records.inverses.len(), 3);
@@ -602,7 +588,7 @@ fn semantic_selection_survives_accept_undo_and_redo_with_original_revision_fence
 
 #[cfg(target_os = "linux")]
 #[test]
-fn accepting_history_that_removes_selected_uid_clears_invalid_identity() {
+fn an_undo_that_removes_the_selected_uid_clears_invalid_identity() {
     let (dir, _session) = fixture();
     let document = WorldDocument::open(dir.path()).unwrap();
     let mut history = History::new(document);
@@ -623,6 +609,10 @@ fn accepting_history_that_removes_selected_uid_clears_invalid_identity() {
             &transaction.to_string(),
         )
         .unwrap();
+    // Publication is checked, which only Linux provides; World refuses it elsewhere.
+    if !cfg!(target_os = "linux") {
+        return;
+    }
     history
         .commit(&mut records, &tilewright_edit::PublishOptions::default())
         .unwrap();
@@ -646,22 +636,24 @@ fn accepting_history_that_removes_selected_uid_clears_invalid_identity() {
         &mut records,
     );
     session.dispatch(Action::Undo, &mut records).unwrap();
-    session.dispatch(Action::Accept, &mut records).unwrap();
     assert!(session.selection().is_none());
     assert!(session.world().object("inserted_marker").is_none());
 }
 
 #[cfg(target_os = "linux")]
 #[test]
-fn accept_undo_redo_reopen_preserve_exact_world_bytes_and_scene() {
+fn edit_undo_redo_reopen_preserve_exact_world_bytes_and_scene() {
     let (dir, mut session) = fixture();
     let chunk = dir.path().join("planes/main/layers/0/0_0.jsonc");
     let original = fs::read(&chunk).unwrap();
     let mut records = Records::default();
+    // Publication is checked, which only Linux provides; World refuses it elsewhere.
+    if !cfg!(target_os = "linux") {
+        return;
+    }
     session
         .dispatch(movement(&session, 4), &mut records)
         .unwrap();
-    session.dispatch(Action::Accept, &mut records).unwrap();
     let moved = fs::read(&chunk).unwrap();
     assert_ne!(moved, original);
     assert_eq!(session.history().depths(), (1, 0));
@@ -670,11 +662,9 @@ fn accept_undo_redo_reopen_preserve_exact_world_bytes_and_scene() {
     assert_eq!(session.status().durable, Some(true));
     session.dispatch(Action::Undo, &mut records).unwrap();
     assert_eq!(session.world().object("marker_1").unwrap().at, Some([3, 2]));
-    assert_eq!(fs::read(&chunk).unwrap(), moved);
-    session.dispatch(Action::Accept, &mut records).unwrap();
     assert_eq!(fs::read(&chunk).unwrap(), original);
     session.dispatch(Action::Redo, &mut records).unwrap();
-    session.dispatch(Action::Accept, &mut records).unwrap();
+    assert_eq!(session.world().object("marker_1").unwrap().at, Some([4, 2]));
     assert_eq!(fs::read(&chunk).unwrap(), moved);
     session.dispatch(Action::Reopen, &mut records).unwrap();
     assert_eq!(session.world().object("marker_1").unwrap().at, Some([4, 2]));
@@ -706,11 +696,13 @@ fn publication_failure_exposes_outcome_and_blocks_until_explicit_inspection() {
     };
     select(&mut session, object_key(), &mut recovery);
     session.set_recovery_descriptor("private recovery record".into());
-    session
-        .dispatch(movement(&session, 4), &mut recovery)
+    let action = movement(&session, 4);
+    let exact_inverse = session
+        .dry_run(action.clone(), |prepared| {
+            prepared.change.inverse().to_owned()
+        })
         .unwrap();
-    let exact_inverse = session.history().pending().unwrap().inverse().to_owned();
-    assert!(session.dispatch(Action::Accept, &mut recovery).is_err());
+    assert!(session.dispatch(action, &mut recovery).is_err());
     assert_eq!(recovery.inverse, Some(exact_inverse));
     assert_eq!(session.status().phase, SessionPhase::Blocked);
     assert!(session.status().applied.is_some());
@@ -728,8 +720,6 @@ fn publication_failure_exposes_outcome_and_blocks_until_explicit_inspection() {
     for action in [
         movement(&session, 5),
         paint(&session, 6, 4),
-        Action::Accept,
-        Action::Cancel,
         Action::Undo,
         Action::Redo,
         Action::ClearSelection,
@@ -793,12 +783,14 @@ fn windows_checked_publication_refuses_without_false_success_or_source_changes()
     let original = fs::read(&chunk).unwrap();
     let original_revision = session.history().document().revision();
     let mut records = Records::default();
-    session
-        .dispatch(movement(&session, 4), &mut records)
+    let action = movement(&session, 4);
+    let inverse = session
+        .dry_run(action.clone(), |prepared| {
+            prepared.change.inverse().to_owned()
+        })
         .unwrap();
-    let inverse = session.history().pending().unwrap().inverse().to_owned();
 
-    let error = session.dispatch(Action::Accept, &mut records).unwrap_err();
+    let error = session.dispatch(action, &mut records).unwrap_err();
     assert!(error.to_string().contains("tx.io"), "{error}");
     assert!(error.to_string().contains("unchecked access"), "{error}");
     assert_eq!(session.status().phase, SessionPhase::Blocked);
@@ -823,7 +815,12 @@ fn windows_checked_publication_refuses_without_false_success_or_source_changes()
     // History retains recovery before asking the toolkit to publish. Refusal
     // preserves that exact record; it never acknowledges a successful edit.
     assert_eq!(records.inverses, [inverse]);
-    for action in [Action::Accept, Action::Undo, Action::Redo, Action::Reopen] {
+    for action in [
+        movement(&session, 5),
+        Action::Undo,
+        Action::Redo,
+        Action::Reopen,
+    ] {
         assert!(session.dispatch(action, &mut records).is_err());
         assert_eq!(session.status().phase, SessionPhase::Blocked);
     }
@@ -839,8 +836,8 @@ fn widen_view(root: &Path) {
     fs::write(path, serde_json::to_vec_pretty(&catalog).unwrap()).unwrap();
 }
 #[cfg(target_os = "linux")]
-fn object_order(session: &Session, cx: i64) -> Vec<String> {
-    session.world().planes()["main"].chunks[&(0, cx, 0)]
+fn object_order(world: &tilewright_source::World, cx: i64) -> Vec<String> {
+    world.planes()["main"].chunks[&(0, cx, 0)]
         .objects
         .iter()
         .map(|object| object.uid.clone().unwrap())
@@ -879,76 +876,83 @@ fn same_chunk_move_preserves_interleaved_object_order_and_only_coordinate_bytes(
     });
     let path = dir.path().join("planes/main/layers/0/0_0.jsonc");
     let original = fs::read(&path).unwrap();
-    let order = object_order(&session, 0);
+    let order = object_order(session.world(), 0);
     assert_eq!(
         session.world().object_location("marker_1").unwrap().path,
         [1]
     );
     let mut recovery = Records::default();
+    let before_objects = session.history().document().world().planes()["main"].chunks[&(0, 0, 0)]
+        .objects
+        .clone();
+    let action = movement(&session, 4);
+    session
+        .dry_run(action, |prepared| {
+            assert_eq!(object_order(prepared.change.world(), 0), order);
+            let preview = prepared.change;
+            let transaction: serde_json::Value = serde_json::from_str(preview.sealed()).unwrap();
+            assert_eq!(transaction["operations"][0]["op"], "test");
+            assert_eq!(
+                transaction["operations"][1]["pointer"],
+                serde_json::json!(["objects", 1, "uid"])
+            );
+            assert_eq!(transaction["operations"][2]["op"], "test");
+            assert_eq!(transaction["operations"][3]["op"], "set");
+            assert_eq!(
+                transaction["operations"][3]["pointer"],
+                serde_json::json!(["objects", 1, "at", 0])
+            );
+            assert!(
+                transaction["base"]
+                    .as_array()
+                    .is_some_and(|base| !base.is_empty())
+            );
+            let mut expected_objects = before_objects.clone();
+            expected_objects[1].at = Some([4, 2]);
+            assert_eq!(
+                preview.world().planes()["main"].chunks[&(0, 0, 0)].objects,
+                expected_objects
+            );
+            let changed = preview.changed().next().unwrap();
+            let before = changed.before.as_ref().unwrap();
+            let after = changed.after.as_ref().unwrap();
+            let start = before.find("\"uid\": \"marker_1\"").unwrap();
+            let at_start = before[..start]
+                .rfind("[\n        3,\n        2\n      ]")
+                .unwrap();
+            let mut expected = before.clone();
+            expected.replace_range(
+                at_start..at_start + "[\n        3,\n        2\n      ]".len(),
+                "[\n        4,\n        2\n      ]",
+            );
+            assert_eq!(after, &expected);
+            assert_eq!(fs::read(&path).unwrap(), original);
+        })
+        .unwrap();
+    // Publication is checked, which only Linux provides; World refuses it elsewhere.
+    if !cfg!(target_os = "linux") {
+        return;
+    }
     session
         .dispatch(movement(&session, 4), &mut recovery)
         .unwrap();
-    assert_eq!(object_order(&session, 0), order);
-    let preview = session.history().pending().unwrap();
-    let transaction: serde_json::Value = serde_json::from_str(preview.sealed()).unwrap();
-    assert_eq!(transaction["operations"][0]["op"], "test");
-    assert_eq!(
-        transaction["operations"][1]["pointer"],
-        serde_json::json!(["objects", 1, "uid"])
-    );
-    assert_eq!(transaction["operations"][2]["op"], "test");
-    assert_eq!(transaction["operations"][3]["op"], "set");
-    assert_eq!(
-        transaction["operations"][3]["pointer"],
-        serde_json::json!(["objects", 1, "at", 0])
-    );
-    assert!(
-        transaction["base"]
-            .as_array()
-            .is_some_and(|base| !base.is_empty())
-    );
-    let before_objects =
-        &session.history().document().world().planes()["main"].chunks[&(0, 0, 0)].objects;
-    let mut expected_objects = before_objects.clone();
-    expected_objects[1].at = Some([4, 2]);
-    assert_eq!(
-        session.world().planes()["main"].chunks[&(0, 0, 0)].objects,
-        expected_objects
-    );
-    let changed = preview.changed().next().unwrap();
-    let before = changed.before.as_ref().unwrap();
-    let after = changed.after.as_ref().unwrap();
-    let start = before.find("\"uid\": \"marker_1\"").unwrap();
-    let at_start = before[..start]
-        .rfind("[\n        3,\n        2\n      ]")
-        .unwrap();
-    let mut expected = before.clone();
-    expected.replace_range(
-        at_start..at_start + "[\n        3,\n        2\n      ]".len(),
-        "[\n        4,\n        2\n      ]",
-    );
-    assert_eq!(after, &expected);
-    assert_eq!(fs::read(&path).unwrap(), original);
-    session.dispatch(Action::Accept, &mut recovery).unwrap();
+    assert_eq!(object_order(session.world(), 0), order);
     let moved = fs::read(&path).unwrap();
     session.dispatch(Action::Undo, &mut recovery).unwrap();
-    session.dispatch(Action::Accept, &mut recovery).unwrap();
     assert_eq!(fs::read(&path).unwrap(), original);
-    assert_eq!(object_order(&session, 0), order);
+    assert_eq!(object_order(session.world(), 0), order);
     session.dispatch(Action::Redo, &mut recovery).unwrap();
-    session.dispatch(Action::Accept, &mut recovery).unwrap();
     assert_eq!(fs::read(path).unwrap(), moved);
-    assert_eq!(object_order(&session, 0), order);
+    assert_eq!(object_order(session.world(), 0), order);
 }
 
 #[test]
 fn same_chunk_move_tests_uid_prototype_and_old_coordinates() {
     let (_dir, mut session) = fixture();
-    let mut recovery = Records::default();
-    session
-        .dispatch(movement(&session, 4), &mut recovery)
+    let action = movement(&session, 4);
+    let sealed = session
+        .dry_run(action, |prepared| prepared.change.sealed().to_owned())
         .unwrap();
-    let sealed = session.history().pending().unwrap().sealed();
     for (index, field, wrong) in [
         (0, "value", serde_json::json!("grass")),
         (1, "value", serde_json::json!("missing_uid")),
@@ -956,7 +960,7 @@ fn same_chunk_move_tests_uid_prototype_and_old_coordinates() {
         (2, "value", serde_json::json!([3, 1])),
         (3, "expect", serde_json::json!(0)),
     ] {
-        let mut transaction: serde_json::Value = serde_json::from_str(sealed).unwrap();
+        let mut transaction: serde_json::Value = serde_json::from_str(&sealed).unwrap();
         transaction["operations"][index][field] = wrong;
         let result = tilewright_editor_commands::preview(
             session.history().document(),
@@ -1022,51 +1026,61 @@ fn move_changes_only_scalar_tokens_preserving_coordinate_comments_and_spelling()
         let original = fs::read_to_string(&path).unwrap();
         let expected = original.replace(&old_at, &new_at);
         let mut records = Records::default();
-        session
-            .dispatch(
-                Action::Move {
-                    uid: if negative {
-                        "marker_negative"
-                    } else {
-                        "marker_1"
-                    }
-                    .into(),
-                    x: new_x.parse::<i64>().unwrap() - if negative { 32 } else { 0 },
-                    y: if change_y { 3 } else { 0 },
-                    expected: session.history().document().revision(),
-                },
-                &mut records,
-            )
-            .unwrap();
-        let pending = session.history().pending().unwrap();
-        let transaction: serde_json::Value = serde_json::from_str(pending.sealed()).unwrap();
-        let operations = transaction["operations"].as_array().unwrap();
-        assert_eq!(
-            operations.len(),
-            3 + usize::from(change_x) + usize::from(change_y)
-        );
-        for operation in &operations[3..] {
-            assert_eq!(operation["op"], "set");
-            let axis = operation["pointer"][3].as_u64().unwrap();
-            assert!((axis == 0 && change_x) || (axis == 1 && change_y));
-        }
-        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+        let action = Action::Move {
+            uid: if negative {
+                "marker_negative"
+            } else {
+                "marker_1"
+            }
+            .into(),
+            x: new_x.parse::<i64>().unwrap() - if negative { 32 } else { 0 },
+            y: if change_y { 3 } else { 0 },
+            expected: session.history().document().revision(),
+        };
         if change_x || change_y {
-            assert_eq!(
-                pending.changed().next().unwrap().after.as_deref(),
-                Some(expected.as_str())
-            );
+            session
+                .dry_run(action.clone(), |prepared| {
+                    let pending = prepared.change;
+                    let transaction: serde_json::Value =
+                        serde_json::from_str(pending.sealed()).unwrap();
+                    let operations = transaction["operations"].as_array().unwrap();
+                    let sets = usize::from(change_x) + usize::from(change_y);
+                    assert_eq!(operations.len(), 3 + sets);
+                    for operation in &operations[3..] {
+                        assert_eq!(operation["op"], "set");
+                        let axis = operation["pointer"][3].as_u64().unwrap();
+                        assert!((axis == 0 && change_x) || (axis == 1 && change_y));
+                    }
+                    assert_eq!(fs::read_to_string(&path).unwrap(), original);
+                    let after = pending.changed().next().unwrap().after.as_deref();
+                    assert_eq!(after, Some(expected.as_str()));
+                })
+                .unwrap();
         } else {
-            assert_eq!(pending.changed().count(), 0);
+            // A move to the same tile changes nothing: a dry run refuses it
+            // as dispatch does, before showing it.
+            let error = session.dry_run(action.clone(), |_| ()).unwrap_err();
+            assert_eq!(error.code(), tilewright_editor_ui::RefusalCode::ChangeNone);
         }
-        session.dispatch(Action::Accept, &mut records).unwrap();
+        // Publication is checked, which only Linux provides; an unchanged
+        // move is refused everywhere.
+        if (change_x || change_y) && !cfg!(target_os = "linux") {
+            continue;
+        }
+        let published = session.dispatch(action, &mut records);
+        if change_x || change_y {
+            published.unwrap();
+        } else {
+            assert_eq!(
+                published.unwrap_err().code(),
+                tilewright_editor_ui::RefusalCode::ChangeNone
+            );
+        }
         assert_eq!(fs::read_to_string(&path).unwrap(), expected);
         if change_x || change_y {
             session.dispatch(Action::Undo, &mut records).unwrap();
-            session.dispatch(Action::Accept, &mut records).unwrap();
             assert_eq!(fs::read_to_string(&path).unwrap(), original);
             session.dispatch(Action::Redo, &mut records).unwrap();
-            session.dispatch(Action::Accept, &mut records).unwrap();
             assert_eq!(fs::read_to_string(&path).unwrap(), expected);
             assert_eq!(records.inverses.len(), 3);
         } else {
@@ -1079,32 +1093,24 @@ fn move_changes_only_scalar_tokens_preserving_coordinate_comments_and_spelling()
 #[test]
 fn negative_coordinates_use_floor_chunks_and_cross_chunk_moves_use_relocation() {
     let (_dir, mut session) = fixture_with(widen_view);
-    let mut recovery = Records::default();
-    session
-        .dispatch(
-            Action::Move {
-                uid: "marker_negative".into(),
-                x: -2,
-                y: 1,
-                expected: session.history().document().revision(),
-            },
-            &mut recovery,
-        )
+    let action = Action::Move {
+        uid: "marker_negative".into(),
+        x: -2,
+        y: 1,
+        expected: session.history().document().revision(),
+    };
+    let (chunk, at, transaction) = session
+        .dry_run(action, |prepared| {
+            let world = prepared.change.world();
+            (
+                world.object_location("marker_negative").unwrap().chunk,
+                world.object("marker_negative").unwrap().at,
+                serde_json::from_str::<serde_json::Value>(prepared.change.sealed()).unwrap(),
+            )
+        })
         .unwrap();
-    assert_eq!(
-        session
-            .world()
-            .object_location("marker_negative")
-            .unwrap()
-            .chunk,
-        (0, -1, 0)
-    );
-    assert_eq!(
-        session.world().object("marker_negative").unwrap().at,
-        Some([30, 1])
-    );
-    let transaction: serde_json::Value =
-        serde_json::from_str(session.history().pending().unwrap().sealed()).unwrap();
+    assert_eq!(chunk, (0, -1, 0));
+    assert_eq!(at, Some([30, 1]));
     assert_eq!(
         transaction["operations"][2]["value"],
         serde_json::json!([31, 1])
@@ -1114,21 +1120,20 @@ fn negative_coordinates_use_floor_chunks_and_cross_chunk_moves_use_relocation() 
         serde_json::json!(["objects", 0, "at", 0])
     );
     assert_eq!(transaction["operations"][3]["value"], serde_json::json!(30));
-    session.dispatch(Action::Cancel, &mut recovery).unwrap();
-    session
-        .dispatch(movement(&session, -1), &mut recovery)
+    let action = movement(&session, -1);
+    let (chunk, at, transaction) = session
+        .dry_run(action, |prepared| {
+            let world = prepared.change.world();
+            (
+                world.object_location("marker_1").unwrap().chunk,
+                world.object("marker_1").unwrap().at,
+                serde_json::from_str::<serde_json::Value>(prepared.change.sealed()).unwrap(),
+            )
+        })
         .unwrap();
-    let transaction: serde_json::Value =
-        serde_json::from_str(session.history().pending().unwrap().sealed()).unwrap();
     assert_eq!(transaction["operations"][0]["op"], "object.move");
-    assert_eq!(
-        session.world().object_location("marker_1").unwrap().chunk,
-        (0, -1, 0)
-    );
-    assert_eq!(
-        session.world().object("marker_1").unwrap().at,
-        Some([31, 2])
-    );
+    assert_eq!(chunk, (0, -1, 0));
+    assert_eq!(at, Some([31, 2]));
 }
 
 #[test]
@@ -1137,15 +1142,18 @@ fn same_tile_move_preserves_coordinate_whitespace_without_publication_or_recover
     let mut recovery = Records::default();
     let path = dir.path().join("planes/main/layers/0/0_0.jsonc");
     let original = fs::read(&path).unwrap();
-    session
+    // An edit that changes nothing is refused, by a dry run as by a
+    // dispatch: it would publish nothing.
+    let error = session.dry_run(movement(&session, 3), |_| ()).unwrap_err();
+    assert_eq!(error.code(), tilewright_editor_ui::RefusalCode::ChangeNone);
+    let error = session
         .dispatch(movement(&session, 3), &mut recovery)
-        .unwrap();
-    assert_eq!(session.history().pending().unwrap().changed().count(), 0);
-    session.dispatch(Action::Accept, &mut recovery).unwrap();
+        .unwrap_err();
+    assert_eq!(error.code(), tilewright_editor_ui::RefusalCode::ChangeNone);
+    assert!(session.history().pending().is_none());
     assert_eq!(fs::read(path).unwrap(), original);
     assert!(recovery.inverses.is_empty());
     assert_eq!(session.history().depths(), (0, 0));
-    assert_eq!(session.status().applied, Some(false));
 }
 
 #[test]

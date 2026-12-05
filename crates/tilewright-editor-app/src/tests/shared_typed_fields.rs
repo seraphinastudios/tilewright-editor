@@ -116,7 +116,7 @@ impl Scalar {
     }
 
     /// Text a person types into the draft: accepted, refused by each
-    /// review check, at and past the schema's range, and in between.
+    /// check, at and past the schema's range, and in between.
     fn texts(self) -> &'static [&'static str] {
         match self {
             Self::Flag => &["true", "false", "True", "1", "yes", " true", ""],
@@ -274,13 +274,14 @@ fn a_typed_field_frame_leaves_room_for_the_shared_field_and_pauses_without_it() 
             "{scalar:?}: {error}"
         );
         assert_eq!(app.tools.draft_text(), Some(text.as_str()), "kept");
-        assert!(app.session.history().pending().is_none());
+        assert_eq!(app.session.history().depths(), (0, 0));
         app.blocked = Some(crate::prototype::Blocked::new(
             crate::prototype::BlockCause::Present,
             &error,
         ));
-        // The first Esc discards the draft; the pause stays. A second Esc
-        // ends it, and the field is drawn again.
+        // The first Esc discards the draft; the pause stays, and a second
+        // Esc has nothing to end. A zoom rebuilds the frame, which ends
+        // the pause, and the field is drawn again.
         let mut input = crate::native_input::NativeInput::new(7);
         let mut clipboard = String::new();
         let escape = input_key(7, Keycode::Escape, false);
@@ -288,6 +289,9 @@ fn a_typed_field_frame_leaves_room_for_the_shared_field_and_pauses_without_it() 
         assert!(app.tools.draft_text().is_none(), "the draft is discarded");
         assert!(app.blocked.is_some());
         let _ = route(app, &mut input, &escape, &mut clipboard);
+        assert!(app.blocked.is_some());
+        let minus = input_key(7, Keycode::Minus, false);
+        let _ = route(app, &mut input, &minus, &mut clipboard);
         assert!(app.blocked.is_none());
         app.frame_limits = tilewright_scene::SceneLimits::default();
         select(app).unwrap();
@@ -300,7 +304,7 @@ fn a_typed_field_frame_leaves_room_for_the_shared_field_and_pauses_without_it() 
 
 /// The road fence and the pause refuse these fields: while a road is drawn
 /// none opens, with the road's message;
-/// while editing is paused none opens and an open one is not reviewed, and
+/// while editing is paused none opens and an open one is not applied, and
 /// its text is kept.
 #[test]
 fn the_road_fence_and_the_pause_refuse_typed_fields() {
@@ -316,7 +320,7 @@ fn the_road_fence_and_the_pause_refuse_typed_fields() {
         );
         assert!(app.tools.draft_text().is_none(), "{scalar:?}");
         assert_eq!(super::road::points(&app), [[0, 0]]);
-        // Paused: the open draft is not reviewed and keeps its text,
+        // Paused: the open draft is not applied and keeps its text,
         // and none opens.
         let (_temporary, mut app) = drafted((960, 640), 1, scalar);
         app.tools.input(scalar.texts()[0]).unwrap();
@@ -327,8 +331,7 @@ fn the_road_fence_and_the_pause_refuse_typed_fields() {
         acknowledge_ui(&mut app);
         let mut input = crate::native_input::NativeInput::new(7);
         let mut clipboard = String::new();
-        // Review and Enter are refused in the pause's own words: no
-        // edit is pending.
+        // Apply and Enter are refused in the pause's own words.
         let review = app.control(Control::ApplyDraft).unwrap_err();
         assert_eq!(review, "rendering blocked editing: test", "{scalar:?}");
         acknowledge_ui(&mut app);
@@ -340,7 +343,7 @@ fn the_road_fence_and_the_pause_refuse_typed_fields() {
         );
         assert_eq!(enter, Err(review.clone()), "{scalar:?}");
         assert_eq!(app.tools.draft_text(), Some(scalar.texts()[0]));
-        assert!(app.session.history().pending().is_none());
+        assert_eq!(app.session.history().depths(), (0, 0));
         let reopen = app.control(scalar.control()).unwrap_err();
         assert_eq!(reopen, review, "{scalar:?}");
         assert_eq!(app.tools.draft_text(), Some(scalar.texts()[0]), "kept");
@@ -350,11 +353,11 @@ fn the_road_fence_and_the_pause_refuse_typed_fields() {
 
 /// The hand test's step 12 on the typed copy, through SDL events: each row
 /// opens from the inspector with its description and hint, refuses in its
-/// type's words, reviews its `SetField`, is accepted, and Undo brings the absent value back.
+/// type's words, saves its `SetField` at once, and Undo brings the absent value back.
 #[test]
 #[allow(clippy::too_many_lines)] // The hand test's steps are listed inline.
-fn the_hand_test_typed_fields_give_their_hints_refusals_and_reviews() {
-    use super::zone_manage::{all_texts, enter, press, type_text};
+fn the_hand_test_typed_fields_give_their_hints_refusals_and_saved_changes() {
+    use super::zone_manage::{all_texts, press, type_text};
     use super::zones::{key, zone_application};
     let (temporary, mut app) = zone_application(typed_world);
     // The session's own copy of the world, the one file the editor
@@ -433,27 +436,18 @@ fn the_hand_test_typed_fields_give_their_hints_refusals_and_reviews() {
             }
             type_text(app, text);
             acknowledge_ui(app);
+            let (undo, _) = app.session.history().depths();
             let result = super::zones::route(app, &key(Keycode::Return));
-            let pending = app.session.history().pending().is_some();
-            (text.to_owned(), result, pending, app.review_lines(900))
+            assert!(app.session.history().pending().is_none());
+            let saved = app.session.history().depths().0 > undo;
+            (text.to_owned(), result, saved)
         };
         let refused = attempt(&mut app, refused, false);
         assert_eq!(refused.1, Err(refusal.to_owned()), "{scalar:?}");
         assert!(!refused.2, "{scalar:?}");
-        let review = attempt(&mut app, accepted, true);
-        assert!(review.1.is_ok() && review.2, "{scalar:?}: {review:?}");
-        // The review's added line names the field and its new value.
-        let added = format!("\"{}\": {stored}", scalar.name());
-        assert!(
-            review
-                .3
-                .iter()
-                .any(|line| line.starts_with("+ ") && line.contains(&added)),
-            "{scalar:?}: {added} {:?}",
-            review.3
-        );
-        enter(&mut app);
-        assert!(app.session.history().pending().is_none(), "accepted");
+        let applied = attempt(&mut app, accepted, true);
+        assert!(applied.1.is_ok() && applied.2, "{scalar:?}: {applied:?}");
+        // The saved source names the field and its new value.
         let saved = String::from_utf8(fs::read(&chunk).unwrap()).unwrap();
         assert!(
             saved.contains(&format!("\"{}\": {stored}", scalar.name())),
@@ -467,19 +461,18 @@ fn the_hand_test_typed_fields_give_their_hints_refusals_and_reviews() {
             "{scalar:?}"
         );
     }
-    // Undo and Accept (Z, then Enter), four times, bring the absent
-    // values back byte for byte. A second Z before the Enter is refused:
-    // each Undo is a pending change to accept first.
-    for round in 0..Scalar::ALL.len() {
+    // Z four times, each Undo saved at once, brings the absent values
+    // back byte for byte.
+    let steps = Scalar::ALL.len();
+    for round in 0..steps {
         acknowledge_ui(&mut app);
         super::zones::route(&mut app, &key(Keycode::Z)).unwrap();
-        assert!(app.session.history().pending().is_some(), "{round}");
-        if round == 0 {
-            acknowledge_ui(&mut app);
-            assert!(super::zones::route(&mut app, &key(Keycode::Z)).is_err());
-        }
-        enter(&mut app);
         assert!(app.session.history().pending().is_none(), "{round}");
+        assert_eq!(
+            app.session.history().depths(),
+            (steps - round - 1, round + 1),
+            "{round}"
+        );
     }
     assert_eq!(fs::read(&chunk).unwrap(), original);
 }

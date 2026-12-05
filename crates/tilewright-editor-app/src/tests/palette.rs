@@ -103,7 +103,7 @@ fn slash_typing_enter_and_escape_order_through_real_sdl_events() {
     quiet_batch(&app, &mut input);
     press(&mut app, &mut input, Keycode::Escape).unwrap();
     assert!(!app.tools.filter_focused());
-    assert!(app.session.history().pending().is_none());
+    assert_eq!(app.session.history().depths(), (0, 0));
 
     // Tool and pan keys typed into the focused filter are text.
     acknowledge_ui(&mut app);
@@ -150,24 +150,25 @@ fn slash_typing_enter_and_escape_order_through_real_sdl_events() {
         Some("Placing: bush")
     );
 
-    // Enter keeps the text and releases focus; it reviews nothing.
+    // Enter keeps the text and releases focus; it applies nothing.
     acknowledge_ui(&mut app);
     quiet_batch(&app, &mut input);
     press(&mut app, &mut input, Keycode::Return).unwrap();
     assert!(!app.tools.filter_focused());
     assert_eq!(app.tools.palette_filter(), "St");
     assert_eq!(row_text(&mut app, "Filter").as_deref(), Some("Filter: St"));
-    assert!(app.session.history().pending().is_none());
+    assert_eq!(app.session.history().depths(), (0, 0));
 
     // The hidden choice still places, through the session's grant checks.
     acknowledge_ui(&mut app);
     let tile = cell_pixel(&mut app, 6, 1);
     crate::prototype::native_pointer(&mut app, tile, BRUSH_WINDOW, BRUSH_WINDOW).unwrap();
-    let sealed = app.session.history().pending().unwrap().sealed().to_owned();
+    let sealed = super::fixtures::saved(&app.session).to_owned();
     assert!(sealed.contains(r#""proto":"bush""#), "{sealed}");
+    assert_eq!(app.session.history().depths(), (1, 0));
 
-    // While the diff is pending the filter stays editable; rows stay
-    // disabled, and an empty result shows one neutral row.
+    // After the save the filter stays editable; rows stay enabled, and an
+    // empty result shows one neutral row.
     acknowledge_ui(&mut app);
     let field = widget_point(&mut app, &Control::PaletteFilter);
     crate::prototype::native_pointer(&mut app, field, BRUSH_WINDOW, BRUSH_WINDOW).unwrap();
@@ -175,7 +176,7 @@ fn slash_typing_enter_and_escape_order_through_real_sdl_events() {
     type_text(&mut app, &mut input, "o").unwrap();
     assert_eq!(
         palette_rows(&mut app),
-        [("stone / item".to_owned(), false, false)]
+        [("stone / item".to_owned(), true, false)]
     );
     type_text(&mut app, &mut input, "zz").unwrap();
     assert!(palette_rows(&mut app).is_empty());
@@ -183,24 +184,29 @@ fn slash_typing_enter_and_escape_order_through_real_sdl_events() {
         row_text(&mut app, "No prototype").as_deref(),
         Some(super::super::NO_PALETTE_MATCH)
     );
-    // Enter in the focused filter never accepts the pending diff.
+    // Enter in the focused filter applies nothing.
     acknowledge_ui(&mut app);
     quiet_batch(&app, &mut input);
     press(&mut app, &mut input, Keycode::Return).unwrap();
-    assert_eq!(app.session.history().pending().unwrap().sealed(), sealed);
+    assert_eq!(super::fixtures::saved(&app.session), sealed);
+    assert_eq!(app.session.history().depths(), (1, 0));
     assert_eq!(
         (app.tools.palette_filter(), app.tools.filter_focused()),
         ("Stozz", false)
     );
 
-    // Esc clears the unfocused filter first; the diff stays pending.
+    // Esc clears the unfocused filter; the saved change stays.
     acknowledge_ui(&mut app);
     press(&mut app, &mut input, Keycode::Escape).unwrap();
     assert_eq!(app.tools.palette_filter(), "");
-    assert_eq!(app.session.history().pending().unwrap().sealed(), sealed);
+    assert_eq!(app.session.history().depths(), (1, 0));
+    // Every row is back; the placed bush is selected, so the inspector
+    // takes room: count them with nothing selected.
+    app.action(tilewright_editor_ui::Action::ClearSelection)
+        .unwrap();
     assert_eq!(palette_rows(&mut app).len(), 6);
     // Keypad divide focuses like `/`; a focused Esc on a non-empty filter
-    // clears the text and releases focus without cancelling the diff.
+    // clears the text and releases focus, and saves or undoes nothing.
     acknowledge_ui(&mut app);
     press(&mut app, &mut input, Keycode::KpDivide).unwrap();
     assert!(app.tools.filter_focused());
@@ -213,13 +219,16 @@ fn slash_typing_enter_and_escape_order_through_real_sdl_events() {
         (app.tools.palette_filter(), app.tools.filter_focused()),
         ("", false)
     );
-    assert_eq!(app.session.history().pending().unwrap().sealed(), sealed);
-    // Only now does Esc cancel the pending diff.
+    assert_eq!(app.session.history().depths(), (1, 0));
+    // Esc has nothing more to end; Z undoes the placement.
     acknowledge_ui(&mut app);
     press(&mut app, &mut input, Keycode::Escape).unwrap();
-    assert!(app.session.history().pending().is_none());
+    assert_eq!(app.session.history().depths(), (1, 0));
+    acknowledge_ui(&mut app);
+    press(&mut app, &mut input, Keycode::Z).unwrap();
+    assert_eq!(app.session.history().depths(), (0, 1));
     assert_eq!(fs::read(&chunk).unwrap(), original);
-    assert!(app.recovery.records().is_empty());
+    assert_eq!(app.recovery.records().len(), 2);
 }
 
 /// The thumbnail quads of the composed presentation: interface quads that
@@ -331,7 +340,7 @@ fn a_thumbnail_click_chooses_its_row_and_never_reaches_the_world_mask() {
         ("a", false)
     );
     assert_eq!(app.session.selection(), None);
-    assert!(app.session.history().pending().is_none());
+    assert_eq!(app.session.history().depths(), (0, 0));
     assert_eq!(
         palette_rows(&mut app)
             .into_iter()
@@ -474,7 +483,7 @@ fn a_shrinking_filter_pulls_the_scroll_back_so_rows_stay_laid_out() {
 
 #[test]
 #[allow(clippy::too_many_lines, clippy::float_cmp)]
-fn the_pinned_placing_row_names_a_hidden_choice_after_an_accept_and_a_notice() {
+fn the_pinned_placing_row_names_a_hidden_choice_after_a_save_and_a_notice() {
     let (temporary, mut app) = delete_application(|_| {});
     let chunk = temporary
         .path()
@@ -482,18 +491,20 @@ fn the_pinned_placing_row_names_a_hidden_choice_after_an_accept_and_a_notice() {
     let mut input = crate::native_input::NativeInput::new(7);
     quiet_batch(&app, &mut input);
     press(&mut app, &mut input, Keycode::P).unwrap();
-    // Place a lamp and accept it: the status line now reports the save.
+    // Place a lamp, saved at once: the status line reports the save.
     acknowledge_ui(&mut app);
     let row = widget_point(&mut app, &Control::PlacePalette("lamp".into()));
     crate::prototype::native_pointer(&mut app, row, BRUSH_WINDOW, BRUSH_WINDOW).unwrap();
     acknowledge_ui(&mut app);
     let tile = cell_pixel(&mut app, 6, 1);
     crate::prototype::native_pointer(&mut app, tile, BRUSH_WINDOW, BRUSH_WINDOW).unwrap();
-    acknowledge_ui(&mut app);
-    press(&mut app, &mut input, Keycode::Return).unwrap();
     assert!(app.session.history().pending().is_none());
     let accepted = fs::read(&chunk).unwrap();
-    assert_eq!(app.status_label(), "Changes saved. Ready to edit.");
+    let placed = app.session.notes()[0].clone();
+    assert_eq!(
+        app.status_label(),
+        format!("Changes saved. {placed} Z undoes it.")
+    );
     // A notice also takes the status line.
     app.notice = Some("Something else happened.".into());
     assert_eq!(app.status_label(), "Input not applied. Details below.");
@@ -526,18 +537,29 @@ fn the_pinned_placing_row_names_a_hidden_choice_after_an_accept_and_a_notice() {
         crate::workspace_ui::Hit::Panel
     );
     assert_eq!(app.status_label(), "Input not applied. Details below.");
-    // A tile click prepares exactly the named prototype.
+    // A tile click saves exactly the named prototype.
     acknowledge_ui(&mut app);
     let tile = cell_pixel(&mut app, 2, 1);
     crate::prototype::native_pointer(&mut app, tile, BRUSH_WINDOW, BRUSH_WINDOW).unwrap();
-    let sealed = app.session.history().pending().unwrap().sealed().to_owned();
+    let sealed = super::fixtures::saved(&app.session).to_owned();
     let sealed: serde_json::Value = serde_json::from_str(&sealed).unwrap();
     let operation = &sealed["operations"][0];
     assert_eq!(operation["object"]["proto"], "lamp");
     assert_eq!(operation["at"], serde_json::json!([2, 1]));
-    assert_eq!(fs::read(&chunk).unwrap(), accepted);
-    // While that change is pending nothing can be placed: the pinned row
-    // and its thumbnail are dimmed like the palette rows.
+    assert_ne!(fs::read(&chunk).unwrap(), accepted);
+    // The saved change fences nothing: the pinned row stays enabled.
+    app.refresh_ui();
+    let pinned = app
+        .ui
+        .widgets
+        .iter()
+        .find(|widget| widget.text.starts_with("Placing"))
+        .unwrap();
+    assert_eq!(pinned.text, "Placing: lamp");
+    assert!(pinned.enabled);
+    // In a blocked session nothing can be placed: the pinned row and its
+    // thumbnail are dimmed like the palette rows.
+    super::refusal_reason::block(&temporary.path().join("world"), &mut app);
     app.refresh_ui();
     let pinned = app
         .ui

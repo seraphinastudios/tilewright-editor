@@ -6,15 +6,15 @@
 //! The headless sandbox runner (`docs/SANDBOX.md`): one editing session in
 //! an agent's own provisioned copy of a world, driven by typed requests,
 //! one JSON object per line on standard input, each answered by one JSON
-//! object per line on standard output. An agent edits, reviews and accepts
-//! steps here, in its copy only; what it accepted stays in the copy, and a
-//! person reviews the difference afterwards.
+//! object per line on standard output. An agent edits here, in its copy
+//! only: each edit is published into the copy at once, and a person
+//! reviews the difference afterwards.
 //!
 //! `tilewright-editor sandbox`, which `tools/provision-sandbox.py` starts
 //! with the sandbox's directories as open descriptors, runs it. Nothing
 //! here opens a path a request names: no request carries a path. The world
 //! is the provisioned copy, the recovery store is the provisioned
-//! directory, and Accept publishes into the copy, as the
+//! directory, and every edit publishes into the copy, as the
 //! prototype does. The actor of every step is the operator's
 //! `agent:<name>`; the client label is an untrusted label only.
 //!
@@ -50,9 +50,6 @@ pub enum Call<'a> {
     /// An edit: its action as World's strict reader read it, in the
     /// Action JSON form, decoded exactly as an `edit` line's.
     Edit(&'a tilewright_jsonc::Value),
-    Review,
-    Accept,
-    Cancel,
     Undo,
     Redo,
 }
@@ -110,13 +107,14 @@ pub struct Sandbox<R> {
     settings: Settings,
     reply_bytes: usize,
     /// Whether the recovery store refused a record in this run. The
-    /// durable store keeps refusing after any failure, so no later Accept
-    /// can succeed; the runner says so at once.
+    /// durable store keeps refusing after any failure, so no later edit,
+    /// Undo or Redo can succeed; the runner says so at once.
     recovery_failed: bool,
 }
 
-/// The message of an Accept after the recovery store refused a record.
-const RECOVERY_LATCHED: &str = "the recovery store refused a record earlier in this run and refuses every later one: no accept can succeed in this sandbox; cancel and start a new sandbox (the steps accepted so far are in this sandbox's world copy)";
+/// The message of an edit, Undo or Redo after the recovery store refused a
+/// record.
+const RECOVERY_LATCHED: &str = "the recovery store refused a record earlier in this run and refuses every later one: no edit, undo or redo can succeed in this sandbox; start a new sandbox (the steps published so far are in this sandbox's world copy)";
 
 /// Why a sandbox did not open. The text names no path.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -275,9 +273,6 @@ impl<R: RecoveryStore> Sandbox<R> {
         let request = match call {
             Call::Status => Ok(request::Request::Status),
             Call::Edit(action) => request::edit(action),
-            Call::Review => Ok(request::Request::Review),
-            Call::Accept => Ok(request::Request::Accept),
-            Call::Cancel => Ok(request::Request::Cancel),
             Call::Undo => Ok(request::Request::Undo),
             Call::Redo => Ok(request::Request::Redo),
         };
@@ -305,9 +300,6 @@ impl<R: RecoveryStore> Sandbox<R> {
             ),
             Ok(request::Request::Status) => (self.status(), false),
             Ok(request::Request::Edit(action)) => (self.dispatch("edit", action), false),
-            Ok(request::Request::Review) => (self.review(), false),
-            Ok(request::Request::Accept) => (self.accept(), false),
-            Ok(request::Request::Cancel) => (self.dispatch("cancel", Action::Cancel), false),
             Ok(request::Request::Undo) => (self.dispatch("undo", Action::Undo), false),
             Ok(request::Request::Redo) => (self.dispatch("redo", Action::Redo), false),
             Ok(request::Request::Quit) => (self.finish(Reply::ok("quit")), true),
@@ -350,52 +342,31 @@ impl<R: RecoveryStore> Sandbox<R> {
         self.finish(reply)
     }
 
-    /// Dispatches an edit, Cancel, Undo or Redo, and replies with the
-    /// pending change it leaves, if any.
+    /// Dispatches an edit, Undo or Redo, which publishes into the sandbox
+    /// copy at once, and replies with the step it added (`null` for an
+    /// Undo, which removes one) and the change's notes and warnings.
     fn dispatch(&mut self, request: &'static str, action: Action) -> String {
-        match self.session.dispatch(action, &mut self.recovery) {
-            Ok(()) => {
-                let mut reply = Reply::ok(request);
-                self.pending(&mut reply);
-                self.finish(reply)
-            }
-            Err(error) => self.finish(Reply::engine_refused(request, &error)),
-        }
-    }
-
-    fn review(&self) -> String {
-        let mut reply = Reply::ok("review");
-        self.pending(&mut reply);
-        self.finish(reply)
-    }
-
-    /// Adds the pending change's summary, or `null`, within the reply cap.
-    fn pending(&self, reply: &mut Reply) {
-        let summary = self.session.pending_summary();
-        reply.pending(summary.as_ref(), self.reply_bytes);
-    }
-
-    fn accept(&mut self) -> String {
-        let (undo, _) = self.session.history().depths();
         if self.recovery_failed {
             let code = RefusalCode::RecoveryFailed.as_str();
             return self.finish(Reply::refused(
-                Some("accept"),
+                Some(request),
                 code,
                 Some(code),
                 RECOVERY_LATCHED,
             ));
         }
-        if let Err(error) = self.session.dispatch(Action::Accept, &mut self.recovery) {
+        let (undo, _) = self.session.history().depths();
+        if let Err(error) = self.session.dispatch(action, &mut self.recovery) {
             self.recovery_failed |= error.code() == RefusalCode::RecoveryFailed;
-            return self.finish(Reply::engine_refused("accept", &error));
+            return self.finish(Reply::engine_refused(request, &error));
         }
-        let mut reply = Reply::ok("accept");
-        // An accepted edit or Redo adds a step; an accepted Undo removes one.
+        let mut reply = Reply::ok(request);
+        // An edit or Redo adds a step; an Undo removes one.
         let step = (self.session.history().depths().0 > undo)
             .then(|| self.session.applied_steps().last())
             .flatten();
         reply.applied(step.as_ref());
+        reply.warnings(self.session.notes(), self.reply_bytes);
         self.finish(reply)
     }
 }

@@ -19,15 +19,13 @@ use tilewright_editor_ui::{PrepareRefusal, SessionPhase};
 /// The status line while Copy area is armed.
 pub(super) const CAPTURE_ARMED: &str =
     "Copy area: press on a tile and drag across the objects to copy; Esc stops.";
-/// The refusal of a press that would start a rectangle while a change is
-/// pending.
-pub(super) const CAPTURE_PENDING: &str =
-    "Accept or cancel the pending change before copying an area.";
 /// The refusal of a press off the view's tiles.
 pub(super) const CAPTURE_OFF_VIEW: &str =
     "Copy area starts on a tile of the view: no tile under the pointer.";
-/// The refusal of a release after a change became pending during the drag.
-pub(super) const CAPTURE_BECAME_PENDING: &str = "Nothing copied: a change became pending during the drag. Accept or cancel it, then copy again.";
+/// The refusal of a release after the session could no longer prepare a
+/// change during the drag.
+pub(super) const CAPTURE_UNAVAILABLE: &str =
+    "Nothing copied: editing became unavailable during the drag; copy again.";
 /// The refusal of a release after the session was blocked during the drag.
 pub(super) const CAPTURE_BLOCKED: &str =
     "Nothing copied: editing is blocked, so nothing can be copied or placed.";
@@ -92,14 +90,6 @@ impl Application {
                 if self.session.status().phase == SessionPhase::Blocked {
                     return Err(STAMP_BLOCKED.into());
                 }
-                // Arming while a change is pending would hide its review
-                // line, and no rectangle could start: refuse it (C still
-                // stops an armed Copy area).
-                if self.tools.capture_gesture().is_none()
-                    && self.session.history().pending().is_some()
-                {
-                    return Err(CAPTURE_PENDING.into());
-                }
                 self.tools
                     .toggle_capture()
                     .map_err(|error| error.to_string())?;
@@ -123,11 +113,9 @@ impl Application {
         true
     }
 
-    /// Whether Esc drops the held copy: only with nothing pending. A
-    /// pending change is cancelled first, so the copy stays for another
-    /// stamp.
+    /// Whether Esc drops the held copy.
     pub(super) fn copy_droppable(&self) -> bool {
-        self.session.history().pending().is_none() && self.tools.copy_choice().is_some()
+        self.tools.copy_choice().is_some()
     }
 
     /// A focus loss in the middle of a drag: the rectangle ends copying
@@ -154,15 +142,14 @@ impl Application {
 
     /// A press on physical world pixel `x, y` while Copy area is armed: the
     /// rectangle starts on the view tile there, picked through the exact
-    /// cell mask as a placement is. Nothing can be copied while a change is
-    /// pending or editing is paused, so the copy is always of the committed
-    /// World as shown.
+    /// cell mask as a placement is. Nothing can be copied while editing is
+    /// paused or blocked, so the copy is always of the committed World as
+    /// shown.
     pub(super) fn begin_capture(&mut self, x: u32, y: u32) -> Result<()> {
         self.refuse_while_paused()?;
         // Copying prepares nothing, so a view-only window may be copied.
         match self.session.prepare_refusal() {
             None => {}
-            Some(PrepareRefusal::Pending) => return Err(CAPTURE_PENDING.into()),
             Some(PrepareRefusal::Blocked) => return Err(CAPTURE_BLOCKED.into()),
             Some(refusal) => return Err(refusal.reason().into()),
         }
@@ -203,8 +190,8 @@ impl Application {
     /// copied (the earlier choice stays then, and Copy area stays armed).
     ///
     /// A rectangle is copied only while the session could prepare a
-    /// change, as when it started: one that became pending (Z during the
-    /// drag), a pause or a blocked session ends the drag copying nothing,
+    /// change, as when it started: a pause or a blocked session ends the
+    /// drag copying nothing,
     /// so a copy is always of the committed World as shown.
     pub(super) fn finish_capture(&mut self) -> Result<()> {
         // A pan stopped by the drag said so; the release ends that.
@@ -218,7 +205,7 @@ impl Application {
             } else if let Err(reason) = self.refuse_while_paused() {
                 Some(format!("Nothing copied: {reason}"))
             } else if !self.session.can_prepare() {
-                Some(CAPTURE_BECAME_PENDING.to_owned())
+                Some(CAPTURE_UNAVAILABLE.to_owned())
             } else {
                 None
             };

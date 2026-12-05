@@ -3,7 +3,7 @@
 
 //! Terrain mode's Road rule through real SDL pointer and key events, on the
 //! CPU scene path: clicked points, the live corridor preview, Enter into
-//! one ordinary paint or scatter change for Review, Backspace and Esc, the
+//! one ordinary paint or scatter change, saved at once, Backspace and Esc, the
 //! keys a road keeps, ends or refuses, and the refusals. Every world is a
 //! temporary copy of the MIT neutral sample.
 // Colours are copied, never computed, so they compare exactly.
@@ -144,8 +144,7 @@ impl Lines {
 
 /// For random roads, top-down and isometric, painting sand and scattering
 /// speckle: the marked cells are exactly the engine's plan for the road's
-/// stroke, the cells the pending change changes and the cells Accept
-/// writes; the action's cells are those a drag through the same tiles in
+/// stroke and the cells the saved change writes; the action's cells are those a drag through the same tiles in
 /// the same order covers.
 #[allow(clippy::too_many_lines)]
 fn previews_what_enter_prepares(prepare: fn(&Path)) {
@@ -154,7 +153,7 @@ fn previews_what_enter_prepares(prepare: fn(&Path)) {
         prepare(root);
     });
     let mut lines = Lines(0x5eed);
-    let mut reviewed = [0; 2];
+    let mut saved = [0; 2];
     for case in 0..12 {
         let scatter = case % 2 == 1;
         if scatter {
@@ -256,17 +255,19 @@ fn previews_what_enter_prepares(prepare: fn(&Path)) {
         }
         assert!(
             label.contains(&format!(
-                "{} points, {} cells, {} to change; Enter to review",
+                "{} points, {} cells, {} to change; Enter builds it",
                 clicked.len(),
                 cells.len(),
                 preview.len()
             )),
             "{label}"
         );
+        let written = fs::read(temporary.path().join(MAIN)).unwrap();
         press(&mut app, Keycode::Return).unwrap();
-        reviewed[usize::from(scatter)] += 1;
+        saved[usize::from(scatter)] += 1;
         assert!(app.tools.road().is_none());
-        assert!(app.session.history().pending().is_some());
+        assert!(app.session.history().pending().is_none());
+        assert_ne!(fs::read(temporary.path().join(MAIN)).unwrap(), written);
         assert_eq!(changed(&before, &view_values(&app)), preview, "case {case}");
         if let Some(seed) = seed {
             let palette = &app.session.catalog().editing().palettes["speckle"];
@@ -275,30 +276,21 @@ fn previews_what_enter_prepares(prepare: fn(&Path)) {
                 assert_eq!(terrain_value(&app, x, y).as_deref(), drawn);
             }
         }
-        let pending = view_values(&app);
-        press(&mut app, Keycode::Return).unwrap();
-        assert!(app.session.history().pending().is_none());
-        assert_eq!(view_values(&app), pending, "Accept writes the review");
-        assert!(
-            !fs::read_to_string(temporary.path().join(MAIN))
-                .unwrap()
-                .is_empty()
-        );
-        // Undo and accept: one history step puts the road back.
+        // Undo: one history step puts the road back.
         press(&mut app, Keycode::Z).unwrap();
-        press(&mut app, Keycode::Return).unwrap();
         assert_eq!(view_values(&app), before, "case {case}");
+        assert_eq!(fs::read(temporary.path().join(MAIN)).unwrap(), written);
     }
-    assert!(reviewed.iter().all(|&count| count >= 3), "{reviewed:?}");
+    assert!(saved.iter().all(|&count| count >= 3), "{saved:?}");
 }
 
 #[test]
-fn a_top_down_road_previews_exactly_what_enter_prepares_and_accept_writes() {
+fn a_top_down_road_previews_exactly_what_enter_saves() {
     previews_what_enter_prepares(|_| {});
 }
 
 #[test]
-fn an_isometric_road_previews_exactly_what_enter_prepares_and_accept_writes() {
+fn an_isometric_road_previews_exactly_what_enter_saves() {
     previews_what_enter_prepares(wide_isometric);
 }
 
@@ -311,7 +303,7 @@ fn f_reaches_the_road_rule_and_its_rows_say_so() {
         .iter()
         .position(|text| text.starts_with("Replace: click"))
         .unwrap();
-    assert_eq!(texts[replace + 1], "Road: click points, Enter reviews");
+    assert_eq!(texts[replace + 1], "Road: click points, Enter builds");
     // The brush rows are live: width and shape are the road's.
     app.refresh_ui();
     assert!(
@@ -322,7 +314,7 @@ fn f_reaches_the_road_rule_and_its_rows_say_so() {
     );
     assert_eq!(
         app.status_label(),
-        "Ready. Click tiles to draw a road; Enter reviews it."
+        "Ready. Click tiles to draw a road; Enter builds it."
     );
     route(&mut app, &key(Keycode::F)).unwrap();
     assert_eq!(app.tools.terrain_rule(), TerrainRule::Brush);
@@ -330,7 +322,7 @@ fn f_reaches_the_road_rule_and_its_rows_say_so() {
 }
 
 #[test]
-fn one_enter_reviews_the_road_and_only_a_second_one_accepts_it() {
+fn one_enter_builds_the_road_and_saves_it_at_once() {
     let (temporary, mut app) = road_application(1, |_| {});
     let original = fs::read(temporary.path().join(MAIN)).unwrap();
     click(&mut app, [0, 0]).unwrap();
@@ -338,25 +330,27 @@ fn one_enter_reviews_the_road_and_only_a_second_one_accepts_it() {
     let label = app.status_label();
     assert_eq!(
         label,
-        "Road of sand: 2 points, 4 cells, 4 to change; Enter to review, Backspace removes a point, Esc drops it."
+        "Road of sand: 2 points, 4 cells, 4 to change; Enter builds it, Backspace removes a point, Esc drops it."
     );
     assert_eq!(point_marks(&mut app), 2);
     press(&mut app, Keycode::Return).unwrap();
     assert!(app.tools.road().is_none());
-    assert!(app.session.history().pending().is_some());
-    assert_eq!(app.recovery.records().len(), 0);
-    assert_eq!(fs::read(temporary.path().join(MAIN)).unwrap(), original);
-    // The same key again, before the review is shown, accepts nothing.
-    assert!(route(&mut app, &key(Keycode::Return)).is_err());
-    assert!(app.session.history().pending().is_some());
-    // On the displayed review it accepts, as for every edit.
-    press(&mut app, Keycode::Return).unwrap();
     assert!(app.session.history().pending().is_none());
     assert_eq!(app.recovery.records().len(), 1);
-    assert_ne!(fs::read(temporary.path().join(MAIN)).unwrap(), original);
+    assert_eq!(app.session.history().depths(), (1, 0));
+    let built = fs::read(temporary.path().join(MAIN)).unwrap();
+    assert_ne!(built, original);
     for x in 0..4 {
         assert_eq!(terrain_value(&app, x, 0).as_deref(), Some("sand"));
     }
+    assert_eq!(app.status_label(), "Changes saved. Ready to edit.");
+    // The same key again, before the change is shown, does nothing; on the
+    // displayed frame, with no road, it does nothing either.
+    assert!(route(&mut app, &key(Keycode::Return)).is_err());
+    press(&mut app, Keycode::Return).unwrap();
+    assert_eq!(app.session.history().depths(), (1, 0));
+    assert_eq!(app.recovery.records().len(), 1);
+    assert_eq!(fs::read(temporary.path().join(MAIN)).unwrap(), built);
     assert_eq!(point_marks(&mut app), 0);
 }
 
@@ -376,7 +370,7 @@ fn backspace_takes_one_point_and_esc_drops_the_road_and_does_nothing_else() {
     let refused = press(&mut app, Keycode::Return).unwrap_err();
     assert!(refused.contains("A road needs two points"), "{refused}");
     assert_eq!(points(&app), [[0, 0]]);
-    assert!(app.session.history().pending().is_none());
+    assert_eq!(app.session.history().depths(), (0, 0));
     click(&mut app, [2, 1]).unwrap();
     click(&mut app, [2, 4]).unwrap();
     press(&mut app, Keycode::Backspace).unwrap();
@@ -390,7 +384,7 @@ fn backspace_takes_one_point_and_esc_drops_the_road_and_does_nothing_else() {
     click(&mut app, [3, 3]).unwrap();
     press(&mut app, Keycode::Escape).unwrap();
     assert!(app.tools.road().is_none());
-    assert!(app.session.history().pending().is_none());
+    assert_eq!(app.session.history().depths(), (0, 0));
     assert_eq!(app.tools.mode(), ToolMode::Terrain);
     assert_eq!(app.tools.terrain_rule(), TerrainRule::Road);
     // The status line says so; the input did apply.
@@ -400,17 +394,19 @@ fn backspace_takes_one_point_and_esc_drops_the_road_and_does_nothing_else() {
     click(&mut app, [5, 5]).unwrap();
     assert!(app.status_label().starts_with("Road of sand: 1 point"));
     press(&mut app, Keycode::Escape).unwrap();
-    // A pending change stays when Esc drops a road: while a change is
-    // pending a click adds no point, so the road was drawn before.
+    // A saved road fences nothing: the next click starts a new road, and
+    // Esc drops that one and leaves the saved change as it is.
     click(&mut app, [0, 0]).unwrap();
     click(&mut app, [1, 0]).unwrap();
     press(&mut app, Keycode::Return).unwrap();
-    assert!(app.session.history().pending().is_some());
-    let refused = click(&mut app, [5, 5]).unwrap_err();
-    assert_eq!(refused, "Accept or cancel the pending edit first");
-    assert!(app.tools.road().is_none());
+    assert_eq!(app.session.history().depths(), (1, 0));
+    let saved = app.session.history().document().revision();
+    click(&mut app, [5, 5]).unwrap();
+    assert_eq!(points(&app), [[5, 5]]);
     press(&mut app, Keycode::Escape).unwrap();
-    assert!(app.session.history().pending().is_none());
+    assert!(app.tools.road().is_none());
+    assert_eq!(app.session.history().document().revision(), saved);
+    assert_eq!(app.session.history().depths(), (1, 0));
 }
 
 #[test]
@@ -440,12 +436,12 @@ fn the_brush_overlays_and_view_keys_keep_the_road_and_mode_or_rule_end_it() {
         assert_eq!(points(&app), [[0, 0], [3, 3]], "{keycode:?}");
     }
     assert_eq!(marked(&mut app), narrow);
-    // Keys that would edit or review otherwise wait for the road.
+    // Keys that would edit otherwise wait for the road.
     for keycode in [Keycode::Z, Keycode::Y, Keycode::R, Keycode::Delete] {
         let refused = press(&mut app, keycode).unwrap_err();
         assert_eq!(refused, ROAD_IN_PROGRESS);
         assert_eq!(points(&app), [[0, 0], [3, 3]]);
-        assert!(app.session.history().pending().is_none());
+        assert_eq!(app.session.history().depths(), (0, 0));
     }
     // A terrain or palette of the same grid keeps the road: a palette gets
     // its one seed now.
@@ -524,8 +520,8 @@ fn a_scatter_road_draws_its_seed_once_at_its_first_point() {
     let preview = marked(&mut app);
     assert!(!preview.is_empty());
     press(&mut app, Keycode::Return).unwrap();
-    assert!(app.session.history().pending().is_some());
-    // The review writes the values of the seed the preview showed.
+    assert_eq!(app.session.history().depths(), (1, 0));
+    // The saved change writes the values of the seed the preview showed.
     let palette = &app.session.catalog().editing().palettes["speckle"];
     for &[x, y] in &preview {
         assert_eq!(
@@ -534,8 +530,6 @@ fn a_scatter_road_draws_its_seed_once_at_its_first_point() {
         );
     }
     // The next road draws the next seed: finishing drew none.
-    press(&mut app, Keycode::Escape).unwrap();
-    assert!(app.session.history().pending().is_none());
     click(&mut app, [1, 1]).unwrap();
     assert_eq!(app.tools.road().unwrap().seed(), Some(next()));
     // A terrain road draws none.
@@ -594,7 +588,7 @@ fn a_road_is_refused_as_a_brush_is_and_never_while_editing_is_paused() {
     assert_eq!(points(&app).len(), 3);
     let refused = press(&mut app, Keycode::Return).unwrap_err();
     assert_eq!(refused, "rendering blocked editing: test pause");
-    assert!(app.session.history().pending().is_none());
+    assert_eq!(app.session.history().depths(), (0, 0));
     let refused = press(&mut app, Keycode::Backspace).unwrap_err();
     assert_eq!(refused, "rendering blocked editing: test pause");
     assert_eq!(points(&app).len(), 3);
@@ -710,7 +704,7 @@ fn nothing_else_is_prepared_or_opened_while_a_road_is_drawn() {
         let refused = app.control(control.clone()).unwrap_err();
         assert_eq!(refused, ROAD_IN_PROGRESS, "{control:?}");
         assert_eq!(points(&app), [[0, 0], [3, 0]], "{control:?}");
-        assert!(app.session.history().pending().is_none(), "{control:?}");
+        assert_eq!(app.session.history().depths(), (0, 0), "{control:?}");
         assert!(app.tools.draft_text().is_none(), "{control:?}");
         assert!(!app.tools.portal_picking(), "{control:?}");
     }
@@ -732,18 +726,21 @@ fn nothing_else_is_prepared_or_opened_while_a_road_is_drawn() {
         acknowledge_ui(&mut app);
         route(&mut app, &button(true, at)).unwrap();
         assert_eq!(points(&app), [[0, 0], [3, 0]]);
-        assert!(app.session.history().pending().is_none());
+        assert_eq!(app.session.history().depths(), (0, 0));
     }
     // The road's own controls stay live; Enter still finishes it.
     assert_eq!(enabled(&mut app, &Control::BrushSize(1)), Some(true));
     assert!(app.status_label().starts_with("Road of sand: 2 points"));
     press(&mut app, Keycode::Return).unwrap();
-    assert!(app.session.history().pending().is_some());
+    assert_eq!(app.session.history().depths(), (1, 0));
     assert!(app.tools.road().is_none());
 }
 
+/// A press elsewhere applies an edited draft and ends there: the press on
+/// the map saves the half-typed label and adds no road point; the next
+/// press begins the road.
 #[test]
-fn the_first_road_point_discards_a_half_typed_string_draft() {
+fn a_map_press_applies_a_half_typed_string_draft_and_ends_there() {
     let (_temporary, mut app) = road_application(1, |_| {});
     app.select_visible_object(crate::prototype::Capability::Field)
         .unwrap();
@@ -755,7 +752,22 @@ fn the_first_road_point_discards_a_half_typed_string_draft() {
     assert!(app.tools.draft_text().unwrap().ends_with("XYZ"));
     click(&mut app, [0, 0]).unwrap();
     assert!(app.tools.draft_text().is_none());
-    assert!(app.session.history().pending().is_none());
+    assert_eq!(app.session.history().depths(), (1, 0));
+    let label = app
+        .session
+        .world()
+        .object("marker_1")
+        .unwrap()
+        .fields
+        .iter()
+        .find(|(name, _)| name == "label")
+        .map(|(_, value)| value.clone());
+    assert!(
+        matches!(&label, Some(tilewright_source::FieldValue::String(text)) if text.ends_with("XYZ")),
+        "{label:?}"
+    );
+    assert!(points(&app).is_empty());
+    click(&mut app, [0, 0]).unwrap();
     assert_eq!(points(&app), [[0, 0]]);
     assert_eq!(enabled(&mut app, &field), Some(false));
     assert_eq!(app.control(field).unwrap_err(), ROAD_IN_PROGRESS);
@@ -767,17 +779,11 @@ fn the_admitted_controls_leave_a_road_alone() {
     let (_temporary, mut app) = gate_application();
     click(&mut app, [0, 0]).unwrap();
     click(&mut app, [3, 0]).unwrap();
-    for control in [
-        Control::EditDraft,
-        Control::CancelDraft,
-        Control::Accept,
-        Control::Cancel,
-        Control::Clear,
-    ] {
+    for control in [Control::EditDraft, Control::CancelDraft, Control::Clear] {
         acknowledge_ui(&mut app);
         let _ = app.control(control.clone());
         assert_eq!(points(&app), [[0, 0], [3, 0]], "{control:?}");
-        assert!(app.session.history().pending().is_none(), "{control:?}");
+        assert_eq!(app.session.history().depths(), (0, 0), "{control:?}");
         assert!(app.tools.draft_text().is_none(), "{control:?}");
         assert!(!app.tools.portal_picking(), "{control:?}");
     }
@@ -812,7 +818,7 @@ fn a_terrain_of_another_grid_drops_the_road_and_says_the_grid() {
 fn a_road_and_a_draft_or_a_pick_step_never_coexist() {
     let (_temporary, mut app) = gate_application();
     // An open draft ends at the first road point, so it can never be
-    // applied beside a road (nor a change be pending with one).
+    // applied beside a road.
     app.control(Control::Coordinates).unwrap();
     assert!(app.tools.draft_text().is_some());
     click(&mut app, [0, 0]).unwrap();
@@ -832,17 +838,18 @@ fn a_road_and_a_draft_or_a_pick_step_never_coexist() {
     assert!(app.tools.portal_picking());
     press(&mut app, Keycode::Escape).unwrap();
     assert!(!app.tools.portal_picking());
-    assert!(app.session.history().pending().is_none());
+    assert_eq!(app.session.history().depths(), (0, 0));
     click(&mut app, [1, 0]).unwrap();
     assert_eq!(points(&app), [[1, 0]]);
     press(&mut app, Keycode::Escape).unwrap();
     app.control(Control::PortalPick).unwrap();
     click(&mut app, [6, 4]).unwrap();
     assert!(app.tools.road().is_none());
-    assert!(app.session.history().pending().is_some());
-    // While that change is pending a click adds no point.
-    assert!(click(&mut app, [0, 0]).is_err());
-    assert!(app.tools.road().is_none());
+    assert!(!app.tools.portal_picking());
+    assert_eq!(app.session.history().depths(), (1, 0));
+    // The pick was saved at once: the next click begins a road.
+    click(&mut app, [0, 0]).unwrap();
+    assert_eq!(points(&app), [[0, 0]]);
 }
 
 #[test]

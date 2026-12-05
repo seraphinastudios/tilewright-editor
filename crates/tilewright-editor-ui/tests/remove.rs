@@ -1,7 +1,7 @@
 // Copyright 2026 Seraphina Studios
 // SPDX-License-Identifier: MIT
 
-//! Object deletion: one reviewed `object.remove` per gesture, granted per
+//! Object deletion: one `object.remove` per gesture, granted per
 //! prototype by the optional `editing.objects` catalog key.
 use serde_json::{Value, json};
 use std::{fs, path::Path};
@@ -93,12 +93,11 @@ fn label(session: &Session, uid: &str, field: &str, value: Value) -> Action {
         expected: session.history().document().revision(),
     }
 }
-/// Dispatch, require a pending diff, then cancel it.
-fn prepares(session: &mut Session, action: impl FnOnce(&Session) -> Action, records: &mut Records) {
+/// Require that a dry run of the action prepares a change.
+fn prepares(session: &mut Session, action: impl FnOnce(&Session) -> Action) {
     let action = action(session);
-    session.dispatch(action, records).unwrap();
-    assert!(session.history().pending().is_some());
-    session.dispatch(Action::Cancel, records).unwrap();
+    session.dry_run(action, |_| ()).unwrap();
+    assert!(session.history().pending().is_none());
 }
 
 #[test]
@@ -147,16 +146,10 @@ fn prototype_grants_move_and_edit_fields_alongside_per_uid_grants() {
     let mut records = Records::default();
     let (_dir, mut session) = fixture();
     // `marker_2` has no per-uid grant; the `marker` entry grants it.
-    prepares(
-        &mut session,
-        |s| movement(s, "marker_2", 2, 4),
-        &mut records,
-    );
-    prepares(
-        &mut session,
-        |s| label(s, "marker_2", "label", json!("Moved")),
-        &mut records,
-    );
+    prepares(&mut session, |s| movement(s, "marker_2", 2, 4));
+    prepares(&mut session, |s| {
+        label(s, "marker_2", "label", json!("Moved"))
+    });
     // Fields outside the entry's list stay read-only.
     let error = session
         .dispatch(
@@ -175,70 +168,63 @@ fn prototype_grants_move_and_edit_fields_alongside_per_uid_grants() {
         assert!(session.history().pending().is_none());
     }
     // The per-uid grants behave exactly as before.
-    prepares(
-        &mut session,
-        |s| movement(s, "marker_1", 4, 2),
-        &mut records,
-    );
-    prepares(
-        &mut session,
-        |s| label(s, "marker_1", "label", json!("Kept")),
-        &mut records,
-    );
+    prepares(&mut session, |s| movement(s, "marker_1", 4, 2));
+    prepares(&mut session, |s| {
+        label(s, "marker_1", "label", json!("Kept"))
+    });
     assert!(records.0.is_empty());
 }
 
 #[test]
-fn one_deletion_is_one_reviewed_object_remove_with_byte_exact_undo_and_redo() {
+fn one_deletion_is_one_object_remove_with_byte_exact_undo_and_redo() {
     let (dir, mut session) = fixture();
     let path = dir.path().join(CHUNK);
     let original = fs::read(&path).unwrap();
     let mut records = Records::default();
 
-    // Cancel writes nothing and retains nothing.
-    prepares(&mut session, |s| remove(s, "marker_2"), &mut records);
-    assert_eq!(fs::read(&path).unwrap(), original);
-
-    session
-        .dispatch(remove(&session, "marker_2"), &mut records)
+    // A dry run writes nothing and retains nothing.
+    let action = remove(&session, "marker_2");
+    let warnings = session
+        .dry_run(action.clone(), |prepared| {
+            let sealed: Value = serde_json::from_str(prepared.change.sealed()).unwrap();
+            assert_eq!(
+                sealed["operations"],
+                json!([{"op": "object.remove", "uid": "marker_2", "expect": {"proto": "marker"}}])
+            );
+            assert_eq!(prepared.change.changed().count(), 1);
+            assert!(prepared.change.world().object("marker_2").is_none());
+            prepared.notes.to_vec()
+        })
         .unwrap();
-    assert_eq!(session.status().phase, SessionPhase::Pending);
-    let pending = session.history().pending().unwrap();
-    let sealed: Value = serde_json::from_str(pending.sealed()).unwrap();
-    assert_eq!(
-        sealed["operations"],
-        json!([{"op": "object.remove", "uid": "marker_2", "expect": {"proto": "marker"}}])
-    );
-    assert_eq!(pending.changed().count(), 1);
-    assert!(session.world().object("marker_2").is_none());
+    assert_eq!(session.status().phase, SessionPhase::Ready);
+    assert!(session.world().object("marker_2").is_some());
     assert_eq!(fs::read(&path).unwrap(), original);
-    let warnings = session.pending_warnings().to_vec();
+    assert!(records.0.is_empty());
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     assert!(warnings[0].contains("marker_2") && warnings[0].contains("do not reuse"));
+    assert!(session.notes().is_empty());
 
     // Publication is checked on Linux only; other platforms refuse it.
     if !cfg!(target_os = "linux") {
         return;
     }
-    session.dispatch(Action::Accept, &mut records).unwrap();
+    session.dispatch(action, &mut records).unwrap();
     let deleted = fs::read(&path).unwrap();
     assert_ne!(deleted, original);
     assert_eq!(records.0.len(), 1);
     assert!(session.world().object("marker_2").is_none());
     assert!(session.world().object("marker_1").is_some());
     assert_eq!(session.history().depths(), (1, 0));
-    assert!(session.pending_warnings().is_empty());
+    assert_eq!(session.notes(), warnings);
 
     session.dispatch(Action::Undo, &mut records).unwrap();
     // Undo reinserts the object: nothing is deleted, so nothing is warned.
-    assert!(session.pending_warnings().is_empty());
-    session.dispatch(Action::Accept, &mut records).unwrap();
+    assert!(session.notes().is_empty());
     assert_eq!(fs::read(&path).unwrap(), original);
     assert_eq!(records.0.len(), 2);
 
     session.dispatch(Action::Redo, &mut records).unwrap();
-    assert_eq!(session.pending_warnings().len(), 1);
-    session.dispatch(Action::Accept, &mut records).unwrap();
+    assert_eq!(session.notes().len(), 1);
     assert_eq!(fs::read(&path).unwrap(), deleted);
     assert_eq!(records.0.len(), 3);
     assert_eq!(session.history().depths(), (1, 0));
@@ -305,29 +291,29 @@ fn deleting_a_chunks_last_content_deletes_the_file_and_undo_restores_its_bytes()
     let path = dir.path().join(lone);
     let original = fs::read(&path).unwrap();
     let mut records = Records::default();
+    let action = remove(&session, "lone_1");
     session
-        .dispatch(remove(&session, "lone_1"), &mut records)
+        .dry_run(action.clone(), |prepared| {
+            let change = prepared.change.changed().next().unwrap();
+            assert_eq!(change.path, lone);
+            assert!(change.after.is_none());
+        })
         .unwrap();
-    let pending = session.history().pending().unwrap();
-    let change = pending.changed().next().unwrap();
-    assert_eq!(change.path, lone);
-    assert!(change.after.is_none());
     // Publication is checked on Linux only; other platforms refuse it.
     if !cfg!(target_os = "linux") {
         return;
     }
-    session.dispatch(Action::Accept, &mut records).unwrap();
+    session.dispatch(action, &mut records).unwrap();
     assert!(!path.exists());
     assert_eq!(records.0.len(), 1);
     session.dispatch(Action::Undo, &mut records).unwrap();
-    session.dispatch(Action::Accept, &mut records).unwrap();
     assert_eq!(fs::read(&path).unwrap(), original);
     assert_eq!(records.0.len(), 2);
     assert!(session.world().object("lone_1").is_some());
 }
 
 #[test]
-fn review_warns_about_inventory_portals_and_anchors_but_never_blocks_accept() {
+fn notes_warn_about_inventory_portals_and_anchors_but_never_block_publication() {
     let (dir, mut session) = fixture_with(|root| {
         edit_json(root, CHUNK, |chunk| {
             let objects = chunk["objects"].as_array_mut().unwrap();
@@ -371,10 +357,10 @@ fn review_warns_about_inventory_portals_and_anchors_but_never_blocks_accept() {
         .unwrap();
     });
     let mut records = Records::default();
-    session
-        .dispatch(remove(&session, "marker_2"), &mut records)
+    let action = remove(&session, "marker_2");
+    let warnings = session
+        .dry_run(action, |prepared| prepared.notes.to_vec())
         .unwrap();
-    let warnings = session.pending_warnings().to_vec();
     assert_eq!(warnings.len(), 3, "{warnings:?}");
     assert!(
         warnings[0].contains("holds 2 inventory objects"),
@@ -395,29 +381,26 @@ fn review_warns_about_inventory_portals_and_anchors_but_never_blocks_accept() {
             && warnings[2].contains("do not reuse"),
         "{warnings:?}"
     );
-    session.dispatch(Action::Cancel, &mut records).unwrap();
-    assert!(session.pending_warnings().is_empty());
+    assert!(session.notes().is_empty());
 
     // A deleted portal never warns about its own target tile.
-    session
-        .dispatch(remove(&session, "loop_1"), &mut records)
-        .unwrap();
+    let action = remove(&session, "loop_1");
     assert_eq!(
-        session.pending_warnings(),
+        session
+            .dry_run(action, |prepared| prepared.notes.to_vec())
+            .unwrap(),
         ["Uid loop_1 is removed with the object; do not reuse it for other objects."]
     );
-    session.dispatch(Action::Cancel, &mut records).unwrap();
 
     // Publication is checked on Linux only; other platforms refuse it.
     if !cfg!(target_os = "linux") {
         return;
     }
-    // Warnings inform; Accept publishes as usual.
+    // Warnings inform; the deletion publishes as usual.
     session
         .dispatch(remove(&session, "marker_2"), &mut records)
         .unwrap();
-    assert_eq!(session.pending_warnings().len(), 3);
-    session.dispatch(Action::Accept, &mut records).unwrap();
+    assert_eq!(session.notes(), warnings);
     assert_eq!(records.0.len(), 1);
     assert!(session.world().object("marker_2").is_none());
     assert!(session.world().object("gate_1").is_some());
@@ -492,11 +475,7 @@ fn prototype_grants_reach_only_top_level_objects_in_the_active_view() {
         });
     });
     for uid in ["upper_1", "marker_2_item", "marker_negative"] {
-        prepares(
-            &mut session,
-            |s| label(s, uid, "label", json!("Yes")),
-            &mut records,
-        );
+        prepares(&mut session, |s| label(s, uid, "label", json!("Yes")));
         // Deletion is never granted per uid.
         assert!(
             session
@@ -504,11 +483,7 @@ fn prototype_grants_reach_only_top_level_objects_in_the_active_view() {
                 .is_err()
         );
     }
-    prepares(
-        &mut session,
-        |s| movement(s, "marker_negative", 4, 2),
-        &mut records,
-    );
+    prepares(&mut session, |s| movement(s, "marker_negative", 4, 2));
     assert!(records.0.is_empty());
 }
 

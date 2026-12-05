@@ -387,7 +387,7 @@ impl Kept {
         counts
     }
 
-    /// The Review note and status words: "kept walkable (steps of at most
+    /// The note and status words: "kept walkable (steps of at most
     /// 4): 3 cells eased, 1 held at its height".
     #[must_use]
     pub fn words(self, max_step: u32) -> String {
@@ -412,7 +412,7 @@ impl Kept {
     }
 }
 
-/// The Review note of a `walkable` height edit `action` prepared on
+/// The note of a `walkable` height edit `action` prepared on
 /// `world` under `catalog`: how keeping it walkable changed what its own
 /// rule does ([`Kept`]). `None` for any other action, or when either plan
 /// is refused.

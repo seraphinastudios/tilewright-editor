@@ -3,8 +3,7 @@
 
 //! Terrain mode's Fill and Replace rules through real SDL pointer and key
 //! events, on the CPU scene path the scripted demonstration captures: the
-//! rule rows and key, the hover preview, and the one pending change a click
-//! prepares.
+//! rule rows and key, the hover preview, and the one change a click saves.
 // Colours are copied, never computed, so they compare exactly.
 #![allow(clippy::float_cmp)]
 use super::zones::{button, key, route, sidebar_texts};
@@ -265,7 +264,7 @@ fn hovering_previews_the_engines_cells_once_and_prepares_nothing() {
     assert_eq!(marked(&mut app), expected);
     assert_eq!(
         app.status_label(),
-        "Fill from (1, 1) with sand: 24 cells to change; click to review."
+        "Fill from (1, 1) with sand: 24 cells to change; click to apply."
     );
     // Computed once: redrawing and hovering the same cell keep it.
     let kept = app
@@ -291,8 +290,8 @@ fn hovering_previews_the_engines_cells_once_and_prepares_nothing() {
             .as_ptr(),
         kept
     );
-    // Nothing is prepared, written or rebuilt by hovering.
-    assert!(app.session.history().pending().is_none());
+    // Nothing is saved, written or rebuilt by hovering.
+    assert_eq!(app.session.history().depths(), (0, 0));
     assert_eq!(app.prepared_scenes, scenes);
     assert_eq!(fs::read(&chunk).unwrap(), original);
 
@@ -347,12 +346,12 @@ fn hovering_previews_the_engines_cells_once_and_prepares_nothing() {
         "{}",
         app.status_label()
     );
-    assert!(app.session.history().pending().is_none());
+    assert_eq!(app.session.history().depths(), (0, 0));
     assert_eq!(fs::read(&chunk).unwrap(), original);
 }
 
 #[test]
-fn a_click_prepares_the_previewed_cells_as_one_reviewed_change() {
+fn a_click_saves_the_previewed_cells_as_one_change() {
     let (temporary, mut app) = brush_application();
     let chunk = temporary
         .path()
@@ -365,11 +364,10 @@ fn a_click_prepares_the_previewed_cells_as_one_reviewed_change() {
     acknowledge_ui(&mut app);
     route(&mut app, &button(true, at)).unwrap();
     route(&mut app, &button(false, at)).unwrap();
-    let pending = app.session.history().pending().unwrap();
-    let text = pending.sealed().to_owned();
-    assert_eq!(pending.changed().count(), 1);
-    assert_eq!(pending.sealed().matches(r#""op":"terrain.set""#).count(), 1);
-    let sealed: serde_json::Value = serde_json::from_str(pending.sealed()).unwrap();
+    assert!(app.session.history().pending().is_none());
+    let text = super::fixtures::saved(&app.session).to_owned();
+    assert_eq!(text.matches(r#""op":"terrain.set""#).count(), 1);
+    let sealed: serde_json::Value = serde_json::from_str(&text).unwrap();
     let prepared: Vec<[i64; 2]> = sealed["operations"][0]["cells"]
         .as_array()
         .unwrap()
@@ -383,20 +381,8 @@ fn a_click_prepares_the_previewed_cells_as_one_reviewed_change() {
         .collect();
     assert_eq!(prepared, previewed);
     assert!(app.tools.stroke().is_none());
-    assert_eq!(fs::read(&chunk).unwrap(), original);
-    assert!(app.recovery.records().is_empty());
-    // While it is pending there is no preview, and another click is fenced.
-    assert!(marked(&mut app).is_empty());
-    acknowledge_ui(&mut app);
-    let other = cell_pixel(&mut app, 5, 1);
-    route(&mut app, &hover(other)).unwrap();
-    assert!(app.fill_changes().is_none());
-    let fenced = route(&mut app, &button(true, other)).unwrap_err();
-    assert!(fenced.contains("pending"), "{fenced}");
-    assert_eq!(app.session.history().pending().unwrap().sealed(), text);
-    // Accept publishes the one change with one recovery record.
-    acknowledge_ui(&mut app);
-    route(&mut app, &key(Keycode::Return)).unwrap();
+    // Saved at once, with one recovery record.
+    assert_ne!(fs::read(&chunk).unwrap(), original);
     assert_eq!(app.recovery.records().len(), 1);
     for &[x, y] in &previewed {
         assert_eq!(terrain_value(&app, x, y).as_deref(), Some("sand"));
@@ -414,12 +400,11 @@ fn a_click_prepares_the_previewed_cells_as_one_reviewed_change() {
     ));
     // One undo restores the bytes.
     app.action(Action::Undo).unwrap();
-    app.action(Action::Accept).unwrap();
     assert_eq!(fs::read(&chunk).unwrap(), original);
 }
 
 #[test]
-fn the_scripted_fill_demonstration_changes_nothing_and_restores_the_brush() {
+fn the_scripted_fill_demonstration_leaves_the_world_as_it_was_and_restores_the_brush() {
     let (temporary, mut app) = brush_application();
     let chunk = temporary
         .path()
@@ -427,9 +412,10 @@ fn the_scripted_fill_demonstration_changes_nothing_and_restores_the_brush() {
     let original = fs::read(&chunk).unwrap();
     let choice = app.tools.terrain_choice().cloned();
     app.fill_demo().unwrap();
+    // The replace was saved, captured and undone.
     assert_eq!(fs::read(&chunk).unwrap(), original);
     assert!(app.session.history().pending().is_none());
-    assert_eq!(app.session.history().depths(), (0, 0));
+    assert_eq!(app.session.history().depths(), (0, 1));
     assert_eq!(app.tools.terrain_rule(), TerrainRule::Brush);
     assert_eq!(app.tools.terrain_choice().cloned(), choice);
     assert!(app.hover.cell.is_none());
@@ -444,23 +430,11 @@ fn the_scripted_fill_demonstration_changes_nothing_and_restores_the_brush() {
         "replace"
     );
     assert_eq!(read("replace-preview.json")["fill_preview"]["cells"], 23);
-    assert_eq!(read("replace-pending.json")["pending"], true);
-    assert!(read("replace-pending.json").get("fill_preview").is_none());
-}
-
-/// A 1280x800 Terrain-mode workspace like `brush_application`, over a world
-/// prepared by `prepare`.
-fn terrain_application(prepare: impl FnOnce(&std::path::Path)) -> (tempfile::TempDir, Application) {
-    use crate::workspace_ui::WorkspaceUi;
-    let (temporary, mut app) = super::application_with_source(prepare);
-    app.ui = WorkspaceUi::new(super::BRUSH_WINDOW, super::BRUSH_WINDOW);
-    app.view.camera.width = super::BRUSH_WINDOW.0;
-    app.view.camera.height = super::BRUSH_WINDOW.1;
-    app.rebuild().unwrap();
-    app.control(Control::Terrain).unwrap();
-    choose(&mut app, "sand");
-    acknowledge_ui(&mut app);
-    (temporary, app)
+    assert!(read("replace-pending.json").get("pending").is_none());
+    assert_ne!(
+        read("replace-pending.json")["committed_revision"],
+        read("replace-preview.json")["committed_revision"]
+    );
 }
 
 #[test]
@@ -488,7 +462,7 @@ fn the_rule_header_stays_on_screen_with_an_object_selected() {
 }
 
 #[test]
-fn hovering_builds_one_mask_per_frame_changes_no_state_and_rests_while_pending() {
+fn hovering_builds_one_mask_per_frame_and_changes_no_state() {
     let (_temporary, mut app) = brush_application();
     route(&mut app, &key(Keycode::F)).unwrap();
     let pixels: Vec<[f32; 2]> = [[0, 0], [1, 1], [2, 3], [5, 1], [7, 5], [3, 4]]
@@ -528,37 +502,26 @@ fn hovering_builds_one_mask_per_frame_changes_no_state_and_rests_while_pending()
     assert_eq!(app.session.history().depths(), depths);
     assert_eq!(app.recovery.records().len(), records);
     assert_eq!(app.session.generation(), generation);
-    assert!(app.session.history().pending().is_none());
-    // A pending change: hovering builds nothing and previews nothing.
+    // A saved fill makes a new frame: hovering it builds one new mask,
+    // whatever the number of motion events.
     acknowledge_ui(&mut app);
     route(&mut app, &button(true, pixels[1])).unwrap();
-    assert!(app.session.history().pending().is_some());
+    assert_eq!(app.session.history().depths(), (1, 0));
     let masks = app.hover.masks;
+    acknowledge_ui(&mut app);
     for &at in &pixels {
         route(&mut app, &hover(at)).unwrap();
         app.refresh_ui();
     }
-    assert_eq!(app.hover.masks, masks);
-    assert!(app.hover.cell.is_none() && app.hover.preview.is_none());
+    assert_eq!(app.hover.masks, masks + 1);
+    assert!(app.hover.cell.is_some());
 }
 
 #[test]
-fn a_pending_changes_status_lines_outrank_the_fill() {
-    // A pending fill: its review line stays through pointer motion.
-    let (_temporary, mut app) = brush_application();
-    route(&mut app, &key(Keycode::F)).unwrap();
-    let at = cell_pixel(&mut app, 2, 3);
-    let other = cell_pixel(&mut app, 5, 1);
-    acknowledge_ui(&mut app);
-    route(&mut app, &button(true, at)).unwrap();
-    let pending = app.status_label();
-    assert_eq!(pending, "Review changes, then Accept or Cancel.");
-    for point in [at, other] {
-        route(&mut app, &hover(point)).unwrap();
-        assert_eq!(app.status_label(), pending);
-    }
+fn a_refused_clicks_notice_outranks_the_fill() {
     // A refused click's notice stays through pointer motion.
-    route(&mut app, &key(Keycode::Escape)).unwrap();
+    let (_temporary, mut app) = brush_application();
+    let other = cell_pixel(&mut app, 5, 1);
     choose(&mut app, "grass");
     route(&mut app, &key(Keycode::F)).unwrap();
     acknowledge_ui(&mut app);
@@ -571,39 +534,10 @@ fn a_pending_changes_status_lines_outrank_the_fill() {
     assert_eq!(app.status_label(), "Input not applied. Details below.");
     route(&mut app, &hover(other)).unwrap();
     assert_eq!(app.status_label(), "Input not applied. Details below.");
-
-    // A pending change whose review is cut short keeps the review-limit line.
-    let (_temporary, mut app) = terrain_application(|world| {
-        let schema_path = world.join("profile/schema/object.jsonc");
-        let mut schema: serde_json::Value =
-            serde_json::from_slice(&fs::read(&schema_path).unwrap()).unwrap();
-        schema["fields"]["label"]["max_length"] = serde_json::Value::from(80_000);
-        fs::write(schema_path, serde_json::to_vec_pretty(&schema).unwrap()).unwrap();
-        let path = world.join("planes/main/layers/0/0_0.jsonc");
-        let mut source: serde_json::Value =
-            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        source["objects"][0]["fields"]["label"] = serde_json::Value::String("a".repeat(70_000));
-        fs::write(path, serde_json::to_vec(&source).unwrap()).unwrap();
-    });
-    route(&mut app, &key(Keycode::F)).unwrap();
-    app.action(Action::SetField {
-        uid: "marker_1".into(),
-        field: "label".into(),
-        value: serde_json::Value::String("b".repeat(100)),
-        expected: app.session.history().document().revision(),
-    })
-    .unwrap();
-    assert!(!app.source_review().complete);
-    let grass = cell_pixel(&mut app, 1, 1);
-    route(&mut app, &hover(grass)).unwrap();
-    assert_eq!(
-        app.status_label(),
-        tilewright_editor_ui::review::REVIEW_LIMIT_MESSAGE
-    );
 }
 
 #[test]
-fn the_preview_follows_the_terrain_and_a_cancel_without_pointer_motion() {
+fn the_preview_follows_the_terrain_and_an_undo_without_pointer_motion() {
     let (_temporary, mut app) = brush_application();
     route(&mut app, &key(Keycode::F)).unwrap();
     let grass = cell_pixel(&mut app, 1, 1);
@@ -621,14 +555,16 @@ fn the_preview_follows_the_terrain_and_a_cancel_without_pointer_motion() {
     choose(&mut app, "sand");
     app.refresh_ui();
     assert_eq!(app.fill_changes().unwrap().len(), 24);
-    // Click, then Cancel: the preview comes back with no new motion.
+    // Click (saved: the cells are sand now, so a fill there changes
+    // nothing), then Undo: the preview comes back with no new motion.
     acknowledge_ui(&mut app);
     route(&mut app, &button(true, grass)).unwrap();
-    assert!(app.session.history().pending().is_some());
+    assert_eq!(app.session.history().depths(), (1, 0));
     app.refresh_ui();
     assert!(app.fill_changes().is_none());
-    route(&mut app, &key(Keycode::Escape)).unwrap();
-    assert!(app.session.history().pending().is_none());
+    acknowledge_ui(&mut app);
+    route(&mut app, &key(Keycode::Z)).unwrap();
+    assert_eq!(app.session.history().depths(), (0, 1));
     app.refresh_ui();
     assert_eq!(app.fill_changes().unwrap().len(), 24);
     // The rule changed with F: nothing until the pointer moves, then
@@ -790,6 +726,6 @@ fn without_cell_slots_the_fill_line_says_the_preview_is_unavailable() {
     assert!(crate::prototype::stroke_overlay(&app).is_empty());
     assert_eq!(
         app.status_label(),
-        "Fill from (1, 1) with sand: 24 cells to change; click to review. Preview unavailable for this view."
+        "Fill from (1, 1) with sand: 24 cells to change; click to apply. Preview unavailable for this view."
     );
 }

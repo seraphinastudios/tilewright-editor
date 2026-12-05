@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 //! The runner's requests on a sandbox laid out as the provisioner lays it
-//! out: edits, review, accept, cancel, undo and redo, and what each
+//! out: edits, undo and redo, each published at once, and what each
 //! leaves on disk. Linux only, as the stores are.
 #![cfg(target_os = "linux")]
 
@@ -21,7 +21,7 @@ const HOSTILE: &str = "Bell\u{7}\u{1b}[2J \u{202e}reversed\u{200b} \"quoted\" \\
 
 #[test]
 #[allow(clippy::too_many_lines)]
-fn a_session_edits_reviews_and_accepts_only_in_its_sandbox() {
+fn a_session_edits_only_in_its_sandbox_and_each_edit_publishes_at_once() {
     let layout = Layout::new(|_| {});
     let original = layout.files("world");
     let mut driver = layout.open(Some("client \u{1b}[31m"));
@@ -39,81 +39,58 @@ fn a_session_edits_reviews_and_accepts_only_in_its_sandbox() {
     let base = status["state"]["revision"].as_str().unwrap().to_owned();
     assert_eq!(
         status["state"],
-        json!({"revision": base, "phase": "ready", "pending": false, "undo": 0, "redo": 0})
+        json!({"revision": base, "phase": "ready", "undo": 0, "redo": 0})
     );
 
-    // An edit prepares a pending change and returns its review.
+    // An edit publishes into the world copy at once and returns the step
+    // it added.
     let edit = ok(driver.edit(move_marker(4, 2)));
-    let pending = &edit["pending"];
-    assert_eq!(pending["base"], base.as_str());
-    assert_ne!(pending["result"], base.as_str());
-    assert_eq!(pending["complete"], true);
-    assert_eq!(pending["cut"], false);
-    assert_eq!(
-        pending["files"],
-        json!([{"path": "planes/main/layers/0/0_0.jsonc", "change": "modified",
-            "before_bytes": pending["files"][0]["before_bytes"], "after_bytes": pending["files"][0]["after_bytes"]}])
-    );
-    assert!(!pending["review"].as_array().unwrap().is_empty());
-    assert_eq!(edit["state"]["phase"], "pending");
-    assert_eq!(edit["state"]["pending"], true);
-    // Nothing is written before Accept.
-    assert_eq!(layout.files("world"), original);
-    assert_eq!(ok(driver.simple("review"))["pending"], *pending);
-    let accepted = ok(driver.simple("accept"));
-    assert_eq!(accepted["applied"]["before"], base.as_str());
-    assert_eq!(accepted["applied"]["after"], pending["result"]);
-    assert_eq!(accepted["applied"]["placed"], Value::Null);
-    assert_eq!(accepted["state"]["undo"], 1);
+    assert_eq!(edit["applied"]["before"], base.as_str());
+    assert_ne!(edit["applied"]["after"], base.as_str());
+    assert_eq!(edit["applied"]["after"], edit["state"]["revision"]);
+    assert_eq!(edit["applied"]["placed"], Value::Null);
+    assert_eq!(edit["warnings"], json!([]));
+    assert_eq!(edit["warnings_omitted"], 0);
+    assert_eq!(edit["state"]["phase"], "ready");
+    assert_eq!(edit["state"]["undo"], 1);
+    assert!(edit.get("pending").is_none(), "{edit}");
     assert_ne!(layout.files("world"), original);
 
-    // World text comes back as escaped data.
-    let hostile = ok(driver.edit(label(HOSTILE)));
-    let review = hostile["pending"]["review"].to_string();
-    assert!(review.contains("reversed"), "{review}");
-    ok(driver.simple("accept"));
+    // World text goes into the copy as data.
+    ok(driver.edit(label(HOSTILE)));
 
     // A grant the catalog does not give is refused, and nothing changes.
     let before = layout.files("world");
     refused(&driver.edit(paint(0, 0, "stone")), "grant.missing");
     assert_eq!(layout.files("world"), before);
 
-    // Cancel drops a pending change without writing anything.
-    ok(driver.edit(paint(0, 0, "sand")));
-    let cancelled = ok(driver.simple("cancel"));
-    assert_eq!(cancelled["pending"], Value::Null);
-    assert_eq!(cancelled["state"]["pending"], false);
-    assert_eq!(layout.files("world"), before);
-
-    // Undo and redo are reviewed changes: each prepares, and Accept
-    // publishes it.
-    let undo = ok(driver.simple("undo"));
-    assert_eq!(undo["state"]["phase"], "pending");
-    assert_eq!(undo["state"]["undo"], 2);
-    assert_eq!(layout.files("world"), before);
-    let undone = ok(driver.simple("accept"));
+    // Undo and redo publish at once too.
+    let undone = ok(driver.simple("undo"));
     assert_eq!(undone["applied"], Value::Null);
     assert_eq!(undone["state"]["undo"], 1);
     assert_eq!(undone["state"]["redo"], 1);
-    ok(driver.simple("redo"));
-    let redone = ok(driver.simple("accept"));
+    assert_ne!(layout.files("world"), before);
+    let redone = ok(driver.simple("redo"));
+    assert_eq!(redone["applied"]["after"], redone["state"]["revision"]);
     assert_eq!(redone["state"]["undo"], 2);
     assert_eq!(redone["state"]["redo"], 0);
     assert_eq!(layout.files("world"), before);
 
-    // A placement reports the uid it assigned.
-    ok(driver.edit(
+    // A placement reports the uid it assigned, and its note.
+    let placed = ok(driver.edit(
         json!({"kind": "place", "plane": "main", "layer": 0, "x": 2, "y": 2, "proto": "stone"}),
     ));
-    let placed = ok(driver.simple("accept"));
     let assigned = placed["applied"]["placed"].as_str().unwrap().to_owned();
     assert!(assigned.starts_with("o."), "a generated object id");
+    let notes = placed["warnings"].as_array().unwrap();
+    assert_eq!(notes.len(), 1, "{placed}");
+    assert!(notes[0].as_str().unwrap().contains(&assigned), "{placed}");
 
-    // What was accepted stays in the world copy: the person reviews its
+    // What was published stays in the world copy: the person reviews its
     // difference afterwards.
     assert_ne!(layout.files("world"), original);
     // The sandbox holds nothing but its two directories, and recovery
-    // holds one inverse per accepted change.
+    // holds one inverse per published change.
     let mut entries: Vec<_> = fs::read_dir(layout.root.path())
         .unwrap()
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
@@ -121,6 +98,11 @@ fn a_session_edits_reviews_and_accepts_only_in_its_sandbox() {
     entries.sort();
     assert_eq!(entries, ["recovery", "world"]);
     assert_eq!(layout.files("recovery").len(), 5);
+    // The requests that reviewed, accepted or cancelled a pending change
+    // are gone.
+    for request in ["review", "accept", "cancel"] {
+        refused(&driver.simple(request), "request.unknown");
+    }
     // Quit ends serving: the request after it is not read.
     let (replies, _) = driver.serve(b"{\"request\":\"quit\"}\n{\"request\":\"status\"}\n");
     assert_eq!(replies.len(), 1);
@@ -139,11 +121,8 @@ fn refusals_are_replies_with_the_engines_codes_and_change_nothing() {
     let original = layout.files("world");
     let mut driver = layout.open(None);
     let revision = driver.revision();
-    refused(&driver.simple("accept"), "pending.none");
     refused(&driver.simple("undo"), "history.nothing_to_undo");
     refused(&driver.simple("redo"), "history.nothing_to_redo");
-    // Cancel with nothing pending is what the engine makes of it: nothing.
-    ok(driver.simple("cancel"));
     // A stale revision.
     let mut stale = move_marker(4, 2);
     stale["expected"] = Value::from("0".repeat(64));
@@ -151,11 +130,6 @@ fn refusals_are_replies_with_the_engines_codes_and_change_nothing() {
         &driver.request(&json!({"request": "edit", "action": stale})),
         "revision.stale",
     );
-    // An edit while one is pending, and undo or redo then.
-    ok(driver.edit(move_marker(4, 2)));
-    refused(&driver.edit(move_marker(5, 2)), "pending.exists");
-    refused(&driver.simple("undo"), "pending.exists");
-    ok(driver.simple("cancel"));
     // Targets, scope and input the engine refuses.
     refused(
         &driver.edit(json!({"kind": "remove", "uid": "missing"})),
@@ -163,9 +137,8 @@ fn refusals_are_replies_with_the_engines_codes_and_change_nothing() {
     );
     refused(&driver.edit(paint(100, 0, "sand")), "scope.outside_view");
     // Every refusal names the state it left.
-    let reply = driver.edit(move_marker(4, 2));
+    let reply = driver.edit(paint(100, 0, "sand"));
     assert_eq!(reply["state"]["revision"], revision.as_str());
-    ok(driver.simple("cancel"));
     assert_eq!(driver.revision(), revision);
     assert_eq!(layout.files("world"), original);
     assert!(layout.files("recovery").is_empty());
@@ -173,7 +146,7 @@ fn refusals_are_replies_with_the_engines_codes_and_change_nothing() {
 
 #[test]
 fn warnings_with_hostile_world_text_are_escaped_in_replies() {
-    // A new zone's display name, which the review's notes quote.
+    // A new zone's display name, which the edit's notes quote.
     let hostile = "Camp\u{1b}[31m\u{202e}\u{2028}\u{200b}\"\\";
     let layout = Layout::new(|_| {});
     let mut driver = layout.open(None);
@@ -188,7 +161,7 @@ fn warnings_with_hostile_world_text_are_escaped_in_replies() {
         assert!(!raw.contains(character), "raw {character:?} in {raw}");
     }
     let reply = ok(common::reply(raw));
-    let warnings = reply["pending"]["warnings"].as_array().unwrap();
+    let warnings = reply["warnings"].as_array().unwrap();
     assert!(
         warnings
             .iter()
@@ -203,8 +176,6 @@ fn a_failed_publication_blocks_the_run() {
     let layout = Layout::new(|_| {});
     let mut driver = layout.open(None);
     ok(driver.edit(move_marker(4, 2)));
-    ok(driver.simple("accept"));
-    ok(driver.edit(move_marker(5, 2)));
     // The chunk's directory can no longer be written: publication fails
     // after the inverse was retained.
     let chunk = layout.path("world/planes/main/layers/0");
@@ -212,14 +183,14 @@ fn a_failed_publication_blocks_the_run() {
     if !permissions_bind(&chunk) {
         return;
     }
-    let failed = driver.simple("accept");
+    let failed = driver.edit(move_marker(5, 2));
     fs::set_permissions(&chunk, fs::Permissions::from_mode(0o700)).unwrap();
     refused(&failed, "publish.failed");
     assert_eq!(failed["engine"], "publish.failed");
     assert_eq!(failed["state"]["phase"], "blocked");
     // From then on every change is refused, with the engine's code beside
     // it.
-    for request in ["cancel", "accept", "undo", "redo"] {
+    for request in ["undo", "redo"] {
         let reply = driver.simple(request);
         refused(&reply, "session.blocked");
         assert_eq!(reply["engine"], "session.blocked", "{request}");
@@ -227,7 +198,6 @@ fn a_failed_publication_blocks_the_run() {
     }
     refused(&driver.edit(move_marker(6, 2)), "session.blocked");
     assert_eq!(ok(driver.simple("status"))["state"]["phase"], "blocked");
-    ok(driver.simple("review"));
     drop(driver);
     // Nor can the sandbox be started again: its recovery store has records.
     let restarted = Sandbox::open(
@@ -253,27 +223,27 @@ fn permissions_bind(directory: &std::path::Path) -> bool {
 }
 
 #[test]
-fn after_the_recovery_store_refuses_once_no_accept_can_succeed() {
+fn after_the_recovery_store_refuses_once_no_edit_can_succeed() {
     let layout = Layout::new(|_| {});
     let mut driver = layout.open(None);
     ok(driver.edit(move_marker(4, 2)));
-    ok(driver.simple("accept"));
-    ok(driver.edit(move_marker(5, 2)));
+    let before = layout.files("world");
     let recovery = layout.path("recovery");
     fs::set_permissions(&recovery, fs::Permissions::from_mode(0o500)).unwrap();
     if !permissions_bind(&recovery) {
         return;
     }
-    let failed = driver.simple("accept");
+    let failed = driver.edit(move_marker(5, 2));
     fs::set_permissions(&recovery, fs::Permissions::from_mode(0o700)).unwrap();
     refused(&failed, "recovery.failed");
     assert_eq!(failed["engine"], "recovery.failed");
-    // Not blocked: the change is still pending, and nothing was published.
-    assert_eq!(failed["state"]["phase"], "pending");
+    // Not blocked: nothing was published and nothing stays prepared.
+    assert_eq!(failed["state"]["phase"], "ready");
     assert_eq!(failed["state"]["undo"], 1);
+    assert_eq!(layout.files("world"), before);
     // The store keeps refusing, even with its access restored: the runner
-    // says so at once, and the status shows it.
-    let again = driver.simple("accept");
+    // says so at once, for edits, undo and redo, and the status shows it.
+    let again = driver.edit(move_marker(5, 2));
     refused(&again, "recovery.failed");
     assert_eq!(again["engine"], "recovery.failed");
     assert!(
@@ -284,18 +254,18 @@ fn after_the_recovery_store_refuses_once_no_accept_can_succeed() {
         "{again}"
     );
     assert_eq!(ok(driver.simple("status"))["recovery_failed"], true);
-    ok(driver.simple("cancel"));
-    ok(driver.edit(move_marker(6, 2)));
-    refused(&driver.simple("accept"), "recovery.failed");
+    refused(&driver.simple("undo"), "recovery.failed");
+    refused(&driver.simple("redo"), "recovery.failed");
+    assert_eq!(layout.files("world"), before);
 }
 
 #[test]
 fn engine_and_runner_refusals_name_their_source() {
     let layout = Layout::new(|_| {});
     let mut driver = layout.open(None);
-    let engine = driver.simple("accept");
-    refused(&engine, "pending.none");
-    assert_eq!(engine["engine"], "pending.none");
+    let engine = driver.simple("undo");
+    refused(&engine, "history.nothing_to_undo");
+    assert_eq!(engine["engine"], "history.nothing_to_undo");
     let runner = driver.send("[]");
     refused(&runner, "request.invalid");
     assert_eq!(runner["engine"], Value::Null);
@@ -303,10 +273,9 @@ fn engine_and_runner_refusals_name_their_source() {
     let codec = driver.edit(json!({"kind": "move"}));
     refused(&codec, "proposal.invalid");
     assert_eq!(codec["engine"], Value::Null);
-    ok(driver.edit(move_marker(4, 2)));
-    let pending = driver.edit(move_marker(5, 2));
-    refused(&pending, "pending.exists");
-    assert_eq!(pending["engine"], "pending.exists");
+    let unknown = driver.simple("accept");
+    refused(&unknown, "request.unknown");
+    assert_eq!(unknown["engine"], Value::Null);
 }
 
 #[test]
@@ -373,8 +342,9 @@ fn malformed_oversized_and_unknown_lines_each_get_one_refusal_and_serving_goes_o
 }
 
 #[test]
-fn an_incomplete_review_cannot_be_accepted() {
-    // `marker_1`'s label is too large for a complete review.
+fn an_edit_too_large_for_the_old_review_limit_publishes() {
+    // `marker_1`'s label was too large for a complete review; the review
+    // gate is gone, so the edit publishes.
     let layout = Layout::new(|world| {
         common::edit_json(world, "profile/schema/object.jsonc", |schema| {
             schema["fields"]["label"]["max_length"] = Value::from(80_000);
@@ -386,67 +356,54 @@ fn an_incomplete_review_cannot_be_accepted() {
     let original = layout.files("world");
     let mut driver = layout.open(None);
     let edit = ok(driver.edit(label(&"b".repeat(100))));
-    let pending = &edit["pending"];
-    assert_eq!(pending["complete"], false);
-    assert_eq!(
-        pending["review"][0],
-        tilewright_editor_ui::review::REVIEW_LIMIT_MESSAGE
-    );
-    refused(&driver.simple("accept"), "review.incomplete");
-    assert_eq!(driver.simple("status")["state"]["pending"], true);
-    assert_eq!(layout.files("world"), original);
-    ok(driver.simple("cancel"));
-    assert_eq!(layout.files("world"), original);
-    assert!(layout.files("recovery").is_empty());
+    assert_eq!(edit["state"]["undo"], 1);
+    assert_ne!(layout.files("world"), original);
+    assert_eq!(layout.files("recovery").len(), 1);
+}
+
+/// A stamp of `count` stones in a row from (0, 0): one note per object.
+fn stamp(count: i64) -> Value {
+    let objects: Vec<Value> = (0..count)
+        .map(|dx| json!({"proto": "stone", "offset": [dx, 0]}))
+        .collect();
+    json!({"kind": "place_objects", "plane": "main", "layer": 0, "x": 0, "y": 0,
+        "objects": objects})
 }
 
 #[test]
-fn replies_over_the_cap_keep_the_first_entries_and_count_the_rest() {
+fn replies_over_the_cap_keep_the_first_warnings_and_count_the_rest() {
     let layout = Layout::new(|_| {});
     let full = {
         let mut driver = layout.open(None);
-        let reply = ok(driver.edit(label(HOSTILE)));
-        ok(driver.simple("cancel"));
-        reply
+        ok(driver.edit(stamp(8)))
     };
-    let lines = full["pending"]["review"].as_array().unwrap().len();
-    assert!(lines >= 3, "{full}");
-    assert_eq!(full["pending"]["cut"], false);
-    let mut driver = layout.open(None);
+    let notes = full["warnings"].as_array().unwrap().clone();
+    assert!(notes.len() >= 8, "{full}");
+    assert_eq!(full["warnings_omitted"], 0);
     let mut partial = 0;
     // From room for the fixed members only, up to room for everything.
-    for cap in (4096..4096 + 1024).step_by(8) {
+    for cap in (4096..4096 + 2048).step_by(16) {
+        let layout = Layout::new(|_| {});
+        let mut driver = layout.open(None);
         driver.sandbox.set_reply_limit(cap);
         let line = {
-            let mut action = label(HOSTILE);
+            let mut action = stamp(8);
             action["expected"] = Value::from(driver.revision());
             json!({"request": "edit", "action": action}).to_string()
         };
         let (replies, _) = driver.serve(format!("{line}\n").as_bytes());
         assert!(replies[0].len() <= cap, "{cap}: {}", replies[0].len());
-        let reply = common::reply(&replies[0]);
-        let pending = &reply["pending"];
-        let kept = pending["review"].as_array().unwrap();
-        let omitted = usize::try_from(pending["review_omitted"].as_u64().unwrap()).unwrap();
-        assert_eq!(kept.len() + omitted, lines, "{cap}");
-        // What is kept is the start of the full review, in order, and the
-        // reply says whether anything was cut.
-        assert_eq!(
-            kept[..],
-            full["pending"]["review"].as_array().unwrap()[..kept.len()]
-        );
-        let files = pending["files"].as_array().unwrap().len();
-        let files_omitted = usize::try_from(pending["files_omitted"].as_u64().unwrap()).unwrap();
-        assert_eq!(files + files_omitted, 1, "{cap}");
-        assert_eq!(pending["cut"], omitted + files_omitted > 0, "{cap}");
+        let reply = ok(common::reply(&replies[0]));
+        let kept = reply["warnings"].as_array().unwrap();
+        let omitted = usize::try_from(reply["warnings_omitted"].as_u64().unwrap()).unwrap();
+        assert_eq!(kept.len() + omitted, notes.len(), "{cap}");
+        // What is kept is the start of the full list, in order. The uids
+        // are drawn afresh in each sandbox, so only the count is compared.
         if omitted > 0 && !kept.is_empty() {
             partial += 1;
         }
-        ok(driver.simple("cancel"));
     }
     assert!(partial > 0);
-    driver.sandbox.set_reply_limit(usize::MAX);
-    assert_eq!(ok(driver.edit(label(HOSTILE)))["pending"], full["pending"]);
 }
 
 #[test]
@@ -490,12 +447,11 @@ fn a_sandbox_opens_only_on_provisioned_stores_with_an_agent_actor() {
 fn a_stamp_reports_its_uids_as_a_list() {
     let layout = Layout::new(|_| {});
     let mut driver = layout.open(None);
-    ok(driver.edit(
+    let published = ok(driver.edit(
         json!({"kind": "place_objects", "plane": "main", "layer": 0, "x": 2, "y": 2,
         "objects": [{"proto": "marker", "offset": [0, 0]}, {"proto": "stone", "offset": [1, -1]}]}),
     ));
-    let accepted = ok(driver.simple("accept"));
-    let placed: Vec<String> = accepted["applied"]["placed"]
+    let placed: Vec<String> = published["applied"]["placed"]
         .as_array()
         .unwrap()
         .iter()
@@ -517,7 +473,6 @@ fn with_an_edit_area_the_sandbox_edits_its_view_exactly_as_without_one() {
         });
         let mut driver = layout.open(None);
         ok(driver.edit(paint(2, 1, "sand")));
-        ok(driver.simple("cancel"));
         refused(&driver.edit(paint(100, 0, "sand")), "scope.outside_view");
         refused(&driver.edit(paint(9, 1, "sand")), "scope.outside_view");
     }

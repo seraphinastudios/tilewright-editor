@@ -11,15 +11,14 @@
     ],
     "structuredContent": {
       "ok": false,
-      "request": "accept",
+      "request": "edit",
       "code": "recovery.failed",
       "engine": "recovery.failed",
       "step": null,
-      "message": "the recovery store refused a record earlier in this run and refuses every later one: no accept can succeed in this sandbox; cancel and start a new sandbox (the steps accepted so far are in this sandbox's world copy)",
+      "message": "the recovery store refused a record earlier in this run and refuses every later one: no edit, undo or redo can succeed in this sandbox; start a new sandbox (the steps published so far are in this sandbox's world copy)",
       "state": {
         "revision": "<hex 0>",
-        "phase": "pending",
-        "pending": true,
+        "phase": "ready",
         "undo": 0,
         "redo": 0
       }

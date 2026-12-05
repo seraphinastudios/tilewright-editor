@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 //! Anchor editing through Session, History and the World undo check: create,
-//! move and delete are each one reviewed transaction on
+//! move and delete are each one transaction on
 //! `planes/<p>/anchors.jsonc`, granted only by `editing.anchors.edit`,
 //! limited to the active view and undone byte for byte. Anchor ids are
 //! fixed, and an anchor a portal names anywhere in the world is not deleted.
@@ -98,10 +98,21 @@ fn delete(session: &Session, anchor: &str) -> Action {
         expected: revision(session),
     }
 }
-fn operations(session: &Session) -> Vec<Value> {
-    let sealed: Value =
-        serde_json::from_str(session.history().pending().unwrap().sealed()).unwrap();
-    sealed["operations"].as_array().unwrap().clone()
+/// The operations a dry run of `action` prepares.
+fn operations(session: &mut Session, action: Action) -> Vec<Value> {
+    session
+        .dry_run(action, |prepared| {
+            let sealed: Value = serde_json::from_str(prepared.change.sealed()).unwrap();
+            sealed["operations"].as_array().unwrap().clone()
+        })
+        .unwrap()
+}
+/// The notes a dry run of `action` prepares.
+#[cfg(target_os = "linux")]
+fn notes(session: &mut Session, action: Action) -> Vec<String> {
+    session
+        .dry_run(action, |prepared| prepared.notes.to_vec())
+        .unwrap()
 }
 fn anchor(session: &Session, id: &str) -> Option<tilewright_source::Anchor> {
     session.world().planes()["main"].anchors.get(id).copied()
@@ -114,15 +125,15 @@ macro_rules! refused {
     }};
 }
 #[cfg(target_os = "linux")]
-macro_rules! accept_undo_redo {
+macro_rules! publish_undo_redo {
     ($root:expr, $session:expr, $action:expr, $files:expr $(,)?) => {{
         let action = $action;
-        accept_undo_redo_now($root, $session, action, $files)
+        publish_undo_redo_now($root, $session, action, $files)
     }};
 }
 
 /// Dispatch `action` and expect a refusal containing `reason`, with nothing
-/// pending, the session ready and no recovery record.
+/// prepared, the session ready and no recovery record.
 fn refused_now(session: &mut Session, action: Action, reason: &str) -> String {
     let mut records = Records::default();
     let error = session
@@ -136,11 +147,11 @@ fn refused_now(session: &mut Session, action: Action, reason: &str) -> String {
     error
 }
 
-#[cfg(target_os = "linux")]
-/// Accept, undo and redo `action`; every step publishes exactly one
+/// Publish, undo and redo `action`; every step publishes exactly one
 /// recovery record, the result loads as a valid World and each undo
 /// restores `files` byte for byte (an absent file reads as `None`).
-fn accept_undo_redo_now(
+#[cfg(target_os = "linux")]
+fn publish_undo_redo_now(
     root: &Path,
     session: &mut Session,
     action: Action,
@@ -155,12 +166,6 @@ fn accept_undo_redo_now(
     };
     let original = read();
     session.dispatch(action, &mut records).unwrap();
-    assert!(
-        session.history().pending().is_some(),
-        "{}",
-        session.status()
-    );
-    session.dispatch(Action::Accept, &mut records).unwrap();
     assert_eq!(records.0.len(), 1, "one change retains one inverse");
     let changed = read();
     assert_ne!(changed, original);
@@ -168,11 +173,9 @@ fn accept_undo_redo_now(
     tilewright_source::load(root).unwrap();
     open(root);
     session.dispatch(Action::Undo, &mut records).unwrap();
-    session.dispatch(Action::Accept, &mut records).unwrap();
     assert_eq!(records.0.len(), 2);
     assert_eq!(read(), original, "undo is byte-exact");
     session.dispatch(Action::Redo, &mut records).unwrap();
-    session.dispatch(Action::Accept, &mut records).unwrap();
     assert_eq!(read(), changed, "redo is byte-exact");
     assert_eq!(records.0.len(), 3);
     changed
@@ -245,44 +248,33 @@ fn editing_needs_the_anchor_grant_and_its_absence_changes_nothing_else() {
             refused!(&mut session, action, "editing.anchors.edit");
         }
         // Zone management still works as the catalog grants it.
-        session
-            .dispatch(
-                Action::RenameZone {
-                    plane: "main".into(),
-                    zone: "meadow".into(),
-                    name: Some("Open meadow".into()),
-                    expected: revision(&session),
-                },
-                &mut Records::default(),
-            )
-            .unwrap();
+        let rename = Action::RenameZone {
+            plane: "main".into(),
+            zone: "meadow".into(),
+            name: Some("Open meadow".into()),
+            expected: revision(&session),
+        };
+        session.dry_run(rename, |_| ()).unwrap();
     }
     let (_dir, mut session) = fixture();
     assert!(session.catalog().editing().anchors.edit);
-    session
-        .dispatch(create(&session, "camp", 2, 3), &mut Records::default())
-        .unwrap();
-    assert_eq!(session.status().phase, SessionPhase::Pending);
+    let action = create(&session, "camp", 2, 3);
+    session.dry_run(action, |_| ()).unwrap();
+    assert_eq!(session.status().phase, SessionPhase::Ready);
 }
 
 #[test]
-fn a_pending_change_fences_anchor_edits_and_a_stale_revision_is_refused() {
+fn edits_prepare_one_after_another_and_a_stale_revision_is_refused() {
     let (_dir, mut session) = fixture();
-    let mut records = Records::default();
-    session
-        .dispatch(create(&session, "camp", 2, 3), &mut records)
-        .unwrap();
-    let sealed = session.history().pending().unwrap().sealed().to_owned();
     for action in [
+        create(&session, "camp", 2, 3),
         create(&session, "other", 2, 2),
         relocate(&session, "arrival", 6, 3),
         delete(&session, "lookout"),
     ] {
-        let error = session.dispatch(action, &mut records).unwrap_err();
-        assert!(error.to_string().contains("Accept or Cancel"), "{error}");
-        assert_eq!(session.history().pending().unwrap().sealed(), sealed);
+        session.dry_run(action, |_| ()).unwrap();
+        assert!(session.history().pending().is_none());
     }
-    session.dispatch(Action::Cancel, &mut records).unwrap();
     for mut stale in [
         create(&session, "camp", 2, 3),
         relocate(&session, "arrival", 6, 3),
@@ -391,11 +383,9 @@ fn an_external_edit_and_a_failed_expect_guard_prepare_nothing() {
     );
     fs::write(&path, &original).unwrap();
     // Move: one `set` of `at` expecting the committed position.
-    let mut records = Records::default();
-    session
-        .dispatch(relocate(&session, "arrival", 5, 3), &mut records)
-        .unwrap();
-    let operation = operations(&session)[0].clone();
+    let action = relocate(&session, "arrival", 5, 3);
+    let ops = operations(&mut session, action);
+    let operation = ops[0].clone();
     assert_eq!(operation["op"], "set");
     assert_eq!(
         operation["pointer"],
@@ -403,10 +393,9 @@ fn an_external_edit_and_a_failed_expect_guard_prepare_nothing() {
     );
     assert_eq!(operation["expect"], json!([7, 3]));
     assert_eq!(operation["value"], json!([5, 3]));
-    assert_eq!(operations(&session).len(), 1, "layer is unchanged");
-    session.dispatch(Action::Cancel, &mut records).unwrap();
+    assert_eq!(ops.len(), 1, "layer is unchanged");
     // The same operation with a guard that does not hold is refused by
-    // World as a whole, with nothing pending.
+    // World as a whole, with nothing prepared.
     let mut conflicting = json!({
         "format": "tilewright.transaction/1",
         "title": "Editor semantic action",
@@ -423,22 +412,17 @@ fn an_external_edit_and_a_failed_expect_guard_prepare_nothing() {
     );
     assert!(history.pending().is_none());
     // Delete: one `remove` expecting the whole committed entry.
-    session
-        .dispatch(delete(&session, "lookout"), &mut records)
-        .unwrap();
-    let operation = operations(&session)[0].clone();
+    let action = delete(&session, "lookout");
+    let operation = operations(&mut session, action)[0].clone();
     assert_eq!(operation["op"], "remove");
     assert_eq!(operation["pointer"], json!(["anchors", {"id": "lookout"}]));
     assert_eq!(
         operation["expect"],
         json!({"id": "lookout", "layer": 0, "at": [-2, 0]})
     );
-    session.dispatch(Action::Cancel, &mut records).unwrap();
     // Create: an absent test, then an insert at the end.
-    session
-        .dispatch(create(&session, "camp", 2, 3), &mut records)
-        .unwrap();
-    let ops = operations(&session);
+    let action = create(&session, "camp", 2, 3);
+    let ops = operations(&mut session, action);
     assert_eq!(
         ops[0],
         json!({"op": "test", "path": ANCHORS, "pointer": ["anchors", {"id": "camp"}], "absent": true})
@@ -522,12 +506,8 @@ fn delete_is_refused_for_every_kind_of_reference_and_names_the_objects() {
             &json!([{"id": "lookout", "layer": 0, "at": [1, 1]}]),
         );
     });
-    session
-        .dispatch(delete(&session, "lookout"), &mut Records::default())
-        .unwrap();
-    session
-        .dispatch(Action::Cancel, &mut Records::default())
-        .unwrap();
+    let action = delete(&session, "lookout");
+    session.dry_run(action, |_| ()).unwrap();
 
     // From an inventory entry two levels down, and from objects without a
     // uid, placed or carried.
@@ -573,7 +553,11 @@ fn delete_is_refused_for_every_kind_of_reference_and_names_the_objects() {
 fn create_move_and_delete_publish_once_and_undo_byte_for_byte() {
     let (dir, mut session) = fixture();
     let root = dir.path().to_owned();
-    let changed = accept_undo_redo!(
+    // Publication is checked, which only Linux provides (see `session.rs`).
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    let changed = publish_undo_redo!(
         &root,
         &mut session,
         create(&session, "camp", 2, 3),
@@ -591,22 +575,17 @@ fn create_move_and_delete_publish_once_and_undo_byte_for_byte() {
             at: [2, 3]
         })
     );
-    // Moving an anchor a portal names: the review lists it and warns.
-    let mut records = Records::default();
-    session
-        .dispatch(relocate(&session, "arrival", 6, 2), &mut records)
-        .unwrap();
-    let notes = session.pending_warnings().to_vec();
+    // Moving an anchor a portal names: the notes list it and warn.
+    let action = relocate(&session, "arrival", 6, 2);
     assert_eq!(
-        notes,
+        notes(&mut session, action),
         [
             "Moves anchor arrival from layer 0 (7, 3) to layer 0 (6, 2).",
             "Portals naming it now lead to the new tile (1 portal: object gate_east on main layer 0 (7, 0)).",
             "Warning: scripts or saves outside the world may refer to the anchor id arrival; they will lead to the new tile too.",
         ]
     );
-    session.dispatch(Action::Cancel, &mut records).unwrap();
-    let changed = accept_undo_redo!(
+    let changed = publish_undo_redo!(
         &root,
         &mut session,
         relocate(&session, "camp", 3, 4),
@@ -616,35 +595,28 @@ fn create_move_and_delete_publish_once_and_undo_byte_for_byte() {
     assert!(text.contains("\"at\": [3, 4]"), "{text}");
     // The portal still names `arrival`; nothing in the chunk changes.
     let chunk = fs::read(root.join(CHUNK)).unwrap();
-    accept_undo_redo!(
+    publish_undo_redo!(
         &root,
         &mut session,
         relocate(&session, "arrival", 6, 2),
         &[ANCHORS]
     );
     assert_eq!(fs::read(root.join(CHUNK)).unwrap(), chunk);
-    session
-        .dispatch(delete(&session, "camp"), &mut records)
-        .unwrap();
+    let action = delete(&session, "camp");
+    let lines = notes(&mut session, action);
     assert!(
-        session.pending_warnings().contains(
+        lines.contains(
             &"Deletes anchor camp (layer 0, (3, 4)); no portal in the world names it.".to_owned()
         ),
-        "{:?}",
-        session.pending_warnings()
+        "{lines:?}"
     );
     assert!(
-        session
-            .pending_warnings()
-            .iter()
-            .any(|line| line.starts_with(
-                "Warning: scripts or saves outside the world may still use the anchor id camp"
-            )),
-        "{:?}",
-        session.pending_warnings()
+        lines.iter().any(|line| line.starts_with(
+            "Warning: scripts or saves outside the world may still use the anchor id camp"
+        )),
+        "{lines:?}"
     );
-    session.dispatch(Action::Cancel, &mut records).unwrap();
-    accept_undo_redo!(&root, &mut session, delete(&session, "camp"), &[ANCHORS]);
+    publish_undo_redo!(&root, &mut session, delete(&session, "camp"), &[ANCHORS]);
     assert!(anchor(&session, "camp").is_none());
 }
 
@@ -664,15 +636,15 @@ fn a_plane_without_anchors_jsonc_gets_one_undo_removes_it_and_the_last_delete_le
     });
     let root = dir.path().to_owned();
     assert!(session.world().planes()["main"].anchors.is_empty());
-    let mut records = Records::default();
-    session
-        .dispatch(create(&session, "first", 1, 1), &mut records)
-        .unwrap();
-    let ops = operations(&session);
+    let action = create(&session, "first", 1, 1);
+    let ops = operations(&mut session, action);
     assert_eq!(ops.len(), 1);
     assert_eq!(ops[0]["op"], "document.create");
-    session.dispatch(Action::Cancel, &mut records).unwrap();
-    let changed = accept_undo_redo!(
+    // Publication is checked, which only Linux provides (see `session.rs`).
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    let changed = publish_undo_redo!(
         &root,
         &mut session,
         create(&session, "first", 1, 1),
@@ -680,7 +652,7 @@ fn a_plane_without_anchors_jsonc_gets_one_undo_removes_it_and_the_last_delete_le
     );
     // The helper's undo found the document absent again; it ends redone.
     assert!(changed[0].is_some());
-    accept_undo_redo!(&root, &mut session, delete(&session, "first"), &[ANCHORS]);
+    publish_undo_redo!(&root, &mut session, delete(&session, "first"), &[ANCHORS]);
     let value: Value = serde_json::from_slice(&fs::read(root.join(ANCHORS)).unwrap()).unwrap();
     assert_eq!(value["anchors"], json!([]));
     tilewright_source::load(&root).unwrap();
@@ -693,6 +665,10 @@ fn crlf_comments_and_compact_spacing_survive_every_edit_byte_for_byte() {
     let (dir, mut session) = fixture_with(|root| fs::write(root.join(ANCHORS), text).unwrap());
     let root = dir.path().to_owned();
     assert_eq!(fs::read_to_string(root.join(ANCHORS)).unwrap(), text);
+    // Publication is checked, which only Linux provides (see `session.rs`).
+    if !cfg!(target_os = "linux") {
+        return;
+    }
     for action in [
         create(&session, "camp", 2, 3),
         relocate(&session, "spare", 4, 4),
@@ -700,7 +676,7 @@ fn crlf_comments_and_compact_spacing_survive_every_edit_byte_for_byte() {
         delete(&session, "spare"),
         delete(&session, "lookout"),
     ] {
-        let changed = accept_undo_redo!(&root, &mut session, action, &[ANCHORS]);
+        let changed = publish_undo_redo!(&root, &mut session, action, &[ANCHORS]);
         let after = String::from_utf8(changed[0].clone().unwrap()).unwrap();
         assert!(after.contains("// The plane's anchors.\r\n"), "{after}");
         // World's `remove` takes an entry with the separator after it, so a
@@ -708,7 +684,6 @@ fn crlf_comments_and_compact_spacing_survive_every_edit_byte_for_byte() {
         assert!(after.contains("\t{\"id\":\"arrival\""), "{after}");
         let mut records = Records::default();
         session.dispatch(Action::Undo, &mut records).unwrap();
-        session.dispatch(Action::Accept, &mut records).unwrap();
         assert_eq!(fs::read_to_string(root.join(ANCHORS)).unwrap(), text);
     }
 }

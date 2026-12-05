@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: MIT
 
 //! Height changes (`adjust_heights`, `flatten_heights`, `smooth_heights`)
-//! whose result cannot be drawn at the current zoom: cancelled with advice
-//! the person can follow, never left pending with editing paused.
+//! whose result cannot be drawn at the current zoom: refused before they
+//! are saved, with advice the person can follow, never saved with editing
+//! paused.
 use super::fixtures::{edit_json, person_application};
 use serde_json::json;
 use std::path::Path;
@@ -54,7 +55,7 @@ fn steep(root: &Path) {
 const STEEP_HIGH: [[u8; 3]; 3] = [[1, 1, 0], [1, 0, 0], [0, 0, 1]];
 
 #[test]
-fn a_change_that_cannot_be_drawn_at_this_zoom_is_cancelled_not_blocking() {
+fn a_change_that_cannot_be_drawn_at_this_zoom_is_refused_not_blocking() {
     let (_person, mut app) = person_application(steep);
     let high: Vec<[i64; 2]> = (1..4_i64)
         .flat_map(|x| (1..4_i64).map(move |y| [x, y]))
@@ -90,13 +91,18 @@ fn a_change_that_cannot_be_drawn_at_this_zoom_is_cancelled_not_blocking() {
     let details = bare(&app.review_lines(620).join(" "));
     assert!(details.contains(&bare(&notice)), "{details}");
     assert!(!details.contains(&bare("can be drawn again")), "{details}");
+    // Nothing was saved: no step, no recovery record.
     assert!(app.session.history().pending().is_none());
+    assert_eq!(app.session.history().depths(), (0, 0));
+    assert!(app.recovery.records().is_empty());
     assert!(app.blocked.is_none());
-    // Zoomed out, the same change is drawn, pending for review.
+    // Zoomed out, the same change is drawn and saved at once.
     app.view.camera.zoom = 1.0;
     app.rebuild().unwrap();
     app.action(raise(&app)).unwrap();
-    assert!(app.session.history().pending().is_some());
+    assert!(app.session.history().pending().is_none());
+    assert_eq!(app.session.history().depths(), (1, 0));
+    assert_eq!(app.recovery.records().len(), 1);
     assert!(app.blocked.is_none());
 }
 
@@ -128,12 +134,12 @@ fn a_flatten_that_cannot_be_drawn_at_this_zoom_says_to_flatten_nearer() {
     );
     assert_eq!(error, notice);
     assert_eq!(app.notice.as_deref(), Some(notice.as_str()));
-    assert!(app.session.history().pending().is_none());
+    assert_eq!(app.session.history().depths(), (0, 0));
     assert!(app.blocked.is_none());
     app.view.camera.zoom = 1.0;
     app.rebuild().unwrap();
     app.action(flatten(&app)).unwrap();
-    assert!(app.session.history().pending().is_some());
+    assert_eq!(app.session.history().depths(), (1, 0));
 }
 
 #[test]
@@ -182,6 +188,6 @@ fn another_change_that_cannot_be_drawn_gets_no_height_advice() {
     assert_eq!(error, notice);
     assert_eq!(app.notice.as_deref(), Some(notice.as_str()));
     assert_eq!(app.status_label(), "Input not applied. Details below.");
-    assert!(app.session.history().pending().is_none());
+    assert_eq!(app.session.history().depths(), (0, 0));
     assert!(app.blocked.is_none());
 }

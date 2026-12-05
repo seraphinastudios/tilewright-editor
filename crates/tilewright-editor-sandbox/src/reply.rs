@@ -7,7 +7,6 @@
 use std::fmt::Write as _;
 use tilewright_editor_document::revision_hex as hex;
 use tilewright_editor_observe::node::json_string;
-use tilewright_editor_ui::review::{ChangeKind, PendingSummary};
 use tilewright_editor_ui::{AppliedStep, Session, SessionError, SessionPhase, StepOrigin};
 
 /// Most bytes of a message taken into a reply, before escaping.
@@ -44,7 +43,6 @@ fn escaped(text: &str) -> String {
 const fn phase(phase: SessionPhase) -> &'static str {
     match phase {
         SessionPhase::Ready => "ready",
-        SessionPhase::Pending => "pending",
         SessionPhase::Retaining => "retaining",
         SessionPhase::Publishing => "publishing",
         SessionPhase::Blocked => "blocked",
@@ -126,59 +124,17 @@ impl Reply {
         );
     }
 
-    /// The pending change, or `null`: its revisions, completeness, files,
-    /// notes and warnings, and review lines, each list cut to what fits in
-    /// `cap` bytes with the count left out.
-    pub fn pending(&mut self, summary: Option<&PendingSummary<'_>>, cap: usize) {
-        self.key("pending");
-        let Some(summary) = summary else {
-            self.text.push_str("null");
-            return;
-        };
+    /// The published change's notes and warnings, cut to what fits in
+    /// `cap` bytes, with the count left out.
+    pub fn warnings(&mut self, notes: &[String], cap: usize) {
         let mut remaining = cap.saturating_sub(self.text.len() + RESERVED_BYTES);
-        let _ = write!(
-            self.text,
-            "{{\"base\":\"{}\",\"result\":\"{}\",\"complete\":{}",
-            hex(&summary.base),
-            hex(&summary.result),
-            summary.complete
-        );
-        let files = summary.files.iter().map(|file| {
-            let mut item = String::from("{\"path\":");
-            json_string(file.path, &mut item);
-            let change = match file.kind {
-                ChangeKind::Created => "created",
-                ChangeKind::Modified => "modified",
-                ChangeKind::Removed => "removed",
-            };
-            let size =
-                |bytes: Option<usize>| bytes.map_or_else(|| "null".into(), |b| b.to_string());
-            let _ = write!(
-                item,
-                ",\"change\":\"{change}\",\"before_bytes\":{},\"after_bytes\":{}}}",
-                size(file.before_bytes),
-                size(file.after_bytes)
-            );
-            item
-        });
-        let cut_files = self.list("files", files, &mut remaining);
-        self.number("files_omitted", summary.files_omitted + cut_files);
-        let cut_warnings = self.list(
+        let cut = self.list(
             "warnings",
-            summary.warnings.iter().map(|line| escaped(line)),
+            notes.iter().map(|line| escaped(line)),
             &mut remaining,
         );
-        self.number("warnings_omitted", summary.warnings_omitted + cut_warnings);
-        let cut_review = self.list(
-            "review",
-            summary.review.lines.iter().map(|line| escaped(line)),
-            &mut remaining,
-        );
-        self.number("review_omitted", cut_review);
-        self.boolean("cut", cut_files + cut_warnings + cut_review > 0);
-        self.text.push('}');
+        self.number("warnings_omitted", cut);
     }
-
     /// A JSON array of `items` (each already JSON), in order, until one
     /// does not fit in `remaining`; returns how many were left out.
     fn list(
@@ -207,7 +163,7 @@ impl Reply {
         total - kept
     }
 
-    /// The step an Accept added, or `null` when it removed one (an Undo).
+    /// The step a dispatch added, or `null` when it removed one (an Undo).
     pub fn applied(&mut self, step: Option<&AppliedStep<'_>>) {
         self.key("applied");
         let Some(step) = step else {
@@ -245,10 +201,9 @@ impl Reply {
         let (undo, redo) = history.depths();
         let _ = write!(
             self.text,
-            ",\"state\":{{\"revision\":\"{}\",\"phase\":\"{}\",\"pending\":{},\"undo\":{undo},\"redo\":{redo}}}}}",
+            ",\"state\":{{\"revision\":\"{}\",\"phase\":\"{}\",\"undo\":{undo},\"redo\":{redo}}}}}",
             hex(&history.document().revision()),
             phase(session.status().phase),
-            history.pending().is_some()
         );
         self.text
     }

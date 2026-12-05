@@ -1,8 +1,8 @@
 // Copyright 2026 Seraphina Studios
 // SPDX-License-Identifier: MIT
 
-//! Read-only review warnings for pending object deletions. They inform the
-//! author and never refuse or block the reviewed transaction.
+//! Read-only warnings for the object deletions of a prepared change. They inform the
+//! author and never refuse or block the transaction.
 use tilewright_source::{Object, Portal, World};
 
 /// At most this many deletions in one transaction are described.

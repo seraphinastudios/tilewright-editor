@@ -352,7 +352,7 @@ fn tint_count(app: &mut Application) -> usize {
 }
 
 #[test]
-fn the_tint_and_legend_follow_the_pending_world_through_review() {
+fn the_tint_and_legend_follow_each_saved_change_undo_and_redo() {
     // A view straddling chunk 0_0 (heights 79 to 93 there) and the missing
     // 1_0. Painting a tile of 1_0 creates that chunk, all height 0.
     let (_temporary, mut app) = zone_application(|world| {
@@ -382,13 +382,12 @@ fn the_tint_and_legend_follow_the_pending_world_through_review() {
             expected,
         })
     };
-    // Pending: the shown World has the new chunk.
+    // Saved: the shown World has the new chunk.
     paint(&mut app).unwrap();
     shows(&mut app, "Heights 0 to 93", 48);
-    app.action(tilewright_editor_ui::Action::Cancel).unwrap();
+    app.action(tilewright_editor_ui::Action::Undo).unwrap();
     shows(&mut app, "Heights 79 to 93", 24);
-    paint(&mut app).unwrap();
-    app.action(tilewright_editor_ui::Action::Accept).unwrap();
+    app.action(tilewright_editor_ui::Action::Redo).unwrap();
     shows(&mut app, "Heights 0 to 93", 48);
     app.action(tilewright_editor_ui::Action::Undo).unwrap();
     shows(&mut app, "Heights 79 to 93", 24);

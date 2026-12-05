@@ -42,7 +42,6 @@ fn an_agent_changes_a_number_stored_as_a_whole_number() {
     client
         .edit(json!({"kind": "set_field", "uid": "marker_1", "field": "weight", "value": 1.25}))
         .ok();
-    client.simple("accept").ok();
     assert_eq!(
         fs::read_to_string(&path).unwrap(),
         original.replacen("\"weight\": 2", "\"weight\": 1.25", 1)

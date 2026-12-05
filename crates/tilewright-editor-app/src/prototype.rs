@@ -24,7 +24,7 @@ use tilewright_editor_ui::road::{BuiltRoad, RoadGrade, RoadMemory};
 use tilewright_editor_ui::tools::{
     self, PortalStep, SculptTool, TerrainRule, ToolMode, ToolState, ZoneChoice,
 };
-use tilewright_editor_ui::{Action, PrepareRefusal, Session, SessionPhase};
+use tilewright_editor_ui::{Action, Session, SessionPhase};
 use tilewright_editor_ui::{anchors, heights, movement, portals, zones};
 use tilewright_render_api::{
     BackendPreference, FrameOutput, RenderRequest, Renderer, TargetDescriptor, TargetKind,
@@ -34,7 +34,7 @@ use tilewright_render_wgpu::WgpuRenderer;
 use tilewright_scene::SemanticId;
 use tilewright_source::SourceRoot;
 
-const HELP: &str = "Select / Move / Terrain / Place (P) / Zone (N) / Anchor (K) / Sculpt (U) | / filters the palette | click a tile places | Stamp in Place: R turns, M mirrors | C copies an area in Place, Esc drops the copy | Delete removes selection | drag paints | [ ] brush size | B brush shape | F brush, fill, replace or road | Road: click points, Enter review, Backspace removes a point, Esc drops it | L flattens, E smooths the last road | O shows zones and badges | H shows heights | Sculpt: F raise, lower, flatten or smooth, 1 or 8 step (raise and lower) | Zone list: name, parent, new, delete | Anchors: new, move, delete | Object portal: anchor, tile, typed, clear | Enter accept | Esc cancel | Z undo | Y redo | R reopen (not while stamping) | WASD pan | +/- zoom | Q quit";
+const HELP: &str = "Select / Move / Terrain / Place (P) / Zone (N) / Anchor (K) / Sculpt (U) | / filters the palette | click a tile places | Stamp in Place: R turns, M mirrors | C copies an area in Place, Esc drops the copy | Delete removes selection | drag paints | [ ] brush size | B brush shape | F brush, fill, replace or road | Road: click points, Enter builds it, Backspace removes a point, Esc drops it | L flattens, E smooths the last road | O shows zones and badges | H shows heights | Sculpt: F raise, lower, flatten or smooth, 1 or 8 step (raise and lower) | Zone list: name, parent, new, delete | Anchors: new, move, delete | Object portal: anchor, tile, typed, clear | every edit saves at once | Z undo | Y redo | R reopen (not while stamping) | WASD pan | +/- zoom | Q quit";
 /// Status when an overlay is wanted but the cells' places in the World's
 /// draw order could not be computed for this view.
 const OVERLAY_UNAVAILABLE: &str = "Zone overlay and stroke preview unavailable for this view.";
@@ -45,7 +45,7 @@ const HEIGHTS_AND_OVERLAY_UNAVAILABLE: &str =
 const PROJECT_ART_LABEL: &str = "Project art loaded";
 const STROKE_INTERRUPTED: &str = "Brush stroke ended before release; nothing was prepared.";
 /// The Road rule's words: Esc dropped the road; a mode, rule or grid change
-/// ended it; a key that edits or reviews was refused while it is drawn; a
+/// ended it; a key that edits was refused while it is drawn; a
 /// click that hit no tile of the view.
 const ROAD_DROPPED: &str = "Road dropped; nothing was prepared.";
 const ROAD_ENDED_BY_MODE: &str = "Road dropped: the mode changed; nothing was prepared.";
@@ -53,9 +53,9 @@ const ROAD_ENDED_BY_RULE: &str = "Road dropped: the rule changed; nothing was pr
 const ROAD_ENDED_BY_GRID: &str = "Road dropped: the grid changed; nothing was prepared.";
 const ROAD_IN_PROGRESS: &str = "Finish the road with Enter or drop it with Esc first.";
 /// Grade road's refusal with no remembered road, and the line above its
-/// rows: a road is remembered only from its Accept until the next other
-/// accepted change, Undo or Redo.
-pub(crate) const GRADE_NO_ROAD: &str = "Grade road needs a road accepted since the last other change, Undo or Redo: draw one with the Road rule, review it and accept it.";
+/// rows: a road is remembered only from its publication until the next
+/// other change, Undo or Redo.
+pub(crate) const GRADE_NO_ROAD: &str = "Grade road needs a road built since the last other change, Undo or Redo: draw one with the Road rule and press Enter.";
 pub(crate) const GRADE_NO_ROAD_ROW: &str = "Grading: no road since last edit";
 /// Why Keep walkable is unavailable without movement limits, and its row
 /// then.
@@ -73,11 +73,6 @@ mod favourites_view;
 type UiRows = Vec<(String, Option<Control>, bool, bool)>;
 /// A sidebar row's swatch colour and the outline around it.
 type RowSwatch = (Option<[f32; 4]>, Option<[f32; 4]>);
-// The review text and its completeness limits are the engine's; the app
-// lays the lines out.
-#[cfg(test)]
-use tilewright_editor_ui::review::{MAXIMUM_REVIEW_BYTES, append_change_review};
-use tilewright_editor_ui::review::{REVIEW_LIMIT_MESSAGE, Review};
 /// The actor of every transaction the desktop app prepares, unless the
 /// helper's `--actor human:<name>` names the person.
 const ACTOR: &str = "editor:prototype";
@@ -248,7 +243,7 @@ enum Capability {
 /// The cells a fill or replace from the hovered cell would change: the
 /// engine's own answer ([`Session::fill_changes`]) for `action`, computed
 /// for frame `frame` and session generation `generation` (which moves with
-/// every prepared, cancelled or accepted change).
+/// every published change).
 struct FillPreview {
     frame: u64,
     generation: u64,
@@ -277,7 +272,7 @@ struct SculptPreview {
 /// depends on, and the answer.
 struct StrokePlan {
     /// The session generation (it moves with every prepared, cancelled or
-    /// accepted change), the committed revision, the active view and the
+    /// published change), the committed revision, the active view and the
     /// height range.
     generation: u64,
     revision: [u8; 32],
@@ -314,7 +309,7 @@ struct SculptCounts {
     /// holds at their height; 0 without it.
     held: usize,
     /// The changes whose tiles this view does not draw, so no mark shows
-    /// them (a height far outside the range); Accept writes them too.
+    /// them (a height far outside the range); the release writes them too.
     undrawn: Vec<[i64; 2]>,
 }
 
@@ -367,7 +362,7 @@ impl SculptPreview {
                     count => format!(", {count} not drawn at this view"),
                 };
                 format!(
-                    "{head}, {} to change{undrawn}{left}; release to review.",
+                    "{head}, {} to change{undrawn}{left}; release to apply.",
                     counts.changes.len()
                 )
             }
@@ -420,7 +415,7 @@ struct Hover {
     /// How many hover masks were built, for tests: one per frame hovered.
     masks: u64,
     /// The physical pixel the pointer last hovered over the map, so a
-    /// rebuilt frame (after Cancel, Accept or a pan) picks its hovered cell
+    /// rebuilt frame (after an edit, Undo or a pan) picks its hovered cell
     /// again without waiting for the pointer to move.
     pixel: Option<(u32, u32)>,
     /// What the hovered fill would change, computed when the hover, the
@@ -458,31 +453,26 @@ const ZOOM_IN_REFUSED: &str = "Cannot zoom in: this view cannot be drawn.";
 const ZOOM_OUT_REFUSED: &str = "Cannot zoom out: this view cannot be drawn.";
 const PAN_REFUSED: &str = "Cannot pan there: this view cannot be drawn.";
 /// The status lines of a pan stopped at the edge of a held view window.
-pub(super) const HELD_PENDING: &str =
-    "The view stays here while a change is pending: Accept or Cancel to move on.";
 pub(super) const HELD_ROAD: &str =
-    "The view stays here while a road is drawn: Enter reviews it, Esc drops it.";
+    "The view stays here while a road is drawn: Enter builds it, Esc drops it.";
 pub(super) const HELD_COPY: &str =
     "The view stays here while an area is copied: release the drag to move on.";
 /// The status line while the view window lies outside the catalog's edit
 /// area.
 pub(super) const VIEW_ONLY_STATUS: &str =
     "View only: outside the edit area. Pan back to edit; Undo and Redo still work.";
-/// The notice of a Cancel that dropped the pending change while the pause
-/// stays.
-const CANCELLED_WHILE_PAUSED: &str = "Pending change cancelled. Editing stays paused.";
 
 /// What made rendering block editing; each ends differently.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BlockCause {
     /// The frame of the session's World at the current view cannot be
-    /// prepared: zooming out, panning or Cancel may lead to one that can.
+    /// prepared: zooming out or panning may lead to one that can.
     View,
     /// The catalog or its art on disk no longer match what the session
     /// loaded: only putting the bytes back helps (or a new session).
     Sources,
     /// The prepared frame could not be composed or presented: the next
-    /// rebuild (a zoom, a pan or Cancel) tries again.
+    /// rebuild (a zoom or a pan) tries again.
     Present,
 }
 
@@ -513,14 +503,12 @@ impl Blocked {
     /// The details line that says how the block ends.
     fn remedy(&self) -> &'static str {
         match self.cause {
-            BlockCause::View => {
-                "Editing resumes once the view can be drawn: zoom out, pan or Cancel."
-            }
+            BlockCause::View => "Editing resumes once the view can be drawn: zoom out or pan.",
             BlockCause::Sources => {
                 "The session's catalog or art files changed on disk. Put them back as the session loaded them, then zoom or pan once to check again; otherwise quit and start a new session."
             }
             BlockCause::Present => {
-                "Editing resumes once the frame is shown again: zoom, pan or Cancel to try again."
+                "Editing resumes once the frame is shown again: zoom or pan to try again."
             }
         }
     }
@@ -586,10 +574,13 @@ struct Application {
     favourites: Option<favourites_view::Personal>,
     /// The shared text field's compiler.
     shared_field: crate::shared_field::SharedField,
-    /// The last accepted road, which Grade road flattens or smooths, and
-    /// the road a pending change comes from ([`RoadMemory`]); settled by
+    /// The last road built, which Grade road flattens or smooths, and the
+    /// road the change being dispatched comes from ([`RoadMemory`]); settled by
     /// every dispatch in [`Self::funnel`].
     roads: RoadMemory,
+    /// Whether the last saved change was an Undo, so the status line names
+    /// Redo as what reverses it.
+    undone: bool,
 }
 
 /// This command is intentionally a deployment seam, not arbitrary recovery-path
@@ -677,6 +668,7 @@ pub fn run(arguments: &[String]) -> Result<()> {
         favourites: None,
         shared_field: crate::shared_field::SharedField::new()?,
         roads: RoadMemory::default(),
+        undone: false,
     };
     if let Some(root) = palettes_root {
         let personal = favourites_view::Personal::open(SourceRoot::new(&root))?;
@@ -688,7 +680,7 @@ pub fn run(arguments: &[String]) -> Result<()> {
         HELP,
         terminal_field(app.session.catalog().presentation())
     );
-    app.report();
+    app.report(false);
     if reference {
         if !demo {
             return Err(
@@ -764,10 +756,9 @@ fn descriptor(arguments: &[String], name: &str) -> Result<PathBuf> {
 }
 
 /// Why an edit was refused when the World it prepared cannot be drawn at
-/// the current view, for every action kind. The change is cancelled;
-/// nothing is pending.
+/// the current view, for every action kind. Nothing is published.
 pub(crate) const UNDRAWABLE_CHANGE: &str =
-    "Change refused: it cannot be drawn at this view, so it was cancelled.";
+    "Change refused: it cannot be drawn at this view, so nothing was saved.";
 
 /// What to do after [`UNDRAWABLE_CHANGE`] refused `action`: for a height
 /// adjustment, adjust less steeply; for a flatten, flatten to a height
@@ -794,8 +785,8 @@ pub(crate) fn undrawable_notice(advice: &str, reason: &str) -> String {
 impl Application {
     /// Prepares the frame of the session's World at the current view. A
     /// failure blocks editing, since the shown frame is then not the World
-    /// an edit or Accept would act on; the next rebuild that succeeds (after
-    /// a zoom, a pan or a Cancel) ends the block and says so. This is the
+    /// an edit would act on; the next rebuild that succeeds (after a zoom or
+    /// a pan) ends the block and says so. This is the
     /// one place a rendering block ends.
     fn rebuild(&mut self) -> Result<()> {
         if let Err(blocked) = self.rebuild_inner() {
@@ -859,9 +850,8 @@ impl Application {
         Ok(())
     }
 
-    /// Whether the view window stays where it is: while a change is
-    /// pending (its review was prepared under this view), a road is drawn
-    /// or a Copy area is dragged. A pan then moves the camera only up to
+    /// Whether the view window stays where it is: while a road is drawn or
+    /// a Copy area is dragged. A pan then moves the camera only up to
     /// the window's edge ([`Self::clamp_to_window`]). A pan ends a stroke,
     /// a draft or a portal step itself, so they do not hold it.
     fn view_held(&self) -> bool {
@@ -870,9 +860,7 @@ impl Application {
 
     /// What holds the view window, as the status line says it.
     fn held_by(&self) -> Option<&'static str> {
-        if self.session.history().pending().is_some() {
-            Some(HELD_PENDING)
-        } else if self.tools.road().is_some() {
+        if self.tools.road().is_some() {
             Some(HELD_ROAD)
         } else if self.capture_dragging() {
             Some(HELD_COPY)
@@ -987,26 +975,30 @@ impl Application {
         }
     }
 
-    /// The tools' `pending` for an edit, or for opening or reviewing a text
+    /// The tools' `paused` for an edit, or for opening or applying a text
     /// draft: whether the session cannot prepare an edit. While rendering
-    /// pauses editing each is refused here, in the pause's own words, since
-    /// the tools' refusal names a pending edit and there may be none; then
-    /// as [`Self::edit_pending`] refuses it.
+    /// pauses editing each is refused here, in the pause's own words; then
+    /// as [`Self::edit_paused`] refuses it.
     /// Nothing is changed, so an open draft keeps its text.
     fn edit_unavailable(&self) -> Result<bool> {
         self.refuse_while_paused()?;
         self.refuse_view_only()?;
-        self.edit_pending()
+        self.edit_paused()
     }
 
-    /// Whether the session cannot edit now, for the tools' `pending`. When
-    /// the session cannot prepare an edit for a reason other than a pending
-    /// change (it is blocked, say), the edit is refused here in that
-    /// reason's words ([`tilewright_editor_ui::Session::prepare_refusal`]),
-    /// since the tools' refusal names a pending edit. Nothing is changed.
-    fn edit_pending(&self) -> Result<bool> {
+    /// Whether the session cannot edit now, for the tools' `paused`. When
+    /// the session cannot prepare an edit (it is blocked, say), the edit is
+    /// refused here in that reason's words
+    /// ([`tilewright_editor_ui::Session::prepare_refusal`]), and in a
+    /// view-only window in the session's view-only words. Nothing is
+    /// changed.
+    fn edit_paused(&self) -> Result<bool> {
         match self.session.prepare_refusal() {
-            None | Some(PrepareRefusal::Pending) => Ok(!self.session.can_edit()),
+            // A view-only window refuses in the session's own words.
+            None if !self.session.catalog().editable() => {
+                Err(tilewright_editor_ui::VIEW_ONLY.into())
+            }
+            None => Ok(false),
             Some(refusal) => Err(refusal.reason().into()),
         }
     }
@@ -1026,48 +1018,59 @@ impl Application {
     }
 
     /// [`Self::action`] with `advice` for a change that cannot be drawn at
-    /// this view, in place of its kind's.
+    /// this view, in place of its kind's. Every edit, Undo and Redo is
+    /// published in the dispatch, after its World is drawn at this view:
+    /// a change that cannot be drawn is refused before anything is saved.
     fn advised_action(&mut self, action: Action, advice: &str) -> Result<()> {
-        // Cancel stays open while rendering blocks editing: it changes no
-        // source and goes back to the committed World.
-        if !matches!(action, Action::Cancel) {
-            self.refuse_while_paused()?;
-        }
-        if matches!(action, Action::Accept) && !self.source_review().complete {
-            self.notice = Some(REVIEW_LIMIT_MESSAGE.into());
-            return Err(REVIEW_LIMIT_MESSAGE.into());
-        }
-        let paused_cancel = self.blocked.is_some() && self.session.history().pending().is_some();
-        let result = self.funnel(advice, |app| {
+        self.refuse_while_paused()?;
+        let undo = matches!(action, Action::Undo);
+        let depths = self.session.history().depths();
+        let mut undrawable = None;
+        let result = self.funnel(|app| {
+            let view = &app.view;
+            let refused = &mut undrawable;
             app.session
-                .dispatch(action, &mut app.recovery)
+                .dispatch_checked(action, &mut app.recovery, |prepared| {
+                    tilewright_editor_preview::prepare(
+                        prepared.change.world(),
+                        prepared.catalog,
+                        prepared.resources,
+                        view,
+                        PreviewLimits::default(),
+                    )
+                    .map(drop)
+                    .map_err(|error| {
+                        *refused = Some(error.to_string());
+                        tilewright_editor_ui::SessionError::new(
+                            tilewright_editor_ui::RefusalCode::TargetUnsupported,
+                            UNDRAWABLE_CHANGE,
+                        )
+                    })
+                })
                 .map_err(|error| error.to_string())
         });
-        // A Cancel that dropped the pending change did what was asked, even
-        // when the pause stays (files that still differ): say so, not the
-        // pause's reason again.
-        if paused_cancel
-            && result.is_err()
-            && self.blocked.is_some()
-            && self.session.history().pending().is_none()
-        {
-            self.notice = Some(CANCELLED_WHILE_PAUSED.into());
-            return Ok(());
+        // A change whose World cannot be drawn at the current view (heights
+        // too steep for the ground art at this zoom) was refused before it
+        // was published, rather than published with editing paused.
+        if let Some(reason) = undrawable {
+            let notice = undrawable_notice(advice, &reason);
+            self.notice = Some(notice.clone());
+            return Err(notice);
+        }
+        // What the status line says reverses the last saved change.
+        if self.session.history().depths() != depths {
+            self.undone = undo;
         }
         result
     }
 
-    /// The one path every edit, review and history action takes:
+    /// The one path every edit, selection and history action takes:
     /// `dispatch`, then the recovery descriptor, a rebuild from the
     /// session's actual World and the report.
-    fn funnel(
-        &mut self,
-        advice: &str,
-        dispatch: impl FnOnce(&mut Self) -> Result<()>,
-    ) -> Result<()> {
-        let was_pending = self.session.history().pending().is_some();
+    fn funnel(&mut self, dispatch: impl FnOnce(&mut Self) -> Result<()>) -> Result<()> {
         let before = self.session.history().document().revision();
-        let mut result = dispatch(self);
+        let depths = self.session.history().depths();
+        let result = dispatch(self);
         if let Some(error) = self.recovery.last_error() {
             self.session.set_recovery_descriptor(error.to_string());
         } else if let Some(record) = self.recovery.records().last() {
@@ -1077,57 +1080,26 @@ impl Application {
                 tilewright_editor_document::revision_hex(&record.sha256)
             ));
         }
-        // Failed commands may still invalidate pending state (for example an
-        // empty Undo). Always rebuild from Session's actual current World.
-        let mut refreshed = self.rebuild();
-        // A change this action just prepared whose World cannot be drawn
-        // at the current view (heights too steep for the ground art at
-        // this zoom) is cancelled and refused, rather than left pending
-        // with editing paused.
-        if result.is_ok()
-            && !was_pending
-            && self.session.history().pending().is_some()
-            && let Err(reason) = &refreshed
-        {
-            let reason = reason.clone();
-            if self
-                .session
-                .dispatch(Action::Cancel, &mut self.recovery)
-                .is_ok()
-            {
-                // Cleared here, not by `rebuild`, so no "view can be drawn
-                // again" note replaces this refusal's notice.
-                self.blocked = None;
-                refreshed = self.rebuild();
-                // A second failure is reachable only by a race: dispatch
-                // revalidated the same catalog and resources, and the
-                // committed World drew before the action. Then the catalog
-                // or art changed on disk in between; `rebuild` has paused
-                // editing with that reason, and the funnel returns it.
-                if refreshed.is_ok() {
-                    let notice = undrawable_notice(advice, &reason);
-                    result = Err(notice.clone());
-                    self.notice = Some(notice);
-                }
-            }
-        }
+        // Always rebuild from Session's actual current World.
+        let refreshed = self.rebuild();
         // The remembered road follows what this dispatch did to History.
         let (plane, layer, bounds) = self.session.catalog().view();
         self.roads.settle(tilewright_editor_ui::road::Settled {
-            was_pending,
-            pending: self.session.history().pending().is_some(),
             before,
             after: self.session.history().document().revision(),
             view: (plane, layer, bounds),
         });
-        self.report();
+        // Notes are printed once, by the dispatch that saved their change.
+        self.report(self.session.history().depths() != depths);
         match result {
             Err(original) => Err(original),
             Ok(()) => refreshed,
         }
     }
 
-    fn report(&self) {
+    /// Prints the diagnostics and the session state, and, when this
+    /// dispatch saved a change (`saved`), its notes.
+    fn report(&self, saved: bool) {
         for diagnostic in &self.prepared.diagnostics {
             println!(
                 "diagnostic {}: {}",
@@ -1141,6 +1113,10 @@ impl Application {
             self.session.selection(),
             self.session.history().depths()
         );
+        for note in self.session.notes().iter().filter(|_| saved) {
+            println!("note {}", terminal_field(note));
+        }
+        // Only a blocked session keeps the change it tried to publish.
         if let Some(pending) = self.session.history().pending() {
             let mut remaining = 128 << 10;
             for file in pending.changed() {
@@ -1192,8 +1168,8 @@ impl Application {
     fn nudge(&mut self, delta: [i64; 2]) -> Result<()> {
         self.refuse_while_paused()?;
         self.refuse_view_only()?;
-        if self.edit_pending()? {
-            return Err("accept or cancel the pending edit first".into());
+        if self.edit_paused()? {
+            return Err(tilewright_editor_ui::tools::EDITING_PAUSED.into());
         }
         let Some(SelectionKey::Object { uid }) = self.session.selection().cloned() else {
             return Err("select an editable object first".into());
@@ -1269,13 +1245,13 @@ impl Application {
             .paint_action(
                 &inspected,
                 key,
-                self.blocked.is_some() || self.edit_pending()?,
+                self.blocked.is_some() || self.edit_paused()?,
             )
             .map_err(|error| error.to_string())?;
         self.action(action)
     }
 
-    /// Delete the selected object through one reviewed `object.remove`.
+    /// Delete the selected object through one `object.remove`.
     fn delete_selected(&mut self) -> Result<()> {
         if self.tools.stroke().is_some() {
             return Err("finish the brush stroke before deleting".into());
@@ -1297,7 +1273,7 @@ impl Application {
 
     /// Place mode: the tile under physical world pixel `x, y` in the exact
     /// cell mask (empty tiles included) receives one new object of the
-    /// chosen prototype, through one reviewed `object.insert`.
+    /// chosen prototype, through one `object.insert`.
     fn place_at(&mut self, x: u32, y: u32) -> Result<()> {
         self.refuse_while_paused()?;
         loader::revalidate(
@@ -1318,7 +1294,7 @@ impl Application {
                 self.session.catalog(),
                 &cell,
                 self.session.history().document().revision(),
-                self.blocked.is_some() || self.edit_pending()?,
+                self.blocked.is_some() || self.edit_paused()?,
             )
             .map_err(|error| error.to_string())?;
         self.action(action)
@@ -1383,14 +1359,14 @@ impl Application {
             return self.click(x, y);
         }
         self.click(x, y)?;
-        let pending = self.blocked.is_some() || self.edit_pending()?;
+        let paused = self.blocked.is_some() || self.edit_paused()?;
         // A scatter stroke gets a fresh seed at its press, from the
         // session's random source; the stroke and its action record it, so
         // the preview, the release and a replay all draw the same values.
         let seed = if self.tools.mode() == ToolMode::Terrain
             && self.tools.scatter_choice().is_some()
             && !self.tools.filling()
-            && !pending
+            && !paused
         {
             self.session
                 .draw_seed()
@@ -1414,7 +1390,7 @@ impl Application {
         // its action keep it however the drag goes on.
         if self.tools.mode() == ToolMode::Sculpt
             && self.tools.sculpt_tool() == SculptTool::Flatten
-            && !pending
+            && !paused
         {
             let SelectionKey::Cell {
                 plane, layer, x, y, ..
@@ -1430,11 +1406,11 @@ impl Application {
                 [*x, *y],
             )?;
             self.tools
-                .begin_flatten_stroke(&inspected, key, pending, target)
+                .begin_flatten_stroke(&inspected, key, paused, target)
                 .map_err(|error| error.to_string())?;
         } else {
             self.tools
-                .begin_seeded_stroke(&inspected, key, pending, seed)
+                .begin_seeded_stroke(&inspected, key, paused, seed)
                 .map_err(|error| error.to_string())?;
         }
         match self.prepared.mask(self.view.frame_revision, true) {
@@ -1477,7 +1453,7 @@ impl Application {
             .map_err(|error| error.to_string())
     }
 
-    /// Release: the whole gesture becomes one pending reviewed transaction.
+    /// Release: the whole gesture becomes one published transaction.
     fn finish_stroke(&mut self) -> Result<()> {
         self.stroke_mask = None;
         // While rendering pauses editing the gesture prepares nothing, in
@@ -1494,8 +1470,8 @@ impl Application {
         }
         // A session that cannot prepare for another reason (blocked, say)
         // refuses in that reason's words, and the stroke ends too.
-        let pending = match self.edit_pending() {
-            Ok(pending) => self.blocked.is_some() || pending,
+        let paused = match self.edit_paused() {
+            Ok(paused) => self.blocked.is_some() || paused,
             Err(reason) => {
                 self.tools.cancel_stroke();
                 return Err(reason);
@@ -1503,7 +1479,7 @@ impl Application {
         };
         let action = self
             .tools
-            .finish_stroke(self.view.frame_revision, pending)
+            .finish_stroke(self.view.frame_revision, paused)
             .map_err(|error| error.to_string())?;
         match action {
             Some(action) => self.action(action),
@@ -1579,7 +1555,7 @@ impl Application {
     /// Hover in Terrain mode's Fill and Replace rules: the cell under
     /// physical pixel `(x, y)`, picked from the frame's one hover mask, or
     /// none off the map. Nothing is computed while the session cannot
-    /// prepare a change (a change pending, or blocked), and nothing more
+    /// prepare a change (paused or blocked), and nothing more
     /// than the pick while the pointer stays in the same cell.
     fn hover_at(&mut self, pixel: Option<(u32, u32)>) {
         self.hover.pixel = pixel;
@@ -1711,7 +1687,7 @@ impl Application {
         let count = objects_words(objects.len());
         Some(if preview.outside == 0 {
             format!(
-                "Stamp {name} at ({x}, {y}): {count}; click to review.{}",
+                "Stamp {name} at ({x}, {y}): {count}; click to place.{}",
                 if self.preview_omitted {
                     " Too many cells to preview."
                 } else if self.prepared.cell_slots().is_none() {
@@ -1768,7 +1744,7 @@ impl Application {
 
     /// A click with the Fill or Replace rule: select the cell through the
     /// ordinary exact mask, as a brush press does, then prepare the fill or
-    /// replace from it as one pending change for the normal review.
+    /// replace from it as one change, published at once.
     fn fill_at(&mut self, x: u32, y: u32) -> Result<()> {
         self.click(x, y)?;
         let cell = self
@@ -1782,7 +1758,7 @@ impl Application {
                 self.session.catalog(),
                 &cell,
                 self.session.history().document().revision(),
-                self.blocked.is_some() || self.edit_pending()?,
+                self.blocked.is_some() || self.edit_paused()?,
             )
             .map_err(|error| error.to_string())?;
         self.action(action)
@@ -1808,7 +1784,7 @@ impl Application {
             .map_err(|error| error.to_string())?
             .ok_or(ROAD_OFF_VIEW)?;
         self.tools
-            .add_road_point(self.session.catalog(), &cell, self.edit_pending()?)
+            .add_road_point(self.session.catalog(), &cell, self.edit_paused()?)
             .map_err(|error| error.to_string())?;
         self.seed_road()?;
         self.notice = None;
@@ -1829,8 +1805,8 @@ impl Application {
         Ok(())
     }
 
-    /// Enter with a road: its one paint or scatter action, dispatched as
-    /// every edit is, so it goes to Review. Only a prepared change ends the
+    /// Enter with a road: its one paint or scatter action, dispatched and
+    /// published as every edit is. Only a published change ends the
     /// road; a refusal (nothing to change, a pause, one point) keeps it, so
     /// the person can extend it, shorten it or drop it.
     fn finish_road(&mut self) -> Result<()> {
@@ -1841,11 +1817,11 @@ impl Application {
                 self.session.catalog(),
                 self.session.history().document().revision(),
                 self.view.frame_revision,
-                self.edit_pending()?,
+                self.edit_paused()?,
             )
             .map_err(|error| error.to_string())?;
         // The road's cells are remembered for Grade road once this change
-        // is accepted ([`RoadMemory`]).
+        // is published ([`RoadMemory`]).
         if let Some(built) = self
             .tools
             .road()
@@ -1860,7 +1836,7 @@ impl Application {
         Ok(())
     }
 
-    /// The remembered road Grade road acts on: the last accepted road, at
+    /// The remembered road Grade road acts on: the last road built, at
     /// the committed revision and active view its change (or a grade of
     /// it) left.
     fn graded_road(&self) -> Option<&BuiltRoad> {
@@ -1886,16 +1862,8 @@ impl Application {
         if let Err(reason) = self.refuse_while_paused() {
             return Some(("Grading: editing is paused", reason));
         }
-        // A blocked session with a change pending cannot accept or cancel
-        // it, so it says it is blocked.
         match self.session.prepare_refusal() {
             None => {}
-            Some(PrepareRefusal::Pending) => {
-                return Some((
-                    "Grading: a change is pending",
-                    tilewright_editor_ui::PENDING_EDIT.into(),
-                ));
-            }
             Some(refusal) => {
                 return Some(("Grading: editing unavailable", refusal.reason().into()));
             }
@@ -1910,10 +1878,10 @@ impl Application {
     }
 
     /// Grade road: the existing height edit `grade` over the remembered
-    /// road's cells, dispatched as every edit is, so it goes to Review.
-    /// The flatten target is read now from the committed World at the
-    /// road's first point. Accepting it keeps the road remembered (its
-    /// cells are still the road's); cancelling it does too.
+    /// road's cells, dispatched and published as every edit is. The
+    /// flatten target is read now from the committed World at the road's
+    /// first point. Publishing it keeps the road remembered (its cells are
+    /// still the road's); a refusal does too.
     fn grade_road(&mut self, grade: RoadGrade) -> Result<()> {
         if let Some((_, reason)) = self.grade_unavailable() {
             return Err(reason);
@@ -1960,8 +1928,7 @@ impl Application {
 
     /// The status line while a road is drawn.
     fn road_status(&self) -> Option<String> {
-        // A pending change keeps its own status line (unreachable while the
-        // fence holds: no change can be prepared while a road is drawn).
+        // A session that cannot edit keeps its own status line.
         if !self.session.can_edit() {
             return None;
         }
@@ -1984,7 +1951,7 @@ impl Application {
         let keys = if count < 2 {
             "click the next point, Backspace removes it, Esc drops it."
         } else {
-            "Enter to review, Backspace removes a point, Esc drops it."
+            "Enter builds it, Backspace removes a point, Esc drops it."
         };
         Some(match &preview.changes {
             Ok(cells) => format!(
@@ -2153,7 +2120,7 @@ impl Application {
 
     /// The status line while hovering with the Fill or Replace rule.
     fn fill_status(&self) -> Option<String> {
-        // A pending change or a block keeps its own status line.
+        // A pause or a block keeps its own status line.
         if self.blocked.is_some() || !self.session.can_edit() {
             return None;
         }
@@ -2174,7 +2141,7 @@ impl Application {
         let rule = if *contiguous { "Fill" } else { "Replace" };
         Some(match self.fill_changes() {
             Some(cells) => format!(
-                "{rule} from ({x}, {y}) with {proto}: {} cells to change; click to review.{}",
+                "{rule} from ({x}, {y}) with {proto}: {} cells to change; click to apply.{}",
                 cells.len(),
                 if self.preview_omitted {
                     " Too many cells to preview."
@@ -2647,8 +2614,8 @@ impl Application {
         heights::legend(self.height_view().0, zone_line)
     }
 
-    /// The height range of the active view's tiles in the shown World (the
-    /// pending one while a change is reviewed) and each tile's tint: none
+    /// The height range of the active view's tiles in the shown World and
+    /// each tile's tint: none
     /// for a flat view, and none for tiles of chunks that do not exist.
     fn height_view(
         &self,
@@ -2663,8 +2630,8 @@ impl Application {
     }
 
     /// The profile's movement limits and how World's movement rule judges
-    /// each side of the active view's tiles in the shown World (the pending
-    /// one while a change is reviewed), recomputed on every call like the
+    /// each side of the active view's tiles in the shown World, recomputed
+    /// on every call like the
     /// tint, so edits show at once: see [`movement::judged_sides`].
     fn movement_view(
         &self,
@@ -3042,13 +3009,12 @@ impl Application {
         }
     }
 
-    /// The tint of every zone the view's plane defines in the shown World
-    /// (the pending one while a change is reviewed): a zone's colour depends
-    /// only on the plane's zone definitions, never on a stroke, the tiles'
-    /// zones or what is in view. A pending change that creates or deletes a
-    /// zone can move other zones' tints, and the legend, the overlay and
-    /// the swatches all follow it, then the committed World again after
-    /// Accept, Cancel or Undo.
+    /// The tint of every zone the view's plane defines in the shown World:
+    /// a zone's colour depends only on the plane's zone definitions, never
+    /// on a stroke, the tiles' zones or what is in view. A change that
+    /// creates or deletes a zone can move other zones' tints, and the
+    /// legend, the overlay and the swatches all follow it, and follow its
+    /// Undo too.
     fn zone_tints(&self) -> std::collections::BTreeMap<String, usize> {
         self.session
             .world()
@@ -3560,7 +3526,7 @@ impl Application {
                     TerrainRule::Brush => "Brush: drag paints",
                     TerrainRule::Fill => "Fill: click fills the joined area",
                     TerrainRule::Replace => "Replace: click, every match in view",
-                    TerrainRule::Road => "Road: click points, Enter reviews",
+                    TerrainRule::Road => "Road: click points, Enter builds",
                 }
                 .into(),
                 Some(Control::TerrainRule(rule)),
@@ -3571,7 +3537,7 @@ impl Application {
     }
 
     /// Terrain mode's Grade road rows, after the rules: what the last
-    /// accepted road is, or why grading is unavailable, then one row per
+    /// road built is, or why grading is unavailable, then one row per
     /// grade, laid out disabled while it is unavailable (and, by the road
     /// fence, while a road is drawn).
     fn grade_rows(&self, rows: &mut UiRows) {
@@ -4036,7 +4002,7 @@ impl Application {
                     width: width / 2 - 3,
                     height: 28,
                 },
-                "Review",
+                "Apply",
                 Some(Control::ApplyDraft),
                 ready && supported,
                 false,
@@ -4089,10 +4055,10 @@ impl Application {
     /// distinguishable.
     fn draft_hint(&mut self, supported: bool, width: u32) -> String {
         if !supported {
-            return "Unsupported text; cannot review".into();
+            return "Unsupported text; cannot apply".into();
         }
         if let Some([x, y]) = self.tools.anchor_draft() {
-            return format!("New anchor id at ({x}, {y}); Enter reviews");
+            return format!("New anchor id at ({x}, {y}); Enter applies");
         }
         if let Some(uid) = self.tools.portal_draft() {
             let variants = vec![
@@ -4102,7 +4068,7 @@ impl Application {
             return crate::workspace_render::fit_id(&mut self.text, uid, &variants, width, 22);
         }
         let (zone, variants) = match self.tools.zone_draft_target() {
-            None => return "Ctrl+A selects / Enter reviews".into(),
+            None => return "Ctrl+A selects / Enter applies".into(),
             Some((tools::ZoneDraft::Create, None)) => {
                 return "New top-level zone: id, space, name".into();
             }
@@ -4322,7 +4288,7 @@ impl Application {
     /// The pinned, unclickable row under the filter that always names the
     /// prototype a tile click places, in full and with its thumbnail, even
     /// when the filter hides its palette row. It never scrolls, and is
-    /// dimmed while a pending change blocks placing. Returns the next free
+    /// dimmed while a blocked session refuses placing. Returns the next free
     /// row.
     /// The mode's rows above the scrolled rows: Place's filter and choice,
     /// Terrain's rule, Sculpt's tool. Returns the next free row.
@@ -4439,7 +4405,7 @@ impl Application {
             },
             text,
             None,
-            self.session.history().pending().is_none(),
+            self.session.status().phase != SessionPhase::Blocked,
             false,
         );
         if ui.widgets.len() > before
@@ -4453,7 +4419,7 @@ impl Application {
     /// With a stamp chosen, under the placing row: its turn and its mirror,
     /// each a button that does what its key does (R, M) and shows the
     /// current state, always on screen. Like the keys they never touch the
-    /// World, so they stay enabled while a change is pending. Returns the
+    /// World, so they stay enabled while editing is paused. Returns the
     /// next free row.
     fn stamp_turn_row(&self, ui: &mut WorkspaceUi, y: u32) -> u32 {
         if !self.tools.stamp_chosen() {
@@ -4496,36 +4462,12 @@ impl Application {
         y + TEXT_ROW_HEIGHT + ROW_GAP
     }
 
+    /// The status panel under the World view: the status line, then the
+    /// details (refusals, the blocked state, and the notes and warnings of
+    /// the change just saved).
     fn review(&mut self, ui: &mut WorkspaceUi) {
         let logical = ui.logical_size();
-        let pending = self.session.history().pending().is_some()
-            && self.session.status().phase != SessionPhase::Blocked;
         let y = ui.review_y();
-        ui.widget(
-            Rect {
-                x: 10,
-                y: y + 6,
-                width: 100,
-                height: 28,
-            },
-            "Accept",
-            Some(Control::Accept),
-            pending && self.blocked.is_none() && self.source_review().complete,
-            false,
-        );
-        ui.widget(
-            Rect {
-                x: 118,
-                y: y + 6,
-                width: 100,
-                height: 28,
-            },
-            "Cancel",
-            Some(Control::Cancel),
-            // Cancel stays open while rendering blocks editing (see `action`).
-            pending,
-            false,
-        );
         // A persistent, quiet indication while project art is loaded, so a
         // person taking a screenshot knows; evidence frames are also marked.
         if self.session.catalog().contains_project_art() {
@@ -4638,7 +4580,7 @@ impl Application {
                 StrokeTarget::Smooth { .. } => "smooth".into(),
             };
             return format!(
-                "Painting {} cells {target}, {changes} to change; release to review.{}{}",
+                "Painting {} cells {target}, {changes} to change; release to apply.{}{}",
                 stroke.len(),
                 if stroke.capped() {
                     " Brush limit reached."
@@ -4674,7 +4616,7 @@ impl Application {
             Some(ViewNote::Resumed) => return VIEW_RESUMED.into(),
             None => {}
         }
-        if !self.session.catalog().editable() && self.session.history().pending().is_none() {
+        if !self.session.catalog().editable() {
             return VIEW_ONLY_STATUS.into();
         }
         if let Some(status) = self.road_status() {
@@ -4726,15 +4668,12 @@ impl Application {
             }
             .into();
         }
-        if self.session.status().phase == SessionPhase::Pending && !self.source_review().complete {
-            return REVIEW_LIMIT_MESSAGE.into();
-        }
         if let Some(status) = self.portal_status() {
             return status;
         }
         match self.session.status().phase {
             SessionPhase::Ready if self.session.status().applied == Some(true) => {
-                "Changes saved. Ready to edit."
+                return saved_status(self.session.notes(), self.undone);
             }
             SessionPhase::Ready if self.stamping() => {
                 let name = self.stamp_name().unwrap_or_default();
@@ -4806,7 +4745,7 @@ impl Application {
                 "Ready. Drag to smooth heights toward their neighbours."
             }
             SessionPhase::Ready if self.tools.drawing_road() => {
-                "Ready. Click tiles to draw a road; Enter reviews it."
+                "Ready. Click tiles to draw a road; Enter builds it."
             }
             SessionPhase::Ready if self.tools.mode() == ToolMode::Sculpt => {
                 return format!(
@@ -4816,9 +4755,8 @@ impl Application {
                 );
             }
             SessionPhase::Ready => "Ready. Select an object or choose Terrain.",
-            SessionPhase::Pending => "Review changes, then Accept or Cancel.",
             SessionPhase::Retaining => "Saving recovery information...",
-            SessionPhase::Publishing => "Saving reviewed changes...",
+            SessionPhase::Publishing => "Saving changes...",
             SessionPhase::Blocked => "Editing blocked. Recovery details below.",
         }
         .into()
@@ -4869,19 +4807,18 @@ impl Application {
             }
             details.push("Keep the recovery record. Inspect source before reopening.".into());
         }
-        details.extend(self.diff_lines());
+        // The notes and warnings of the change just saved, whole; a later
+        // refusal's notice replaces them, so they are never read as its.
+        if self.session.status().phase == SessionPhase::Ready
+            && self.session.status().applied == Some(true)
+            && self.notice.is_none()
+        {
+            details.extend(self.session.notes().iter().cloned());
+        }
         details
             .into_iter()
             .flat_map(|line| crate::workspace_render::wrap_text(&mut self.text, &line, width, 20))
             .collect()
-    }
-
-    fn diff_lines(&self) -> Vec<String> {
-        self.source_review().lines.clone()
-    }
-
-    fn source_review(&self) -> &Review {
-        self.session.review()
     }
 
     /// Make the brush scatter catalog palette `name`, sampling its grid.
@@ -4950,25 +4887,23 @@ impl Application {
             | Control::ZoneParent(_)
             | Control::ZoneCreate(_)
             | Control::ZoneDelete => self.zone_control(control),
-            Control::ApplyDraft if self.tools.zone_draft().is_some() => self.apply_zone_draft(),
+            // Enter in the focused filter keeps its text and releases focus;
+            // the filter is never applied.
+            Control::ApplyDraft if self.tools.filter_focused() => {
+                self.tools.release_filter();
+                Ok(())
+            }
+            Control::ApplyDraft => self.apply_draft(),
             Control::AnchorChoose(_)
             | Control::AnchorCreate
             | Control::AnchorMove
             | Control::AnchorDelete => self.anchor_control(control),
-            Control::ApplyDraft if self.tools.anchor_draft().is_some() => self.apply_anchor_draft(),
             Control::PortalAnchors
             | Control::PortalAnchor { .. }
             | Control::PortalPick
             | Control::PortalLocation
             | Control::PortalClear => self.portal_control(control),
-            Control::ApplyDraft if self.tools.portal_draft().is_some() => self.apply_portal_draft(),
             Control::PaletteFilter => self.tools.focus_filter().map_err(|error| error.to_string()),
-            // Enter in the focused filter keeps its text and releases focus;
-            // the filter is never reviewed.
-            Control::ApplyDraft if self.tools.filter_focused() => {
-                self.tools.release_filter();
-                Ok(())
-            }
             Control::PlacePalette(prototype) => self
                 .tools
                 .choose_placement(self.session.catalog(), &prototype)
@@ -4979,8 +4914,6 @@ impl Application {
             Control::CopyArea | Control::DropCopy => self.capture_control(&control),
             Control::Clear => self.action(Action::ClearSelection),
             Control::Delete => self.delete_selected(),
-            Control::Accept => self.action(Action::Accept),
-            Control::Cancel => self.action(Action::Cancel),
             Control::Undo => self.action(Action::Undo),
             Control::Redo => self.action(Action::Redo),
             Control::Nudge(delta) => self.nudge(delta),
@@ -5020,10 +4953,48 @@ impl Application {
                 self.tools.cancel();
                 Ok(())
             }
-            Control::Coordinates | Control::Field(_) | Control::ApplyDraft => {
-                self.draft_control(control)
-            }
+            Control::Coordinates | Control::Field(_) => self.draft_control(control),
         }
+    }
+
+    /// Apply the open draft (Enter, Apply, or a press elsewhere): its
+    /// action is dispatched, and saved at once. A draft that was not edited
+    /// just closes. A draft whose action is refused, by the tools or by the
+    /// session, stays open with its text, stamped again for the rebuilt
+    /// frame; one whose change was published closes, even when the rebuild
+    /// after it failed.
+    fn apply_draft(&mut self) -> Result<()> {
+        if !self.tools.draft_edited() {
+            self.tools.cancel();
+            return Ok(());
+        }
+        let kept = self.tools.keep_draft();
+        let action = if self.tools.zone_draft().is_some() {
+            self.zone_draft_action()
+        } else if self.tools.anchor_draft().is_some() {
+            self.anchor_draft_action()
+        } else if self.tools.portal_draft().is_some() {
+            self.portal_draft_action()
+        } else {
+            self.field_draft_action()
+        }?;
+        let depths = self.session.history().depths();
+        let result = self.action(action);
+        if result.is_err()
+            && self.session.history().depths() == depths
+            && let Some(kept) = kept
+        {
+            let inspected = inspector::inspect(
+                self.session.world(),
+                self.session.catalog(),
+                self.session.selection(),
+                self.session.generation(),
+                self.session.history().document().revision(),
+            );
+            self.tools.reopen_draft(kept, &inspected);
+            self.presented_generation = None;
+        }
+        result
     }
 
     /// Place mode's stamp controls: choose a stamp, turn it, mirror it.
@@ -5080,7 +5051,7 @@ impl Application {
         Ok(())
     }
 
-    /// The coordinate and field drafts: begin one, or review the open one.
+    /// The coordinate and field drafts: begin one.
     fn draft_control(&mut self, control: Control) -> Result<()> {
         let inspected = inspector::inspect(
             self.session.world(),
@@ -5102,23 +5073,38 @@ impl Application {
                     .begin_field(&inspected, &field, unavailable)
                     .map_err(|error| error.to_string())
             }
-            _ => {
-                let snapshot = self.tools.draft_snapshot().ok_or("no draft")?;
-                let layout = self
-                    .text
-                    .layout(&snapshot.display_text, 18.0, None)
-                    .map_err(|error| error.to_string())?;
-                if !layout.missing_glyphs().is_empty() {
-                    return Err("missing font glyphs: review blocked; draft preserved".into());
-                }
-                let unavailable = self.edit_unavailable()?;
-                let action = self
-                    .tools
-                    .build_action(&inspected, unavailable)
-                    .map_err(|error| error.to_string())?;
-                self.action(action)
-            }
+            _ => Err("not a draft to begin".into()),
         }
+    }
+
+    /// The action of the open coordinate or field draft: its glyphs must
+    /// all be in the font.
+    fn field_draft_action(&mut self) -> Result<Action> {
+        self.draft_glyphs()?;
+        let inspected = inspector::inspect(
+            self.session.world(),
+            self.session.catalog(),
+            self.session.selection(),
+            self.session.generation(),
+            self.session.history().document().revision(),
+        );
+        let unavailable = self.edit_unavailable()?;
+        self.tools
+            .build_action(&inspected, unavailable)
+            .map_err(|error| error.to_string())
+    }
+
+    /// Refuses an open draft whose text has a glyph the font lacks.
+    fn draft_glyphs(&mut self) -> Result<()> {
+        let snapshot = self.tools.draft_snapshot().ok_or("no draft")?;
+        let layout = self
+            .text
+            .layout(&snapshot.display_text, 18.0, None)
+            .map_err(|error| error.to_string())?;
+        if !layout.missing_glyphs().is_empty() {
+            return Err("missing font glyphs: not applied; draft preserved".into());
+        }
+        Ok(())
     }
 
     /// The zone overlay toggle, the zone palette rows and the zone
@@ -5223,23 +5209,14 @@ impl Application {
         self.action(action)
     }
 
-    /// Review the open new-anchor draft: its glyphs must all be in the
-    /// font, as for field drafts, then it becomes one Session action.
-    fn apply_anchor_draft(&mut self) -> Result<()> {
-        let snapshot = self.tools.draft_snapshot().ok_or("no draft")?;
-        let layout = self
-            .text
-            .layout(&snapshot.display_text, 18.0, None)
-            .map_err(|error| error.to_string())?;
-        if !layout.missing_glyphs().is_empty() {
-            return Err("missing font glyphs: review blocked; draft preserved".into());
-        }
+    /// The action of the open new-anchor draft: its glyphs must all be in
+    /// the font, as for field drafts.
+    fn anchor_draft_action(&mut self) -> Result<Action> {
+        self.draft_glyphs()?;
         let unavailable = self.edit_unavailable()?;
-        let action = self
-            .tools
+        self.tools
             .anchor_action(self.session.world(), self.session.catalog(), unavailable)
-            .map_err(|error| error.to_string())?;
-        self.action(action)
+            .map_err(|error| error.to_string())
     }
 
     /// The selected object's portal rows. Edits leave as Session actions;
@@ -5318,7 +5295,7 @@ impl Application {
             .pick(self.view.frame_revision, x, y, true)
             .map_err(|error| error.to_string())?
             .ok_or("no tile at this pixel: click a tile of the view, or press Esc")?;
-        let unavailable = self.blocked.is_some() || self.edit_pending()?;
+        let unavailable = self.blocked.is_some() || self.edit_paused()?;
         let action = self
             .tools
             .portal_pick_action(
@@ -5332,47 +5309,29 @@ impl Application {
         self.action(action)
     }
 
-    /// Review the open typed portal location: its glyphs must all be in
-    /// the font, as for field drafts, then it becomes one Session action.
-    fn apply_portal_draft(&mut self) -> Result<()> {
-        let snapshot = self.tools.draft_snapshot().ok_or("no draft")?;
-        let layout = self
-            .text
-            .layout(&snapshot.display_text, 18.0, None)
-            .map_err(|error| error.to_string())?;
-        if !layout.missing_glyphs().is_empty() {
-            return Err("missing font glyphs: review blocked; draft preserved".into());
-        }
+    /// The action of the open typed portal location: its glyphs must all
+    /// be in the font, as for field drafts.
+    fn portal_draft_action(&mut self) -> Result<Action> {
+        self.draft_glyphs()?;
         let unavailable = self.edit_unavailable()?;
-        let action = self
-            .tools
+        self.tools
             .portal_location_action(
                 self.session.world(),
                 self.session.catalog(),
                 self.session.selection(),
                 unavailable,
             )
-            .map_err(|error| error.to_string())?;
-        self.action(action)
+            .map_err(|error| error.to_string())
     }
 
-    /// Review the open zone draft: its glyphs must all be in the font, as
-    /// for field drafts, then it becomes one Session action.
-    fn apply_zone_draft(&mut self) -> Result<()> {
-        let snapshot = self.tools.draft_snapshot().ok_or("no draft")?;
-        let layout = self
-            .text
-            .layout(&snapshot.display_text, 18.0, None)
-            .map_err(|error| error.to_string())?;
-        if !layout.missing_glyphs().is_empty() {
-            return Err("missing font glyphs: review blocked; draft preserved".into());
-        }
+    /// The action of the open zone draft: its glyphs must all be in the
+    /// font, as for field drafts.
+    fn zone_draft_action(&mut self) -> Result<Action> {
+        self.draft_glyphs()?;
         let unavailable = self.edit_unavailable()?;
-        let action = self
-            .tools
+        self.tools
             .zone_action(self.session.world(), self.session.catalog(), unavailable)
-            .map_err(|error| error.to_string())?;
-        self.action(action)
+            .map_err(|error| error.to_string())
     }
 
     fn frame(&self, cells: bool) -> Result<FrameOutput> {
@@ -5444,7 +5403,7 @@ impl Application {
             "committed_revision":tilewright_editor_document::revision_hex(&self.session.history().document().revision()),
             "catalog_revision":tilewright_editor_document::revision_hex(&self.prepared.catalog_revision),
             "width":frame.width,"height":frame.height,"status":self.session.status().to_string(),
-            "toolkit":tilewright_editor_document::TOOLKIT_VERSION,"renderer":"0.7.3","pending":self.session.history().pending().is_some()
+            "toolkit":tilewright_editor_document::TOOLKIT_VERSION,"renderer":"0.7.3"
         });
         // Only while hovering with the Fill or Replace rule, so other frames
         // are unchanged.
@@ -5706,8 +5665,8 @@ impl Application {
 
     /// Terrain mode's Fill and Replace rules: hover a grass cell with Fill
     /// and the chosen sand, capture the preview; choose grass, hover sand
-    /// with Replace, capture; click to prepare it, capture the pending
-    /// review, Cancel. The World is unchanged; the brush rule and the
+    /// with Replace, capture; click to replace, capture the saved result,
+    /// Undo. The World is as it was; the brush rule and the
     /// terrain choice are restored.
     fn fill_demo(&mut self) -> Result<()> {
         self.control(Control::Terrain)?;
@@ -5746,7 +5705,7 @@ impl Application {
             self.capture("replace-preview")?;
             self.fill_at(replace.0, replace.1)?;
             self.capture("replace-pending")?;
-            self.action(Action::Cancel)
+            self.action(Action::Undo)
         })();
         self.tools.set_terrain_rule(TerrainRule::Brush);
         if let Some(choice) = chosen {
@@ -5762,8 +5721,8 @@ impl Application {
     /// and drag a 3x3 brush over the grass columns through the ordinary
     /// press, drag and release. The seed comes from the session's random
     /// source, which the demonstration seeds, so the drawn values are the
-    /// same on every run. Capture the live preview mid-gesture, the pending
-    /// review, accept it and capture the result; the brush and the terrain
+    /// same on every run. Capture the live preview mid-gesture and the
+    /// saved result, twice as before; the brush and the terrain
     /// choice are restored.
     fn scatter_demo(&mut self) -> Result<()> {
         self.control(Control::Terrain)?;
@@ -5803,7 +5762,6 @@ impl Application {
         self.tools.set_brush(brush);
         result?;
         self.capture("scatter")?;
-        self.action(Action::Accept)?;
         self.capture("scattered")?;
         if let Some(choice) = chosen {
             self.tools
@@ -5815,8 +5773,8 @@ impl Application {
 
     /// Terrain mode's Road rule: choose the last terrain of the palette (the
     /// sample's sand), click the road's points with a one-cell brush,
-    /// capture the preview, press Enter to review it, capture, accept and
-    /// capture the result; the rule and the brush are restored.
+    /// capture the preview, press Enter to build it and capture the result
+    /// (twice, as before); the rule and the brush are restored.
     fn road_demo(&mut self) -> Result<()> {
         self.control(Control::Terrain)?;
         let last = tools::terrain_palette(self.session.catalog())
@@ -5854,7 +5812,6 @@ impl Application {
             self.capture("road-preview")?;
             self.finish_road()?;
             self.capture("road")?;
-            self.action(Action::Accept)?;
             self.capture("road-built")
         })();
         self.tools.drop_road();
@@ -5866,7 +5823,7 @@ impl Application {
     /// Zone mode: capture the overlay and legend, then paint the last zone
     /// of the palette down a column with a one-cell brush through the
     /// ordinary press, drag and release, capturing the live preview
-    /// mid-gesture and the pending review, accept it and capture the result.
+    /// mid-gesture and the saved result (twice, as before).
     fn zone_demo(&mut self) -> Result<()> {
         self.control(Control::Zone)?;
         self.capture("zones")?;
@@ -5898,14 +5855,13 @@ impl Application {
         self.tools.set_brush(brush);
         result?;
         self.capture("zone-stroke")?;
-        self.action(Action::Accept)?;
         self.capture("zone-painted")
     }
 
     /// Zone management: rename a zone's display name, create a child zone
     /// and paint one tile with it, try to delete it while that tile holds
     /// it (the refusal is captured), undo the paint and delete it. Every
-    /// edit is reviewed and accepted through the ordinary controls.
+    /// edit is saved at once through the ordinary controls.
     fn zone_manage_demo(&mut self) -> Result<()> {
         self.control(Control::Zone)?;
         self.action(Action::ClearSelection)?;
@@ -5919,14 +5875,12 @@ impl Application {
             .map_err(|error| error.to_string())?;
         self.control(Control::ApplyDraft)?;
         self.capture("zone-rename")?;
-        self.action(Action::Accept)?;
         self.control(Control::ZoneCreate(Some(DEMO_RENAMED_ZONE.into())))?;
         self.tools
             .input(&format!("{DEMO_NEW_ZONE} {DEMO_NEW_ZONE_NAME}"))
             .map_err(|error| error.to_string())?;
         self.control(Control::ApplyDraft)?;
         self.capture("zone-create")?;
-        self.action(Action::Accept)?;
         // The new zone is in the palette: paint one tile with it.
         self.control(Control::ZonePalette(ZoneChoice::Zone(DEMO_NEW_ZONE.into())))?;
         let frame = self.frame(true)?;
@@ -5950,7 +5904,6 @@ impl Application {
             .and_then(|()| self.finish_stroke());
         self.tools.set_brush(brush);
         result?;
-        self.action(Action::Accept)?;
         self.capture("zone-created")?;
         // A tile holds it now: the window shows the Delete row disabled,
         // with the reasons under it, so a press on it does nothing. The
@@ -5966,10 +5919,8 @@ impl Application {
         }
         self.capture("zone-delete-refused")?;
         self.action(Action::Undo)?;
-        self.action(Action::Accept)?;
         self.control(Control::ZoneDelete)?;
         self.capture("zone-delete")?;
-        self.action(Action::Accept)?;
         self.capture("zone-deleted")
     }
 
@@ -5994,8 +5945,8 @@ impl Application {
     /// Anchor mode: capture the badges and the list, create an anchor on a
     /// selected tile, move it to another, show that the anchor a portal
     /// names cannot be deleted (the window's disabled row and its reasons
-    /// are captured), then delete the new one. Every edit is reviewed and
-    /// accepted through the ordinary controls.
+    /// are captured), then delete the new one. Every edit is saved at once
+    /// through the ordinary controls.
     fn anchor_demo(&mut self) -> Result<()> {
         self.control(Control::Anchor)?;
         self.action(Action::ClearSelection)?;
@@ -6007,13 +5958,11 @@ impl Application {
             .map_err(|error| error.to_string())?;
         self.control(Control::ApplyDraft)?;
         self.capture("anchor-create")?;
-        self.action(Action::Accept)?;
         self.capture("anchor-created")?;
         self.control(Control::AnchorChoose(DEMO_NEW_ANCHOR.into()))?;
         self.select_tile(DEMO_ANCHOR_MOVE)?;
         self.control(Control::AnchorMove)?;
         self.capture("anchor-move")?;
-        self.action(Action::Accept)?;
         // A portal names this one: the Delete row is disabled, with the
         // portals listed above it, so a press on it does nothing. The
         // capture shows that state; the Session's own refusal is tested.
@@ -6031,7 +5980,6 @@ impl Application {
         self.control(Control::AnchorChoose(DEMO_NEW_ANCHOR.into()))?;
         self.control(Control::AnchorDelete)?;
         self.capture("anchor-delete")?;
-        self.action(Action::Accept)?;
         self.capture("anchor-deleted")
     }
 
@@ -6071,9 +6019,9 @@ impl Application {
 
     /// Portals: select a gate, open its anchor list and retarget it to
     /// another anchor; select the other gate and pick a target tile by
-    /// click, first its own tile (reviewed with a warning, then cancelled)
-    /// and then another one; then clear that portal. Every edit is
-    /// reviewed and accepted through the ordinary controls.
+    /// click, first its own tile (saved with a warning, then undone) and
+    /// then another one; then clear that portal. Every edit is saved at
+    /// once through the ordinary controls.
     fn portal_demo(&mut self) -> Result<()> {
         self.select_object(DEMO_RETARGETED_GATE)?;
         self.capture("portal")?;
@@ -6084,7 +6032,6 @@ impl Application {
             anchor: DEMO_TARGET_ANCHOR.into(),
         })?;
         self.capture("portal-retarget")?;
-        self.action(Action::Accept)?;
         self.capture("portal-retargeted")?;
         self.select_object(DEMO_PICKED_GATE)?;
         let own = self
@@ -6098,15 +6045,13 @@ impl Application {
         self.capture("portal-pick")?;
         self.pick_portal_tile(own)?;
         self.capture("portal-tile-warning")?;
-        self.action(Action::Cancel)?;
+        self.action(Action::Undo)?;
         self.control(Control::PortalPick)?;
         self.pick_portal_tile(DEMO_PORTAL_TILE)?;
         self.capture("portal-tile")?;
-        self.action(Action::Accept)?;
         self.capture("portal-tile-set")?;
         self.control(Control::PortalClear)?;
         self.capture("portal-clear")?;
-        self.action(Action::Accept)?;
         self.capture("portal-cleared")
     }
 
@@ -6122,26 +6067,22 @@ impl Application {
                 self.capture("pending")?;
             }
             2 => {
-                self.action(Action::Cancel)?;
+                self.action(Action::Undo)?;
                 self.capture("cancel")?;
                 self.nudge([1, 0])?;
-                self.action(Action::Accept)?;
                 self.capture("after")?;
             }
             3 => {
                 self.action(Action::Undo)?;
-                self.action(Action::Accept)?;
                 self.capture("undo")?;
             }
             4 => {
                 self.action(Action::Redo)?;
-                self.action(Action::Accept)?;
                 self.capture("redo")?;
             }
             5 if grants_fields(self.session.catalog().editing()) => {
                 self.select_visible_object(Capability::Field)?;
                 self.field()?;
-                self.action(Action::Accept)?;
                 self.capture("field")?;
             }
             6 if !self.session.catalog().editing().terrain.is_empty() => {
@@ -6157,7 +6098,6 @@ impl Application {
                     .choose_terrain(self.session.catalog(), &choice.grid, &choice.prototype)
                     .map_err(|error| error.to_string())?;
                 self.paint()?;
-                self.action(Action::Accept)?;
                 self.capture("terrain")?;
                 self.stroke_preview_demo()?;
             }
@@ -6165,19 +6105,16 @@ impl Application {
                 self.select_visible_object(Capability::Delete)?;
                 self.delete_selected()?;
                 self.capture("delete")?;
-                self.action(Action::Accept)?;
                 self.capture("deleted")?;
             }
             8 if !tools::object_palette(self.session.catalog()).is_empty() => {
                 self.place_demo()?;
                 self.capture("place")?;
-                self.action(Action::Accept)?;
                 self.capture("placed")?;
             }
             9 if !tools::object_palette(self.session.catalog()).is_empty() => {
                 self.search_demo()?;
                 self.capture("search-place")?;
-                self.action(Action::Accept)?;
                 self.capture("search-placed")?;
             }
             10 if self.session.catalog().editing().zones.paint => self.zone_demo()?,
@@ -7024,17 +6961,7 @@ fn native_input_event(
             keycode: Some(key),
             repeat: false,
             ..
-        } => {
-            if matches!(key, Keycode::Return | Keycode::KpEnter)
-                && app.tools.draft_text().is_none()
-                && !app.displayed_input_ready()
-            {
-                return Some(Err(
-                    "accept waits for the current displayed pending diff".into()
-                ));
-            }
-            native_key(app, *key)
-        }
+        } => native_key(app, *key),
         _ => return None,
     })
 }
@@ -7103,6 +7030,22 @@ fn native_pointer_selection(
     // keeps its text; the press then does what it would do anyway.
     if app.tools.filter_focused() && hit != Hit::Control(Control::EditDraft) {
         app.tools.release_filter();
+    }
+    // A press anywhere but the open draft's own field and controls leaves
+    // the draft. An edited one is applied, as Enter applies it, and the
+    // press ends there: the frame was rebuilt, and nobody has seen it yet.
+    // A refused draft stays open with its refusal. One that was not edited
+    // is closed, and the press goes on.
+    if app.tools.draft_text().is_some()
+        && !matches!(
+            hit,
+            Hit::Control(Control::EditDraft | Control::ApplyDraft | Control::CancelDraft)
+        )
+    {
+        if app.tools.draft_edited() {
+            return app.control(Control::ApplyDraft);
+        }
+        app.tools.cancel();
     }
     match hit {
         Hit::Control(Control::EditDraft) => {
@@ -7251,7 +7194,7 @@ fn stroke_position(
 
 fn native_key(app: &mut Application, key: Keycode) -> Result<()> {
     if matches!(key, Keycode::Return | Keycode::KpEnter) && !app.displayed_input_ready() {
-        return Err("review/accept waits for the current displayed input".into());
+        return Err("Enter waits for the current displayed input".into());
     }
     // Text focus owns every key before global shortcuts. Unicode text arrives
     // exclusively through SDL TextInput, never by guessing keycode characters.
@@ -7292,7 +7235,7 @@ fn native_key(app: &mut Application, key: Keycode) -> Result<()> {
         return Ok(());
     }
     // A road being drawn owns Enter, Backspace and Esc before the global
-    // keys, and fences the keys that edit or review otherwise.
+    // keys, and fences the keys that edit otherwise.
     if app.tools.road().is_some()
         && let Some(result) = road_key(app, key)
     {
@@ -7302,9 +7245,7 @@ fn native_key(app: &mut Application, key: Keycode) -> Result<()> {
         return Ok(());
     }
     match key {
-        Keycode::Return | Keycode::KpEnter => app.action(Action::Accept),
         Keycode::Escape if app.copy_droppable() => app.control(Control::DropCopy),
-        Keycode::Escape => app.action(Action::Cancel),
         Keycode::Z => app.action(Action::Undo),
         Keycode::Y => app.action(Action::Redo),
         Keycode::R if !stamp_keys(app) => app.action(Action::Reopen),
@@ -7355,9 +7296,27 @@ fn native_key(app: &mut Application, key: Keycode) -> Result<()> {
     }
 }
 
-/// What Esc ends before it cancels a pending edit or drops a copy: an
-/// open portal step, then Copy area, then a non-empty palette filter.
-/// Whether it ended one.
+/// The status line after a change was saved: its first warning, or else
+/// its first note, and the key that reverses it: Z, or Y after an Undo
+/// (`undone`). The details below list every note.
+fn saved_status(notes: &[String], undone: bool) -> String {
+    let shown = notes
+        .iter()
+        .find(|note| note.starts_with("Warning:"))
+        .or_else(|| notes.first());
+    let reverse = if undone {
+        "Y redoes it."
+    } else {
+        "Z undoes it."
+    };
+    match shown {
+        None => "Changes saved. Ready to edit.".into(),
+        Some(note) => format!("Changes saved. {note} {reverse}"),
+    }
+}
+
+/// What Esc ends before it drops a copy: an open portal step, then Copy
+/// area, then a non-empty palette filter. Whether it ended one.
 fn escape_step(app: &mut Application) -> bool {
     let ended = app.tools.retire_portal() || app.escape_capture() || app.tools.clear_filter();
     if ended {
@@ -7392,7 +7351,7 @@ fn stamp_keys(app: &Application) -> bool {
 }
 
 /// Grade road's keys in Terrain mode: L levels (flattens), E evens out
-/// (smooths) the last accepted road. Every other key does nothing.
+/// (smooths) the last road built. Every other key does nothing.
 fn grade_key(app: &mut Application, key: Keycode) -> Result<()> {
     let grade = match key {
         Keycode::L => RoadGrade::Flatten,
@@ -7409,9 +7368,8 @@ fn grade_key(app: &mut Application, key: Keycode) -> Result<()> {
 /// Whether `control` applies while a road is drawn: those that keep the
 /// road (the brush, the overlays, a terrain or palette, the road's own rule
 /// row) or end it by design (a mode, another rule, a terrain or palette of
-/// another grid), and Accept, Cancel and a draft's own controls, which have
-/// nothing to act on then (a road click ends every draft, and no change is
-/// pending while a road is drawn). Everything that prepares an edit or
+/// another grid), and a draft's own controls, which have nothing to act on
+/// then (a road click ends every draft). Everything that prepares an edit or
 /// opens a draft or a pick step is refused, and laid out disabled. Place
 /// mode's rows (a prototype, a stamp, its turn and mirror) are refused
 /// too: a road is drawn only in Terrain mode, so they are never laid out
@@ -7440,16 +7398,13 @@ fn road_allows(control: &Control) -> bool {
             | Control::FavouriteRaise
             | Control::FavouriteRemove(_)
             | Control::Clear
-            | Control::Accept
-            | Control::Cancel
             | Control::EditDraft
             | Control::CancelDraft
     )
 }
 
-/// The keys a road being drawn takes: Enter finishes it into one pending
-/// change for Review (a second Enter, on the next displayed frame, accepts
-/// as usual), Backspace takes away its last point, Esc drops it (and does
+/// The keys a road being drawn takes: Enter builds it into one change,
+/// published at once, Backspace takes away its last point, Esc drops it (and does
 /// nothing else). Undo, redo, reopen and delete are refused. `None` for every other key: the brush keys, F, the mode keys,
 /// the overlays, pans and zooms keep their meaning.
 fn road_key(app: &mut Application, key: Keycode) -> Option<Result<()>> {

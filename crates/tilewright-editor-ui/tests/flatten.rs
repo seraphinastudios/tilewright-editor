@@ -3,7 +3,7 @@
 
 //! Flatten (`Action::FlattenHeights`): every covered cell of an existing
 //! chunk set to one recorded target height inside the catalog's
-//! `editing.heights` range, as one reviewed `terrain.set` on the `height`
+//! `editing.heights` range, as one `terrain.set` on the `height`
 //! grid. The fixture is a temporary copy of the neutral sample with a grant
 //! and generated heights; the committed sample has neither. The rule is
 //! compared, exhaustively over small ranges, with a reference written from
@@ -119,11 +119,16 @@ fn plan(
     )
     .map_err(|error| error.code())
 }
-/// The cells of the pending `terrain.set` on `height`, in order: `at`,
-/// value, expect.
-fn pending_cells(session: &Session) -> Vec<HeightChange> {
-    let sealed: Value =
-        serde_json::from_str(session.history().pending().unwrap().sealed()).unwrap();
+/// The sealed transaction a dry run of `action` prepares.
+fn sealed(session: &mut Session, action: Action) -> String {
+    session
+        .dry_run(action, |prepared| prepared.change.sealed().to_owned())
+        .unwrap()
+}
+/// The cells of the `terrain.set` on `height` a dry run of `action`
+/// prepares, in order: `at`, expect, value.
+fn prepared_cells(session: &mut Session, action: Action) -> Vec<HeightChange> {
+    let sealed: Value = serde_json::from_str(&sealed(session, action)).unwrap();
     let operations = sealed["operations"].as_array().unwrap();
     assert_eq!(operations.len(), 1);
     assert_eq!(operations[0]["op"], "terrain.set");
@@ -143,6 +148,7 @@ fn pending_cells(session: &Session) -> Vec<HeightChange> {
         .collect()
 }
 /// The committed height of plane cell `at` of chunk `0_0`.
+#[cfg(target_os = "linux")]
 fn height(session: &Session, [x, y]: [i64; 2]) -> i32 {
     let chunk = &session.world().planes()["main"].chunks[&(0, 0, 0)];
     chunk.heights[usize::try_from(y * 32 + x).unwrap()]
@@ -203,7 +209,6 @@ fn the_rule_matches_the_reference_for_every_small_range_and_target() {
     // the hard bound; targets across and past each, and past 1,024.
     let ranges = [(-6, 6), (-1, 1), (0, 3), (-20, -15), (5, 40), (-1024, 1024)];
     let targets: Vec<i32> = (-22..=42).chain([-1025, -1024, 1024, 1025]).collect();
-    let mut records = Records::default();
     let mut checked = 0;
     for (min, max) in ranges {
         let (_dir, mut session) = fixture_with(|root| {
@@ -226,18 +231,14 @@ fn the_rule_matches_the_reference_for_every_small_range_and_target() {
                 );
                 // What dispatch prepares is the plan, cell for cell.
                 if let Ok(changes) = &expected {
-                    session
-                        .dispatch(flatten(&session, stroke.clone(), target), &mut records)
-                        .unwrap();
-                    assert_eq!(&pending_cells(&session), changes);
-                    session.dispatch(Action::Cancel, &mut records).unwrap();
+                    let action = flatten(&session, stroke.clone(), target);
+                    assert_eq!(&prepared_cells(&mut session, action), changes);
                 }
                 checked += 1;
             }
         }
     }
     assert_eq!(checked, 6 * 3 * 69);
-    assert!(records.0.is_empty());
 }
 
 #[test]
@@ -276,11 +277,9 @@ fn cells_outside_the_range_are_flattened_into_it_whatever_their_distance() {
             .ends_with("or flatten it to a height in the range"),
         "{error}"
     );
-    session
-        .dispatch(flatten(&session, cells.clone(), 6), &mut records)
-        .unwrap();
+    let action = flatten(&session, cells.clone(), 6);
     assert_eq!(
-        pending_cells(&session),
+        prepared_cells(&mut session, action),
         [
             ([0, 0], i32::MAX, 6),
             ([1, 0], i32::MIN, 6),
@@ -289,57 +288,50 @@ fn cells_outside_the_range_are_flattened_into_it_whatever_their_distance() {
             ([5, 0], 0, 6),
         ]
     );
-    session.dispatch(Action::Cancel, &mut records).unwrap();
-    session
-        .dispatch(flatten(&session, cells, -6), &mut records)
-        .unwrap();
-    assert_eq!(pending_cells(&session).len(), 6);
+    let action = flatten(&session, cells, -6);
+    assert_eq!(prepared_cells(&mut session, action).len(), 6);
 }
 
 #[test]
 fn the_same_action_prepares_the_same_bytes() {
     let (dir, mut session) = fixture_with(|_| {});
     let mut other = open(dir.path());
-    let mut records = Records::default();
     let cells: Vec<[i64; 2]> = (0..8).flat_map(|x| (0..6).map(move |y| [x, y])).collect();
     let action = flatten(&session, cells, 2);
-    session.dispatch(action.clone(), &mut records).unwrap();
-    other.dispatch(action.clone(), &mut records).unwrap();
-    let first = session.history().pending().unwrap().sealed().to_owned();
-    assert_eq!(other.history().pending().unwrap().sealed(), first);
-    session.dispatch(Action::Cancel, &mut records).unwrap();
-    session.dispatch(action, &mut records).unwrap();
-    assert_eq!(session.history().pending().unwrap().sealed(), first);
+    let first = sealed(&mut session, action.clone());
+    assert_eq!(sealed(&mut other, action.clone()), first);
+    assert_eq!(sealed(&mut session, action), first);
 }
 
-// Publication is checked, which only Linux provides (see `session.rs`).
 #[cfg(target_os = "linux")]
 #[test]
-fn an_accepted_flatten_holds_its_target_and_undoes_in_one_step() {
+fn a_published_flatten_holds_its_target_and_undoes_in_one_step() {
     let (dir, mut session) = fixture_with(|_| {});
     let mut records = Records::default();
     let original = fs::read(dir.path().join(CHUNK)).unwrap();
     let cells: Vec<[i64; 2]> = (0..8).flat_map(|x| (0..6).map(move |y| [x, y])).collect();
+    // Publication is checked, which only Linux provides (see `session.rs`).
+    if !cfg!(target_os = "linux") {
+        return;
+    }
     session
         .dispatch(flatten(&session, cells.clone(), -4), &mut records)
         .unwrap();
-    session.dispatch(Action::Accept, &mut records).unwrap();
     for &at in &cells {
         assert_eq!(height(&session, at), -4, "{at:?}");
     }
     assert_eq!(height(&session, [8, 0]), generated([8, 0]));
-    let accepted = fs::read(dir.path().join(CHUNK)).unwrap();
+    let published = fs::read(dir.path().join(CHUNK)).unwrap();
     let after = revision(&session);
     session.dispatch(Action::Undo, &mut records).unwrap();
-    session.dispatch(Action::Accept, &mut records).unwrap();
     assert_eq!(fs::read(dir.path().join(CHUNK)).unwrap(), original);
     for &at in &cells {
         assert_eq!(height(&session, at), generated(at), "{at:?}");
     }
     session.dispatch(Action::Redo, &mut records).unwrap();
-    session.dispatch(Action::Accept, &mut records).unwrap();
     assert_eq!(revision(&session), after);
-    assert_eq!(fs::read(dir.path().join(CHUNK)).unwrap(), accepted);
+    assert_eq!(fs::read(dir.path().join(CHUNK)).unwrap(), published);
+    assert_eq!(records.0.len(), 3);
 }
 
 #[cfg(target_os = "linux")]
@@ -358,21 +350,22 @@ fn a_flatten_to_zero_of_every_height_removes_the_grid_and_undo_restores_it() {
     });
     let mut session = open(dir.path());
     let mut records = Records::default();
-    session
-        .dispatch(
-            flatten(&session, vec![[0, 0], [1, 1], [3, 2]], 0),
-            &mut records,
-        )
-        .unwrap();
-    assert_eq!(pending_cells(&session), [([0, 0], 5, 0), ([3, 2], -2, 0)]);
-    session.dispatch(Action::Accept, &mut records).unwrap();
+    let action = flatten(&session, vec![[0, 0], [1, 1], [3, 2]], 0);
+    assert_eq!(
+        prepared_cells(&mut session, action.clone()),
+        [([0, 0], 5, 0), ([3, 2], -2, 0)]
+    );
+    // Publication is checked, which only Linux provides (see `session.rs`).
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    session.dispatch(action, &mut records).unwrap();
     let chunk: Value = serde_json::from_slice(&fs::read(dir.path().join(CHUNK)).unwrap()).unwrap();
     assert!(chunk["terrain"].get("height").is_none());
     // The chunk is the sample's own again, which had no grid.
     assert_eq!(chunk, plain);
     // Undo brings the grid back, exactly.
     session.dispatch(Action::Undo, &mut records).unwrap();
-    session.dispatch(Action::Accept, &mut records).unwrap();
     assert_eq!(height(&session, [0, 0]), 5);
     assert_eq!(height(&session, [3, 2]), -2);
     let chunk: Value = serde_json::from_slice(&fs::read(dir.path().join(CHUNK)).unwrap()).unwrap();
@@ -445,8 +438,7 @@ fn far_layer(far: i32, fits: i32, past: i32) {
         walkable: false,
         expected,
     };
-    session.dispatch(to(fits), &mut records).unwrap();
-    session.dispatch(Action::Cancel, &mut records).unwrap();
+    session.dry_run(to(fits), |_| ()).unwrap();
     let error = session.dispatch(to(past), &mut records).unwrap_err();
     assert_eq!(error.code(), RefusalCode::TargetUnsupported);
     assert_eq!(
@@ -459,7 +451,7 @@ fn far_layer(far: i32, fits: i32, past: i32) {
 }
 
 #[test]
-fn refusals_carry_their_codes_and_messages_and_leave_nothing_pending() {
+fn refusals_carry_their_codes_and_messages_and_leave_nothing_prepared() {
     let (_dir, mut session) = fixture_with(|_| {});
     let mut records = Records::default();
     let expected = revision(&session);
@@ -551,18 +543,10 @@ fn refusals_carry_their_codes_and_messages_and_leave_nothing_pending() {
     // The ends of the range are targets.
     for target in [-6, 6] {
         session
-            .dispatch(with("main", 0, vec![[0, 1]], target), &mut records)
+            .dry_run(with("main", 0, vec![[0, 1]], target), |_| ())
             .unwrap();
-        session.dispatch(Action::Cancel, &mut records).unwrap();
     }
-    // A pending change fences a flatten.
-    session
-        .dispatch(with("main", 0, vec![[0, 1]], 6), &mut records)
-        .unwrap();
-    let error = session
-        .dispatch(with("main", 0, vec![[0, 2]], 6), &mut records)
-        .unwrap_err();
-    assert_eq!(error.code(), RefusalCode::PendingExists);
+    assert!(records.0.is_empty());
 }
 
 #[test]
