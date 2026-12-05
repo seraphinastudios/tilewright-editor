@@ -3,8 +3,9 @@
 
 //! Edits refused while the session cannot prepare one say why, in the
 //! session's own words ([`tilewright_editor_ui::Session::prepare_refusal`]),
-//! not as if an edit were pending: a blocked session, and one whose History
-//! needs a reload after an uncertain publication (its change still pending).
+//! not as if editing were merely paused: a blocked session, and one whose
+//! History needs a reload after an uncertain publication (the change it
+//! tried to publish kept for inspection).
 use super::shared_string_field::route;
 use super::{acknowledge_ui, input_key};
 use crate::prototype::Application;
@@ -14,7 +15,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use tilewright_editor_commands::RecoveryStore;
 use tilewright_editor_preview::SelectionKey;
-use tilewright_editor_ui::{Action, PENDING_EDIT, PrepareRefusal, SessionPhase};
+use tilewright_editor_ui::{Action, PrepareRefusal, SessionPhase};
 
 /// The words dispatch refuses every edit with in a blocked session.
 pub(super) const BLOCKED: &str = "session blocked: inspect recovery and reopen explicitly";
@@ -78,30 +79,32 @@ pub(super) fn block(world: &Path, app: &mut Application) {
     assert!(app.session.history().pending().is_none());
 }
 
-/// Prepare a move of `marker_2` and accept it while another writer changes
-/// the source: History needs a reload and the change stays pending.
+/// Dispatch a move of `marker_2` while another writer changes the source
+/// once recovery is retained: the publication is uncertain, History needs
+/// a reload and the session keeps the change for inspection.
 pub(super) fn need_reload(world: &Path, app: &mut Application) {
     let expected = app.session.history().document().revision();
-    app.session
-        .dispatch(
-            Action::Move {
-                uid: "marker_2".into(),
-                x: 2,
-                y: 5,
-                expected,
-            },
-            &mut Records,
-        )
-        .unwrap();
     let mut writer = ConcurrentEdit {
         chunk: world.join("planes/main/layers/0/0_0.jsonc"),
     };
-    assert!(app.session.dispatch(Action::Accept, &mut writer).is_err());
+    assert!(
+        app.session
+            .dispatch(
+                Action::Move {
+                    uid: "marker_2".into(),
+                    x: 2,
+                    y: 5,
+                    expected,
+                },
+                &mut writer,
+            )
+            .is_err()
+    );
     assert!(app.session.history().needs_reload());
     assert!(app.session.history().pending().is_some());
 }
 
-/// The open draft's Review and Enter, and a tool edit (Delete), each
+/// The open draft's Apply and Enter, and a tool edit (Delete), each
 /// refused with `reason`; the draft keeps its text and nothing changes.
 fn refused_with(app: &mut Application, reason: &str, label: &str) {
     acknowledge_ui(app);
@@ -110,8 +113,8 @@ fn refused_with(app: &mut Application, reason: &str, label: &str) {
         .history()
         .pending()
         .map(|p| p.inverse().to_owned());
-    let review = app.control(Control::ApplyDraft).unwrap_err();
-    assert_eq!(review, reason, "{label}: Review");
+    let apply = app.control(Control::ApplyDraft).unwrap_err();
+    assert_eq!(apply, reason, "{label}: Apply");
     assert_eq!(app.tools.draft_text(), Some("4,4"), "{label}: kept");
     acknowledge_ui(app);
     let mut input = crate::native_input::NativeInput::new(7);
@@ -147,34 +150,15 @@ fn a_blocked_session_says_it_is_blocked() {
     refused_with(&mut app, BLOCKED, "blocked");
 }
 
-/// A session whose History needs a reload says it is blocked, though its
-/// change is still pending: Accept and Cancel are refused too.
+/// A session whose History needs a reload after an uncertain publication
+/// says it is blocked, in its own words, though it keeps the change it
+/// tried to publish.
 #[test]
 fn a_session_needing_a_reload_says_it_is_blocked() {
     let (temporary, mut app) = drafted();
     need_reload(&temporary.path().join("world"), &mut app);
     assert_eq!(app.session.prepare_refusal(), Some(PrepareRefusal::Blocked));
     refused_with(&mut app, BLOCKED, "needs reload");
-}
-
-/// A pending change keeps today's words.
-#[test]
-fn a_pending_change_keeps_its_words() {
-    let (_temporary, mut app) = drafted();
-    let expected = app.session.history().document().revision();
-    app.session
-        .dispatch(
-            Action::Move {
-                uid: "marker_2".into(),
-                x: 2,
-                y: 5,
-                expected,
-            },
-            &mut Records,
-        )
-        .unwrap();
-    assert_eq!(app.session.prepare_refusal(), Some(PrepareRefusal::Pending));
-    refused_with(&mut app, PENDING_EDIT, "pending");
 }
 
 /// A stroke released after the session became blocked mid-drag (or its
@@ -264,6 +248,7 @@ fn placing_in_a_blocked_session_says_why() {
     block(&temporary.path().join("world"), &mut app);
     assert_eq!(click(&mut app, [4, 1]).unwrap_err(), BLOCKED);
     assert!(app.session.history().pending().is_none());
+    assert_eq!(app.session.history().depths(), (0, 0));
 }
 
 /// A press starting Copy area's rectangle in a blocked session copies

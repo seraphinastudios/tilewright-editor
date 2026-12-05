@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 //! Edits refused while rendering pauses editing say so in the pause's own
-//! words, not as if an edit were pending: the Delete key, a stroke's
+//! words: the Delete key, a stroke's
 //! release, and the anchor and portal edits.
 use super::acknowledge_ui;
 use super::anchors::{click_object, click_tile};
@@ -19,9 +19,9 @@ fn pause(app: &mut Application) {
     acknowledge_ui(app);
 }
 
-/// The Delete key on a selected object while paused, with nothing
-/// pending: refused with the pause's reason, the
-/// selection kept; once the pause ends the same key prepares the removal.
+/// The Delete key on a selected object while paused: refused with the
+/// pause's reason, the selection kept; once the pause ends the same key
+/// saves the removal.
 #[test]
 fn the_delete_key_while_paused_says_why() {
     let (_temporary, mut app) = zone_application(|_| {});
@@ -33,15 +33,15 @@ fn the_delete_key_while_paused_says_why() {
     let error = route(&mut app, &key(Keycode::Delete)).unwrap_err();
     assert_eq!(error, PAUSED);
     assert_eq!(app.session.selection().cloned(), selected);
-    assert!(app.session.history().pending().is_none());
+    assert_eq!(app.session.history().depths(), (0, 0));
     app.blocked = None;
     acknowledge_ui(&mut app);
     route(&mut app, &key(Keycode::Delete)).unwrap();
-    assert!(app.session.history().pending().is_some());
+    assert_eq!(app.session.history().depths(), (1, 0));
 }
 
 /// A stroke released after editing paused mid-drag (a frame that could
-/// not be shown) prepares nothing, in the pause's words, and ends.
+/// not be shown) saves nothing, in the pause's words, and ends.
 #[test]
 fn a_stroke_released_while_paused_says_why() {
     let (_temporary, mut app) = sculpt_application(|root| heights(root, -64, 64, |_, _| 0));
@@ -50,17 +50,17 @@ fn a_stroke_released_while_paused_says_why() {
     pause(&mut app);
     assert_eq!(release(&mut app, [1, 1]).unwrap_err(), PAUSED);
     assert!(app.tools.stroke().is_none());
-    assert!(app.session.history().pending().is_none());
-    // Once the pause ends the next stroke prepares its change.
+    assert_eq!(app.session.history().depths(), (0, 0));
+    // Once the pause ends the next stroke saves its change.
     app.blocked = None;
     acknowledge_ui(&mut app);
     drag(&mut app, [1, 1], &[]);
     release(&mut app, [1, 1]).unwrap();
-    assert!(app.session.history().pending().is_some());
+    assert_eq!(app.session.history().depths(), (1, 0));
 }
 
 /// Anchor Move and Delete and the portal rows while paused: each refused
-/// with the pause's reason, nothing prepared; choosing an anchor stays
+/// with the pause's reason, nothing saved; choosing an anchor stays
 /// open.
 #[test]
 fn anchor_and_portal_edits_while_paused_say_why() {
@@ -79,7 +79,7 @@ fn anchor_and_portal_edits_while_paused_say_why() {
     }
     app.control(Control::AnchorChoose("arrival".into()))
         .unwrap();
-    assert!(app.session.history().pending().is_none());
+    assert_eq!(app.session.history().depths(), (0, 0));
     app.blocked = None;
     app.control(Control::Select).unwrap();
     click_object(&mut app, "gate_east");
@@ -100,5 +100,5 @@ fn anchor_and_portal_edits_while_paused_say_why() {
         );
         assert_eq!(app.tools.portal_step(), None, "{control:?}");
     }
-    assert!(app.session.history().pending().is_none());
+    assert_eq!(app.session.history().depths(), (0, 0));
 }

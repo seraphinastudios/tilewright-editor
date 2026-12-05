@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 //! A field value stored with line breaks: shown as markers on one line,
-//! edited through real SDL events, reviewed with the real characters.
+//! edited through real SDL events, saved with the real characters.
 use super::{acknowledge_ui, application_with_source, input_key, modified_input_key};
 use crate::prototype::Application;
 use crate::workspace_ui::{Control, WorkspaceUi};
@@ -117,7 +117,7 @@ fn stored_breaks_show_as_markers_on_one_line_in_the_row_and_the_draft() {
             .is_file()
     );
     // Showing it changed nothing.
-    assert!(app.session.history().pending().is_none());
+    assert_eq!(app.session.history().depths(), (0, 0));
     assert_eq!(label(&app), STORED);
 }
 
@@ -191,7 +191,8 @@ fn arrows_step_over_a_marker_and_backspace_and_delete_remove_one_character() {
     }
     acknowledge_ui(&mut app);
     app.control(Control::ApplyDraft).unwrap();
-    assert!(app.session.history().pending().is_some());
+    assert!(app.session.history().pending().is_none());
+    assert_eq!(app.session.history().depths(), (1, 0));
     // The kept paragraph separator is valid stored data and is not removed.
     assert_eq!(label(&app).as_bytes(), "Trailmarker\u{2029}".as_bytes());
 }

@@ -3,7 +3,7 @@
 
 //! Zone management through real SDL pointer, key and text events: the zone
 //! inspector, the display-name and new-zone drafts, the parent list and
-//! deletion, each reviewed and accepted as one World change.
+//! deletion, each saved at once as one World change.
 use super::acknowledge_ui;
 use super::zones::{button, key, route, sidebar_texts, zone_application};
 use crate::prototype::Application;
@@ -98,7 +98,7 @@ pub(super) fn review_has(app: &mut Application, line: &str) -> bool {
 
 #[test]
 #[allow(clippy::too_many_lines)]
-fn a_display_name_edit_through_sdl_events_is_one_reviewed_change() {
+fn a_display_name_edit_through_sdl_events_is_one_saved_change() {
     let (temporary, mut app) = zone_application(|_| {});
     let path = temporary.path().join(ZONES);
     let original = fs::read(&path).unwrap();
@@ -162,17 +162,13 @@ fn a_display_name_edit_through_sdl_events_is_one_reviewed_change() {
     assert_eq!(app.tools.draft_text(), Some("Open meadow"));
     enter(&mut app);
     assert!(app.tools.draft_text().is_none());
-    assert!(app.session.history().pending().is_some());
+    assert!(app.session.history().pending().is_none());
     assert!(review_has(
         &mut app,
         "Renames zone meadow from 'Quiet meadow' to 'Open meadow'."
     ));
-    // Pending: the legend already shows the new inherited names; nothing
-    // is written yet.
+    // Saved at once: the legend shows the new inherited names.
     assert!(sidebar_texts(&mut app).contains(&"meadow.pond = Open meadow (4)".to_owned()));
-    assert_eq!(fs::read(&path).unwrap(), original);
-    assert!(app.recovery.records().is_empty());
-    enter(&mut app);
     assert_eq!(app.recovery.records().len(), 1);
     let changed = fs::read(&path).unwrap();
     assert!(String::from_utf8_lossy(&changed).contains("\"name\": \"Open meadow\""));
@@ -180,11 +176,9 @@ fn a_display_name_edit_through_sdl_events_is_one_reviewed_change() {
     // Z undoes it byte for byte, Y redoes it.
     acknowledge_ui(&mut app);
     route(&mut app, &key(Keycode::Z)).unwrap();
-    enter(&mut app);
     assert_eq!(fs::read(&path).unwrap(), original);
     acknowledge_ui(&mut app);
     route(&mut app, &key(Keycode::Y)).unwrap();
-    enter(&mut app);
     assert_eq!(fs::read(&path).unwrap(), changed);
     assert_eq!(app.recovery.records().len(), 3);
     // An empty draft clears the name.
@@ -198,9 +192,15 @@ fn a_display_name_edit_through_sdl_events_is_one_reviewed_change() {
         &mut app,
         "Removes the display name 'Open meadow' of zone meadow"
     ));
+    assert!(
+        !fs::read_to_string(&path)
+            .unwrap()
+            .contains("\"name\": \"Open meadow\"")
+    );
+    // Z puts the name back.
     acknowledge_ui(&mut app);
-    route(&mut app, &key(Keycode::Escape)).unwrap();
-    assert!(app.session.history().pending().is_none());
+    route(&mut app, &key(Keycode::Z)).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), changed);
 }
 
 #[test]
@@ -242,7 +242,6 @@ fn the_parent_list_leaves_out_the_zone_and_its_descendants() {
     press(&mut app, &Control::ZoneParent(Some("path".into())));
     assert!(!app.tools.parent_choices_open(), "a choice closes the list");
     assert!(review_has(&mut app, "Moves zone meadow.pond under path."));
-    enter(&mut app);
     let text = fs::read_to_string(&path).unwrap();
     assert!(text.contains("\"parent\": \"path\""), "{text}");
     assert_eq!(
@@ -256,7 +255,6 @@ fn the_parent_list_leaves_out_the_zone_and_its_descendants() {
         &mut app,
         "Makes zone meadow.pond a top-level zone."
     ));
-    enter(&mut app);
     assert!(
         app.session.world().planes()["main"].zones["meadow.pond"]
             .parent
@@ -267,7 +265,7 @@ fn the_parent_list_leaves_out_the_zone_and_its_descendants() {
 
 #[test]
 #[allow(clippy::too_many_lines)]
-fn a_new_zone_is_typed_reviewed_painted_and_deleted_once_unused() {
+fn a_new_zone_is_typed_saved_painted_and_deleted_once_unused() {
     let (temporary, mut app) = zone_application(|_| {});
     let path = temporary.path().join(ZONES);
     let original = fs::read(&path).unwrap();
@@ -297,8 +295,8 @@ fn a_new_zone_is_typed_reviewed_painted_and_deleted_once_unused() {
         &mut app,
         "Creates zone path.bridge under path, named 'Old bridge'."
     ));
-    // The legend lists it while pending, with a swatch from the same tints
-    // as the overlay.
+    // Saved at once: the legend lists it, with a swatch from the same
+    // tints as the overlay.
     let tints = zones::plane_tints(&app.session.world().planes()["main"])
         .into_iter()
         .map(|(zone, tint)| (zone.to_owned(), tint))
@@ -320,19 +318,19 @@ fn a_new_zone_is_typed_reviewed_painted_and_deleted_once_unused() {
             "{zone}"
         );
     }
-    // Cancel: the legend is as before.
+    // Z undoes it: the legend is as before.
     acknowledge_ui(&mut app);
-    route(&mut app, &key(Keycode::Escape)).unwrap();
+    route(&mut app, &key(Keycode::Z)).unwrap();
     app.refresh_ui();
     assert_eq!(swatch(&app, "path.bridge"), None);
     assert_eq!(fs::read(&path).unwrap(), original);
-    // Again, and accept.
+    // Again.
     press(&mut app, &Control::ZoneCreate(Some("path".into())));
     acknowledge_ui(&mut app);
     type_text(&mut app, "path.bridge Old bridge");
     enter(&mut app);
-    enter(&mut app);
-    assert_eq!(app.recovery.records().len(), 1);
+    // The create, its Undo and the create again.
+    assert_eq!(app.recovery.records().len(), 3);
     tilewright_source::load(&temporary.path().join("world")).unwrap();
     // Paint one tile with it through the brush.
     choose(&mut app, "path.bridge");
@@ -340,7 +338,6 @@ fn a_new_zone_is_typed_reviewed_painted_and_deleted_once_unused() {
     let at = super::cell_pixel(&mut app, 3, 3);
     route(&mut app, &button(true, at)).unwrap();
     route(&mut app, &button(false, at)).unwrap();
-    enter(&mut app);
     assert_eq!(
         zones::cell_zone(&app.session.world().planes()["main"], 0, 3, 3),
         Some("path.bridge")
@@ -351,17 +348,15 @@ fn a_new_zone_is_typed_reviewed_painted_and_deleted_once_unused() {
     assert!(all_texts(&mut app).contains(&"In use: 1 tile in 1 chunk".to_owned()));
     let error = app.control(Control::ZoneDelete).unwrap_err();
     assert!(error.contains("1 tile holds it"), "{error}");
-    assert!(app.session.history().pending().is_none());
+    assert_eq!(app.session.history().depths(), (2, 0));
     // Undo the paint: unused, so the row deletes it.
     acknowledge_ui(&mut app);
     route(&mut app, &key(Keycode::Z)).unwrap();
-    enter(&mut app);
     assert!(all_texts(&mut app).contains(&"Delete zone (unused)".to_owned()));
     press(&mut app, &Control::ZoneDelete);
     assert!(review_has(&mut app, "Deletes unused zone path.bridge."));
-    enter(&mut app);
     assert_eq!(fs::read(&path).unwrap(), original);
-    assert_eq!(app.recovery.records().len(), 4);
+    assert_eq!(app.recovery.records().len(), 6);
     tilewright_source::load(&temporary.path().join("world")).unwrap();
 }
 
@@ -395,7 +390,7 @@ fn without_manage_there_are_no_management_rows_and_manage_alone_inspects() {
         assert_eq!(row_enabled(&mut app, &control), None, "{control:?}");
         assert!(app.control(control).is_err());
     }
-    assert!(app.session.history().pending().is_none());
+    assert_eq!(app.session.history().depths(), (0, 0));
     // Manage only: rows choose a zone to inspect; nothing paints.
     let (_temporary, mut app) = zone_application(edit(false, true));
     route(&mut app, &key(Keycode::N)).unwrap();
@@ -411,7 +406,7 @@ fn without_manage_there_are_no_management_rows_and_manage_alone_inspects() {
     let at = super::cell_pixel(&mut app, 3, 3);
     route(&mut app, &button(true, at)).unwrap();
     route(&mut app, &button(false, at)).unwrap();
-    assert!(app.session.history().pending().is_none());
+    assert_eq!(app.session.history().depths(), (0, 0));
 }
 
 #[test]
@@ -441,7 +436,7 @@ fn a_focused_zone_draft_consumes_global_shortcuts() {
     assert_eq!(app.tools.draft_text(), Some(draft.as_str()));
     assert_eq!(app.tools.mode(), ToolMode::Zone);
     assert_eq!(app.session.generation(), generation);
-    assert!(app.session.history().pending().is_none());
+    assert_eq!(app.session.history().depths(), (0, 0));
     acknowledge_ui(&mut app);
     route(&mut app, &key(Keycode::Escape)).unwrap();
     assert!(app.tools.draft_text().is_none());
@@ -466,10 +461,9 @@ fn a_stored_line_break_in_a_zone_name_shows_as_a_marker_and_stays_exact() {
     let snapshot = app.tools.draft_snapshot().unwrap();
     assert!(snapshot.display_text.contains(LINE_BREAK_MARKER));
     assert!(!snapshot.display_text.contains('\n'));
-    // Appending keeps the stored break; the review shows the exact edit.
+    // Appending keeps the stored break; the edit is saved exactly.
     acknowledge_ui(&mut app);
     type_text(&mut app, " way");
-    enter(&mut app);
     enter(&mut app);
     assert_eq!(
         app.session.world().planes()["main"].zones["path"]
@@ -504,8 +498,10 @@ fn switching_zones_ends_an_open_zone_draft_and_the_next_edit_targets_the_new_zon
         &mut app,
         "Renames zone path from 'Stone path' to 'Wide path'."
     ));
+    // Z undoes it.
     acknowledge_ui(&mut app);
-    route(&mut app, &key(Keycode::Escape)).unwrap();
+    route(&mut app, &key(Keycode::Z)).unwrap();
+    assert_eq!(app.session.history().depths(), (0, 1));
     // The same for a new-zone draft.
     press(&mut app, &Control::ZoneCreate(Some("path".into())));
     choose(&mut app, "meadow");
@@ -520,7 +516,6 @@ fn a_deleted_or_uncreated_chosen_zone_is_no_longer_chosen() {
     acknowledge_ui(&mut app);
     type_text(&mut app, "north");
     enter(&mut app);
-    enter(&mut app);
     choose(&mut app, "north");
     assert_eq!(
         app.tools.zone_choice(),
@@ -529,8 +524,6 @@ fn a_deleted_or_uncreated_chosen_zone_is_no_longer_chosen() {
     // Undoing the creation: the choice goes with the zone.
     acknowledge_ui(&mut app);
     route(&mut app, &key(Keycode::Z)).unwrap();
-    assert_eq!(app.tools.zone_choice(), None, "already in the pending undo");
-    enter(&mut app);
     assert_eq!(app.tools.zone_choice(), None);
     // A press on the map now only selects the tile: nothing is painted.
     acknowledge_ui(&mut app);
@@ -538,13 +531,12 @@ fn a_deleted_or_uncreated_chosen_zone_is_no_longer_chosen() {
     route(&mut app, &button(true, at)).unwrap();
     route(&mut app, &button(false, at)).unwrap();
     assert!(app.tools.stroke().is_none());
-    assert!(app.session.history().pending().is_none());
+    assert_eq!(app.session.history().depths(), (0, 1));
     // Redo it, choose it and delete it: the same.
     acknowledge_ui(&mut app);
     route(&mut app, &key(Keycode::Y)).unwrap();
-    enter(&mut app);
     choose(&mut app, "north");
     press(&mut app, &Control::ZoneDelete);
-    enter(&mut app);
+    assert_eq!(app.session.history().depths(), (2, 0));
     assert_eq!(app.tools.zone_choice(), None);
 }

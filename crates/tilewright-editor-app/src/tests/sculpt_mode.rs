@@ -4,7 +4,7 @@
 //! Sculpt mode through real SDL pointer and key events, on the CPU scene
 //! path: offered only with `editing.heights`, it shows the height tint and
 //! puts it back, a drag previews with centre marks exactly the cells its
-//! release changes, the release is one reviewed `adjust_heights` by the
+//! release changes, the release is one saved `adjust_heights` by the
 //! signed step, and the status line says what is left out or why the
 //! engine refuses. Every world is a temporary copy of the MIT neutral
 //! sample with a grant and generated heights; the committed sample has
@@ -78,7 +78,7 @@ pub(super) fn sculpt_application(prepare: impl FnOnce(&Path)) -> (tempfile::Temp
     (temporary, app)
 }
 
-/// The committed (or, while pending, the shown) height of tile `x, y`.
+/// The shown height of tile `x, y`: the committed one.
 pub(super) fn height(app: &Application, x: i64, y: i64) -> i32 {
     let plane = &app.session.world().planes()["main"];
     tilewright_editor_ui::heights::cell_height(plane, 0, x, y).unwrap()
@@ -251,7 +251,7 @@ fn entering_shows_the_height_tint_and_leaving_puts_it_back() {
 
 /// A drag of a 3 x 3 brush from (1, 2) to (3, 2), raising by 8, in the
 /// projection `prepare` sets up: the marks are exactly the engine's
-/// changes, the release prepares exactly those and Accept writes them.
+/// changes, the release saves exactly those at once.
 fn raise_previews_and_applies(prepare: impl FnOnce(&Path)) {
     let (temporary, mut app) = sculpt_application(|root| {
         heights(root, -64, 64, |x, y| x - y);
@@ -275,29 +275,26 @@ fn raise_previews_and_applies(prepare: impl FnOnce(&Path)) {
     );
     assert_eq!(
         app.status_label(),
-        "Raising 15 cells by 8, 15 to change; release to review."
+        "Raising 15 cells by 8, 15 to change; release to apply."
     );
-    assert!(app.session.history().pending().is_none());
+    assert_eq!(app.session.history().depths(), (0, 0));
     let before: Vec<i32> = covered.iter().map(|&[x, y]| height(&app, x, y)).collect();
     release(&mut app, [3, 2]).unwrap();
-    // One pending reviewed change, nothing written; the marks are gone.
-    assert!(app.session.history().pending().is_some());
-    assert_eq!(fs::read(&chunk).unwrap(), original);
+    // One saved change, written at once; the marks are gone.
+    assert!(app.session.history().pending().is_none());
+    assert_eq!(app.session.history().depths(), (1, 0));
+    assert_eq!(app.recovery.records().len(), 1);
+    assert_ne!(fs::read(&chunk).unwrap(), original);
     assert!(marks(&mut app).is_empty());
     for (&[x, y], before) in covered.iter().zip(&before) {
         assert_eq!(height(&app, x, y), before + 8, "({x}, {y})");
     }
-    // During Review the tint shows the pending heights.
+    // The tint shows the saved heights.
     assert!(
         sidebar_texts(&mut app).contains(&"Heights -5 to 11".to_owned()),
         "{:?}",
         sidebar_texts(&mut app)
     );
-    acknowledge_ui(&mut app);
-    route(&mut app, &key(Keycode::Return)).unwrap();
-    assert!(app.session.history().pending().is_none());
-    assert_eq!(app.recovery.records().len(), 1);
-    assert_ne!(fs::read(&chunk).unwrap(), original);
     // The inspector line follows.
     app.action(Action::Select {
         generation: app.view.frame_revision,
@@ -311,12 +308,10 @@ fn raise_previews_and_applies(prepare: impl FnOnce(&Path)) {
     })
     .unwrap();
     assert!(sidebar_texts(&mut app).contains(&"Height: 8".to_owned()));
-    // Undo and redo, one reviewed step each.
+    // Undo and redo, one saved step each.
     for (history, shown) in [(Keycode::Z, 0), (Keycode::Y, 8)] {
-        route(&mut app, &key(history)).unwrap();
-        assert_eq!(height(&app, 2, 2), shown);
         acknowledge_ui(&mut app);
-        route(&mut app, &key(Keycode::Return)).unwrap();
+        route(&mut app, &key(history)).unwrap();
         assert!(app.session.history().pending().is_none());
         assert_eq!(height(&app, 2, 2), shown);
         assert!(sidebar_texts(&mut app).contains(&format!("Height: {shown}")));
@@ -324,12 +319,12 @@ fn raise_previews_and_applies(prepare: impl FnOnce(&Path)) {
 }
 
 #[test]
-fn a_top_down_raise_previews_exactly_what_accept_applies() {
+fn a_top_down_raise_previews_exactly_what_its_release_saves() {
     raise_previews_and_applies(|_| {});
 }
 
 #[test]
-fn an_isometric_raise_previews_exactly_what_accept_applies() {
+fn an_isometric_raise_previews_exactly_what_its_release_saves() {
     raise_previews_and_applies(wide_isometric);
 }
 
@@ -341,7 +336,7 @@ fn a_lower_stroke_is_one_adjustment_by_the_negative_step() {
     drag(&mut app, [4, 3], &[]);
     assert_eq!(
         app.status_label(),
-        "Lowering 9 cells by 1, 9 to change; release to review."
+        "Lowering 9 cells by 1, 9 to change; release to apply."
     );
     release(&mut app, [4, 3]).unwrap();
     assert_eq!(height(&app, 4, 3), -1);
@@ -502,7 +497,7 @@ fn cells_at_an_end_and_without_a_chunk_are_left_out_and_counted() {
     drag(&mut app, [0, 0], &[[2, 0]]);
     assert_eq!(
         app.status_label(),
-        "Raising 3 cells by 1, 1 to change, 2 at or above the top; release to review."
+        "Raising 3 cells by 1, 1 to change, 2 at or above the top; release to apply."
     );
     assert_eq!(marked(&mut app), BTreeSet::from([[0, 0]]));
     release(&mut app, [2, 0]).unwrap();
@@ -511,13 +506,12 @@ fn cells_at_an_end_and_without_a_chunk_are_left_out_and_counted() {
         [1, 1, 2]
     );
     // At the bottom, lowering.
-    app.action(Action::Cancel).unwrap();
     route(&mut app, &key(Keycode::F)).unwrap();
     acknowledge_ui(&mut app);
     drag(&mut app, [0, 5], &[[2, 5]]);
     assert_eq!(
         app.status_label(),
-        "Lowering 3 cells by 1, 1 to change, 2 at or below the bottom; release to review."
+        "Lowering 3 cells by 1, 1 to change, 2 at or below the bottom; release to apply."
     );
     app.interrupt_stroke();
     // Without a chunk: the view straddles chunk 0_0 and the missing 1_0.
@@ -531,7 +525,7 @@ fn cells_at_an_end_and_without_a_chunk_are_left_out_and_counted() {
     drag(&mut app, [30, 1], &[[33, 1]]);
     assert_eq!(
         app.status_label(),
-        "Raising 4 cells by 1, 2 to change, 2 without a chunk; release to review."
+        "Raising 4 cells by 1, 2 to change, 2 without a chunk; release to apply."
     );
     assert_eq!(marked(&mut app), BTreeSet::from([[30, 1], [31, 1]]));
     let frame = crate::prototype::Application::sculpt_frame(&app).unwrap();
@@ -541,7 +535,7 @@ fn cells_at_an_end_and_without_a_chunk_are_left_out_and_counted() {
             "first": [[30, 1], [31, 1]]})
     );
     release(&mut app, [33, 1]).unwrap();
-    assert!(app.session.history().pending().is_some());
+    assert_eq!(app.session.history().depths(), (1, 0));
     // No chunk was created.
     assert!(
         !app.session.world().planes()["main"]
@@ -579,14 +573,14 @@ fn a_cell_the_step_cannot_bring_into_the_range_is_named_before_release() {
     // The release is refused by the engine, in its words.
     let error = release(&mut app, [6, 0]).unwrap_err();
     assert!(error.contains(reason), "{error}");
-    assert!(app.session.history().pending().is_none());
+    assert_eq!(app.session.history().depths(), (0, 0));
     // Step 8 brings it in.
     route(&mut app, &key(Keycode::_8)).unwrap();
     acknowledge_ui(&mut app);
     drag(&mut app, [5, 0], &[[6, 0]]);
     assert_eq!(
         app.status_label(),
-        "Lowering 2 cells by 8, 2 to change; release to review."
+        "Lowering 2 cells by 8, 2 to change; release to apply."
     );
     release(&mut app, [6, 0]).unwrap();
     assert_eq!([height(&app, 5, 0), height(&app, 6, 0)], [-3, -2]);
@@ -603,7 +597,7 @@ fn a_stroke_that_changes_nothing_says_why_and_prepares_nothing() {
     );
     let error = release(&mut app, [3, 3]).unwrap_err();
     assert!(label.ends_with(&error), "{error}");
-    assert!(app.session.history().pending().is_none());
+    assert_eq!(app.session.history().depths(), (0, 0));
 }
 
 #[test]
@@ -644,14 +638,14 @@ fn strokes_are_refused_in_the_pauses_words() {
         crate::prototype::native_pointer(&mut app, pixel, BRUSH_WINDOW, BRUSH_WINDOW).unwrap_err();
     assert_eq!(error, "rendering blocked editing: invalid world view");
     assert!(app.tools.stroke().is_none());
-    assert!(app.session.history().pending().is_none());
+    assert_eq!(app.session.history().depths(), (0, 0));
     // Zoomed back out, the next stroke works.
     app.view.camera.zoom = 1.0;
     app.rebuild().unwrap();
     acknowledge_ui(&mut app);
     drag(&mut app, [5, 4], &[]);
     release(&mut app, [5, 4]).unwrap();
-    assert!(app.session.history().pending().is_some());
+    assert_eq!(app.session.history().depths(), (1, 0));
 }
 
 /// The isometric sample with the range -1024 to 1024 and the steep
@@ -675,7 +669,7 @@ pub(super) fn steep(root: &Path) {
 }
 
 #[test]
-fn a_release_that_cannot_be_drawn_is_cancelled_and_the_next_stroke_works() {
+fn a_release_that_cannot_be_drawn_is_refused_and_the_next_stroke_works() {
     // High tiles at (3, 2), (4, 2), (3, 3) and (5, 4), near the view's
     // centre, so (4, 2) and (3, 3) stay in the window at a high zoom.
     let (_temporary, mut app) = sculpt_application(|root| steep_at(root, [3, 2]));
@@ -704,7 +698,7 @@ fn a_release_that_cannot_be_drawn_is_cancelled_and_the_next_stroke_works() {
     drag(&mut app, [4, 2], &[[3, 3]]);
     assert_eq!(
         app.status_label(),
-        "Raising 2 cells by 8, 2 to change; release to review."
+        "Raising 2 cells by 8, 2 to change; release to apply."
     );
     let error = release(&mut app, [3, 3]).unwrap_err();
     let notice = format!(
@@ -713,6 +707,8 @@ fn a_release_that_cannot_be_drawn_is_cancelled_and_the_next_stroke_works() {
     );
     assert_eq!(error, notice);
     assert!(app.session.history().pending().is_none());
+    assert_eq!(app.session.history().depths(), (0, 0));
+    assert!(app.recovery.records().is_empty());
     assert!(app.blocked.is_none());
     assert_eq!(height(&app, 4, 2), 512);
     // Still in Sculpt mode; the next stroke, lowering, works here.
@@ -721,7 +717,7 @@ fn a_release_that_cannot_be_drawn_is_cancelled_and_the_next_stroke_works() {
     acknowledge_ui(&mut app);
     drag(&mut app, [4, 2], &[]);
     release(&mut app, [4, 2]).unwrap();
-    assert!(app.session.history().pending().is_some());
+    assert_eq!(app.session.history().depths(), (1, 0));
     assert_eq!(height(&app, 4, 2), 504);
 }
 
@@ -739,7 +735,7 @@ fn the_guides_hand_test_reads_as_written() {
     let texts = sidebar_texts(&mut app);
     assert!(texts.contains(&"Sculpt: Raise by 1  F".to_owned()));
     assert!(texts.contains(&"Granted heights -8 to 8".to_owned()));
-    // The flat sample has no tint until the first Accept.
+    // The flat sample has no tint until the first saved change.
     assert!(texts.contains(&"Heights: all 0, no tint".to_owned()));
     assert_eq!(app.status_label(), "Ready. Drag to raise heights by 1.");
     route(&mut app, &key(Keycode::_8)).unwrap();
@@ -749,16 +745,12 @@ fn the_guides_hand_test_reads_as_written() {
     assert_eq!(marked(&mut app), BTreeSet::from([[1, 1], [2, 1], [3, 1]]));
     assert_eq!(
         app.status_label(),
-        "Raising 3 cells by 8, 3 to change; release to review."
+        "Raising 3 cells by 8, 3 to change; release to apply."
     );
     release(&mut app, [3, 1]).unwrap();
-    assert!(
-        app.review_lines(620).join(" ").contains("\"height\""),
-        "the review shows the new height rows"
-    );
-    acknowledge_ui(&mut app);
-    route(&mut app, &key(Keycode::Return)).unwrap();
     assert!(app.session.history().pending().is_none());
+    assert_eq!(app.session.history().depths(), (1, 0));
+    assert_eq!(app.status_label(), "Changes saved. Ready to edit.");
     let texts = sidebar_texts(&mut app);
     assert!(texts.contains(&"Heights 0 to 8".to_owned()), "{texts:?}");
     // The press selected (1, 1), where the drag began.
@@ -770,23 +762,24 @@ fn the_guides_hand_test_reads_as_written() {
     assert_eq!(marked(&mut app), BTreeSet::from([[4, 1]]));
     assert_eq!(
         app.status_label(),
-        "Raising 3 cells by 8, 1 to change, 2 at or above the top; release to review."
+        "Raising 3 cells by 8, 1 to change, 2 at or above the top; release to apply."
     );
     route(&mut app, &key(Keycode::Escape)).unwrap();
     release(&mut app, [4, 1]).unwrap();
-    assert!(app.session.history().pending().is_none());
+    assert_eq!(app.session.history().depths(), (1, 0));
     // 4.
     route(&mut app, &key(Keycode::F)).unwrap();
     assert!(sidebar_texts(&mut app).contains(&"Sculpt: Lower by 8  F".to_owned()));
     acknowledge_ui(&mut app);
     drag(&mut app, [1, 1], &[]);
     release(&mut app, [1, 1]).unwrap();
-    assert!(app.session.history().pending().is_some());
+    assert_eq!(app.session.history().depths(), (2, 0));
     assert_eq!(height(&app, 1, 1), 0);
     assert_eq!(height(&app, 2, 1), 8);
+    // Z undoes it.
     acknowledge_ui(&mut app);
-    route(&mut app, &key(Keycode::Escape)).unwrap();
-    assert!(app.session.history().pending().is_none());
+    route(&mut app, &key(Keycode::Z)).unwrap();
+    assert_eq!(app.session.history().depths(), (1, 1));
     assert_eq!(height(&app, 1, 1), 8);
     // 5.
     route(&mut app, &key(Keycode::F)).unwrap();
@@ -797,11 +790,9 @@ fn the_guides_hand_test_reads_as_written() {
     assert_eq!(marked(&mut app), BTreeSet::from([[1, 2], [1, 3]]));
     assert_eq!(
         app.status_label(),
-        "Flattening 3 cells to 8, 2 to change, 1 already there; release to review."
+        "Flattening 3 cells to 8, 2 to change, 1 already there; release to apply."
     );
     release(&mut app, [1, 3]).unwrap();
-    acknowledge_ui(&mut app);
-    route(&mut app, &key(Keycode::Return)).unwrap();
     assert!(sidebar_texts(&mut app).contains(&"Height: 8".to_owned()));
     assert_eq!(height(&app, 1, 3), 8);
     // 6.
@@ -812,11 +803,9 @@ fn the_guides_hand_test_reads_as_written() {
     assert_eq!(marked(&mut app), BTreeSet::from([[2, 2], [3, 2], [4, 2]]));
     assert_eq!(
         app.status_label(),
-        "Smoothing 3 cells, 3 to change; release to review."
+        "Smoothing 3 cells, 3 to change; release to apply."
     );
     release(&mut app, [4, 2]).unwrap();
-    acknowledge_ui(&mut app);
-    route(&mut app, &key(Keycode::Return)).unwrap();
     assert!(sidebar_texts(&mut app).contains(&"Height: 3".to_owned()));
     assert_eq!(height(&app, 3, 2), 2);
     assert_eq!(height(&app, 4, 2), 1);
@@ -851,7 +840,7 @@ fn keys_during_a_drag_change_nothing_and_the_amount_is_fixed_at_the_press() {
     app.tools.set_sculpt_step(8).unwrap();
     assert_eq!(
         app.status_label(),
-        "Raising 1 cell by 1, 1 to change; release to review."
+        "Raising 1 cell by 1, 1 to change; release to apply."
     );
     release(&mut app, [2, 2]).unwrap();
     assert_eq!(height(&app, 2, 2), 1);
@@ -1012,11 +1001,13 @@ fn a_large_stroke_on_bent_ground_keeps_the_tint_zones_and_marks() {
     let status = app.status_label();
     assert!(
         status.starts_with("Raising ")
-            && status.ends_with("; release to review. Too many cells to preview."),
+            && status.ends_with("; release to apply. Too many cells to preview."),
         "{status}"
     );
-    // Released, the suffix goes with the stroke.
-    app.finish_stroke().unwrap();
+    // Ended, the suffix goes with the stroke. (It is interrupted rather
+    // than released: a release would save it, and saving new chunks at the
+    // plane's negative corner is refused for this fixture's file modes.)
+    app.interrupt_stroke();
     assert!(app.tools.stroke().is_none());
     crate::prototype::workspace_presentation(&mut app).unwrap();
     assert!(
@@ -1024,7 +1015,6 @@ fn a_large_stroke_on_bent_ground_keeps_the_tint_zones_and_marks() {
         "{}",
         app.status_label()
     );
-    app.action(Action::Cancel).unwrap();
     // With the zones off the same stroke's marks fit the same budget.
     route(&mut app, &key(Keycode::O)).unwrap();
     acknowledge_ui(&mut app);
@@ -1188,7 +1178,7 @@ fn marks_draw_without_cell_slots() {
     assert!(crate::prototype::height_overlay(&app).is_empty());
     assert_eq!(
         app.status_label(),
-        "Raising 9 cells by 1, 9 to change; release to review."
+        "Raising 9 cells by 1, 9 to change; release to apply."
     );
     route(&mut app, &key(Keycode::Escape)).unwrap();
     app.notice = None;

@@ -146,7 +146,7 @@ fn a_frame_using_a_reserved_identity_or_another_text_system_is_refused_not_drawn
     assert!(error.contains("text system changed"), "{error}");
     // The draft is untouched and nothing was prepared.
     assert_eq!(app.tools.draft_text(), Some("Trail ÀÉÎÕÜ ąęł"));
-    assert!(app.session.history().pending().is_none());
+    assert_eq!(app.session.history().depths(), (0, 0));
 }
 
 /// One SDL event through the editor's own routing: clipboard, text, keys.
@@ -277,12 +277,12 @@ const HAND_STORED: [&str; 5] = [
 
 /// What each hand sequence leaves, from each stored label: the refused
 /// events (by their place in the sequence), the draft, the clipboard, Enter's
-/// refusal if any, and the label the pending change sets after Enter
-/// (`None`: nothing pending). Recorded from the shared field, which the
+/// refusal if any, and the label the change Enter saves (`None`: nothing
+/// saved). Recorded from the shared field, which the
 /// editor's own field agreed with event for event before it was removed.
 /// Every SDL text-editing event, even a refused one, arms the Return fence
 /// (`NativeInput::text_activity`: a Return an input method used to commit
-/// must not also review), which only a Return release clears; the run
+/// must not also apply), which only a Return release clears; the run
 /// releases Return before each Enter, as a person's key does.
 type HandOutcome = (
     &'static [usize],
@@ -396,19 +396,20 @@ const HAND_GOLDEN: [[HandOutcome; 6]; 5] = [
         (&[0, 1, 2, 3], "2", "", None, Some("2")),
         (&[], "A\n\u{301}", "", None, Some("A\n\u{301}")),
     ],
+    // From the empty label, a draft left empty changes nothing: the
+    // engine refuses it and nothing is saved.
     [
         (&[], "«  »", "", None, Some("«  »")),
         (&[], "青", "", None, Some("青")),
-        (&[], "", "", None, Some("")),
+        (&[], "", "", Some("the edit changes nothing"), None),
         (&[], "yにほん", "", None, Some("yにほん")),
         (&[0, 1, 2, 3], "2", "", None, Some("2")),
-        (&[], "", "", None, Some("")),
+        (&[], "", "", Some("the edit changes nothing"), None),
     ],
 ];
 
-/// The label's value in the World the pending change would leave.
-fn pending_label(app: &Application) -> Option<String> {
-    app.session.history().pending()?;
+/// The label's value in the committed World.
+fn committed_label(app: &Application) -> String {
     let marker = app.session.world().object("marker_1").unwrap();
     match &marker
         .fields
@@ -417,16 +418,16 @@ fn pending_label(app: &Application) -> Option<String> {
         .unwrap()
         .1
     {
-        tilewright_source::FieldValue::String(value) => Some(value.clone()),
+        tilewright_source::FieldValue::String(value) => value.clone(),
         other => panic!("{other:?}"),
     }
 }
 
 /// The string field's hand sequences through the editor's SDL routing, from
 /// each stored label: which events are refused, the draft, the clipboard
-/// (copy and cut) and the change Enter prepares.
+/// (copy and cut) and the change Enter saves.
 #[test]
-fn the_hand_sequences_give_the_recorded_drafts_clipboards_and_reviews() {
+fn the_hand_sequences_give_the_recorded_drafts_clipboards_and_saved_labels() {
     let sequences = hand_sequences();
     for (row, stored) in HAND_STORED.into_iter().enumerate() {
         let (_temporary, mut app) = labelled(stored, (960, 640));
@@ -454,19 +455,23 @@ fn the_hand_sequences_give_the_recorded_drafts_clipboards_and_reviews() {
                 &mut clipboard,
             )
             .unwrap();
+            let (undo, _) = app.session.history().depths();
             let enter = route(
                 &mut app,
                 &mut input,
                 &input_key(7, Keycode::Return, false),
                 &mut clipboard,
             );
-            let pending = pending_label(&app);
-            // A pending change sets exactly the draft's text.
-            if let Some(pending) = &pending {
-                assert_eq!(pending, &draft, "{stored:?}");
-                app.action(tilewright_editor_ui::Action::Cancel).unwrap();
+            assert!(app.session.history().pending().is_none());
+            let saved = (app.session.history().depths().0 > undo).then(|| committed_label(&app));
+            // A saved change sets exactly the draft's text; Undo puts the
+            // stored label back for the next sequence.
+            if let Some(saved) = &saved {
+                assert_eq!(saved, &draft, "{stored:?}");
+                app.action(tilewright_editor_ui::Action::Undo).unwrap();
+                assert_eq!(committed_label(&app), stored, "{stored:?}");
             }
-            outcomes.push((refused, draft, clipboard, enter.err(), pending));
+            outcomes.push((refused, draft, clipboard, enter.err(), saved));
         }
         if std::env::var_os("PRINT_HAND_GOLDEN").is_some() {
             eprintln!("GOLDEN {outcomes:?}");
@@ -590,10 +595,10 @@ fn the_shared_field_has_no_button_of_its_own_and_its_text_takes_the_row() {
     #[allow(clippy::cast_precision_loss)]
     let button = (row.x + row.width) as f32 - 8.0 - 80.0;
     assert!(clip.x + clip.width > button + 40.0, "{clip:?} in {row:?}");
-    // A press where the button was edits the text; it does not review.
+    // A press where the button was edits the text; it does not apply.
     let at = [button + 40.0, clip.y + clip.height / 2.0];
     crate::prototype::native_pointer(&mut app, at, (960, 640), (320, 240)).unwrap();
-    assert!(app.session.history().pending().is_none());
+    assert_eq!(app.session.history().depths(), (0, 0));
     assert_eq!(app.tools.draft_text(), Some("Trail marker"));
     let caret = app.tools.draft_snapshot().unwrap().selection.focus.byte;
     assert_eq!(caret, "Trail marker".len());
@@ -929,10 +934,10 @@ fn a_frame_with_no_room_pauses_with_the_draft_kept() {
         "{error}"
     );
     assert_eq!(app.tools.draft_text(), Some("Trail marker"));
-    assert!(app.session.history().pending().is_none());
+    assert_eq!(app.session.history().depths(), (0, 0));
     // The native loop pauses on that refusal. The first Esc discards the
     // draft, but the pause stays (the frame still does not fit); a second
-    // Esc ends it (as a zoom or a pan would).
+    // Esc has nothing to end, and a zoom ends it.
     app.blocked = Some(crate::prototype::Blocked::new(
         crate::prototype::BlockCause::Present,
         &error,
@@ -945,6 +950,9 @@ fn a_frame_with_no_room_pauses_with_the_draft_kept() {
     assert!(app.tools.shared_draft().is_none(), "the draft is discarded");
     assert_eq!(app.status_label(), paused);
     let _ = route(&mut app, &mut input, &escape, &mut clipboard);
+    assert_eq!(app.status_label(), paused);
+    let minus = input_key(7, Keycode::Minus, false);
+    let _ = route(&mut app, &mut input, &minus, &mut clipboard);
     assert!(app.blocked.is_none());
     assert_ne!(app.status_label(), paused);
     // Back within the limit, the field is drawn again.
@@ -957,11 +965,11 @@ fn a_frame_with_no_room_pauses_with_the_draft_kept() {
     assert!(field_drawn(&again.scene));
 }
 
-/// While editing is paused, Review and Enter in an open string field are
-/// refused in the pause's own words, not as if an edit were pending; the
-/// draft keeps its text and nothing is prepared.
+/// While editing is paused, Apply and Enter in an open string field are
+/// refused in the pause's own words; the
+/// draft keeps its text and nothing is saved.
 #[test]
-fn a_paused_string_field_review_says_why() {
+fn a_paused_string_field_apply_says_why() {
     let (_temporary, mut app) = labelled("Trail marker", (960, 640));
     app.control(Control::Field("label".into())).unwrap();
     app.tools.select_all().unwrap();
@@ -984,7 +992,7 @@ fn a_paused_string_field_review_says_why() {
     assert_eq!(enter, Err(review.clone()));
     assert_eq!(app.tools.draft_text(), Some("Open trail"));
     assert!(app.tools.shared_draft().is_some());
-    assert!(app.session.history().pending().is_none());
+    assert_eq!(app.session.history().depths(), (0, 0));
 }
 
 /// The palette filter is never applied, paused or not: Enter keeps its
@@ -1014,7 +1022,7 @@ fn a_paused_palette_filter_enter_keeps_its_text() {
         }
         assert!(!app.tools.filter_focused());
         assert_eq!(app.tools.palette_filter(), "la");
-        assert!(app.session.history().pending().is_none());
+        assert_eq!(app.session.history().depths(), (0, 0));
     }
 }
 
@@ -1350,6 +1358,9 @@ fn a_zone_draft_frame_leaves_room_for_the_shared_field_and_pauses_without_it() {
         route(app, &mut input, &escape, &mut clipboard).unwrap();
         assert!(app.tools.draft_text().is_none(), "the draft is discarded");
         let _ = route(app, &mut input, &escape, &mut clipboard);
+        assert!(app.blocked.is_some(), "Esc has nothing more to end");
+        let minus = input_key(7, Keycode::Minus, false);
+        let _ = route(app, &mut input, &minus, &mut clipboard);
         assert!(app.blocked.is_none());
         app.frame_limits = tilewright_scene::SceneLimits::default();
         open_zone(app, draft).unwrap();
@@ -1389,8 +1400,8 @@ fn the_road_fence_and_the_pause_refuse_zone_drafts() {
         assert_eq!(super::road::points(&app), [[0, 0]]);
     }
     // Paused: no zone draft opens, and an open one (a name or a new
-    // zone) cannot be reviewed: Review and Enter are refused in the
-    // pause's own words, as no edit is pending, and the text is kept.
+    // zone) cannot be applied: Apply and Enter are refused in the
+    // pause's own words, and the text is kept.
     let mut last = None;
     for draft in [ZoneDraft::Create, ZoneDraft::Name] {
         let (temporary, mut zoned_app) = zoned(Some("Quiet meadow"), (960, 640), 1, draft);
@@ -1414,7 +1425,7 @@ fn the_road_fence_and_the_pause_refuse_zone_drafts() {
         assert_eq!(enter, Err(review.clone()), "{draft:?}");
         assert_eq!(zoned_app.tools.zone_draft(), Some(draft));
         assert_eq!(zoned_app.tools.draft_text(), Some("Open meadow"));
-        assert!(zoned_app.session.history().pending().is_none());
+        assert_eq!(zoned_app.session.history().depths(), (0, 0));
         last = Some((temporary, zoned_app, review));
     }
     let (_temporary, mut app, review) = last.unwrap();
@@ -1530,8 +1541,9 @@ fn a_filter_frame_leaves_room_for_the_shared_field_and_pauses_without_it() {
         crate::prototype::BlockCause::Present,
         &error,
     ));
-    // The first Esc clears and releases the filter; the pause stays. A
-    // second Esc ends it, and the field is drawn again.
+    // The first Esc clears and releases the filter; the pause stays, and a
+    // second Esc has nothing to end. A zoom ends it, and the field is drawn
+    // again.
     let mut input = crate::native_input::NativeInput::new(7);
     let mut clipboard = String::new();
     let escape = input_key(7, Keycode::Escape, false);
@@ -1542,6 +1554,9 @@ fn a_filter_frame_leaves_room_for_the_shared_field_and_pauses_without_it() {
     );
     assert!(app.blocked.is_some());
     let _ = route(app, &mut input, &escape, &mut clipboard);
+    assert!(app.blocked.is_some());
+    let minus = input_key(7, Keycode::Minus, false);
+    let _ = route(app, &mut input, &minus, &mut clipboard);
     assert!(app.blocked.is_none());
     app.frame_limits = tilewright_scene::SceneLimits::default();
     app.control(Control::PaletteFilter).unwrap();

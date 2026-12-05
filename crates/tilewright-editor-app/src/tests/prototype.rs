@@ -153,7 +153,7 @@ fn full_neutral_script_reselects_after_commits_and_edits_field_and_empty_cell() 
         Some(tilewright_editor_preview::SelectionKey::Object { uid: searched })
     );
     // The zone step paints the last zone, `path`, down column 5 from open
-    // meadow to the path row, through one reviewed stroke.
+    // meadow to the path row, through one stroke.
     let plane = &app.session.world().planes()["main"];
     for y in 0..6 {
         assert_eq!(
@@ -171,7 +171,7 @@ fn full_neutral_script_reselects_after_commits_and_edits_field_and_empty_cell() 
     assert!(!app.tools.filter_focused());
     // The zone management step renames `meadow`, creates `meadow.grove`
     // under it, paints one tile with it, is refused deleting it, undoes the
-    // paint and deletes it: four more reviewed changes and one undo.
+    // paint and deletes it: four more changes and one undo.
     let plane = &app.session.world().planes()["main"];
     assert_eq!(plane.zones["meadow"].name.as_deref(), Some("Open meadow"));
     assert!(!plane.zones.contains_key("meadow.grove"));
@@ -193,7 +193,7 @@ fn full_neutral_script_reselects_after_commits_and_edits_field_and_empty_cell() 
     );
     // The portal step retargets gate_east to `lookout`, sets gate_west's
     // target by a click on (4, 3) and clears it: three more changes. The
-    // first pick, on the gate's own tile, was reviewed and cancelled.
+    // first pick, on the gate's own tile, was saved with a warning and undone.
     assert_eq!(
         app.session
             .world()
@@ -250,20 +250,24 @@ fn full_neutral_script_reselects_after_commits_and_edits_field_and_empty_cell() 
         .unwrap();
         assert_eq!(record["fill_preview"]["cells"], 24, "{phase}");
     }
-    // Captured mid-gesture, at review and after Accept.
-    for (phase, pending) in [
-        ("scatter-preview", false),
-        ("scatter", true),
-        ("scattered", false),
-        ("road-preview", false),
-        ("road", true),
-        ("road-built", false),
+    // Captured mid-gesture, then twice after the change was saved: the
+    // preview's committed revision is the one before the change, and the
+    // frames after it share the saved one. No record names a pending
+    // change any more.
+    for [preview, saved, again] in [
+        ["scatter-preview", "scatter", "scattered"],
+        ["road-preview", "road", "road-built"],
     ] {
-        let record: serde_json::Value = serde_json::from_slice(
-            &fs::read(temporary.path().join(format!("evidence/{phase}.json"))).unwrap(),
-        )
-        .unwrap();
-        assert_eq!(record["pending"], pending, "{phase}");
+        let committed = |phase: &str| {
+            let record: serde_json::Value = serde_json::from_slice(
+                &fs::read(temporary.path().join(format!("evidence/{phase}.json"))).unwrap(),
+            )
+            .unwrap();
+            assert!(record.get("pending").is_none(), "{phase}");
+            record["committed_revision"].clone()
+        };
+        assert_ne!(committed(preview), committed(saved), "{saved}");
+        assert_eq!(committed(saved), committed(again), "{again}");
     }
     assert_eq!(app.session.history().depths(), (18, 0));
     let record: serde_json::Value = serde_json::from_slice(
@@ -349,20 +353,26 @@ fn full_neutral_script_reselects_after_commits_and_edits_field_and_empty_cell() 
     );
 }
 
+/// A nudge is saved at once; the Undo right after it is no longer fenced
+/// by a pending change: it restores the World, refreshes the scene from it
+/// and invalidates picks made on the earlier frame.
 #[test]
-fn rejected_pending_undo_refreshes_actual_pending_scene_and_invalidates_old_picks() {
+fn an_undo_after_a_saved_nudge_refreshes_the_scene_and_invalidates_old_picks() {
     let (_temporary, mut app) = application();
+    let original = app.session.world().source_digest();
     app.select_visible_object(super::Capability::Move).unwrap();
     app.nudge([1, 0]).unwrap();
-    let pending = app.session.world().source_digest();
-    let pending_generation = app.view.frame_revision;
-    let error = app.action(Action::Undo).unwrap_err();
-    assert!(error.contains("pending"), "{error}");
-    assert!(app.session.history().pending().is_some());
-    assert_eq!(app.session.world().source_digest(), pending);
-    assert_eq!(app.prepared.source_revision, pending);
-    assert!(app.view.frame_revision > pending_generation);
-    assert!(app.prepared.pick(pending_generation, 1, 1, false).is_err());
+    let saved = app.session.world().source_digest();
+    assert_ne!(saved, original);
+    assert_eq!(app.prepared.source_revision, saved);
+    assert!(app.session.history().pending().is_none());
+    let saved_generation = app.view.frame_revision;
+    app.action(Action::Undo).unwrap();
+    assert!(app.session.history().pending().is_none());
+    assert_eq!(app.session.world().source_digest(), original);
+    assert_eq!(app.prepared.source_revision, original);
+    assert!(app.view.frame_revision > saved_generation);
+    assert!(app.prepared.pick(saved_generation, 1, 1, false).is_err());
 }
 
 #[test]
@@ -447,13 +457,14 @@ fn terrain_requires_explicit_palette_and_panel_controls_never_publish() {
     app.refresh_ui();
     assert_eq!(app.session.history().document().revision(), revision);
     assert!(app.session.history().pending().is_none());
+    // Only the paint itself saves.
     app.paint().unwrap();
-    assert!(app.session.history().pending().is_some());
-    assert_eq!(app.session.history().document().revision(), revision);
+    assert!(app.session.history().pending().is_none());
+    assert_ne!(app.session.history().document().revision(), revision);
 }
 
 #[test]
-fn combining_text_reaches_review_without_normalization_or_source_write() {
+fn combining_text_is_saved_without_normalization() {
     use crate::workspace_ui::Control;
     let (_temporary, mut app) = application();
     app.select_visible_object(super::Capability::Field).unwrap();
@@ -465,10 +476,12 @@ fn combining_text_reaches_review_without_normalization_or_source_write() {
     let draft = app.tools.draft_text().unwrap().to_owned();
     let revision = app.session.history().document().revision();
     app.control(Control::ApplyDraft).unwrap();
-    assert_eq!(app.session.history().document().revision(), revision);
-    assert!(app.session.history().pending().is_some());
+    assert_ne!(app.session.history().document().revision(), revision);
+    assert!(app.session.history().pending().is_none());
     assert!(
         app.session
+            .history()
+            .document()
             .world()
             .object("marker_1")
             .unwrap()
@@ -587,7 +600,6 @@ fn cpu_evidence_png_contains_shared_workspace_ui_and_preserves_world_revision_pr
         "status",
         "toolkit",
         "renderer",
-        "pending",
     ]
     .into_iter()
     .collect();
@@ -689,7 +701,7 @@ fn long_display_labels_elide_using_shared_measurements_and_keep_full_draft() {
     let draft = app.tools.draft_text().unwrap().to_owned();
     app.refresh_ui();
     assert_eq!(app.tools.draft_text(), Some(draft.as_str()));
-    assert!(app.session.history().pending().is_none());
+    assert_eq!(app.session.history().depths(), (0, 0));
 }
 
 #[test]
@@ -714,8 +726,8 @@ fn blocked_render_reason_precedes_source_excerpt_and_ready_status_is_plain() {
 }
 
 #[test]
-fn compact_chunk_review_shows_changed_label_before_accept_and_undo_restores_exact_bytes() {
-    use crate::workspace_ui::{Control, WorkspaceUi};
+fn a_compact_chunk_label_edit_is_saved_at_once_and_undo_restores_exact_bytes() {
+    use crate::workspace_ui::Control;
     let chunk_path = "planes/main/layers/0/0_0.jsonc";
     let (temporary, mut app) = application_with_source(|world| {
         let path = world.join(chunk_path);
@@ -741,39 +753,22 @@ fn compact_chunk_review_shows_changed_label_before_accept_and_undo_restores_exac
     while app.tools.draft_text().is_some_and(|text| !text.is_empty()) {
         app.tools.backspace();
     }
-    app.tools.input("Review-visible changed label").unwrap();
+    app.tools.input("Saved changed label").unwrap();
     app.control(Control::ApplyDraft).unwrap();
-    assert_eq!(fs::read(&path).unwrap(), original);
-    assert!(app.source_review().complete);
-    let rows = app.review_lines(940);
-    assert!(
-        rows.iter()
-            .any(|row| row.starts_with("- ") && row.contains("Trail marker")),
-        "{rows:?}"
-    );
-    let changed_row = rows
-        .iter()
-        .position(|row| row.contains("Review-visible changed label"))
-        .unwrap();
-    app.ui = WorkspaceUi::new((1280, 800), (1280, 800));
-    app.review_scroll = changed_row;
-    app.refresh_ui();
-    assert!(
-        app.ui
-            .widgets
-            .iter()
-            .any(|widget| widget.text.contains("Review-visible changed label"))
-    );
-    assert_eq!(fs::read(&path).unwrap(), original);
-    app.action(Action::Accept).unwrap();
-    assert_ne!(fs::read(&path).unwrap(), original);
+    let saved = fs::read(&path).unwrap();
+    assert_ne!(saved, original);
+    let saved = String::from_utf8(saved).unwrap();
+    assert!(saved.contains("Saved changed label"));
+    assert_eq!(app.status_label(), "Changes saved. Ready to edit.");
     app.action(Action::Undo).unwrap();
-    app.action(Action::Accept).unwrap();
     assert_eq!(fs::read(path).unwrap(), original);
 }
 
+/// The engine's source excerpts, which the desktop no longer shows but the
+/// engine still offers.
 #[test]
 fn changed_source_context_handles_utf8_insertions_deletions_and_shared_review_budget() {
+    use tilewright_editor_ui::review::{MAXIMUM_REVIEW_BYTES, append_change_review};
     for (before, after) in [
         ("café old fin", "café new fin"),
         ("préfixe", "préfixe末"),
@@ -782,8 +777,8 @@ fn changed_source_context_handles_utf8_insertions_deletions_and_shared_review_bu
         ("é", ""),
     ] {
         let mut rows = Vec::new();
-        let mut remaining = super::MAXIMUM_REVIEW_BYTES;
-        assert!(super::append_change_review(
+        let mut remaining = MAXIMUM_REVIEW_BYTES;
+        assert!(append_change_review(
             &mut rows,
             before,
             after,
@@ -794,33 +789,30 @@ fn changed_source_context_handles_utf8_insertions_deletions_and_shared_review_bu
         assert!(rows.iter().all(|row| row.len() < 512));
     }
     let mut rows = Vec::new();
-    let mut remaining = super::MAXIMUM_REVIEW_BYTES;
-    assert!(super::append_change_review(
+    let mut remaining = MAXIMUM_REVIEW_BYTES;
+    assert!(append_change_review(
         &mut rows,
         "old file one",
         "new file one",
         &mut remaining
     ));
     let after_first = remaining;
-    assert!(super::append_change_review(
+    assert!(append_change_review(
         &mut rows,
         "old file two",
         "new file two",
         &mut remaining
     ));
     assert!(remaining < after_first);
-    let large = "x".repeat(super::MAXIMUM_REVIEW_BYTES);
-    assert!(!super::append_change_review(
-        &mut rows,
-        "",
-        &large,
-        &mut remaining
-    ));
+    let large = "x".repeat(MAXIMUM_REVIEW_BYTES);
+    assert!(!append_change_review(&mut rows, "", &large, &mut remaining));
 }
 
+/// A change whose before-image once exceeded the review budget (and could
+/// not be accepted) is saved at once like any other, and Undo restores the
+/// exact bytes.
 #[test]
-fn oversized_review_blocks_button_enter_and_scripted_accept_without_losing_pending_source() {
-    use crate::workspace_ui::{Control, WorkspaceUi};
+fn a_change_past_the_old_review_budget_is_saved_and_undo_restores_exact_bytes() {
     let (temporary, mut app) = application_with_source(|world| {
         let schema_path = world.join("profile/schema/object.jsonc");
         let mut schema: serde_json::Value =
@@ -838,7 +830,8 @@ fn oversized_review_blocks_button_enter_and_scripted_accept_without_losing_pendi
         .join("world/planes/main/layers/0/0_0.jsonc");
     let original = fs::read(&path).unwrap();
     // A valid large existing value makes the complete before-image exceed the
-    // review budget. Keep the new value small enough for unchanged Session admission.
+    // old review budget. Keep the new value small enough for unchanged Session admission.
+    let before = app.session.world().source_digest();
     app.action(Action::SetField {
         uid: "marker_1".into(),
         field: "label".into(),
@@ -846,43 +839,17 @@ fn oversized_review_blocks_button_enter_and_scripted_accept_without_losing_pendi
         expected: app.session.history().document().revision(),
     })
     .unwrap();
-    let pending = app.session.world().source_digest();
-    assert!(!app.source_review().complete);
-    app.ui = WorkspaceUi::new((1280, 800), (320, 240));
-    app.refresh_ui();
-    assert!(
-        app.ui
-            .widgets
-            .iter()
-            .any(|widget| widget.control == Some(Control::Accept) && !widget.enabled)
-    );
-    assert!(app.review_lines(940)[0].starts_with("Change exceeds"));
-    assert!(
-        app.control(Control::Accept)
-            .unwrap_err()
-            .contains("review limit")
-    );
-    acknowledge_ui(&mut app);
-    assert!(
-        super::native_key(&mut app, sdl3::keyboard::Keycode::Return)
-            .unwrap_err()
-            .contains("review limit")
-    );
-    assert!(
-        app.action(Action::Accept)
-            .unwrap_err()
-            .contains("review limit")
-    );
-    assert!(app.session.history().pending().is_some());
-    assert_eq!(app.session.world().source_digest(), pending);
-    assert_eq!(fs::read(&path).unwrap(), original);
-    app.action(Action::Cancel).unwrap();
     assert!(app.session.history().pending().is_none());
+    assert_ne!(app.session.world().source_digest(), before);
+    assert_ne!(fs::read(&path).unwrap(), original);
+    assert_eq!(app.status_label(), "Changes saved. Ready to edit.");
+    app.action(Action::Undo).unwrap();
+    assert_eq!(app.session.world().source_digest(), before);
     assert_eq!(fs::read(path).unwrap(), original);
 }
 
 #[test]
-fn long_utf8_draft_shows_working_tail_and_caret_while_full_value_reaches_review() {
+fn long_utf8_draft_shows_working_tail_and_caret_while_full_value_is_saved() {
     use crate::workspace_ui::{Control, WorkspaceUi};
     let (temporary, mut app) = application();
     app.select_visible_object(super::Capability::Field).unwrap();
@@ -949,20 +916,15 @@ fn long_utf8_draft_shows_working_tail_and_caret_while_full_value_reaches_review(
         .find(|(name, _)| name == "label")
         .unwrap();
     assert_eq!(value.1, tilewright_source::FieldValue::String(full));
-    assert!(
-        app.review_lines(620)
-            .iter()
-            .any(|line| line.contains("NEW-éà"))
-    );
-    assert_eq!(
-        fs::read(
-            temporary
-                .path()
-                .join("world/planes/main/layers/0/0_0.jsonc")
-        )
-        .unwrap(),
-        original
-    );
+    assert!(app.session.history().pending().is_none());
+    let saved = fs::read(
+        temporary
+            .path()
+            .join("world/planes/main/layers/0/0_0.jsonc"),
+    )
+    .unwrap();
+    assert_ne!(saved, original);
+    assert!(String::from_utf8(saved).unwrap().contains("NEW-éà"));
 }
 
 /// Mirror the acknowledgement made only after native successful presentation.
@@ -1075,14 +1037,18 @@ fn real_sdl_events_preserve_preedit_offsets_focus_and_submission_order() {
     super::native_text_event(&mut app, &input_key(7, Keycode::Return, false), &mut input)
         .unwrap()
         .unwrap();
-    assert!(app.session.history().pending().is_some());
-    // A second Return in the same drain cannot accept the undisplayed diff.
+    // The fresh Return applies the draft, saved at once.
+    assert!(app.session.history().pending().is_none());
+    assert_ne!(app.session.history().document().revision(), revision);
+    assert!(app.tools.draft_text().is_none());
+    // A second Return in the same drain finds no draft and does nothing.
+    let saved = app.session.history().document().revision();
     assert!(
         super::native_text_event(&mut app, &input_key(7, Keycode::Return, false), &mut input)
             .is_none()
     );
+    assert_eq!(app.session.history().document().revision(), saved);
     assert!(!app.displayed_input_ready());
-    app.action(Action::Cancel).unwrap();
     app.select_visible_object(super::Capability::Field).unwrap();
     app.control(Control::Field("label".into())).unwrap();
     let prior = app.tools.draft_text().unwrap().to_owned();
@@ -1143,7 +1109,7 @@ fn stale_displayed_geometry_blocks_pointer_but_keyboard_uses_current_draft() {
         expected
     );
     assert!(super::native_pointer(&mut app, [650.0, 60.0], (960, 640), (320, 240)).is_err());
-    assert!(app.session.history().pending().is_none());
+    assert_eq!(app.session.history().depths(), (0, 0));
 }
 
 #[test]
@@ -1207,8 +1173,8 @@ fn deletion_and_clipboard_paste_return_wait_for_displayed_draft() {
         super::native_text_event(&mut app, &input_key(7, Keycode::Return, false), &mut input)
             .unwrap()
             .unwrap();
-        assert!(app.session.history().pending().is_some());
-        assert_eq!(app.session.history().document().revision(), source);
+        assert!(app.session.history().pending().is_none());
+        assert_ne!(app.session.history().document().revision(), source);
     }
 }
 
@@ -1268,7 +1234,7 @@ fn native_typing_ime_and_paste_reject_line_and_paragraph_separators() {
             .is_err()
         );
         assert_eq!(app.tools.draft_snapshot().unwrap(), before);
-        assert!(app.session.history().pending().is_none());
+        assert_eq!(app.session.history().depths(), (0, 0));
     }
 }
 
@@ -1357,7 +1323,7 @@ fn switched_or_refocused_draft_rejects_previously_drained_ime_events() {
         app.tools.draft_text(),
         Some(format!("{original}NEW").as_str())
     );
-    assert!(app.session.history().pending().is_none());
+    assert_eq!(app.session.history().depths(), (0, 0));
 }
 
 #[test]
@@ -1674,7 +1640,7 @@ fn terrain_value(app: &Application, x: i64, y: i64) -> Option<String> {
 }
 
 #[test]
-fn one_drag_paints_every_crossed_cell_into_one_reviewed_change_with_one_recovery_record() {
+fn one_drag_paints_every_crossed_cell_into_one_saved_change_with_one_recovery_record() {
     let (temporary, mut app) = brush_application();
     let chunk = temporary
         .path()
@@ -1692,32 +1658,30 @@ fn one_drag_paints_every_crossed_cell_into_one_reviewed_change_with_one_recovery
     assert!(app.session.history().pending().is_none());
     super::native_stroke_release(&mut app, end, BRUSH_WINDOW, BRUSH_WINDOW).unwrap();
     assert!(app.tools.stroke().is_none() && app.stroke_mask.is_none());
-    // Release prepares exactly one reviewed diff; nothing is on disk yet.
-    let pending = app.session.history().pending().unwrap();
-    assert_eq!(pending.changed().count(), 1);
-    assert_eq!(pending.sealed().matches(r#""op":"terrain.set""#).count(), 1);
+    // Release saves exactly one change: one durable inverse for the whole
+    // gesture is retained, then it is published.
+    assert!(app.session.history().pending().is_none());
+    assert_eq!(
+        fixtures::saved(&app.session)
+            .matches(r#""op":"terrain.set""#)
+            .count(),
+        1
+    );
     for x in 0..4 {
         assert_eq!(terrain_value(&app, x, 1).as_deref(), Some("sand"));
     }
     assert_eq!(terrain_value(&app, 0, 2).as_deref(), Some("grass"));
-    assert_eq!(fs::read(&chunk).unwrap(), original);
-    assert!(app.recovery.records().is_empty());
-    assert!(app.source_review().complete);
-    assert_eq!(app.status_label(), "Review changes, then Accept or Cancel.");
-    // Accept retains one durable inverse for the whole gesture, then publishes.
-    app.action(Action::Accept).unwrap();
     assert_eq!(app.recovery.records().len(), 1);
     assert_eq!(app.session.history().depths(), (1, 0));
+    assert_eq!(app.status_label(), "Changes saved. Ready to edit.");
     let painted = fs::read(&chunk).unwrap();
     assert_ne!(painted, original);
-    // Undo restores every stroke cell in one reviewed step.
+    // Undo restores every stroke cell in one step.
     app.action(Action::Undo).unwrap();
     assert_eq!(terrain_value(&app, 2, 1).as_deref(), Some("grass"));
-    app.action(Action::Accept).unwrap();
     assert_eq!(fs::read(&chunk).unwrap(), original);
     assert_eq!(app.recovery.records().len(), 2);
     app.action(Action::Redo).unwrap();
-    app.action(Action::Accept).unwrap();
     assert_eq!(fs::read(&chunk).unwrap(), painted);
 }
 
@@ -1741,7 +1705,8 @@ fn drag_misses_panels_joins_across_them_and_a_missed_release_finishes_the_stroke
     // Motion without the button means the release happened elsewhere.
     super::native_stroke_motion(&mut app, start, false, BRUSH_WINDOW, BRUSH_WINDOW).unwrap();
     assert!(app.tools.stroke().is_none());
-    assert!(app.session.history().pending().is_some());
+    assert!(app.session.history().pending().is_none());
+    assert_eq!(app.session.history().depths(), (1, 0));
     for x in 0..3 {
         assert_eq!(terrain_value(&app, x, 3).as_deref(), Some("sand"));
     }
@@ -1770,7 +1735,7 @@ fn escape_and_view_changes_abandon_a_stroke_without_preparing_anything() {
     super::native_key(&mut app, Keycode::Escape).unwrap();
     assert!(app.tools.stroke().is_none() && app.stroke_mask.is_none());
     super::native_stroke_release(&mut app, end, BRUSH_WINDOW, BRUSH_WINDOW).unwrap();
-    assert!(app.session.history().pending().is_none());
+    assert_eq!(app.session.history().depths(), (0, 0));
     assert!(app.notice.as_deref().unwrap().contains("cancelled"));
 
     // A resize or rebuild replaces the mask: the stroke ends unprepared.
@@ -1790,7 +1755,7 @@ fn escape_and_view_changes_abandon_a_stroke_without_preparing_anything() {
 }
 
 #[test]
-fn brush_size_controls_clip_at_the_view_edge_and_pending_changes_fence_new_strokes() {
+fn brush_size_controls_clip_at_the_view_edge_and_a_saved_stroke_fences_nothing() {
     use crate::workspace_ui::Control;
     use sdl3::keyboard::Keycode;
     let (_temporary, mut app) = brush_application();
@@ -1812,15 +1777,18 @@ fn brush_size_controls_clip_at_the_view_edge_and_pending_changes_fence_new_strok
         [[0, 0], [0, 1], [1, 0], [1, 1]]
     );
     super::native_stroke_release(&mut app, corner, BRUSH_WINDOW, BRUSH_WINDOW).unwrap();
-    let pending = app.session.history().pending().unwrap().sealed().to_owned();
-    assert_eq!(pending.matches(r#""at":"#).count(), 4);
-    // Another drag cannot start or merge while that change is pending.
+    let saved = fixtures::saved(&app.session).to_owned();
+    assert_eq!(saved.matches(r#""at":"#).count(), 4);
+    // The saved change fences nothing: the next drag starts a fresh
+    // stroke, which never merges into the saved one.
     acknowledge_ui(&mut app);
     let other = cell_pixel(&mut app, 2, 3);
-    let error = super::native_pointer(&mut app, other, BRUSH_WINDOW, BRUSH_WINDOW).unwrap_err();
-    assert!(error.contains("Accept or cancel"), "{error}");
+    super::native_pointer(&mut app, other, BRUSH_WINDOW, BRUSH_WINDOW).unwrap();
+    assert_eq!(app.tools.stroke().unwrap().len(), 9);
+    super::native_key(&mut app, Keycode::Escape).unwrap();
     assert!(app.tools.stroke().is_none());
-    assert_eq!(app.session.history().pending().unwrap().sealed(), pending);
+    assert_eq!(fixtures::saved(&app.session), saved);
+    assert_eq!(app.session.history().depths(), (1, 0));
     app.control(Control::BrushShape).unwrap();
     app.control(Control::BrushSize(-1)).unwrap();
     app.control(Control::BrushSize(-1)).unwrap();
@@ -1854,7 +1822,7 @@ fn a_press_during_a_stroke_only_ends_it_visibly_wherever_it_lands() {
             tilewright_editor_ui::tools::ToolMode::Terrain
         );
         super::native_stroke_release(&mut app, press, BRUSH_WINDOW, BRUSH_WINDOW).unwrap();
-        assert!(app.session.history().pending().is_none());
+        assert_eq!(app.session.history().depths(), (0, 0));
     }
     // The next press starts a fresh stroke.
     acknowledge_ui(&mut app);
@@ -1886,7 +1854,7 @@ fn toolbar_delete_enabled(app: &mut Application) -> bool {
 }
 
 #[test]
-fn the_delete_key_reviews_one_deletion_with_warnings_and_text_focus_keeps_it() {
+fn the_delete_key_saves_one_deletion_with_its_notes_and_text_focus_keeps_it() {
     use crate::workspace_ui::Control;
     use sdl3::keyboard::Keycode;
     use tilewright_editor_preview::SelectionKey;
@@ -1929,31 +1897,30 @@ fn the_delete_key_reviews_one_deletion_with_warnings_and_text_focus_keeps_it() {
             .is_none()
     );
     super::native_key(&mut app, Keycode::Delete).unwrap();
-    assert!(app.session.history().pending().is_some());
-    assert_eq!(fs::read(&chunk).unwrap(), original);
-    let review = app.diff_lines();
-    assert!(
-        review[0].contains("marker_2") && review[0].contains("do not reuse"),
-        "{review:?}"
-    );
-    assert!(app.source_review().complete);
-    // A pending deletion fences every other preparation, Delete included.
-    assert!(!toolbar_delete_enabled(&mut app));
-    let error = app.delete_selected().unwrap_err();
-    assert!(error.contains("pending"), "{error}");
-
-    acknowledge_ui(&mut app);
-    super::native_key(&mut app, Keycode::Return).unwrap();
+    // The deletion is saved at once, its note in the status line and in
+    // full in the details.
     assert!(app.session.history().pending().is_none());
     assert!(app.session.world().object("marker_2").is_none());
     assert_eq!(app.recovery.records().len(), 1);
     assert!(!fs::read_to_string(&chunk).unwrap().contains("marker_2"));
+    let notes = app.session.notes().to_vec();
+    assert!(
+        notes[0].contains("marker_2") && notes[0].contains("do not reuse"),
+        "{notes:?}"
+    );
+    assert_eq!(
+        app.status_label(),
+        format!("Changes saved. {} Z undoes it.", notes[0])
+    );
+    let details = app.review_lines(4000).join(" ");
+    assert!(details.contains("do not reuse"), "{details}");
+    // Nothing is selected to delete again.
+    assert!(!toolbar_delete_enabled(&mut app));
     acknowledge_ui(&mut app);
     super::native_key(&mut app, Keycode::Z).unwrap();
-    acknowledge_ui(&mut app);
-    super::native_key(&mut app, Keycode::Return).unwrap();
     assert_eq!(fs::read(&chunk).unwrap(), original);
     assert_eq!(app.recovery.records().len(), 2);
+    assert!(app.session.notes().is_empty());
 }
 
 #[test]
@@ -1978,61 +1945,9 @@ fn objects_without_a_prototype_grant_show_delete_disabled_and_refuse_the_key() {
     assert!(!toolbar_delete_enabled(&mut app));
     let error = super::native_key(&mut app, Keycode::Delete).unwrap_err();
     assert!(error.contains("does not allow deleting"), "{error}");
-    assert!(app.session.history().pending().is_none());
+    assert_eq!(app.session.history().depths(), (0, 0));
     assert!(app.recovery.records().is_empty());
     assert_eq!(fs::read(chunk).unwrap(), original);
-}
-
-/// A neutral fixture whose `marker_2` carries `pad` bytes of custom data,
-/// with that marker deleted and pending.
-fn padded_deletion(pad: usize) -> (tempfile::TempDir, Application, usize) {
-    let (temporary, mut app) = delete_application(|world| {
-        let path = world.join("planes/main/layers/0/0_0.jsonc");
-        let mut chunk: serde_json::Value =
-            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        chunk["objects"][1]["custom"] =
-            serde_json::json!({"example.org": {"note": "a".repeat(pad)}});
-        fs::write(path, serde_json::to_vec_pretty(&chunk).unwrap()).unwrap();
-    });
-    app.select_visible_object(super::Capability::Delete)
-        .unwrap();
-    app.delete_selected().unwrap();
-    let plan = app.session.history().pending().unwrap();
-    let start = super::MAXIMUM_REVIEW_BYTES * 4;
-    let mut remaining = start;
-    for file in plan.changed() {
-        assert!(super::append_change_review(
-            &mut Vec::new(),
-            file.before.as_deref().unwrap_or("<absent>"),
-            file.after.as_deref().unwrap_or("<absent>"),
-            &mut remaining,
-        ));
-    }
-    (temporary, app, start - remaining)
-}
-
-#[test]
-fn deletion_warnings_never_push_a_diff_just_under_the_budget_past_it() {
-    let pad = 60_000;
-    let (_temporary, _app, used) = padded_deletion(pad);
-    let slack = 4;
-    let (temporary, mut app, used) =
-        padded_deletion(pad + super::MAXIMUM_REVIEW_BYTES - used - slack);
-    assert!(used <= super::MAXIMUM_REVIEW_BYTES, "{used}");
-    let warning = app.session.pending_warnings()[0].clone();
-    // Sharing the diff budget would have made this review incomplete.
-    assert!(warning.len() > super::MAXIMUM_REVIEW_BYTES - used);
-    let review = app.source_review();
-    assert!(review.complete);
-    assert_eq!(review.lines[0], warning);
-    app.refresh_ui();
-    assert!(app.ui.widgets.iter().any(|widget| widget.control
-        == Some(crate::workspace_ui::Control::Accept)
-        && widget.enabled));
-    app.action(Action::Accept).unwrap();
-    assert!(app.session.world().object("marker_2").is_none());
-    assert_eq!(app.recovery.records().len(), 1);
-    drop(temporary);
 }
 
 fn widget_point(app: &mut Application, control: &crate::workspace_ui::Control) -> [f32; 2] {
@@ -2061,7 +1976,7 @@ fn toolbar_place_enabled(app: &mut Application) -> bool {
 }
 
 #[test]
-fn p_a_palette_row_and_a_tile_click_review_one_placement_that_accepts_and_undoes() {
+fn p_a_palette_row_and_a_tile_click_save_one_placement_each_that_undoes() {
     use crate::workspace_ui::Control;
     use sdl3::keyboard::Keycode;
     use tilewright_editor_preview::SelectionKey;
@@ -2125,51 +2040,97 @@ fn p_a_palette_row_and_a_tile_click_review_one_placement_that_accepts_and_undoes
     let row = widget_point(&mut app, &Control::PlacePalette("stone".into()));
     super::native_pointer(&mut app, row, BRUSH_WINDOW, BRUSH_WINDOW).unwrap();
     assert_eq!(app.tools.placement_choice(), Some("stone"));
-    assert!(app.session.history().pending().is_none());
+    assert_eq!(app.session.history().depths(), (0, 0));
 
-    // A click on an empty tile prepares exactly one reviewed insertion.
+    // A click on an empty tile saves exactly one insertion at once.
     acknowledge_ui(&mut app);
     let tile = cell_pixel(&mut app, 6, 1);
     super::native_pointer(&mut app, tile, BRUSH_WINDOW, BRUSH_WINDOW).unwrap();
-    let pending = app.session.history().pending().unwrap();
-    assert_eq!(pending.changed().count(), 1);
+    assert!(app.session.history().pending().is_none());
     assert_eq!(
-        pending.sealed().matches(r#""op":"object.insert""#).count(),
+        fixtures::saved(&app.session)
+            .matches(r#""op":"object.insert""#)
+            .count(),
         1
     );
-    let sealed = pending.sealed().to_owned();
-    assert_eq!(fs::read(&chunk).unwrap(), original);
-    let review = app.diff_lines();
-    assert!(
-        review[0].starts_with("Adds stone at tile (6, 1) of main layer 0, with uid o."),
-        "{review:?}"
-    );
-    assert!(app.source_review().complete);
-    // A second click while the review is pending prepares nothing new.
-    acknowledge_ui(&mut app);
-    let other = cell_pixel(&mut app, 5, 1);
-    let error = super::native_pointer(&mut app, other, BRUSH_WINDOW, BRUSH_WINDOW).unwrap_err();
-    assert!(error.contains("pending"), "{error}");
-    assert_eq!(app.session.history().pending().unwrap().sealed(), sealed);
-
-    acknowledge_ui(&mut app);
-    super::native_key(&mut app, Keycode::Return).unwrap();
-    assert!(app.session.history().pending().is_none());
     assert_eq!(app.recovery.records().len(), 1);
+    let note = app.session.notes()[0].clone();
+    assert!(
+        note.starts_with("Adds stone at tile (6, 1) of main layer 0, with uid o."),
+        "{note}"
+    );
+    assert_eq!(
+        app.status_label(),
+        format!("Changes saved. {note} Z undoes it.")
+    );
     let Some(SelectionKey::Object { uid: placed }) = app.session.selection().cloned() else {
-        panic!("the placed object is selected after Accept");
+        panic!("the placed object is selected once saved");
     };
     assert_eq!(app.session.world().object(&placed).unwrap().proto, "stone");
     assert!(fs::read_to_string(&chunk).unwrap().contains(&placed));
     // The placed object is deletable through the same per-prototype grant.
     assert!(toolbar_delete_enabled(&mut app));
+    // A second click places a second object, its own saved step.
+    acknowledge_ui(&mut app);
+    let other = cell_pixel(&mut app, 5, 1);
+    super::native_pointer(&mut app, other, BRUSH_WINDOW, BRUSH_WINDOW).unwrap();
+    assert_eq!(app.session.history().depths(), (2, 0));
+    assert_eq!(app.recovery.records().len(), 2);
+    let Some(SelectionKey::Object { uid: second }) = app.session.selection().cloned() else {
+        panic!("the second placed object is selected once saved");
+    };
+    assert_ne!(second, placed);
 
+    // Z undoes them one at a time.
+    for _ in 0..2 {
+        acknowledge_ui(&mut app);
+        super::native_key(&mut app, Keycode::Z).unwrap();
+    }
+    assert_eq!(fs::read(&chunk).unwrap(), original);
+    assert_eq!(app.recovery.records().len(), 4);
+}
+
+/// A risky edit (a marker placed on a tile a marker already stands on) is
+/// saved like any other: its warning leads the status line, which says Z
+/// undoes it, and the details give it whole; Z then reverses it exactly.
+#[test]
+fn a_placement_on_an_occupied_tile_warns_in_the_status_line_and_undo_reverses_it() {
+    use crate::workspace_ui::Control;
+    use sdl3::keyboard::Keycode;
+    let (temporary, mut app) = delete_application(|_| {});
+    let chunk = temporary
+        .path()
+        .join("world/planes/main/layers/0/0_0.jsonc");
+    let original = fs::read(&chunk).unwrap();
+    let occupied = app.session.world().object("marker_1").unwrap().at.unwrap();
+    app.control(Control::Place).unwrap();
+    app.control(Control::PlacePalette("marker".into())).unwrap();
+    acknowledge_ui(&mut app);
+    let tile = cell_pixel(&mut app, i64::from(occupied[0]), i64::from(occupied[1]));
+    super::native_pointer(&mut app, tile, BRUSH_WINDOW, BRUSH_WINDOW).unwrap();
+    assert_eq!(app.session.history().depths(), (1, 0));
+    assert_ne!(fs::read(&chunk).unwrap(), original);
+    let warning = app
+        .session
+        .notes()
+        .iter()
+        .find(|note| note.starts_with("Warning:"))
+        .cloned()
+        .expect("a warning");
+    assert!(warning.contains("already on this tile"), "{warning}");
+    assert_eq!(
+        app.status_label(),
+        format!("Changes saved. {warning} Z undoes it.")
+    );
+    let details = app.review_lines(4000);
+    assert!(details.iter().any(|line| line == &warning), "{details:?}");
+    // Z reverses it: the source bytes are back and nothing warns.
     acknowledge_ui(&mut app);
     super::native_key(&mut app, Keycode::Z).unwrap();
-    acknowledge_ui(&mut app);
-    super::native_key(&mut app, Keycode::Return).unwrap();
+    assert_eq!(app.session.history().depths(), (0, 1));
     assert_eq!(fs::read(&chunk).unwrap(), original);
-    assert_eq!(app.recovery.records().len(), 2);
+    assert!(app.session.notes().is_empty());
+    assert!(!app.status_label().contains("Warning"));
 }
 
 #[test]
@@ -2192,7 +2153,7 @@ fn without_a_placeable_prototype_place_is_disabled_with_a_plain_reason() {
     assert_eq!(error, super::NOTHING_TO_PLACE);
     assert!(app.control(Control::Place).is_err());
     assert_eq!(app.tools.mode(), ToolMode::Select);
-    assert!(app.session.history().pending().is_none());
+    assert_eq!(app.session.history().depths(), (0, 0));
 }
 
 #[path = "palette.rs"]
@@ -2355,7 +2316,7 @@ fn the_desktop_shows_while_project_art_is_loaded() {
     let shown = label(&mut app);
     assert_eq!(shown.len(), 1);
     let (information, layout) = shown[0];
-    // Information only, on the review row beside Accept and Cancel, and
+    // Information only, on the status panel's top row, and
     // whole at the smallest window.
     assert!(information);
     assert_eq!((layout.x, layout.height), (226, 28));

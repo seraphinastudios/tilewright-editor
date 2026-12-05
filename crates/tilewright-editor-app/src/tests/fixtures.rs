@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 //! Small fixtures several test modules share: rewriting a JSON file of a
-//! test world, a session's revision, and the test application under a
-//! person's actor.
+//! test world, a session's revision and last saved change, and the test
+//! application under a person's actor.
 use super::acknowledge_ui;
 use super::zones::zone_application;
 use crate::prototype::Application;
@@ -26,6 +26,18 @@ pub(super) fn edit_json(root: &Path, path: &str, change: impl FnOnce(&mut Value)
 
 pub(super) fn revision(session: &Session) -> [u8; 32] {
     session.history().document().revision()
+}
+
+/// The sealed transaction of the last change the session saved (the
+/// newest Undo step): what a pending change's `sealed()` gave before every
+/// edit was saved at once.
+pub(super) fn saved(session: &Session) -> &str {
+    session
+        .history()
+        .applied()
+        .last()
+        .expect("a saved change")
+        .forward
 }
 
 /// The 1280x800 test application, its session rebuilt with the person's

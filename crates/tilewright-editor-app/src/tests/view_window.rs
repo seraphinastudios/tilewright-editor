@@ -91,7 +91,7 @@ fn the_window_tiles_the_plane_from_the_catalog_view_and_only_shows_outside_it() 
     // Shown, but outside the default edit area: refused.
     let refused = paint(&mut app, 9, 1).unwrap_err();
     assert!(refused.contains("outside the edit area"), "{refused}");
-    assert!(app.session.history().pending().is_none());
+    assert_eq!(app.session.history().depths(), (0, 0));
     // Far out and back by another path: exactly the catalog's view again.
     pan(&mut app, Keycode::D, 20);
     pan(&mut app, Keycode::W, 10);
@@ -100,30 +100,27 @@ fn the_window_tiles_the_plane_from_the_catalog_view_and_only_shows_outside_it() 
     pan(&mut app, Keycode::S, 10);
     assert_eq!(app.view.bounds, HOME);
     paint(&mut app, 2, 1).unwrap();
-    assert!(app.session.history().pending().is_some());
+    assert_eq!(app.session.history().depths(), (1, 0));
 }
 
 #[test]
-fn with_the_whole_plane_as_edit_area_every_window_edits_and_a_pending_change_keeps_it() {
+fn with_the_whole_plane_as_edit_area_every_window_edits_and_a_saved_change_holds_none() {
     let (_temporary, mut app) = zone_application(area(json!("plane")));
     pan(&mut app, Keycode::D, 4);
     assert_eq!(app.view.bounds, [8, 0, 8, 6]);
     paint(&mut app, 9, 1).unwrap();
-    // While it is pending, the view stays and the camera pans inside it:
-    // from (8, 3) to (15, 3), and no further.
+    // The change is saved: nothing holds the window, which follows the
+    // camera to the next one, and that window edits too.
     pan(&mut app, Keycode::D, 8);
-    assert_eq!(app.view.bounds, [8, 0, 8, 6]);
-    assert_eq!(app.view.camera.center, [15.0, 3.0]);
-    pan(&mut app, Keycode::S, 5);
-    assert_eq!(app.view.camera.center, [15.0, 5.0]);
-    // Camera and window never parted: Cancel and a zoom keep the window,
-    // and the next pan moves it.
-    app.action(Action::Cancel).unwrap();
-    assert_eq!(app.view.bounds, [8, 0, 8, 6]);
-    route(&mut app, &key(Keycode::Minus)).unwrap();
-    assert_eq!(app.view.bounds, [8, 0, 8, 6]);
-    pan(&mut app, Keycode::D, 1);
+    assert_eq!(app.view.camera.center, [16.0, 3.0]);
     assert_eq!(app.view.bounds, [16, 0, 8, 6]);
+    paint(&mut app, 17, 1).unwrap();
+    assert_eq!(app.session.history().depths(), (2, 0));
+    // A zoom keeps the window, and the next pan moves it.
+    route(&mut app, &key(Keycode::Minus)).unwrap();
+    assert_eq!(app.view.bounds, [16, 0, 8, 6]);
+    pan(&mut app, Keycode::D, 8);
+    assert_eq!(app.view.bounds, [24, 0, 8, 6]);
 }
 
 #[test]
@@ -132,7 +129,6 @@ fn a_rectangle_edit_area_allows_the_windows_inside_it() {
     pan(&mut app, Keycode::D, 4);
     assert_eq!(app.view.bounds, [8, 0, 8, 6]);
     paint(&mut app, 9, 1).unwrap();
-    app.action(Action::Cancel).unwrap();
     pan(&mut app, Keycode::D, 8);
     assert_eq!(app.view.bounds, [16, 0, 8, 6]);
     assert!(paint(&mut app, 17, 1).is_err());
@@ -185,7 +181,6 @@ fn a_pan_into_a_window_that_cannot_be_drawn_is_refused_whole() {
 fn a_view_only_window_says_so_disables_edits_and_keeps_history_and_selection() {
     let (temporary, mut app) = zone_application(|_| {});
     paint(&mut app, 2, 1).unwrap();
-    app.action(Action::Accept).unwrap();
     app.capture("home").unwrap();
     pan(&mut app, Keycode::D, 4);
     assert!(!app.session.catalog().editable());
@@ -210,10 +205,8 @@ fn a_view_only_window_says_so_disables_edits_and_keeps_history_and_selection() {
     assert!(paint(&mut app, 9, 1).is_err());
     // Undo and Redo of the step made at home work here.
     app.action(Action::Undo).unwrap();
-    app.action(Action::Accept).unwrap();
     assert_eq!(app.session.history().depths(), (0, 1));
     app.action(Action::Redo).unwrap();
-    app.action(Action::Accept).unwrap();
     assert_eq!(app.session.history().depths(), (1, 0));
     // The frame record names the window only away from the catalog's view.
     app.capture("away").unwrap();
@@ -247,20 +240,22 @@ fn a_road_being_drawn_holds_the_window() {
 
 #[test]
 fn a_held_window_clamps_the_pan_so_later_pans_and_zooms_never_pause() {
-    let (_temporary, mut app) = zone_application(|root| {
+    let (_temporary, mut app) = road_application(1, |root| {
         area(json!("plane"))(root);
         steep_beside(root);
     });
     for _ in 0..9 {
         route(&mut app, &key(Keycode::Equals)).unwrap();
     }
-    // A change pending at home: the camera pans inside the window, up to
-    // its edge, and never over the window that cannot be drawn.
-    paint(&mut app, 2, 1).unwrap();
+    // A road drawn at home: the camera pans inside the window, up to its
+    // edge, and never over the window that cannot be drawn.
+    click(&mut app, [3, 3]).unwrap();
+    click(&mut app, [4, 3]).unwrap();
     pan(&mut app, Keycode::D, 4);
     assert_eq!(app.view.camera.center, [7.0, 3.0]);
     assert_eq!(app.view.bounds, HOME);
-    app.action(Action::Cancel).unwrap();
+    route(&mut app, &key(Keycode::Escape)).unwrap();
+    assert!(app.tools.road().is_none());
     assert_eq!(app.view.bounds, HOME);
     assert!(app.blocked.is_none());
     // The pan into that window is refused; the others and a zoom work.
@@ -278,21 +273,32 @@ fn a_held_window_clamps_the_pan_so_later_pans_and_zooms_never_pause() {
 
 #[test]
 fn a_held_pan_at_the_window_edge_says_why() {
-    let (_temporary, mut app) = zone_application(|_| {});
-    paint(&mut app, 2, 1).unwrap();
+    let (_temporary, mut app) = road_application(1, |_| {});
+    click(&mut app, [0, 2]).unwrap();
+    click(&mut app, [5, 2]).unwrap();
     pan(&mut app, Keycode::D, 3);
     assert!(app.view_note.is_none());
     route(&mut app, &key(Keycode::D)).unwrap();
-    assert_eq!(app.status_label(), crate::prototype::HELD_PENDING);
-    // An Undo pending holds it the same way.
-    app.action(Action::Accept).unwrap();
-    app.action(Action::Undo).unwrap();
-    assert!(app.session.history().pending().is_some());
-    pan(&mut app, Keycode::D, 3);
     assert_eq!(app.view.bounds, HOME);
     assert_eq!(app.view.camera.center, [7.0, 3.0]);
-    assert_eq!(app.status_label(), crate::prototype::HELD_PENDING);
-    app.action(Action::Cancel).unwrap();
+    // The road's own line says more than the held word, and shows.
+    assert!(matches!(
+        app.view_note,
+        Some(crate::prototype::ViewNote::Held(
+            crate::prototype::HELD_ROAD
+        ))
+    ));
+    assert!(
+        app.status_label().starts_with("Road of sand: 2 points"),
+        "{}",
+        app.status_label()
+    );
+    // Enter builds the road, saved at once: a saved change holds nothing,
+    // and the next pan moves the window.
+    super::acknowledge_ui(&mut app);
+    route(&mut app, &key(Keycode::Return)).unwrap();
+    assert!(app.tools.road().is_none());
+    assert_eq!(app.session.history().depths(), (1, 0));
     pan(&mut app, Keycode::D, 1);
     assert_eq!(app.view.bounds, [8, 0, 8, 6]);
 }

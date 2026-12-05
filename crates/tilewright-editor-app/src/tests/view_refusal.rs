@@ -10,7 +10,7 @@
 // Zoom values are copied from the camera, never computed, so they compare exactly.
 #![allow(clippy::float_cmp)]
 use super::fixtures::edit_json;
-use super::zones::{button, key, route, zone_application};
+use super::zones::{key, route, zone_application};
 use crate::prototype::{
     Application, PAN_REFUSED, VIEW_RESUMED, ViewNote, ZOOM_IN_REFUSED, ZOOM_OUT_REFUSED,
 };
@@ -77,33 +77,6 @@ fn details(app: &mut Application) -> String {
         .join(" ")
 }
 
-/// The review row's widget for `control`: whether it is enabled, and its
-/// centre.
-fn review_button(app: &mut Application, control: &Control) -> (bool, [f32; 2]) {
-    app.refresh_ui();
-    let widget = app
-        .ui
-        .widgets
-        .iter()
-        .find(|widget| widget.control.as_ref() == Some(control))
-        .unwrap();
-    #[allow(clippy::cast_precision_loss)]
-    let centre = [
-        (widget.bounds.x + widget.bounds.width / 2) as f32,
-        (widget.bounds.y + widget.bounds.height / 2) as f32,
-    ];
-    (widget.enabled, centre)
-}
-
-/// A click on the review row's `control`, on the presented frame.
-fn press(app: &mut Application, control: &Control) -> Result<(), String> {
-    super::acknowledge_ui(app);
-    let (enabled, at) = review_button(app, control);
-    assert!(enabled, "{control:?} is disabled");
-    route(app, &button(true, at))?;
-    route(app, &button(false, at))
-}
-
 /// Changes the session's `preview.jsonc` on disk; returns its path and the
 /// bytes the session loaded.
 fn change_catalog(root: &Path) -> (PathBuf, Vec<u8>) {
@@ -154,13 +127,11 @@ fn a_zoom_step_that_cannot_be_drawn_is_refused_and_editing_continues() {
     route(&mut app, &key(Keycode::Equals)).unwrap();
     assert!(app.notice.is_none());
     assert_eq!(app.status_label(), ZOOM_IN_REFUSED);
-    // Editing continues: an edit is prepared and accepted at this zoom.
+    // Editing continues: an edit is saved at once at this zoom.
     paint(&mut app, 6, 4).unwrap();
     assert!(app.blocked.is_none());
-    assert!(app.session.history().pending().is_some());
-    super::acknowledge_ui(&mut app);
-    app.action(Action::Accept).unwrap();
     assert!(app.session.history().pending().is_none());
+    assert_eq!(app.session.history().depths(), (1, 0));
     assert_eq!(app.status_label(), "Changes saved. Ready to edit.");
     // Any control replaces the word.
     route(&mut app, &key(Keycode::Equals)).unwrap();
@@ -203,19 +174,20 @@ fn the_view_words_fit_the_status_line_of_the_smallest_window() {
     }
 }
 
-/// A paint of tile (6, 4), empty in the sample, prepared at zoom 5.96,
+/// A paint of tile (6, 4), empty in the sample, saved at zoom 5.96,
 /// where it draws; then the zoom set to 8 and the frame rebuilt directly.
 /// At 8 the new ground bends over the steep heights around it and cannot
-/// be drawn: a render block of a pending World. The zoom is set directly:
-/// the keys cannot reach this state any more, since a zoom that cannot be
-/// drawn is refused and an edit whose result cannot be drawn at the
-/// current zoom is cancelled when it is prepared.
-fn blocked_with_a_pending_change() -> (tempfile::TempDir, Application) {
+/// be drawn: a render block of the saved World. The zoom is set directly:
+/// the keys cannot reach this state, since a zoom that cannot be drawn is
+/// refused and an edit whose result cannot be drawn at the current zoom is
+/// refused before it is saved.
+fn blocked_after_a_saved_change() -> (tempfile::TempDir, Application) {
     let (temporary, mut app) = zone_application(|root| steep(root, [5, 3], 512));
     app.view.camera.zoom = 5.960_464_5;
     app.rebuild().unwrap();
     paint(&mut app, 6, 4).unwrap();
-    assert!(app.session.history().pending().is_some());
+    assert!(app.session.history().pending().is_none());
+    assert_eq!(app.session.history().depths(), (1, 0));
     app.view.camera.zoom = 8.0;
     assert_eq!(app.rebuild().unwrap_err(), "invalid world view");
     assert_eq!(
@@ -227,7 +199,7 @@ fn blocked_with_a_pending_change() -> (tempfile::TempDir, Application) {
     let lines = details(&mut app);
     assert!(
         lines.starts_with(
-            "Rendering blocked: invalid world view Editing resumes once the view can be drawn: zoom out, pan or Cancel."
+            "Rendering blocked: invalid world view Editing resumes once the view can be drawn: zoom out or pan."
         ),
         "{lines}"
     );
@@ -235,10 +207,10 @@ fn blocked_with_a_pending_change() -> (tempfile::TempDir, Application) {
 }
 
 #[test]
-fn every_action_but_cancel_is_refused_while_blocked() {
-    let (_temporary, mut app) = blocked_with_a_pending_change();
+fn every_action_is_refused_while_blocked() {
+    let (_temporary, mut app) = blocked_after_a_saved_change();
+    let world = app.session.world().source_digest();
     for action in [
-        Action::Accept,
         Action::Undo,
         Action::Redo,
         Action::Reopen,
@@ -253,17 +225,20 @@ fn every_action_but_cancel_is_refused_while_blocked() {
     }
     let error = paint(&mut app, 5, 0).unwrap_err();
     assert_eq!(error, "rendering blocked editing: invalid world view");
-    assert!(app.session.history().pending().is_some());
+    assert!(app.session.history().pending().is_none());
+    assert_eq!(app.session.history().depths(), (1, 0));
+    assert_eq!(app.session.world().source_digest(), world);
     assert!(app.blocked.is_some());
-    // Accept stays disabled; Cancel is offered.
+    // Esc has nothing to cancel: the pause stays.
     super::acknowledge_ui(&mut app);
-    assert!(!review_button(&mut app, &Control::Accept).0);
-    assert!(review_button(&mut app, &Control::Cancel).0);
+    route(&mut app, &key(Keycode::Escape)).unwrap();
+    assert!(app.blocked.is_some());
+    assert_eq!(app.status_label(), VIEW_PAUSED);
 }
 
 #[test]
 fn while_blocked_zoom_and_pan_are_kept_and_the_first_view_that_draws_ends_the_block() {
-    let (_temporary, mut app) = blocked_with_a_pending_change();
+    let (_temporary, mut app) = blocked_after_a_saved_change();
     // A pan is kept although its view does not draw either: no step back.
     let center = app.view.camera.center;
     assert!(route(&mut app, &key(Keycode::D)).is_err());
@@ -278,10 +253,9 @@ fn while_blocked_zoom_and_pan_are_kept_and_the_first_view_that_draws_ends_the_bl
     assert!(app.blocked.is_none());
     assert!(current(&app));
     assert_eq!(app.status_label(), VIEW_RESUMED);
-    // The pending change can now be reviewed on its frame and accepted.
+    // Editing works again.
     super::acknowledge_ui(&mut app);
-    app.action(Action::Accept).unwrap();
-    assert!(app.session.history().pending().is_none());
+    app.action(Action::ClearSelection).unwrap();
     // Zooming in again is refused rather than blocking.
     route(&mut app, &key(Keycode::Equals)).unwrap();
     assert_eq!(app.view.camera.zoom, 6.4);
@@ -290,7 +264,7 @@ fn while_blocked_zoom_and_pan_are_kept_and_the_first_view_that_draws_ends_the_bl
 }
 
 #[test]
-fn the_cancel_button_works_while_blocked_and_a_changed_catalog_needs_its_bytes_back() {
+fn a_changed_catalog_needs_its_bytes_back() {
     // Not a view problem: the catalog changed on disk under the session, so
     // a zoom cannot be refused into a good view either. It blocks, and only
     // a rebuild that verifies the catalog again ends the block.
@@ -322,17 +296,14 @@ fn the_cancel_button_works_while_blocked_and_a_changed_catalog_needs_its_bytes_b
         refused,
         "rendering blocked editing: preview catalog changed"
     );
-    // The Cancel button drops the pending change and says so; the block
-    // stays, and the button is disabled with nothing pending.
-    press(&mut app, &Control::Cancel).unwrap();
-    assert!(app.session.history().pending().is_none());
+    // Esc has nothing to cancel: the block stays.
+    app.notice = None;
+    super::acknowledge_ui(&mut app);
+    route(&mut app, &key(Keycode::Escape)).unwrap();
     assert!(app.blocked.is_some());
-    assert_eq!(
-        app.notice.as_deref(),
-        Some("Pending change cancelled. Editing stays paused.")
-    );
     assert_eq!(app.status_label(), SOURCES_PAUSED);
-    assert!(!review_button(&mut app, &Control::Cancel).0);
+    // The paint saved before the catalog changed stays.
+    assert_eq!(app.session.history().depths(), (1, 0));
     // Still changed: the next zoom is kept, the block stays.
     assert!(route(&mut app, &key(Keycode::Minus)).is_err());
     assert_eq!(app.view.camera.zoom, zoom * 0.8);
@@ -349,20 +320,6 @@ fn the_cancel_button_works_while_blocked_and_a_changed_catalog_needs_its_bytes_b
     assert!(app.view_note.is_none());
 }
 
-#[test]
-fn the_cancel_button_ends_a_block_of_a_pending_world_that_cannot_be_drawn() {
-    let (_temporary, mut app) = blocked_with_a_pending_change();
-    press(&mut app, &Control::Cancel).unwrap();
-    assert!(app.session.history().pending().is_none());
-    assert!(app.blocked.is_none());
-    assert!(current(&app));
-    assert_eq!(app.status_label(), VIEW_RESUMED);
-    // Editing works again, and the word goes with the next rebuild.
-    paint(&mut app, 5, 0).unwrap();
-    assert!(app.view_note.is_none());
-    assert_eq!(app.status_label(), "Review changes, then Accept or Cancel.");
-}
-
 /// What the desktop's event loop does with an input: a refusal becomes
 /// the notice.
 fn event(app: &mut Application, event: &sdl3::event::Event) -> Result<(), String> {
@@ -374,23 +331,21 @@ fn event(app: &mut Application, event: &sdl3::event::Event) -> Result<(), String
 }
 
 #[test]
-fn ending_a_pause_by_key_or_by_button_reads_the_same() {
-    // A kept pan that still does not draw leaves a refusal notice; the
-    // Cancel that ends the pause replaces it, by Esc as by the button.
-    for by_key in [true, false] {
-        let (_temporary, mut app) = blocked_with_a_pending_change();
-        assert!(event(&mut app, &key(Keycode::D)).is_err());
-        assert_eq!(app.notice.as_deref(), Some("invalid world view"));
-        super::acknowledge_ui(&mut app);
-        if by_key {
-            event(&mut app, &key(Keycode::Escape)).unwrap();
-        } else {
-            press(&mut app, &Control::Cancel).unwrap();
-        }
-        assert!(app.blocked.is_none());
-        assert!(app.notice.is_none());
-        assert_eq!(app.status_label(), VIEW_RESUMED, "by key: {by_key}");
-    }
+fn the_zoom_that_ends_a_pause_replaces_the_earlier_refusal() {
+    // A kept pan that still does not draw leaves a refusal notice; Esc
+    // leaves it and the pause as they are; the zoom out that ends the
+    // pause replaces it.
+    let (_temporary, mut app) = blocked_after_a_saved_change();
+    assert!(event(&mut app, &key(Keycode::D)).is_err());
+    assert_eq!(app.notice.as_deref(), Some("invalid world view"));
+    super::acknowledge_ui(&mut app);
+    event(&mut app, &key(Keycode::Escape)).unwrap();
+    assert!(app.blocked.is_some());
+    assert_eq!(app.notice.as_deref(), Some("invalid world view"));
+    event(&mut app, &key(Keycode::Minus)).unwrap();
+    assert!(app.blocked.is_none());
+    assert!(app.notice.is_none());
+    assert_eq!(app.status_label(), VIEW_RESUMED);
 }
 
 #[test]

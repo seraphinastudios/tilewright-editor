@@ -4,7 +4,7 @@
 //! The whole loop with the binary: `tools/provision-sandbox.py` makes a
 //! sandbox from a copy of the neutral fixture and starts the runner in
 //! it; a script drives the runner over its standard input and output,
-//! accepting steps in the sandbox's copy; what it accepted stays in that
+//! editing steps in the sandbox's copy; what it published stays in that
 //! copy, for a person to review as a difference, and the source tree is
 //! untouched.
 //!
@@ -143,12 +143,16 @@ impl Runner {
         action["expected"] = Value::from(self.revision());
         self.send(&json!({"request": "edit", "action": action}))
     }
-    /// An edit, accepted.
+    /// An edit, published into the sandbox copy at once.
     fn step(&mut self, action: Value) -> Value {
         let edit = self.edit(action);
         assert_eq!(edit["ok"], true, "{edit}");
-        assert_eq!(edit["pending"]["complete"], true);
-        self.simple("accept")
+        assert_eq!(
+            edit["state"]["revision"], edit["applied"]["after"],
+            "{edit}"
+        );
+        assert_eq!(edit["state"]["phase"], "ready", "{edit}");
+        edit
     }
 }
 
@@ -178,14 +182,10 @@ fn a_sandbox_run_edits_only_its_own_copy() {
     assert_eq!(status["client"], LABEL);
     let base = status["state"]["revision"].as_str().unwrap().to_owned();
     runner.step(json!({"kind": "move", "uid": "marker_1", "x": 4, "y": 2}));
-    let hostile = runner
-        .edit(json!({"kind": "set_field", "uid": "marker_1", "field": "label", "value": HOSTILE}));
-    assert!(
-        hostile["pending"]["review"]
-            .to_string()
-            .contains("desrever")
-    );
-    runner.simple("accept");
+    // A hostile label is published like any other value (the copy holds
+    // it, checked below); the reply stays one escaped line.
+    runner
+        .step(json!({"kind": "set_field", "uid": "marker_1", "field": "label", "value": HOSTILE}));
     // A missing grant: stone is not a floor value the catalog grants.
     let refused = runner.edit(json!({"kind": "paint", "plane": "main", "layer": 0,
         "grid": "floor", "x": 0, "y": 0, "proto": "stone"}));
@@ -204,15 +204,14 @@ fn a_sandbox_run_edits_only_its_own_copy() {
     );
     runner
         .step(json!({"kind": "create_anchor", "plane": "main", "anchor": "camp", "x": 2, "y": 2}));
-    // Cancel, then an undo and a redo, each reviewed and accepted.
-    let pending = runner.edit(json!({"kind": "paint", "plane": "main", "layer": 0,
-        "grid": "floor", "x": 0, "y": 0, "proto": "sand"}));
-    assert_eq!(pending["ok"], true, "{pending}");
-    assert_eq!(runner.simple("cancel")["state"]["pending"], false);
-    assert_eq!(runner.simple("undo")["state"]["pending"], true);
-    assert_eq!(runner.simple("accept")["state"]["undo"], 5);
-    runner.simple("redo");
-    assert_eq!(runner.simple("accept")["state"]["undo"], 6);
+    // An undo and a redo, each published at once; `cancel` and `accept`
+    // are no requests any more.
+    for gone in ["cancel", "accept", "review"] {
+        let unknown = runner.send(&json!({ "request": gone }));
+        assert_eq!(unknown["code"], "request.unknown", "{unknown}");
+    }
+    assert_eq!(runner.simple("undo")["state"]["undo"], 5);
+    assert_eq!(runner.simple("redo")["state"]["undo"], 6);
     runner.step(json!({"kind": "set_portal", "uid": "gate_west",
         "target": {"kind": "anchor", "plane": "main", "anchor": "camp"}}));
     // A fill.
@@ -225,7 +224,7 @@ fn a_sandbox_run_edits_only_its_own_copy() {
         json!({"kind": "scatter_terrain", "plane": "main", "layer": 0, "grid": "floor",
         "cells": [[0, 0], [0, 1], [1, 0], [1, 1], [2, 0], [2, 1]], "palette": "speckle", "seed": 1234}),
     );
-    // The status the run ends with: every accepted step, the operator's
+    // The status the run ends with: every published step, the operator's
     // label, the receipt's digest and the binary's own version.
     let status = runner.simple("status");
     assert_eq!(status["state"]["undo"], 9);
@@ -265,9 +264,9 @@ fn a_sandbox_run_edits_only_its_own_copy() {
     assert_eq!(Some(editor.as_str()), version.split_whitespace().nth(1));
 
     // The sandbox holds its receipt and its two directories. What the agent
-    // accepted stays in its world copy, for a person to review as a
+    // published stays in its world copy, for a person to review as a
     // difference against the source; recovery holds one inverse per
-    // accepted change.
+    // published change, Undo and Redo included.
     let entries: Vec<String> = tree(&sandbox)
         .into_keys()
         .filter(|path| !path.contains('/'))
@@ -284,6 +283,13 @@ fn a_sandbox_run_edits_only_its_own_copy() {
         .filter(|(_, text)| text.contains(assigned.as_str()))
         .count();
     assert_eq!(placed_in, 1, "the placed object is in the copy once");
+    assert!(
+        edited
+            .values()
+            .filter_map(|bytes| String::from_utf8(bytes.clone()?).ok())
+            .any(|text| text.contains("desrever")),
+        "the hostile label is in the copy"
+    );
     // The fixture itself was never touched.
     assert_eq!(tree(&fixture_world("prototype-neutral")), fixture);
 }
