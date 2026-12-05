@@ -84,7 +84,7 @@ What this says:
 
 - Open, edit preview and commit grow with the world's source bytes: every
   one loads the whole tree, an edit preview twice and a commit three times.
-  Accepting a one-tile paint (edit preview, then commit) takes about 3 s at
+  Saving a one-tile paint (edit preview, then commit) takes about 3 s at
   8,100 generated chunks and about 9 s at the 64 MiB bound, and the app is
   busy meanwhile. That is World's work
   (seraphinastudios/tilewright-world#48), not the editor's or the renderer's.

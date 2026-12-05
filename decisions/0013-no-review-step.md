@@ -82,6 +82,53 @@ These are easy to revisit.
 - **`History::applied` and the step origins stay**: the runner's `accept`
   reply reads the uid a placement assigned from them.
 
+## Coordinator decisions for pull request 2, 2026-12-05
+
+These are easy to revisit.
+
+- **Agents publish at once.** The sandbox runner's and the MCP editing
+  server's `edit` publishes into the sandbox's `world/` copy in the same
+  call, and its reply carries what `accept` returned (`applied`, with the
+  uid or uids a placement assigned) and the change's notes and warnings
+  (`warnings`, `warnings_omitted`). `undo` and `redo` publish too; `undo`
+  replies `applied: null`. `review`, `accept` and `cancel` are gone from
+  both: calling one gets the runner's `request.unknown` or the server's
+  unknown-tool answer. The replies' `state` loses `pending`, and its
+  phase loses `pending`. After the recovery store refuses once, every
+  later `edit`, `undo` and `redo` is refused with `recovery.failed`.
+- **`undo` and `redo` are not idempotent** in the MCP annotations any
+  more: they name no revision, so a retry takes a further step. `edit`
+  stays idempotent, since a retry is refused as stale.
+- **An edit that changes nothing is refused** with change.none: it would
+  publish nothing and add no step. Before, it was prepared and its
+  Accept published nothing.
+- **A check before publication.** `Session::dispatch_checked` runs a
+  check on the prepared change before anything is retained or
+  published. The desktop uses it to refuse a change it cannot draw at its
+  view, which before was prepared and then cancelled; nothing is saved.
+  `Session::dry_run` prepares an action and drops it; tests use it to
+  look at a transaction without publishing it, so they still run on
+  platforms that refuse publication.
+- **The catalog is checked again right before publication**, as Accept
+  checked it, so a catalog changed by a check refuses before retention.
+- **Notes stay the engine's.** `Session::notes` gives the notes and
+  warnings of the change the last dispatch published; the desktop shows
+  the first warning (else the first note) in the status line, "Changes
+  saved. ... Z undoes it.", and all of them in the details below it.
+- **Field drafts** apply on Enter, on the draft's button (now "Apply"),
+  or when the pointer presses anywhere else; a draft that was not edited
+  just closes then. Escape and Discard restore the stored value. A draft
+  whose action is refused, by the tools or by the engine, stays open
+  with its refusal.
+- **Demonstration.** The scripted demonstration keeps its frame names;
+  frames that showed a pending change show the saved result, and its
+  Cancel steps became Undo.
+- **Left for pull request 3:** the review builder (`review.rs`: `Review`,
+  `PendingSummary`, its limits), which the engine no longer calls; the
+  codes `pending.exists`, `pending.none` and `review.incomplete`, which
+  nothing produces now; and the rename of `proposal.invalid` and
+  `proposal.budget` to `action.*`.
+
 ## Not decided here
 
 How a sandbox becomes a git worktree, how the difference is shown to a

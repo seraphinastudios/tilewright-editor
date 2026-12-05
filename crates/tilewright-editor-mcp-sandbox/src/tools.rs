@@ -70,13 +70,22 @@ impl Tool {
         }
     }
 
-    /// Whether the tool is read-only, the one annotation hint that differs
-    /// between tools. No tool is destructive (everything an editing tool
-    /// changes is inside the sandbox copy, and undoable),
-    /// every tool is idempotent and closed-world; `docs/MCP-EDITING.md`
-    /// gives the reason for each, and the stricter reading it sets aside.
+    /// Whether the tool is read-only, one of the two annotation hints that
+    /// differ between tools ([`Self::idempotent`] is the other). No tool is
+    /// destructive (everything an editing tool changes is inside the
+    /// sandbox copy, and undoable) and every tool is closed-world;
+    /// `docs/MCP-EDITING.md` gives the reason for each, and the stricter
+    /// reading it sets aside.
     const fn read_only(self) -> bool {
         matches!(self, Self::Status)
+    }
+
+    /// Whether calling the tool again with the same arguments changes
+    /// nothing more: an edit names its revision, so a repeat is refused as
+    /// stale, but undo and redo name none, and a repeat takes a further
+    /// step.
+    const fn idempotent(self) -> bool {
+        !matches!(self, Self::Undo | Self::Redo)
     }
 
     fn input_schema(self) -> String {
@@ -113,8 +122,9 @@ pub fn list() -> String {
         json_string(tool.title(), &mut result);
         let _ = write!(
             result,
-            ",\"readOnlyHint\":{},\"destructiveHint\":false,\"idempotentHint\":true,\"openWorldHint\":false}}}}",
-            tool.read_only()
+            ",\"readOnlyHint\":{},\"destructiveHint\":false,\"idempotentHint\":{},\"openWorldHint\":false}}}}",
+            tool.read_only(),
+            tool.idempotent()
         );
     }
     result.push(',');

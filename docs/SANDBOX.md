@@ -1,15 +1,16 @@
 # Agent sandboxes
 
 An agent edits a world only in its own sandbox: a fresh private copy that
-the provisioning helper makes for one run. There it prepares, reviews and
-accepts steps through the same editing engine the desktop uses, under the
-same grants. What it accepts stays in the sandbox's copy, `world/`; a
-person reviews the difference against the world it was copied from
-afterwards ([ADR 0013](../decisions/0013-no-review-step.md), which
-replaced the change-set proposals of
+the provisioning helper makes for one run. There it edits through the
+same editing engine the desktop uses, under the same grants, and each
+edit, undo and redo is published into the sandbox's copy, `world/`, at
+once. What it published stays there; a person reviews the difference
+against the world it was copied from afterwards
+([ADR 0013](../decisions/0013-no-review-step.md), which replaced the
+change-set proposals of
 [ADR 0003](../decisions/0003-change-set-proposals.md)).
 Nothing in the runner's protocol lets an agent reach the person's world:
-the runner opens nothing but the directories it is given, and Accept
+the runner opens nothing but the directories it is given, and every edit
 publishes into the sandbox's own copy.
 
 That confines what the runner's requests can do. It is not an
@@ -21,9 +22,9 @@ own. Give such an agent only the runner, or its MCP tools
 outside the protocol rests on the person's review of the difference
 before they take any of it into their own world.
 
-A sandbox serves one run of the runner. Once a step was accepted it cannot
-be started again; what was accepted stays in its `world/` copy after the
-run ends, whether by `quit`, the end of input, a crash or a block.
+A sandbox serves one run of the runner. Once a step was published it
+cannot be started again; what was published stays in its `world/` copy
+after the run ends, whether by `quit`, the end of input, a crash or a block.
 
 This page describes `tools/provision-sandbox.py`, which makes a sandbox and
 starts the runner in it, and the runner's line protocol
@@ -32,14 +33,15 @@ Linux only, as editing is. With `--mcp` the helper starts the MCP editing
 server instead, which offers the same requests as MCP tools
 ([docs/MCP-EDITING.md](MCP-EDITING.md)).
 
-The owner decided (2026-11-14 and 2026-11-15): an agent edits and accepts
-only in its own provisioned sandbox; no agent tool makes sandboxes or
+The owner decided (2026-11-14 and 2026-11-15): an agent edits only in its
+own provisioned sandbox; no agent tool makes sandboxes or
 touches the person's world; sandboxes come from the provisioning helper,
 one per run, and are never deleted automatically; the agent's actor comes
 from the operator's flag, and the name a client gives itself is only an
 untrusted label. On 2026-12-03 the owner dropped the proposal an agent
 submitted from its sandbox: the person reviews the sandbox copy's
-difference instead ([ADR 0013](../decisions/0013-no-review-step.md)).
+difference instead, and each edit is published at once, with no review
+step ([ADR 0013](../decisions/0013-no-review-step.md)).
 
 ## Starting a sandbox
 
@@ -108,8 +110,8 @@ hand when they are no longer wanted.
 ```text
 sandbox-20261115T182752Z-48f54df1c1ee2413/
   provision.json      the receipt
-  world/              the copy the runner edits; Accept publishes here
-  recovery/           the inverse of every accepted change
+  world/              the copy the runner edits; every edit publishes here
+  recovery/           the inverse of every published change
 ```
 
 The receipt (`tilewright.sandbox-provision/1`) records the platform, the
@@ -156,12 +158,14 @@ request's name, or `null` when the line named no known request) and
 `state`, the session after the request:
 
 ```json
-"state":{"revision":"…","phase":"ready","pending":false,"undo":1,"redo":0}
+"state":{"revision":"…","phase":"ready","undo":1,"redo":0}
 ```
 
 `revision` is the sandbox world's committed source revision; `phase` one of
-`ready`, `pending`, `retaining`, `publishing`, `blocked`; `pending` whether
-a change is pending review; `undo` and `redo` History's depths.
+`ready`, `retaining`, `publishing`, `blocked`; `undo` and `redo` History's
+depths. An edit, undo or redo is published in its request or refused;
+only an uncertain publication, which blocks the session (below), leaves a
+change behind.
 
 A refusal (`"ok":false`) has `code`, a stable code; `engine`, the engine's
 own code when the engine decided the refusal (the same as `code` for an
@@ -179,66 +183,58 @@ refusal that leaves the session blocked. See below.
 A publication that fails or cannot be verified after the inverse was
 retained (`publish.failed`, `publish.unverified`), or anything else that
 leaves World's history needing a reload, blocks the session: `state.phase`
-is `blocked`, and from then on every request but `status`, `review` and
-`quit` is refused with `session.blocked`. The sandbox cannot be started
+is `blocked`, and from then on every request but `status` and `quit` is
+refused with `session.blocked`. The sandbox cannot be started
 again: its recovery store holds records, and the runner refuses a store
-that is not empty. The same holds for a runner killed during an `accept`,
-from the moment it begins to retain the inverse. The way forward is a new
+that is not empty. The same holds for a runner killed during an `edit`,
+`undo` or `redo`, from the moment it begins to retain the inverse. The way forward is a new
 sandbox; the old one, and what its copy holds, is kept for inspection.
 
 A retention that fails (`recovery.failed`, at the recovery store's limits
-of 1,024 records or 64 MiB too) does not block the session: the change
-stays pending, and `status`, `review`, `cancel`, `undo` and `redo` still
-work. But the recovery store refuses every record after its first
-failure, so no later `accept` in this run can succeed; the runner answers
-every later `accept` at once with `recovery.failed` and says so, and
-`status` reports `recovery_failed: true`. Cancel and start a new sandbox;
-the steps accepted so far are in this sandbox's world copy.
+of 1,024 records or 64 MiB too) does not block the session: nothing was
+published, and `status` still works. But the recovery store refuses every
+record after its first failure, so no later `edit`, `undo` or `redo` in
+this run can succeed; the runner answers each of them at once with
+`recovery.failed` and says so, and `status` reports
+`recovery_failed: true`. Start a new sandbox; the steps published so far
+are in this sandbox's world copy.
 
-Every run ends this way in one respect: once a step was accepted, the
+Every run ends this way in one respect: once a step was published, the
 sandbox's recovery store holds records, so the sandbox cannot be started
 again after the run ends, whether by `quit`, the end of input, a crash or
-a block. What was accepted stays in its copy.
+a block. What was published stays in its copy.
 
 | Request | Does | Reply members besides `ok`, `request`, `state` |
 |---|---|---|
-| `status` | Nothing. | `actor`, `client` (the label or `null`), `editor` (the version string the binary reports for itself, as `tilewright-editor version` prints it: the release version in a package, `0.1.0-dev` in any other build), `receipt` (the receipt's SHA-256), `catalog` (the catalog revision), `catalog_verified` (whether the catalog and its resources still verify), `view` (`plane`, `layer`, `bounds` `[x, y, width, height]`: where grants apply; the sandbox's view is always the catalog's `view.bounds`, which lies in the catalog's edit area, so it edits under the same rule as the desktop, [ADR 0011](../decisions/0011-view-window-and-edit-area.md)), `recovery_failed` (whether the recovery store refused a record in this run, after which no `accept` can succeed). |
-| `edit` | Prepares one edit: `action` is one Action in [the Action JSON form](#the-action-json-form), the one the MCP editing server takes too. Its `expected` must be the current `state.revision`. A `set_field` value is written in `serde_json`'s form, object keys sorted ([ENGINE.md, Field values](ENGINE.md#field-values)). | `pending`: the change now pending. |
-| `review` | Nothing. | `pending`: the pending change, or `null`. |
-| `accept` | Accepts the pending change through the engine's gate (refused while its review is incomplete: 64 KiB of excerpt, 32 files), retains its inverse in `recovery/` and publishes it into `world/`. | `applied`: the step it added (`before`, `after` and `placed`: the uid a `place` assigned, the list of uids a `place_objects` assigned in object order, else `null`), or `null` when it removed one (an accepted undo). |
-| `cancel` | Drops the pending change; writes nothing. With nothing pending it does nothing, as in the desktop. | `pending`: `null`. |
-| `undo` | Prepares the undo of the last step, as a reviewed change: `accept` publishes it, `cancel` drops it. | `pending`. |
-| `redo` | Prepares the redo of the last undone step, the same way. | `pending`. |
-| `quit` | Ends the run after replying. The end of standard input does too. The sandbox cannot be started again once a step was accepted; what was accepted stays in its copy. | None. |
+| `status` | Nothing. | `actor`, `client` (the label or `null`), `editor` (the version string the binary reports for itself, as `tilewright-editor version` prints it: the release version in a package, `0.1.0-dev` in any other build), `receipt` (the receipt's SHA-256), `catalog` (the catalog revision), `catalog_verified` (whether the catalog and its resources still verify), `view` (`plane`, `layer`, `bounds` `[x, y, width, height]`: where grants apply; the sandbox's view is always the catalog's `view.bounds`, which lies in the catalog's edit area, so it edits under the same rule as the desktop, [ADR 0011](../decisions/0011-view-window-and-edit-area.md)), `recovery_failed` (whether the recovery store refused a record in this run, after which no `edit`, `undo` or `redo` can succeed). |
+| `edit` | Makes one edit and publishes it into `world/` at once, after retaining its inverse in `recovery/`: `action` is one Action in [the Action JSON form](#the-action-json-form), the one the MCP editing server takes too. Its `expected` must be the current `state.revision`. A `set_field` value is written in `serde_json`'s form, object keys sorted ([ENGINE.md, Field values](ENGINE.md#field-values)). An edit that would change no file is refused with `change.none`. | `applied`: the step it added (`before`, `after` and `placed`: the uid a `place` assigned, the list of uids a `place_objects` assigned in object order, else `null`); `warnings` and `warnings_omitted`. |
+| `undo` | Undoes the last step, publishing its inverse into `world/` at once. | `applied`: `null`, since an undo removes a step; `warnings` and `warnings_omitted`. |
+| `redo` | Redoes the last undone step, publishing it into `world/` at once. | `applied`: the step it added again; `warnings` and `warnings_omitted`. |
+| `quit` | Ends the run after replying. The end of standard input does too. The sandbox cannot be started again once a step was published; what was published stays in its copy. | None. |
 
-`pending` holds the engine's bounded summary of the pending change:
-`base` and `result` (revisions), `complete` (whether Accept may publish
-it), `files` (each `path`, `change` `created`, `modified` or `removed`,
-`before_bytes`, `after_bytes`), `files_omitted`, `warnings` (the review's
-notes and deletion warnings), `warnings_omitted`, `review` (the review
-lines exactly as a person sees them in the desktop), `review_omitted` and
-`cut`. When a reply would pass 256 KiB, the runner keeps the first files,
-then warnings, then review lines that fit, counts the rest in the
-`_omitted` members and sets `cut`; the engine's own omissions are counted
-there too. Accept is gated on the engine's review, never on what fitted in
-the reply.
+`warnings` holds the published change's notes and warnings
+([ENGINE.md](ENGINE.md#what-the-engine-owns), `Session::notes`): a note
+for every object it adds, a warning for every object it removes that
+something still names, and so on. They never refuse anything; `undo`
+reverses the change. When a reply would pass 256 KiB, the runner keeps the
+first warnings that fit and counts the rest in `warnings_omitted`. The
+change was published whole whatever fitted in the reply.
 
-Undo and redo mirror the engine: each prepares a pending change that must
-be accepted (or cancelled), exactly as in the desktop, so every change to
-the sandbox, an undo included, is reviewed before it is published.
+`review`, `accept` and `cancel` are gone with the review step
+([ADR 0013](../decisions/0013-no-review-step.md)): they are
+`request.unknown` now.
 
 ### Codes
 
 The engine's codes ([docs/ENGINE.md](ENGINE.md#refusal-codes)) come back
 as they are, for example `grant.missing`, `revision.stale`,
-`pending.exists` (an edit, undo or redo while a change is pending), `pending.none` (accept with nothing pending),
-`review.incomplete`, `history.nothing_to_undo`. An `action` that is not
+`change.none`, `recovery.failed`, `history.nothing_to_undo`. An `action` that is not
 in the Action JSON form is refused with `proposal.invalid` (or
 `proposal.budget` for a string, stroke or value over its bound). These two
 names are historical, from the proposals the form was first written for;
 a rename to `action.invalid` and `action.budget` is planned with the
 removal of the review builder. `submit`, which recorded proposals, is
-gone: it is `request.unknown` now. Every request but `status`, `review` and `quit` can be refused
+gone: it is `request.unknown` now. Every request but `status` and `quit` can be refused
 with `session.blocked`.
 
 The runner's own codes, for lines that are not a request it can read:
@@ -259,8 +255,7 @@ The runner's own codes, for lines that are not a request it can read:
 | Request JSON | One line, no comments, 4 + 8 levels deep, 12,352 values, 4,096 array items and 256 object members, numbers at most 128 bytes; large enough for every action in the Action JSON form. |
 | Reply line | 256 KiB; lists are cut to fit, as above. |
 | Message | 4 KiB before escaping. |
-| Review | The engine's: 64 KiB of excerpt and 32 files; past them Accept is refused. |
-| History and recovery | The engine's and the recovery store's: 1,024 records, 64 MiB. Past them the store refuses (`recovery.failed`) and no later `accept` in the run can succeed. |
+| History and recovery | The engine's and the recovery store's: 1,024 records, 64 MiB. Past them the store refuses (`recovery.failed`) and no later `edit`, `undo` or `redo` in the run can succeed. |
 
 ### World text is data
 
@@ -268,7 +263,7 @@ Every string in a reply, world text among it, is written by the observe
 crate's JSON string writer: quotes, backslashes, control characters and
 invisible, bidirectional and other characters that change how text reads
 are escaped (`\uXXXX`), so a reply is always one line of printable JSON and
-world text cannot end a string or a line. The review lines are the
+world text cannot end a string or a line. The warnings are the
 engine's, which already mark such characters. Lines on standard error are
 escaped too: the runner's with the editor's terminal escaping, the
 helper's as JSON with ASCII escapes.
@@ -314,9 +309,9 @@ hold no NUL.
 | `delete_anchor` | `plane`, `anchor` |
 | `set_portal` | `uid`, `target`: `null`, `{"kind": "anchor", "plane", "anchor"}` or `{"kind": "location", "plane", "layer", "at": [x, y]}` |
 
-Selection, review, history and reopen actions (`Select`, `ClearSelection`,
-`Accept`, `Cancel`, `Undo`, `Redo`, `Reopen`) have no form: the runner has
-requests of its own for review and history.
+Selection, history and reopen actions (`Select`, `ClearSelection`,
+`Undo`, `Redo`, `Reopen`) have no form: the runner has requests of its
+own for undo and redo.
 
 An action says what is meant, not its result; the engine works the result
 out from the sandbox world and its catalog when it is dispatched
@@ -386,7 +381,7 @@ person's review of the difference is the safeguard against it.
 - **Only a provisioned tree.** The recovery store refuses a directory that
   is not private, not on checked storage or not empty, so pointing the
   runner at a used or shared tree fails before anything is read.
-- **Accept publishes into the copy.** As in the prototype, through World's
+- **Every edit publishes into the copy.** As in the prototype, through World's
   transactions under the session's retained root.
 - **Nothing else.** The runner writes only in `world/` and `recovery/`;
   the helper writes `provision.json` and the copy.
@@ -396,27 +391,25 @@ before any state, nothing on standard output, the receipt, the
 descriptors and streams the runner gets); the `tilewright-editor-sandbox`
 crate's tests (every request, the Action JSON form's round trips and
 refusals, the engine's refusals, malformed and oversized lines, hostile
-world text, the review gate, cut replies, the recovery store's refusals,
+world text, an edit too large for the old review limit, cut replies, the recovery store's refusals,
 random lines that each get exactly one reply); and
 `crates/tilewright-editor-app/tests/sandbox.rs`, which provisions a
 sandbox, drives the binary over its streams, and checks that what it
-accepted is in the sandbox's copy and the source is untouched.
+published is in the sandbox's copy and the source is untouched.
 
 ## A short session
 
-Trimmed (`…` for digests and review lines):
+Trimmed (`…` for digests):
 
 ```text
 > {"request":"status"}
-< {"ok":true,"request":"status","actor":"agent:docs","client":"example client","editor":"0.1.0-dev","receipt":"310c…","catalog":"6156…","catalog_verified":true,"view":{"plane":"main","layer":0,"bounds":[0,0,8,6]},"recovery_failed":false,"state":{"revision":"3345…","phase":"ready","pending":false,"undo":0,"redo":0}}
+< {"ok":true,"request":"status","actor":"agent:docs","client":"example client","editor":"0.1.0-dev","receipt":"310c…","catalog":"6156…","catalog_verified":true,"view":{"plane":"main","layer":0,"bounds":[0,0,8,6]},"recovery_failed":false,"state":{"revision":"3345…","phase":"ready","undo":0,"redo":0}}
 > {"request":"edit","action":{"kind":"move","uid":"marker_1","x":4,"y":2,"expected":"3345…"}}
-< {"ok":true,"request":"edit","pending":{"base":"3345…","result":"7f41…","complete":true,"files":[{"path":"planes/main/layers/0/0_0.jsonc","change":"modified","before_bytes":4057,"after_bytes":4057}],"files_omitted":0,"warnings":[],"warnings_omitted":0,"review":["planes/main/layers/0/0_0.jsonc / source excerpt; scroll for more",…],"review_omitted":0,"cut":false},"state":{"revision":"3345…","phase":"pending","pending":true,"undo":0,"redo":0}}
-> {"request":"accept"}
-< {"ok":true,"request":"accept","applied":{"before":"3345…","after":"7f41…","placed":null},"state":{"revision":"7f41…","phase":"ready","pending":false,"undo":1,"redo":0}}
+< {"ok":true,"request":"edit","applied":{"before":"3345…","after":"7f41…","placed":null},"warnings":[],"warnings_omitted":0,"state":{"revision":"7f41…","phase":"ready","undo":1,"redo":0}}
 > {"request":"edit","action":{"kind":"paint","plane":"main","layer":0,"grid":"floor","x":0,"y":0,"proto":"stone","expected":"7f41…"}}
-< {"ok":false,"request":"edit","code":"grant.missing","engine":"grant.missing","step":null,"message":"terrain capability or bounds refused","state":{"revision":"7f41…","phase":"ready","pending":false,"undo":1,"redo":0}}
+< {"ok":false,"request":"edit","code":"grant.missing","engine":"grant.missing","step":null,"message":"terrain capability or bounds refused","state":{"revision":"7f41…","phase":"ready","undo":1,"redo":0}}
 > {"request":"quit"}
-< {"ok":true,"request":"quit","state":{"revision":"7f41…","phase":"ready","pending":false,"undo":1,"redo":0}}
+< {"ok":true,"request":"quit","state":{"revision":"7f41…","phase":"ready","undo":1,"redo":0}}
 ```
 
 ## Not here

@@ -10,43 +10,64 @@ bypass anything the desktop app enforces. See
 
 ## What the engine owns
 
-- **Preparation.** Every edit is one World transaction, prepared against the
-  revision its author observed, limited by the catalog's grants and active
-  view, and fenced so a pending change cannot be replaced before Accept or
-  Cancel.
-- **Review.** After every dispatch the engine builds the review of the
-  pending change (`Session::review`): notes and deletion warnings first,
-  within their own 16 KiB allowance, then a change-centred excerpt of every
-  changed file, within 64 KiB of escaped excerpt rows and at most 32 changed
-  files. A review that does not fit is incomplete and starts with "Change
-  exceeds the visible review limit. Cancel this edit."
-- **The review gate.** `Action::Accept` through `Session::dispatch` is
-  refused, with the code review.incomplete, while the review is incomplete. The
-  pending change stays for Cancel. The desktop app checks the same flag
-  first to disable its Accept button, but the engine does not rely on it.
+- **Preparation and publication.** Every edit is one World transaction,
+  prepared against the revision its author observed and limited by the
+  catalog's grants and active view. `Session::dispatch` prepares an edit,
+  Undo or Redo and publishes it in the same call, after retaining its
+  inverse in the recovery store; a stroke or a fill is still one
+  transaction and one undo step. A refused action leaves nothing behind.
+  An edit that would change no file is refused with change.none. The
+  catalog and source are checked again right before publication, so one
+  that changed since preparation refuses before anything is retained.
+  Only an uncertain publication leaves anything behind: it blocks the
+  session and keeps the change it tried to publish for inspection
+  ([ADR 0013](../decisions/0013-no-review-step.md)).
+- **Checks and dry runs.** `Session::dispatch_checked(action, recovery,
+  check)` runs `check` on the `Prepared` change (its transaction, notes,
+  catalog and resources) after preparation and before anything is
+  retained; a refusal from `check` refuses the action and publishes
+  nothing. The desktop refuses a change it cannot draw at its view this
+  way. `Session::dry_run(action, inspect)` prepares an edit, Undo or Redo
+  exactly as a dispatch would, hands the `Prepared` change to `inspect`
+  and drops it: nothing is retained or published. It is for tests and
+  tools.
+- **Notes and warnings.** `Session::notes` gives the notes and warnings of
+  the change the last dispatch published, judged against the World before
+  it: a note for every object it adds, a warning for every object it
+  removes that something still names, and so on. They never refuse
+  anything; Undo reverses the change. A dispatch that published nothing
+  leaves them empty. The desktop shows them in its status panel, and the
+  sandbox runner returns them in its `warnings` member.
+- **No review gate.** The engine no longer builds review text or refuses
+  anything for it: the review gate of
+  [ADR 0002](../decisions/0002-one-editing-engine.md) is superseded by
+  ADR 0013, since maps and content live in a versioned copy whose
+  difference a person reviews afterwards. The review builder
+  (`tilewright_editor_ui::review`) is still in the crate, unused by the
+  engine, and goes in a later pull request.
 - **The actor.** `Session::new` takes an `Actor`, the `actor` of every
   transaction the session prepares: non-empty, at most 256 characters (the
   transaction format's limit) of printable ASCII (U+0020 to U+007E), not
   starting or ending with a space, so no control, invisible, combining or
   right-to-left character can hide in it or change how it reads; for example
   `editor:prototype` (the desktop app), `human:<login>` or `agent:<client>`.
-  A redo replays the accepted edit with its actor. An undo replays World's
+  A redo replays the published edit with its actor. An undo replays World's
   inverse of it, which records no actor. Transaction text alone therefore
   does not attribute every step: the applied steps below record the actor
   of each step themselves.
 - **Applied steps.** `Session::applied_steps` reads History's undo stack,
   oldest first (`History::applied` is the same list without the engine's
-  part): for each accepted edit its sealed forward transaction, exactly as
-  accepted, the revisions before and after it, and, when this session
+  part): for each published edit its sealed forward transaction, exactly as
+  published, the revisions before and after it, and, when this session
   prepared it, its origin: the edit `Action` as dispatched, the actor in
   force and, for `Place`, the uid it assigned (for `PlaceObjects`, the
   uids, `StepOrigin::placed_objects`). An undone step leaves the
   list (it moves to the redo stack with its origin); a redone one returns
-  with its original Action; an edit that changes nothing, a cancelled one
-  and undo and redo transactions themselves are never steps. Steps of a
+  with its original Action; a refused edit, including one that would
+  change nothing, and undo and redo transactions themselves are never steps. Steps of a
   History the session was built with have no origin. Reading them changes
   nothing: what is published, the recovery records and every other
-  behaviour stay as they were. The sandbox runner's `accept` reply reads
+  behaviour stay as they were. The sandbox runner's `edit` reply reads
   the uid a placement assigned from them ([docs/SANDBOX.md](SANDBOX.md)).
   The kept origins add memory that History's 64 MiB byte budget
   does not count: one Action per undo and redo entry, so at most
@@ -55,13 +76,6 @@ bypass anything the desktop app enforces. See
   field value within the engine's 64 KiB encoded budget (a few times that
   in memory): roughly 64 MiB for maximal strokes and a few hundred MiB at
   worst for maximal field values.
-- **Summaries.** `Session::pending_summary` gives a bounded structured view
-  of the pending change for callers that do not draw it: base and result
-  revisions, at most 32 changed files with their change kind and sizes (and
-  how many more were left out), the review lines, the notes and warnings
-  the review shows (and how many it left out), and whether Accept may
-  publish it. World text in it is unescaped data; a front end that prints
-  or returns it escapes and labels it.
 
 Questions that need no editing session (what a world holds, one tile, the
 catalog, lint findings, a picture of a region) are answered by the read-only
@@ -79,7 +93,7 @@ coordinates, never by the frame selection: `Move`, `SetField`, `Remove`
 and `SetPortal` by uid; `Paint`, `PaintStroke`, `FillTerrain`,
 `ScatterTerrain`, `AdjustHeights`, `FlattenHeights`, `PaintZones`, `Place` and
 `PlaceObjects` (its anchor tile and each object's offset) by plane tile; zone and anchor actions by plane and id. `Select` and
-`ClearSelection` only change what the desktop app highlights; an accepted
+`ClearSelection` only change what the desktop app highlights; a published
 placement selects the new object.
 
 Per-prototype object grants (`editing.objects`: moving, fields, deletion,
@@ -91,7 +105,7 @@ the moving view window, the window of the same size that the camera is over
 prepared only while the active view lies in the catalog's edit area
 (`editing.area`: by default the catalog's `view.bounds`, or `"plane"`, or a
 larger rectangle); otherwise the action is refused with scope.outside_view
-("outside the edit area"), and only selection, Accept, Cancel, Undo, Redo and
+("outside the edit area"), and only selection, Undo, Redo and
 Reopen work. The area decides which views may prepare changes, not which
 targets a change reaches: the grants below that are not bounded by the view
 are unchanged. The sandbox's view is always the catalog's. Zone management and anchor deletion apply to
@@ -393,7 +407,7 @@ different rule would be a new version
 
 The result is one `terrain.set` on the `height` grid in which each changed
 cell expects its committed height, as for a raise. Cells that are read but
-not written are not in it: Accept refuses with source.changed when
+not written are not in it: publication refuses with source.changed when
 anything in the World on disk differs from the World the change was
 prepared on, which covers them, one tile away or two. The kernel never
 inverts a pattern, and repeated strokes came to rest in every case
@@ -502,15 +516,15 @@ view, range or `max_step` may prepare another transaction and diverge.
 Whether a chunk holds content decides whether its edges are judged: an
 edit that gives an empty chunk content makes its edges judged, including
 edges between tiles the edit leaves alone (whose heights the clamp did
-not choose), and one that empties a chunk removes them. Review notes how
-keeping walkable changed the rule's result ("Kept walkable (steps of at
+not choose), and one that empties a chunk removes them. The change's notes
+(`Session::notes`) say how keeping walkable changed the rule's result ("Kept walkable (steps of at
 most 2): 5 cells eased, 1 cell held at its height."). `walkable` with a `max_step` of 4,294,967,295
 changes nothing: every edge is a step.
 
 ## Stamps
 
 `PlaceObjects { plane, layer, x, y, objects, expected }` places a stamp:
-several new objects in one reviewed change
+several new objects in one change
 ([ADR 0009](../decisions/0009-place-objects.md)). `x, y` is the anchor
 tile; each of `objects` is a `StampObject { proto, offset }`, a prototype
 and its offset `[dx, dy]` from the anchor, after any rotation or
@@ -539,19 +553,20 @@ this order:
    order, each exactly the operation `Place` writes for one object on that
    tile: on top of the tile's stack, with its uid, the grant's render
    layer and its defaults. World validates every object; a refusal is
-   world.refused and leaves nothing pending.
+   world.refused and leaves nothing behind.
 
 No refusal code is new. Undo is World's exact inverse of the whole
 transaction: one remove per object, every byte restored, a chunk the
-stamp created removed again. The review shows, before the notes of each
-insertion, one warning when objects land on occupied tiles: "Warning: 2 of
+stamp created removed again. The change's notes give, before the note of
+each insertion, one warning when objects land on occupied tiles: "Warning: 2 of
 the 3 new objects land on tiles that already hold an object or another
 new one; each is added on top." A tile is occupied when the committed World
 holds a top-level object there, on the same plane and spatial layer, or
 an earlier object of the same stamp lands on it. The World format stacks
-objects, so this never refuses anything. The warning is shown when the
-stamp is prepared, not on its Undo or Redo: a Redo lands on the same World
-the original review judged, and shows the insertion notes only. An accepted stamp leaves the
+objects, so this never refuses anything. The warning is given when the
+stamp is placed, not on its Undo or Redo: a Redo lands on the same World
+the original placement was judged against, and gives the insertion notes
+only. A published stamp leaves the
 selection as it was (a selection holds one object); its uids are its
 step's `StepOrigin::placed_objects`.
 
@@ -569,8 +584,8 @@ Messages are for people and may be reworded; codes are stable.
 | Code | Meaning |
 |---|---|
 | `session.blocked` | The session is blocked after an uncertain publication; only Reopen is accepted. |
-| `pending.exists` | A change is pending review: Accept or Cancel it first. |
-| `pending.none` | Accept found no pending change. |
+| `pending.exists` | No longer produced: there is no pending change. Removed in the next step. |
+| `pending.none` | No longer produced: there is no Accept. Removed in the next step. |
 | `revision.stale` | The action names a source revision other than the open one. |
 | `source.changed` | The source on disk differs from the World the session opened. |
 | `source.invalid` | The source cannot be read, is not UTF-8, does not parse or load, or lacks a document the action needs. |
@@ -588,8 +603,8 @@ Messages are for people and may be reworded; codes are stable.
 | `input.budget` | The action's input exceeds a value, length or count budget. |
 | `change.none` | The action would change nothing. |
 | `actor.invalid` | The actor is empty, too long, has a character outside printable ASCII, or starts or ends with a space. |
-| `world.refused` | World refused the prepared transaction; nothing is pending. |
-| `review.incomplete` | The pending change's review is incomplete, so Accept is refused. |
+| `world.refused` | World refused the prepared transaction; nothing was published. |
+| `review.incomplete` | No longer produced: the engine has no review gate. Removed in the next step, with the review builder. |
 | `history.full` | History has no room for another step. |
 | `history.nothing_to_undo` | There is no step to undo. |
 | `history.nothing_to_redo` | There is no step to redo. |
@@ -602,7 +617,11 @@ Messages are for people and may be reworded; codes are stable.
 | `proposal.budget` | An action in the Action JSON form exceeds a string, stroke or value bound. The name is historical. |
 | `internal.unexpected` | An unexpected internal failure: a bug, not a property of the input. |
 
-A test checks that every code is listed here exactly once. The two
+A test checks that every code is listed here exactly once.
+The codes pending.exists, pending.none and review.incomplete are no longer
+produced since [ADR 0013](../decisions/0013-no-review-step.md) removed the
+pending change and the review gate; they go in the next step, with the
+review builder. The two
 `proposal.*` codes are the sandbox crate's refusals of an action's JSON
 form; their names are historical, from the change-set proposals that
 [ADR 0013](../decisions/0013-no-review-step.md) removed, and a rename to

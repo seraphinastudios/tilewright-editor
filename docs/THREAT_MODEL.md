@@ -69,4 +69,4 @@ transaction. Catalog/resource changes invalidate input even when the World
 revision is unchanged. Native logical input scales once into physical pixels;
 stale frame generations, missing resources, failed scene preparation or renderer
 failure cannot authorize a new edit. [The prototype guide](OFFLINE-PROTOTYPE.md)
-records controls, pending review, retention, uncertainty and platform limits.
+records controls, saving, retention, uncertainty and platform limits.
