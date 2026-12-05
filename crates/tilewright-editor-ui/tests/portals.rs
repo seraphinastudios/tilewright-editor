@@ -441,7 +441,6 @@ fn with_other_plane(root: &Path, anchor: &str) {
     .unwrap();
 }
 
-#[cfg(target_os = "linux")]
 /// Publish, undo and redo `action`; every step publishes exactly one
 /// recovery record, the result loads as a valid World and undo and redo
 /// are byte-exact. Returns the changed chunk text.
@@ -464,11 +463,14 @@ fn publish_undo_redo(root: &Path, session: &mut Session, action: Action) -> Stri
     String::from_utf8(changed).unwrap()
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn set_change_and_clear_publish_once_and_undo_byte_for_byte() {
     let (dir, mut session) = fixture();
     let root = dir.path().to_owned();
+    // Publication is checked, which only Linux provides (see `session.rs`).
+    if !cfg!(target_os = "linux") {
+        return;
+    }
     // Change to another anchor, published: the old anchor is named by no
     // portal now, so its deletion is allowed.
     let action = to_anchor(&session, "gate_east", "main", "lookout");
@@ -501,12 +503,15 @@ fn set_change_and_clear_publish_once_and_undo_byte_for_byte() {
     );
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn crlf_comments_and_compact_spacing_survive_every_edit_byte_for_byte() {
     let text = "{\r\n  // A small chunk.\r\n  \"format\": \"tilewright.chunk/1\", \"plane\": \"main\", \"layer\": 0, \"chunk\": [0, 0],\r\n  \"objects\": [\r\n\t{\"uid\":\"marker_1\",\"at\":[3,2],\"proto\":\"marker\",\"layer\":\"item\"},\r\n\t{\"uid\":\"gate_east\",\"at\":[7,0],\"proto\":\"gate\",\"layer\":\"item\", // the east gate\r\n\t \"portal\":{\"anchor\":\"arrival\"} /* to the arrival */},\r\n\t{ \"uid\" : \"gate_west\" , \"at\" : [ 0 , 3 ] , \"proto\" : \"gate\" , \"layer\" : \"item\" }\r\n  ]\r\n}\r\n";
     let (dir, mut session) = fixture_with(|root| fs::write(root.join(CHUNK), text).unwrap());
     let root = dir.path().to_owned();
+    // Publication is checked, which only Linux provides (see `session.rs`).
+    if !cfg!(target_os = "linux") {
+        return;
+    }
     // World removes a last member with the separator before it, and a
     // comment between them goes with it; the rest of the file stays.
     for (action, keeps) in [
@@ -564,8 +569,8 @@ fn notes_describe_each_change_and_warn_without_blocking() {
                     && line.contains(warning)),
             "{lines:?}"
         );
-        #[cfg(target_os = "linux")]
-        {
+        // Publication is checked, which only Linux provides (see `session.rs`).
+        if cfg!(target_os = "linux") {
             let mut records = Records::default();
             session.dispatch(action, &mut records).unwrap();
             assert_eq!(session.notes(), lines);
@@ -625,34 +630,35 @@ fn anchor_reference_counts_and_deletion_follow_a_portal_change() {
         .unwrap();
     assert_eq!(prepared, (None, Some(1)));
     assert_eq!(counts(session.world()), (Some(1), None));
-    #[cfg(target_os = "linux")]
-    {
-        let mut records = Records::default();
-        let delete = |session: &Session| Action::DeleteAnchor {
-            plane: "main".into(),
-            anchor: "arrival".into(),
-            expected: revision(session),
-        };
-        refused!(&mut session, delete(&session), "cannot be deleted");
-        session
-            .dispatch(
-                to_anchor(&session, "gate_east", "main", "lookout"),
-                &mut records,
-            )
-            .unwrap();
-        assert_eq!(counts(session.world()), (None, Some(1)));
-        // Retargeted away, `arrival` is deletable; `lookout` is not.
-        prepared!(&mut session, delete(&session));
-        refused!(
-            &mut session,
-            Action::DeleteAnchor {
-                plane: "main".into(),
-                anchor: "lookout".into(),
-                expected: revision(&session),
-            },
-            "cannot be deleted"
-        );
+    let delete = |session: &Session| Action::DeleteAnchor {
+        plane: "main".into(),
+        anchor: "arrival".into(),
+        expected: revision(session),
+    };
+    refused!(&mut session, delete(&session), "cannot be deleted");
+    // Publication is checked, which only Linux provides (see `session.rs`).
+    if !cfg!(target_os = "linux") {
+        return;
     }
+    let mut records = Records::default();
+    session
+        .dispatch(
+            to_anchor(&session, "gate_east", "main", "lookout"),
+            &mut records,
+        )
+        .unwrap();
+    assert_eq!(counts(session.world()), (None, Some(1)));
+    // Retargeted away, `arrival` is deletable; `lookout` is not.
+    prepared!(&mut session, delete(&session));
+    refused!(
+        &mut session,
+        Action::DeleteAnchor {
+            plane: "main".into(),
+            anchor: "lookout".into(),
+            expected: revision(&session),
+        },
+        "cannot be deleted"
+    );
 }
 
 #[test]

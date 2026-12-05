@@ -574,7 +574,6 @@ impl Draws {
 /// edges and sometimes leave it, of every granted prototype and some that
 /// are not. A refused stamp changes nothing; a published one, undone,
 /// restores every byte of the world.
-#[cfg(target_os = "linux")]
 #[test]
 fn random_stamps_undo_exactly() {
     const GRANTED: [&str; 6] = ["bush", "crate", "gate", "lamp", "marker", "stone"];
@@ -583,6 +582,10 @@ fn random_stamps_undo_exactly() {
     let mut draws = Draws(0x5eed);
     let mut records = Records::default();
     let (mut accepted, mut outside, mut ungranted) = (0, 0, 0);
+    // Publication is checked, which only Linux provides (see `session.rs`).
+    if !cfg!(target_os = "linux") {
+        return;
+    }
     for case in 0..64 {
         let count = usize::try_from(draws.within(1, 64)).unwrap();
         // The view is x 0..=7, y 0..=5. Most stamps keep every member in

@@ -454,7 +454,6 @@ fn a_cell_guard_that_no_longer_matches_is_refused_by_world() {
         .unwrap();
 }
 
-#[cfg(target_os = "linux")]
 /// Publish, undo and redo `action`; every step publishes one recovery
 /// record and each undo restores `files` byte for byte.
 fn publish_undo_redo(
@@ -493,7 +492,6 @@ fn publish_undo_redo(
     painted
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn undo_and_redo_restore_zone_palettes_and_grids_byte_for_byte() {
     let (dir, mut session) = fixture_with(widen_view);
@@ -507,6 +505,10 @@ fn undo_and_redo_restore_zone_palettes_and_grids_byte_for_byte() {
         "the west chunk has no zone grid"
     );
 
+    // Publication is checked, which only Linux provides (see `session.rs`).
+    if !cfg!(target_os = "linux") {
+        return;
+    }
     // A zone the east chunk's palette lacks gets a new palette entry.
     let action = zone_action(&session, vec![[6, 0], [7, 0]], Some("meadow"));
     let painted = publish_undo_redo(&root, &mut session, &mut records, action, &[east]);

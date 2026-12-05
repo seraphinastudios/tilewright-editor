@@ -178,12 +178,14 @@ fn a_scatter_writes_the_golden_draw_and_leaves_out_cells_that_hold_it() {
     assert_eq!(cells.len(), 22);
 }
 
-// Publication is checked, which only Linux provides (see `session.rs`).
-#[cfg(target_os = "linux")]
 #[test]
 fn a_published_scatter_holds_the_golden_draw_and_undoes_in_one_step() {
     let (_dir, mut session) = fixture_with(|_| {});
     let mut records = Records::default();
+    // Publication is checked, which only Linux provides (see `session.rs`).
+    if !cfg!(target_os = "linux") {
+        return;
+    }
     session
         .dispatch(
             scatter_action(&session, view_cells(), "speckle", 1234),

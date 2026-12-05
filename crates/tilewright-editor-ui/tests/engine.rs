@@ -467,14 +467,16 @@ fn the_apps_transactions_are_byte_identical_to_the_fixed_actor_text() {
     }
 }
 
-// Publishing is checked on Linux only; elsewhere World refuses it.
-#[cfg(target_os = "linux")]
 #[test]
 fn a_redo_keeps_the_edits_actor_and_an_undo_records_none() {
     let dir = fixture_with(|_| {});
     let mut session = open(dir.path(), AGENT_ACTOR);
     let mut records = Records::default();
     let expected = revision(&session);
+    // Publication is checked, which only Linux provides (see `session.rs`).
+    if !cfg!(target_os = "linux") {
+        return;
+    }
     session
         .dispatch(edits(expected).swap_remove(2), &mut records)
         .unwrap();
@@ -1349,6 +1351,10 @@ fn a_per_uid_move_needs_an_object_in_the_active_plane_and_layer() {
         refused(&mut session, to_view("elsewhere_marker"), &mut records),
         RefusalCode::ScopeOutsideView
     );
+    // Publication is checked, which only Linux provides (see `session.rs`).
+    if !cfg!(target_os = "linux") {
+        return;
+    }
     // Granted per uid, the placed object in the view still moves.
     session.dispatch(to_view("marker_1"), &mut records).unwrap();
 }

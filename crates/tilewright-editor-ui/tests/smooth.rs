@@ -760,8 +760,6 @@ fn the_same_action_prepares_the_same_bytes() {
     assert_eq!(sealed(&mut session, action), first);
 }
 
-// Publication is checked, which only Linux provides (see `session.rs`).
-#[cfg(target_os = "linux")]
 #[test]
 fn a_published_smooth_undoes_and_redoes_exactly_and_smooths_further_when_repeated() {
     let (dir, mut session) = fixture_with(|root| view(root, [-2, 0, 8, 6]));
@@ -772,6 +770,10 @@ fn a_published_smooth_undoes_and_redoes_exactly_and_smooths_further_when_repeate
     ];
     let cells: Vec<[i64; 2]> = (-2..6).flat_map(|x| (0..6).map(move |y| [x, y])).collect();
     let (planned, _) = plan(&session, &cells).unwrap();
+    // Publication is checked, which only Linux provides (see `session.rs`).
+    if !cfg!(target_os = "linux") {
+        return;
+    }
     session
         .dispatch(smooth(&session, cells.clone()), &mut records)
         .unwrap();
@@ -800,7 +802,6 @@ fn a_published_smooth_undoes_and_redoes_exactly_and_smooths_further_when_repeate
     assert_eq!(records.0.len(), 3);
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn a_smooth_to_all_zeros_removes_the_grid_and_undo_restores_it() {
     // One height of 1 at (3, 3): (36 × 1) / 256 = 0.14, so 0; (2, 2)
@@ -817,6 +818,10 @@ fn a_smooth_to_all_zeros_removes_the_grid_and_undo_restores_it() {
         prepared_cells(&mut session, action.clone()),
         [([3, 3], 1, 0)]
     );
+    // Publication is checked, which only Linux provides (see `session.rs`).
+    if !cfg!(target_os = "linux") {
+        return;
+    }
     session.dispatch(action, &mut records).unwrap();
     let chunk: Value = serde_json::from_slice(&fs::read(dir.path().join(CHUNK)).unwrap()).unwrap();
     assert_eq!(chunk, plain);

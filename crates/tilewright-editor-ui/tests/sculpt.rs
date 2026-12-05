@@ -210,13 +210,15 @@ fn the_same_action_prepares_the_same_bytes() {
     assert_eq!(sealed(&mut session, action).unwrap(), first);
 }
 
-// Publication is checked, which only Linux provides (see `session.rs`).
-#[cfg(target_os = "linux")]
 #[test]
 fn a_published_adjustment_holds_its_heights_and_undoes_in_one_step() {
     let (dir, mut session) = fixture_with(|_| {});
     let mut records = Records::default();
     let original = fs::read(dir.path().join(CHUNK)).unwrap();
+    // Publication is checked, which only Linux provides (see `session.rs`).
+    if !cfg!(target_os = "linux") {
+        return;
+    }
     session
         .dispatch(adjust(&session, view_cells(), 5), &mut records)
         .unwrap();
@@ -235,7 +237,6 @@ fn a_published_adjustment_holds_its_heights_and_undoes_in_one_step() {
     assert_eq!(records.0.len(), 3);
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn a_chunk_without_a_height_grid_gets_one_and_loses_it_back_at_zero() {
     let dir = tempfile::tempdir().unwrap();
@@ -250,6 +251,10 @@ fn a_chunk_without_a_height_grid_gets_one_and_loses_it_back_at_zero() {
         prepared_cells(&mut session, action.clone()).unwrap(),
         BTreeMap::from([([0, 0], (3, 0)), ([3, 2], (3, 0))])
     );
+    // Publication is checked, which only Linux provides (see `session.rs`).
+    if !cfg!(target_os = "linux") {
+        return;
+    }
     session.dispatch(action, &mut records).unwrap();
     let chunk: Value = serde_json::from_slice(&fs::read(dir.path().join(CHUNK)).unwrap()).unwrap();
     assert!(chunk["terrain"].get("height").is_some());

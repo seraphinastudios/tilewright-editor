@@ -426,7 +426,6 @@ fn stroke_actions_refuse_invalid_cells_and_omit_unchanged_ones() {
     assert_eq!(painted.as_deref(), Some("sand"));
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn a_cross_chunk_stroke_retains_one_inverse_and_undoes_in_one_step() {
     let (dir, mut session) = fixture_with(widen_view);
@@ -454,6 +453,10 @@ fn a_cross_chunk_stroke_retains_one_inverse_and_undoes_in_one_step() {
         (fs::read(&east).unwrap(), fs::read(&west).unwrap()),
         original
     );
+    // Publication is checked, which only Linux provides (see `session.rs`).
+    if !cfg!(target_os = "linux") {
+        return;
+    }
     session.dispatch(action, &mut records).unwrap();
     assert_eq!(records.0.len(), 1, "one stroke retains one exact inverse");
     assert_eq!(session.history().depths(), (1, 0));
@@ -614,7 +617,6 @@ fn the_live_preview_is_exactly_the_cells_the_release_prepares() {
     assert!(records.0.is_empty());
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn a_preview_needs_the_strokes_own_revision() {
     let (_dir, mut session) = fixture();
@@ -623,6 +625,10 @@ fn a_preview_needs_the_strokes_own_revision() {
     press(&mut session, &mut tools, &mut records, [0, 0]);
     let stroke = tools.stroke().unwrap().clone();
     assert_eq!(session.stroke_changes(&stroke).unwrap(), [[0, 0]]);
+    // Publication is checked, which only Linux provides (see `session.rs`).
+    if !cfg!(target_os = "linux") {
+        return;
+    }
     // A published change makes the stroke stale.
     session
         .dispatch(stroke_action(&session, vec![[1, 0]], "sand"), &mut records)
