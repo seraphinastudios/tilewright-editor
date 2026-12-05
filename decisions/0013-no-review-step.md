@@ -112,14 +112,17 @@ These are easy to revisit.
 - **The catalog is checked again right before publication**, as Accept
   checked it, so a catalog changed by a check refuses before retention.
 - **Notes stay the engine's.** `Session::notes` gives the notes and
-  warnings of the change the last dispatch published; the desktop shows
-  the first warning (else the first note) in the status line, "Changes
-  saved. ... Z undoes it.", and all of them in the details below it.
+  warnings of the last change a dispatch published, until the next
+  published edit, Undo or Redo; the desktop shows the first warning (else
+  the first note) in the status line, "Changes saved. ... Z undoes it."
+  ("Y redoes it." after an Undo), and all of them in the details below
+  it.
 - **Field drafts** apply on Enter, on the draft's button (now "Apply"),
-  or when the pointer presses anywhere else; a draft that was not edited
-  just closes then. Escape and Discard restore the stored value. A draft
+  or when the pointer presses anywhere else, and a press that applies a
+  draft does nothing else. A draft that was not edited just closes, by
+  any of them. Escape and Discard restore the stored value. A draft
   whose action is refused, by the tools or by the engine, stays open
-  with its refusal.
+  with its refusal; one whose change was saved closes.
 - **Demonstration.** The scripted demonstration keeps its frame names;
   frames that showed a pending change show the saved result, and its
   Cancel steps became Undo.

@@ -543,10 +543,11 @@ fn the_anchor_list_shows_the_first_256_and_states_the_real_total() {
     assert_eq!((listed[0], listed[255]), ("a000", "a255"));
 }
 
-/// A tile click leaves an open id draft: typed in, it is applied first (a
-/// press elsewhere applies an edited draft), then the click selects.
+/// A tile click leaves an open id draft: typed in, it is applied, and the
+/// click ends there (the frame was rebuilt, and nobody has seen it yet):
+/// the selection stays on the anchor's tile until the next click.
 #[test]
-fn a_tile_click_applies_an_open_id_draft_then_selects() {
+fn a_tile_click_applies_an_open_id_draft_and_ends_there() {
     let (_temporary, mut app) = zone_application(|_| {});
     route(&mut app, &key(Keycode::K)).unwrap();
     click_tile(&mut app, 2, 3);
@@ -564,7 +565,13 @@ fn a_tile_click_applies_an_open_id_draft_then_selects() {
             at: [2, 3]
         }
     );
-    // The next draft is for the newly selected tile.
+    // The press selected nothing: the next draft is still for (2, 3).
+    press(&mut app, &Control::AnchorCreate);
+    assert_eq!(app.tools.anchor_draft(), Some([2, 3]));
+    press(&mut app, &Control::CancelDraft);
+    // The next click selects.
+    acknowledge_ui(&mut app);
+    click_tile(&mut app, 4, 4);
     press(&mut app, &Control::AnchorCreate);
     assert_eq!(app.tools.anchor_draft(), Some([4, 4]));
 }

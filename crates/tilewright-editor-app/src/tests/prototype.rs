@@ -101,7 +101,7 @@ fn application_with_source(prepare: impl FnOnce(&Path)) -> (tempfile::TempDir, A
         favourites: None,
         shared_field: crate::shared_field::SharedField::new().unwrap(),
         roads: tilewright_editor_ui::road::RoadMemory::default(),
-        applying_draft: false,
+        undone: false,
     };
     (temporary, app)
 }
@@ -2132,6 +2132,68 @@ fn a_placement_on_an_occupied_tile_warns_in_the_status_line_and_undo_reverses_it
     assert_eq!(fs::read(&chunk).unwrap(), original);
     assert!(app.session.notes().is_empty());
     assert!(!app.status_label().contains("Warning"));
+    assert!(!app.status_label().contains("Z undoes it"));
+    // Y brings it back, and its warning, which Z reverses again.
+    acknowledge_ui(&mut app);
+    super::native_key(&mut app, Keycode::Y).unwrap();
+    assert_eq!(app.session.history().depths(), (1, 0));
+    assert_eq!(
+        app.status_label(),
+        format!("Changes saved. {warning} Z undoes it.")
+    );
+    // The warning stays through a selection.
+    app.action(tilewright_editor_ui::Action::ClearSelection)
+        .unwrap();
+    assert_eq!(
+        app.status_label(),
+        format!("Changes saved. {warning} Z undoes it.")
+    );
+}
+
+/// After an Undo the status line names Redo as what reverses it.
+#[test]
+fn after_an_undo_the_status_line_says_y_redoes_it() {
+    assert_eq!(
+        super::saved_status(&["Adds marker at tile (3, 2).".into()], true),
+        "Changes saved. Adds marker at tile (3, 2). Y redoes it."
+    );
+    assert_eq!(
+        super::saved_status(&["Note.".into(), "Warning: named.".into()], false),
+        "Changes saved. Warning: named. Z undoes it."
+    );
+    assert_eq!(
+        super::saved_status(&[], true),
+        "Changes saved. Ready to edit."
+    );
+}
+
+/// Undoing a new anchor deletes it, which warns that scripts may still use
+/// its id: the status line says Y redoes it, not Z.
+#[test]
+fn the_status_line_after_an_undo_says_y_redoes_it() {
+    use sdl3::keyboard::Keycode;
+    let (_temporary, mut app) = zones::zone_application(|_| {});
+    let expected = app.session.history().document().revision();
+    app.action(tilewright_editor_ui::Action::CreateAnchor {
+        plane: "main".into(),
+        anchor: "camp".into(),
+        x: 2,
+        y: 2,
+        expected,
+    })
+    .unwrap();
+    assert!(
+        app.status_label().ends_with("Z undoes it."),
+        "{}",
+        app.status_label()
+    );
+    acknowledge_ui(&mut app);
+    super::native_key(&mut app, Keycode::Z).unwrap();
+    assert_eq!(app.session.history().depths(), (0, 1));
+    assert!(!app.session.notes().is_empty());
+    let status = app.status_label();
+    assert!(status.ends_with("Y redoes it."), "{status}");
+    assert!(!status.contains("Z undoes it"), "{status}");
 }
 
 #[test]

@@ -203,6 +203,15 @@ fn a_view_only_window_says_so_disables_edits_and_keeps_history_and_selection() {
     .unwrap();
     assert_eq!(app.session.selection(), Some(&key_of));
     assert!(paint(&mut app, 9, 1).is_err());
+    // A tile click in Place mode is refused in the view-only words, not as
+    // paused editing.
+    app.control(Control::Place).unwrap();
+    super::acknowledge_ui(&mut app);
+    let tile = super::cell_pixel(&mut app, 9, 1);
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let placed = app.place_at(tile[0] as u32, tile[1] as u32);
+    assert_eq!(placed.unwrap_err(), tilewright_editor_ui::VIEW_ONLY);
+    app.control(Control::Select).unwrap();
     // Undo and Redo of the step made at home work here.
     app.action(Action::Undo).unwrap();
     assert_eq!(app.session.history().depths(), (0, 1));

@@ -517,9 +517,10 @@ fn a_field_draft_applies_on_enter_and_is_saved_at_once_as_one_undo_step() {
 }
 
 /// A press anywhere but the draft's own field and its Apply and Discard
-/// controls leaves the draft: an edited one is applied first, then the
-/// press does what it does (on the map, on another sidebar control); an
-/// unedited one is only closed, and nothing is saved.
+/// controls leaves the draft: an edited one is applied and the press ends
+/// there (on the map, on another sidebar control), since the frame was
+/// rebuilt and nobody has seen it yet; an unedited one is only closed,
+/// nothing is saved, and the press goes on.
 #[test]
 fn a_field_draft_applies_when_the_pointer_presses_elsewhere_and_an_unedited_one_closes() {
     use super::zones::zone_application;
@@ -533,14 +534,15 @@ fn a_field_draft_applies_when_the_pointer_presses_elsewhere_and_an_unedited_one_
     assert!(app.tools.draft_text().is_none());
     assert_eq!(label(&app), applied("Applied by a map press"));
     assert_eq!(app.session.history().depths(), (1, 0));
-    // A press on another sidebar control: applied, then the control acts.
+    // A press on another sidebar control: applied, and the control does
+    // nothing.
     label_draft(&mut app, Some("Applied by a sidebar press"));
     let terrain = centre(&mut app, &Control::Terrain);
     click_at(&mut app, terrain).unwrap();
     assert!(app.tools.draft_text().is_none());
     assert_eq!(label(&app), applied("Applied by a sidebar press"));
     assert_eq!(app.session.history().depths(), (2, 0));
-    assert_eq!(app.tools.mode(), ToolMode::Terrain);
+    assert_eq!(app.tools.mode(), ToolMode::Select);
     // Unedited: the press closes it and saves nothing, on the map as on
     // a control.
     for target in [None, Some(Control::Terrain)] {
@@ -555,6 +557,10 @@ fn a_field_draft_applies_when_the_pointer_presses_elsewhere_and_an_unedited_one_
         assert!(app.tools.draft_text().is_none(), "{target:?}");
         assert_eq!(app.session.history().depths(), (2, 0), "{target:?}");
         assert_eq!(label(&app), applied("Applied by a sidebar press"));
+        // The press went on: the control acted.
+        if target.is_some() {
+            assert_eq!(app.tools.mode(), ToolMode::Terrain);
+        }
     }
     // Text typed and typed back is not an edit either.
     label_draft(&mut app, None);
@@ -685,4 +691,49 @@ fn a_draft_the_engine_refuses_stays_open_with_its_refusal_also_when_left_by_a_pr
     assert_eq!(app.tools.mode(), ToolMode::Select);
     assert_eq!(app.session.history().depths(), (0, 0));
     assert_eq!(app.session.world().object("marker_1").unwrap().at, at);
+}
+
+/// Enter, or the row's Apply button, on a draft that was not edited closes
+/// it, as a press elsewhere does: nothing is refused or saved.
+#[test]
+fn enter_or_apply_on_an_unedited_draft_closes_it() {
+    use super::zones::{key, route, zone_application};
+    let (_temporary, mut app) = zone_application(|_| {});
+    let stored = label(&app);
+    label_draft(&mut app, None);
+    assert!(!app.tools.draft_edited());
+    route(&mut app, &key(Keycode::Return)).unwrap();
+    assert!(app.tools.draft_text().is_none());
+    assert!(app.notice.is_none());
+    label_draft(&mut app, None);
+    let apply = centre(&mut app, &Control::ApplyDraft);
+    click_at(&mut app, apply).unwrap();
+    assert!(app.tools.draft_text().is_none());
+    assert_eq!(app.session.history().depths(), (0, 0));
+    assert_eq!(label(&app), stored);
+}
+
+/// In Select mode a coordinates draft applied by a press on another
+/// object's tile is saved, and the press selects nothing: the object the
+/// draft moved stays selected.
+#[test]
+fn a_press_that_applies_a_coordinates_draft_selects_nothing() {
+    use super::zones::zone_application;
+    let (_temporary, mut app) = zone_application(|_| {});
+    app.control(Control::Select).unwrap();
+    select(&mut app, Typed::Move).unwrap();
+    let selected = app.session.selection().cloned();
+    app.control(Control::Coordinates).unwrap();
+    app.tools.select_all().unwrap();
+    app.tools.input("4,3").unwrap();
+    // A press on the map where another object could be picked.
+    let elsewhere = super::cell_pixel(&mut app, 1, 1);
+    click_at(&mut app, elsewhere).unwrap();
+    assert!(app.tools.draft_text().is_none());
+    assert_eq!(app.session.history().depths(), (1, 0));
+    assert_eq!(
+        app.session.world().object("marker_1").unwrap().at,
+        Some([4, 3])
+    );
+    assert_eq!(app.session.selection().cloned(), selected);
 }

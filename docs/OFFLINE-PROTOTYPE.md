@@ -216,7 +216,9 @@ Click an editable field or position and type. Place the caret by clicking
 (Shift-click extends), with the arrows (Shift extends), Home/End or
 select-all; edit with Backspace/Delete or the clipboard. Enter, the "Apply"
 button, or a press anywhere else applies the draft as one change, saved at
-once; a press elsewhere on a draft that was not edited just closes it.
+once; a press that applies a draft does nothing else. A draft that was not
+edited is just closed by any of them (and a press elsewhere then does what
+it does).
 Escape or "Discard" restores the stored value. A draft whose change is
 refused stays open with its refusal. Long focused input keeps its tail and caret visible.
 Fields are single-line: typed, pasted or composed text containing a control
@@ -255,10 +257,11 @@ a versioned copy, so a person reviews the difference afterwards, and Z
 undoes the last change. A change whose World cannot be drawn at the
 current view is refused before it is saved. After a saved change the
 status line says "Changes saved.", then the change's first warning (or
-else its first note) and "Z undoes it.", or "Changes saved. Ready to
-edit." when the change has none; the details below it
-list every note and warning of the change, for example that a deleted
-object was still named. They never refuse anything. The terminal prints
+else its first note) and "Z undoes it." ("Y redoes it." after an Undo),
+or "Changes saved. Ready to edit." when the change has none; the details
+below it list every note and warning of the change, for example that a
+deleted object was still named. They stay through selections until the
+next saved edit, Undo or Redo, and they never refuse anything. The terminal prints
 the session state and each note after every action, and diagnostics; only
 a session blocked by an uncertain publication keeps the change it tried to
 publish, and the terminal then prints its bounded source diff. Saving,
@@ -399,7 +402,8 @@ and 2, 6, 9, 11 and 12 in the inspector's typed fields, with step 16.
    mixed text is known.
 9. **Apply.** Enter and Apply each save the same change at once, and a
    press anywhere outside the field and its buttons applies an edited
-   draft too (one that was not edited just closes). A click at the right
+   draft too, and does nothing else (a draft that was not edited just
+   closes). A click at the right
    end of the field places the caret; it does not apply. Then Undo: the
    label returns exactly. A draft whose change is refused (a used anchor
    id, say) stays open with its refusal. In the other drafts Undo

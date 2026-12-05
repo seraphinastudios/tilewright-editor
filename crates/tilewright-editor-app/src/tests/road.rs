@@ -736,10 +736,11 @@ fn nothing_else_is_prepared_or_opened_while_a_road_is_drawn() {
     assert!(app.tools.road().is_none());
 }
 
-/// A press elsewhere applies an edited draft first: the first road point
-/// saves the half-typed label, then begins the road.
+/// A press elsewhere applies an edited draft and ends there: the press on
+/// the map saves the half-typed label and adds no road point; the next
+/// press begins the road.
 #[test]
-fn the_first_road_point_applies_a_half_typed_string_draft_first() {
+fn a_map_press_applies_a_half_typed_string_draft_and_ends_there() {
     let (_temporary, mut app) = road_application(1, |_| {});
     app.select_visible_object(crate::prototype::Capability::Field)
         .unwrap();
@@ -765,6 +766,8 @@ fn the_first_road_point_applies_a_half_typed_string_draft_first() {
         matches!(&label, Some(tilewright_source::FieldValue::String(text)) if text.ends_with("XYZ")),
         "{label:?}"
     );
+    assert!(points(&app).is_empty());
+    click(&mut app, [0, 0]).unwrap();
     assert_eq!(points(&app), [[0, 0]]);
     assert_eq!(enabled(&mut app, &field), Some(false));
     assert_eq!(app.control(field).unwrap_err(), ROAD_IN_PROGRESS);

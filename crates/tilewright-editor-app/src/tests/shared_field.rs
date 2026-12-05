@@ -396,15 +396,15 @@ const HAND_GOLDEN: [[HandOutcome; 6]; 5] = [
         (&[0, 1, 2, 3], "2", "", None, Some("2")),
         (&[], "A\n\u{301}", "", None, Some("A\n\u{301}")),
     ],
-    // From the empty label, a draft left empty changes nothing: the
-    // engine refuses it and nothing is saved.
+    // From the empty label, a draft left empty was not edited: Enter
+    // closes it and nothing is saved.
     [
         (&[], "«  »", "", None, Some("«  »")),
         (&[], "青", "", None, Some("青")),
-        (&[], "", "", Some("the edit changes nothing"), None),
+        (&[], "", "", None, None),
         (&[], "yにほん", "", None, Some("yにほん")),
         (&[0, 1, 2, 3], "2", "", None, Some("2")),
-        (&[], "", "", Some("the edit changes nothing"), None),
+        (&[], "", "", None, None),
     ],
 ];
 

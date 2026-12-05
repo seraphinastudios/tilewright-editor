@@ -578,9 +578,9 @@ struct Application {
     /// road the change being dispatched comes from ([`RoadMemory`]); settled by
     /// every dispatch in [`Self::funnel`].
     roads: RoadMemory,
-    /// While an open draft's action is being applied, so its refusal puts
-    /// the draft back ([`Control::ApplyDraft`]).
-    applying_draft: bool,
+    /// Whether the last saved change was an Undo, so the status line names
+    /// Redo as what reverses it.
+    undone: bool,
 }
 
 /// This command is intentionally a deployment seam, not arbitrary recovery-path
@@ -668,7 +668,7 @@ pub fn run(arguments: &[String]) -> Result<()> {
         favourites: None,
         shared_field: crate::shared_field::SharedField::new()?,
         roads: RoadMemory::default(),
-        applying_draft: false,
+        undone: false,
     };
     if let Some(root) = palettes_root {
         let personal = favourites_view::Personal::open(SourceRoot::new(&root))?;
@@ -989,11 +989,16 @@ impl Application {
     /// Whether the session cannot edit now, for the tools' `paused`. When
     /// the session cannot prepare an edit (it is blocked, say), the edit is
     /// refused here in that reason's words
-    /// ([`tilewright_editor_ui::Session::prepare_refusal`]). Nothing is
+    /// ([`tilewright_editor_ui::Session::prepare_refusal`]), and in a
+    /// view-only window in the session's view-only words. Nothing is
     /// changed.
     fn edit_paused(&self) -> Result<bool> {
         match self.session.prepare_refusal() {
-            None => Ok(!self.session.can_edit()),
+            // A view-only window refuses in the session's own words.
+            None if !self.session.catalog().editable() => {
+                Err(tilewright_editor_ui::VIEW_ONLY.into())
+            }
+            None => Ok(false),
             Some(refusal) => Err(refusal.reason().into()),
         }
     }
@@ -1018,6 +1023,8 @@ impl Application {
     /// a change that cannot be drawn is refused before anything is saved.
     fn advised_action(&mut self, action: Action, advice: &str) -> Result<()> {
         self.refuse_while_paused()?;
+        let undo = matches!(action, Action::Undo);
+        let depths = self.session.history().depths();
         let mut undrawable = None;
         let result = self.funnel(|app| {
             let view = &app.view;
@@ -1049,6 +1056,10 @@ impl Application {
             let notice = undrawable_notice(advice, &reason);
             self.notice = Some(notice.clone());
             return Err(notice);
+        }
+        // What the status line says reverses the last saved change.
+        if self.session.history().depths() != depths {
+            self.undone = undo;
         }
         result
     }
@@ -4658,7 +4669,7 @@ impl Application {
         }
         match self.session.status().phase {
             SessionPhase::Ready if self.session.status().applied == Some(true) => {
-                return saved_status(self.session.notes());
+                return saved_status(self.session.notes(), self.undone);
             }
             SessionPhase::Ready if self.stamping() => {
                 let name = self.stamp_name().unwrap_or_default();
@@ -4870,29 +4881,23 @@ impl Application {
             | Control::ZoneParent(_)
             | Control::ZoneCreate(_)
             | Control::ZoneDelete => self.zone_control(control),
-            // A draft whose action is refused stays open with its text.
-            Control::ApplyDraft if !self.tools.filter_focused() && !self.applying_draft => {
-                self.apply_draft_or_keep_it()
-            }
-            Control::ApplyDraft if self.tools.zone_draft().is_some() => self.apply_zone_draft(),
-            Control::AnchorChoose(_)
-            | Control::AnchorCreate
-            | Control::AnchorMove
-            | Control::AnchorDelete => self.anchor_control(control),
-            Control::ApplyDraft if self.tools.anchor_draft().is_some() => self.apply_anchor_draft(),
-            Control::PortalAnchors
-            | Control::PortalAnchor { .. }
-            | Control::PortalPick
-            | Control::PortalLocation
-            | Control::PortalClear => self.portal_control(control),
-            Control::ApplyDraft if self.tools.portal_draft().is_some() => self.apply_portal_draft(),
-            Control::PaletteFilter => self.tools.focus_filter().map_err(|error| error.to_string()),
             // Enter in the focused filter keeps its text and releases focus;
             // the filter is never applied.
             Control::ApplyDraft if self.tools.filter_focused() => {
                 self.tools.release_filter();
                 Ok(())
             }
+            Control::ApplyDraft => self.apply_draft(),
+            Control::AnchorChoose(_)
+            | Control::AnchorCreate
+            | Control::AnchorMove
+            | Control::AnchorDelete => self.anchor_control(control),
+            Control::PortalAnchors
+            | Control::PortalAnchor { .. }
+            | Control::PortalPick
+            | Control::PortalLocation
+            | Control::PortalClear => self.portal_control(control),
+            Control::PaletteFilter => self.tools.focus_filter().map_err(|error| error.to_string()),
             Control::PlacePalette(prototype) => self
                 .tools
                 .choose_placement(self.session.catalog(), &prototype)
@@ -4942,21 +4947,37 @@ impl Application {
                 self.tools.cancel();
                 Ok(())
             }
-            Control::Coordinates | Control::Field(_) | Control::ApplyDraft => {
-                self.draft_control(control)
-            }
+            Control::Coordinates | Control::Field(_) => self.draft_control(control),
         }
     }
 
-    /// Apply the open draft; when its action is refused, by the tools or
-    /// by the engine, the draft stays open with its text, stamped again for
-    /// the rebuilt frame.
-    fn apply_draft_or_keep_it(&mut self) -> Result<()> {
-        let before = self.tools.clone();
-        self.applying_draft = true;
-        let result = self.control(Control::ApplyDraft);
-        self.applying_draft = false;
-        if result.is_err() {
+    /// Apply the open draft (Enter, Apply, or a press elsewhere): its
+    /// action is dispatched, and saved at once. A draft that was not edited
+    /// just closes. A draft whose action is refused, by the tools or by the
+    /// session, stays open with its text, stamped again for the rebuilt
+    /// frame; one whose change was published closes, even when the rebuild
+    /// after it failed.
+    fn apply_draft(&mut self) -> Result<()> {
+        if !self.tools.draft_edited() {
+            self.tools.cancel();
+            return Ok(());
+        }
+        let kept = self.tools.keep_draft();
+        let action = if self.tools.zone_draft().is_some() {
+            self.zone_draft_action()
+        } else if self.tools.anchor_draft().is_some() {
+            self.anchor_draft_action()
+        } else if self.tools.portal_draft().is_some() {
+            self.portal_draft_action()
+        } else {
+            self.field_draft_action()
+        }?;
+        let depths = self.session.history().depths();
+        let result = self.action(action);
+        if result.is_err()
+            && self.session.history().depths() == depths
+            && let Some(kept) = kept
+        {
             let inspected = inspector::inspect(
                 self.session.world(),
                 self.session.catalog(),
@@ -4964,7 +4985,7 @@ impl Application {
                 self.session.generation(),
                 self.session.history().document().revision(),
             );
-            self.tools.reopen_draft(&before, &inspected);
+            self.tools.reopen_draft(kept, &inspected);
             self.presented_generation = None;
         }
         result
@@ -5024,7 +5045,7 @@ impl Application {
         Ok(())
     }
 
-    /// The coordinate and field drafts: begin one, or apply the open one.
+    /// The coordinate and field drafts: begin one.
     fn draft_control(&mut self, control: Control) -> Result<()> {
         let inspected = inspector::inspect(
             self.session.world(),
@@ -5046,23 +5067,38 @@ impl Application {
                     .begin_field(&inspected, &field, unavailable)
                     .map_err(|error| error.to_string())
             }
-            _ => {
-                let snapshot = self.tools.draft_snapshot().ok_or("no draft")?;
-                let layout = self
-                    .text
-                    .layout(&snapshot.display_text, 18.0, None)
-                    .map_err(|error| error.to_string())?;
-                if !layout.missing_glyphs().is_empty() {
-                    return Err("missing font glyphs: not applied; draft preserved".into());
-                }
-                let unavailable = self.edit_unavailable()?;
-                let action = self
-                    .tools
-                    .build_action(&inspected, unavailable)
-                    .map_err(|error| error.to_string())?;
-                self.action(action)
-            }
+            _ => Err("not a draft to begin".into()),
         }
+    }
+
+    /// The action of the open coordinate or field draft: its glyphs must
+    /// all be in the font.
+    fn field_draft_action(&mut self) -> Result<Action> {
+        self.draft_glyphs()?;
+        let inspected = inspector::inspect(
+            self.session.world(),
+            self.session.catalog(),
+            self.session.selection(),
+            self.session.generation(),
+            self.session.history().document().revision(),
+        );
+        let unavailable = self.edit_unavailable()?;
+        self.tools
+            .build_action(&inspected, unavailable)
+            .map_err(|error| error.to_string())
+    }
+
+    /// Refuses an open draft whose text has a glyph the font lacks.
+    fn draft_glyphs(&mut self) -> Result<()> {
+        let snapshot = self.tools.draft_snapshot().ok_or("no draft")?;
+        let layout = self
+            .text
+            .layout(&snapshot.display_text, 18.0, None)
+            .map_err(|error| error.to_string())?;
+        if !layout.missing_glyphs().is_empty() {
+            return Err("missing font glyphs: not applied; draft preserved".into());
+        }
+        Ok(())
     }
 
     /// The zone overlay toggle, the zone palette rows and the zone
@@ -5167,23 +5203,14 @@ impl Application {
         self.action(action)
     }
 
-    /// Apply the open new-anchor draft: its glyphs must all be in the
-    /// font, as for field drafts, then it becomes one Session action.
-    fn apply_anchor_draft(&mut self) -> Result<()> {
-        let snapshot = self.tools.draft_snapshot().ok_or("no draft")?;
-        let layout = self
-            .text
-            .layout(&snapshot.display_text, 18.0, None)
-            .map_err(|error| error.to_string())?;
-        if !layout.missing_glyphs().is_empty() {
-            return Err("missing font glyphs: not applied; draft preserved".into());
-        }
+    /// The action of the open new-anchor draft: its glyphs must all be in
+    /// the font, as for field drafts.
+    fn anchor_draft_action(&mut self) -> Result<Action> {
+        self.draft_glyphs()?;
         let unavailable = self.edit_unavailable()?;
-        let action = self
-            .tools
+        self.tools
             .anchor_action(self.session.world(), self.session.catalog(), unavailable)
-            .map_err(|error| error.to_string())?;
-        self.action(action)
+            .map_err(|error| error.to_string())
     }
 
     /// The selected object's portal rows. Edits leave as Session actions;
@@ -5276,47 +5303,29 @@ impl Application {
         self.action(action)
     }
 
-    /// Apply the open typed portal location: its glyphs must all be in
-    /// the font, as for field drafts, then it becomes one Session action.
-    fn apply_portal_draft(&mut self) -> Result<()> {
-        let snapshot = self.tools.draft_snapshot().ok_or("no draft")?;
-        let layout = self
-            .text
-            .layout(&snapshot.display_text, 18.0, None)
-            .map_err(|error| error.to_string())?;
-        if !layout.missing_glyphs().is_empty() {
-            return Err("missing font glyphs: not applied; draft preserved".into());
-        }
+    /// The action of the open typed portal location: its glyphs must all
+    /// be in the font, as for field drafts.
+    fn portal_draft_action(&mut self) -> Result<Action> {
+        self.draft_glyphs()?;
         let unavailable = self.edit_unavailable()?;
-        let action = self
-            .tools
+        self.tools
             .portal_location_action(
                 self.session.world(),
                 self.session.catalog(),
                 self.session.selection(),
                 unavailable,
             )
-            .map_err(|error| error.to_string())?;
-        self.action(action)
+            .map_err(|error| error.to_string())
     }
 
-    /// Apply the open zone draft: its glyphs must all be in the font, as
-    /// for field drafts, then it becomes one Session action.
-    fn apply_zone_draft(&mut self) -> Result<()> {
-        let snapshot = self.tools.draft_snapshot().ok_or("no draft")?;
-        let layout = self
-            .text
-            .layout(&snapshot.display_text, 18.0, None)
-            .map_err(|error| error.to_string())?;
-        if !layout.missing_glyphs().is_empty() {
-            return Err("missing font glyphs: not applied; draft preserved".into());
-        }
+    /// The action of the open zone draft: its glyphs must all be in the
+    /// font, as for field drafts.
+    fn zone_draft_action(&mut self) -> Result<Action> {
+        self.draft_glyphs()?;
         let unavailable = self.edit_unavailable()?;
-        let action = self
-            .tools
+        self.tools
             .zone_action(self.session.world(), self.session.catalog(), unavailable)
-            .map_err(|error| error.to_string())?;
-        self.action(action)
+            .map_err(|error| error.to_string())
     }
 
     fn frame(&self, cells: bool) -> Result<FrameOutput> {
@@ -7017,9 +7026,10 @@ fn native_pointer_selection(
         app.tools.release_filter();
     }
     // A press anywhere but the open draft's own field and controls leaves
-    // the draft: an edited one is applied first, as Enter applies it, and
-    // one that was not edited is closed. A refused draft stays open with
-    // its refusal, and the press does nothing else.
+    // the draft. An edited one is applied, as Enter applies it, and the
+    // press ends there: the frame was rebuilt, and nobody has seen it yet.
+    // A refused draft stays open with its refusal. One that was not edited
+    // is closed, and the press goes on.
     if app.tools.draft_text().is_some()
         && !matches!(
             hit,
@@ -7027,10 +7037,9 @@ fn native_pointer_selection(
         )
     {
         if app.tools.draft_edited() {
-            app.control(Control::ApplyDraft)?;
-        } else {
-            app.tools.cancel();
+            return app.control(Control::ApplyDraft);
         }
+        app.tools.cancel();
     }
     match hit {
         Hit::Control(Control::EditDraft) => {
@@ -7282,16 +7291,21 @@ fn native_key(app: &mut Application, key: Keycode) -> Result<()> {
 }
 
 /// The status line after a change was saved: its first warning, or else
-/// its first note, and that Undo reverses it. The details below list them
-/// all.
-fn saved_status(notes: &[String]) -> String {
+/// its first note, and the key that reverses it: Z, or Y after an Undo
+/// (`undone`). The details below list every note.
+fn saved_status(notes: &[String], undone: bool) -> String {
     let shown = notes
         .iter()
         .find(|note| note.starts_with("Warning:"))
         .or_else(|| notes.first());
+    let reverse = if undone {
+        "Y redoes it."
+    } else {
+        "Z undoes it."
+    };
     match shown {
         None => "Changes saved. Ready to edit.".into(),
-        Some(note) => format!("Changes saved. {note} Z undoes it."),
+        Some(note) => format!("Changes saved. {note} {reverse}"),
     }
 }
 
