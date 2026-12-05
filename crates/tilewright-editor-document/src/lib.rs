@@ -12,7 +12,9 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
-use tilewright_source::{Diagnostic, LoadOptions, Overlay, Projection, SourceRoot, World};
+use tilewright_source::{
+    Diagnostic, LoadOptions, Overlay, Projection, ReferenceIndex, SourceRoot, World,
+};
 
 /// The world format and toolkit release the editor builds against.
 pub const TOOLKIT_COMPATIBILITY: &str = "tilewright.world/1 tilewright-source/0.2.4";
@@ -53,12 +55,14 @@ pub fn load_options() -> LoadOptions {
     }
 }
 
-/// A world source tree, opened and validated.
+/// A world source tree, opened and validated, with World's index of its
+/// references from the same load.
 #[derive(Clone, Debug)]
 pub struct WorldDocument {
     root: PathBuf,
     source: Arc<SourceRoot>,
     world: Arc<World>,
+    references: Arc<ReferenceIndex>,
     options: LoadOptions,
 }
 
@@ -80,27 +84,40 @@ impl WorldDocument {
 
     /// Opens with explicit toolkit limits, retained by every reload and edit.
     pub fn open_with_options(root: &Path, options: LoadOptions) -> Result<Self, Error> {
-        let source = Arc::new(SourceRoot::new(root));
-        let world = tilewright_source::load_edited_in(&source, &options, &Overlay::new())
-            .map_err(Error::Invalid)?;
-        Ok(Self {
-            root: root.to_path_buf(),
-            source,
-            world: Arc::new(world),
-            options,
-        })
+        Self::load(root.to_path_buf(), Arc::new(SourceRoot::new(root)), options)
     }
 
     /// Reload the originally opened toolkit root, never re-resolving its display path.
     pub fn reload(&self) -> Result<Self, Error> {
-        let world = tilewright_source::load_edited_in(&self.source, &self.options, &Overlay::new())
-            .map_err(Error::Invalid)?;
+        Self::load(self.root.clone(), self.source.clone(), self.options)
+    }
+
+    /// One indexed load: the World and its reference index come from the
+    /// same read of the tree, so they always describe the same revision.
+    /// The index is built here, once per document, and never per query.
+    fn load(root: PathBuf, source: Arc<SourceRoot>, options: LoadOptions) -> Result<Self, Error> {
+        let (world, references) =
+            tilewright_source::load_indexed_in(&source, &options, &Overlay::new())
+                .map_err(Error::Invalid)?;
         Ok(Self {
-            root: self.root.clone(),
-            source: self.source.clone(),
+            root,
+            source,
             world: Arc::new(world),
-            options: self.options,
+            references: Arc::new(references),
+            options,
         })
+    }
+
+    /// The revision of the tree as it is now, from a plain load that builds
+    /// no index: for checks that only compare revisions and keep no
+    /// document.
+    ///
+    /// # Errors
+    /// Returns the toolkit's diagnostics when the tree no longer loads.
+    pub fn current_revision(&self) -> Result<[u8; 32], Error> {
+        tilewright_source::load_edited_in(&self.source, &self.options, &Overlay::new())
+            .map(|world| world.source_digest())
+            .map_err(Error::Invalid)
     }
 
     /// Exact toolkit source limits retained when opening this document.
@@ -124,6 +141,13 @@ impl WorldDocument {
     #[must_use]
     pub fn world(&self) -> &Arc<World> {
         &self.world
+    }
+
+    /// World's index of every reference in [`WorldDocument::world`], from
+    /// the same load.
+    #[must_use]
+    pub fn references(&self) -> &ReferenceIndex {
+        &self.references
     }
 
     /// SHA-256 over every file the load read, as the toolkit defines it: the
@@ -336,7 +360,7 @@ mod tests {
         revision_hex, terminal_field, terminal_safe,
     };
     use tilewright_editor_testkit::fixture_world;
-    use tilewright_source::Projection;
+    use tilewright_source::{Projection, index::Target};
 
     #[test]
     fn explicit_source_budget_is_enforced_and_retained_on_reload() {
@@ -352,6 +376,26 @@ mod tests {
         let reopened = document.reload().unwrap();
         assert_eq!(reopened.load_options(), document.load_options());
         assert_eq!(reopened.revision(), document.revision());
+    }
+
+    #[test]
+    fn open_and_reload_index_the_references_of_the_world_they_load() {
+        let document = WorldDocument::open(&fixture_world("prototype-neutral")).unwrap();
+        let named = |document: &WorldDocument| {
+            document
+                .references()
+                .to(Target::Anchor {
+                    plane: "main",
+                    id: "arrival",
+                })
+                .map(|reference| reference.file().to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(named(&document), ["planes/main/layers/0/0_0.jsonc"]);
+        assert_eq!(document.current_revision().unwrap(), document.revision());
+        let reopened = document.reload().unwrap();
+        assert_eq!(reopened.references(), document.references());
+        assert_eq!(named(&reopened), named(&document));
     }
 
     #[test]

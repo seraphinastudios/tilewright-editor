@@ -191,7 +191,8 @@ fn the_sample_resolves_anchors_portals_and_their_references() {
     let counts = anchors::reference_counts(world, "main");
     assert_eq!(counts.get("arrival"), Some(&1));
     assert_eq!(counts.get("lookout"), None);
-    let holders = anchors::references(world, "main", "arrival");
+    let index = session.history().document().references();
+    let holders = anchors::references(world, index, "main", "arrival");
     assert_eq!(holders.len(), 1);
     assert_eq!(
         (holders[0].uid, holders[0].tile, holders[0].depth),
@@ -546,6 +547,125 @@ fn delete_is_refused_for_every_kind_of_reference_and_names_the_objects() {
     // Bounded: three named, the rest counted.
     assert!(error.ends_with("and 1 more"), "{error}");
     assert!(!error.contains("far_post"), "{error}");
+}
+
+/// Writes a chunk of plane `main`, layer 0, at `[cx, cy]` holding `objects`.
+fn write_chunk(root: &Path, cx: i64, cy: i64, objects: &Value) {
+    fs::write(
+        root.join(format!("planes/main/layers/0/{cx}_{cy}.jsonc")),
+        json!({"format": "tilewright.chunk/1", "plane": "main", "layer": 0,
+            "chunk": [cx, cy], "objects": objects})
+        .to_string(),
+    )
+    .unwrap();
+}
+
+/// The objects whose portal names `anchor`, as a walk of every portal in
+/// the World finds them: what the index must agree with.
+fn walked<'w>(
+    world: &'w tilewright_source::World,
+    plane: &str,
+    anchor: &str,
+) -> Vec<anchors::PortalHolder<'w>> {
+    anchors::portals(world)
+        .into_iter()
+        .filter(|holder| holder.target == anchors::Target::Anchor { plane, anchor })
+        .collect()
+}
+
+#[test]
+fn references_come_from_the_index_in_plane_chunk_and_source_order() {
+    // Chunk files sort by path (`-1_0`, `10_0`, `2_0`); the refusal names
+    // the objects in chunk order (-1, 2, 10), each placed object before
+    // its inventory, as the editor always has.
+    let gate = |uid: &str, at: [i64; 2]| {
+        json!({"uid": uid, "at": at, "proto": "gate", "layer": "item",
+            "portal": {"anchor": "lookout"}})
+    };
+    let (_dir, mut session) = fixture_with(|root| {
+        write_chunk(root, 10, 0, &json!([gate("gate_ten", [1, 1])]));
+        write_chunk(root, 2, 0, &json!([gate("gate_two", [2, 2])]));
+        write_chunk(
+            root,
+            -1,
+            0,
+            &json!([
+                {"uid": "chest", "at": [3, 3], "proto": "gate", "layer": "item",
+                    "portal": {"plane": "main", "anchor": "lookout"},
+                    "inventory": [{"uid": "key", "proto": "marker",
+                        "portal": {"anchor": "lookout"}}]},
+                {"uid": "plain", "at": [4, 4], "proto": "gate", "layer": "item"},
+                gate("gate_last", [5, 5]),
+            ]),
+        );
+    });
+    let world = session.world();
+    let index = session.history().document().references();
+    let holders = anchors::references(world, index, "main", "lookout");
+    assert_eq!(holders, walked(world, "main", "lookout"));
+    let uids: Vec<_> = holders.iter().map(|holder| holder.uid.unwrap()).collect();
+    assert_eq!(uids, ["chest", "key", "gate_last", "gate_two", "gate_ten"]);
+    assert_eq!(
+        (holders[1].tile, holders[1].depth),
+        (Some([-29, 3]), 1),
+        "a carried portal is at its holder's tile"
+    );
+    assert_eq!(holders[4].tile, Some([321, 1]));
+    let error = refused!(
+        &mut session,
+        delete(&session, "lookout"),
+        "cannot be deleted"
+    );
+    assert!(
+        error.ends_with(
+            "5 portals: object chest on main layer 0 (-29, 3); object key on main layer 0 (-29, 3), in an inventory; object gate_last on main layer 0 (-27, 5); and 2 more"
+        ),
+        "{error}"
+    );
+}
+
+#[test]
+fn the_index_finds_what_a_walk_of_every_portal_finds() {
+    // Every kind of portal the refusal test uses, on two planes: placed and
+    // carried, with and without a uid, with an explicit or implicit plane,
+    // and an anchor of the same id on the other plane.
+    let (_dir, session) = fixture_with(|root| {
+        with_other_plane(
+            root,
+            &json!([
+                {"uid": "far_gate", "at": [4, 5], "proto": "gate", "layer": "item",
+                    "portal": {"plane": "main", "anchor": "lookout"}},
+                {"at": [6, 5], "proto": "gate", "layer": "item",
+                    "portal": {"anchor": "lookout"}},
+                {"at": [7, 5], "proto": "gate", "layer": "item",
+                    "portal": {"plane": "main", "anchor": "arrival"}},
+            ]),
+            &json!([{"id": "lookout", "layer": 0, "at": [1, 1]}]),
+        );
+        edit_json(root, CHUNK, |chunk| {
+            let objects = chunk["objects"].as_array_mut().unwrap();
+            objects[1]["inventory"] = json!([{"uid": "pouch", "proto": "marker",
+                "inventory": [{"uid": "token", "proto": "marker",
+                    "portal": {"anchor": "lookout"}}]}]);
+            objects.push(json!({"at": [5, 4], "proto": "gate", "layer": "item",
+                "inventory": [{"proto": "marker",
+                    "portal": {"plane": "other", "anchor": "lookout"}}]}));
+        });
+    });
+    let world = session.world();
+    let index = session.history().document().references();
+    let mut checked = 0;
+    for (plane_id, plane) in world.planes() {
+        for id in plane.anchors.keys() {
+            let found = anchors::references(world, index, plane_id, id);
+            assert_eq!(found, walked(world, plane_id, id), "{plane_id} {id}");
+            checked += found.len();
+        }
+    }
+    // main/arrival 2, main/lookout 2, other/lookout 2.
+    assert_eq!(checked, 6);
+    assert!(anchors::references(world, index, "main", "missing").is_empty());
+    assert!(anchors::references(world, index, "missing", "lookout").is_empty());
 }
 
 #[cfg(target_os = "linux")]

@@ -306,8 +306,8 @@ impl History {
     ) -> Result<Published, Error> {
         self.check_available()?;
         let pending = self.pending.as_ref().ok_or(Error::NothingPrepared)?;
-        let current = self.document.reload().map_err(Error::Document)?;
-        if current.revision() != self.document.revision() {
+        let current = self.document.current_revision().map_err(Error::Document)?;
+        if current != self.document.revision() {
             return Err(Error::StaleRevision);
         }
         if pending.preview.changed().next().is_none() {

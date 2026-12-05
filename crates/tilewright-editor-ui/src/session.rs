@@ -714,9 +714,9 @@ impl Session {
         let current = self
             .history
             .document()
-            .reload()
+            .current_revision()
             .map_err(|e| SessionError::new(RefusalCode::SourceInvalid, e.to_string()))?;
-        if current.revision() != expected {
+        if current != expected {
             return Err(refuse(
                 RefusalCode::SourceChanged,
                 "external source change: inspect and reopen a fresh session",
@@ -1521,7 +1521,11 @@ impl Session {
         lines.extend(crate::insertion::notes(committed, pending.sealed()));
         lines.extend(crate::zones::notes(committed, pending.sealed()));
         lines.extend(crate::zones::definition_notes(committed, pending.world()));
-        lines.extend(crate::anchors::notes(committed, pending.world()));
+        lines.extend(crate::anchors::notes(
+            committed,
+            self.history.document().references(),
+            pending.world(),
+        ));
         lines.extend(crate::portals::notes(
             committed,
             pending.world(),
@@ -2132,8 +2136,8 @@ impl Session {
         }
     }
     fn inspect_reopen(&mut self) -> Result<(), SessionError> {
-        let reopened = match self.history.document().reload() {
-            Ok(document) => document,
+        let reopened = match self.history.document().current_revision() {
+            Ok(revision) => revision,
             Err(error) => {
                 self.status.phase = SessionPhase::Blocked;
                 return Err(SessionError::new(
@@ -2149,8 +2153,7 @@ impl Session {
             return Err(error);
         }
         self.invalidate_frame()?;
-        if self.history.needs_reload() || reopened.revision() != self.history.document().revision()
-        {
+        if self.history.needs_reload() || reopened != self.history.document().revision() {
             self.status.phase = SessionPhase::Blocked;
             self.status.message="Reopen inspection complete; source differs or publication uncertain. Preserve recovery; open a fresh explicitly inspected session".into();
             return Err(refuse(RefusalCode::ReopenBlocked, &self.status.message));

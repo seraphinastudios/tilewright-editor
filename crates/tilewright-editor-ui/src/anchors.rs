@@ -8,9 +8,16 @@
 //! targets its own object's plane. Nothing in this module edits anything,
 //! and nothing here validates World data: World refuses a portal that names
 //! a missing anchor or plane, and this module only reads what it loaded.
+//!
+//! Which portals name an anchor of an opened document comes from World's
+//! [`ReferenceIndex`] of the same load ([`references`]). [`portals`] walks a
+//! World for every portal, location targets included, for the questions
+//! the index does not answer: a prepared World has no index, and a portal
+//! to a location names no indexed target unless it writes its plane.
 use std::collections::{BTreeMap, BTreeSet};
 use tilewright_editor_preview::PreviewCatalog;
-use tilewright_source::{Object, Plane, Portal, World};
+use tilewright_source::index::{ChunkKey, Holder, Role, Target as Named};
+use tilewright_source::{Object, Plane, Portal, ReferenceIndex, World};
 
 /// Where a portal leads, with its plane resolved.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -101,12 +108,76 @@ pub fn portals(world: &World) -> Vec<PortalHolder<'_>> {
     holders
 }
 
-/// The objects whose portal names anchor `anchor` of plane `plane`.
-pub fn references<'w>(world: &'w World, plane: &str, anchor: &str) -> Vec<PortalHolder<'w>> {
-    portals(world)
-        .into_iter()
-        .filter(|holder| holder.target == Target::Anchor { plane, anchor })
-        .collect()
+/// The objects whose portal names anchor `anchor` of plane `plane`, found
+/// through `index`, World's reference index of the load that gave `world`
+/// (`WorldDocument::references`). In the order [`portals`] gives: plane,
+/// chunk and source order, each placed object before its inventory. The
+/// index lists them by file path, which orders chunks differently, so they
+/// are sorted back.
+pub fn references<'w>(
+    world: &'w World,
+    index: &ReferenceIndex,
+    plane: &str,
+    anchor: &str,
+) -> Vec<PortalHolder<'w>> {
+    let mut found: Vec<(&'w str, ChunkKey, usize, PortalHolder<'w>)> = index
+        .to(Named::Anchor { plane, id: anchor })
+        .filter(|reference| matches!(reference.role(), Role::PortalAnchor { .. }))
+        .filter_map(|reference| match reference.holder() {
+            Holder::Object {
+                plane,
+                chunk,
+                ordinal,
+            } => {
+                let holder = holder_at(world, plane, chunk, ordinal)?;
+                Some((holder.plane, chunk, ordinal, holder))
+            }
+            _ => None,
+        })
+        .collect();
+    found.sort_by(|a, b| (a.0, a.1, a.2).cmp(&(b.0, b.1, b.2)));
+    found.into_iter().map(|(_, _, _, holder)| holder).collect()
+}
+
+/// The portal holder an index names: object `ordinal`, in depth-first
+/// order, of chunk `chunk` of plane `plane`. `None` when `world` has no
+/// such object or it holds no portal, which a `world` from the index's own
+/// load never gives.
+fn holder_at<'w>(
+    world: &'w World,
+    plane: &str,
+    chunk: ChunkKey,
+    ordinal: usize,
+) -> Option<PortalHolder<'w>> {
+    let (plane_id, source) = world.planes().get_key_value(plane)?;
+    let (layer, cx, cy) = chunk;
+    let mut seen = 0usize;
+    for placed in &source.chunks.get(&chunk)?.objects {
+        let mut pending: Vec<(&Object, usize)> = vec![(placed, 0)];
+        while let Some((object, depth)) = pending.pop() {
+            if seen == ordinal {
+                return Some(PortalHolder {
+                    plane: plane_id,
+                    layer,
+                    tile: placed
+                        .at
+                        .and_then(|at| plane_tile(i64::from(source.chunk_size), cx, cy, at)),
+                    uid: object.uid.as_deref(),
+                    depth,
+                    target: resolve(plane_id, object.portal.as_ref()?),
+                });
+            }
+            seen += 1;
+            pending.extend(
+                object
+                    .inventory
+                    .iter()
+                    .rev()
+                    .map(|entry| (entry, depth + 1)),
+            );
+        }
+    }
+    None
 }
 
 /// How many portals name each anchor of plane `plane`, for every anchor
@@ -316,7 +387,8 @@ const MAXIMUM_DESCRIBED: usize = 8;
 /// portals that name a moved anchor and a warning that scripts or saves
 /// outside the world may use its id. They compare anchors, not operations,
 /// so they describe undo and redo too, and they never block Accept.
-pub(crate) fn notes(committed: &World, pending: &World) -> Vec<String> {
+/// `index` is World's reference index of `committed`.
+pub(crate) fn notes(committed: &World, index: &ReferenceIndex, pending: &World) -> Vec<String> {
     let mut lines = Vec::new();
     let planes: BTreeSet<&String> = committed
         .planes()
@@ -350,7 +422,7 @@ pub(crate) fn notes(committed: &World, pending: &World) -> Vec<String> {
                         "Moves anchor {shown} from layer {} ({}, {}) to layer {} ({}, {}).",
                         old.layer, old.at[0], old.at[1], new.layer, new.at[0], new.at[1]
                     )];
-                    let holders = references(committed, plane, id);
+                    let holders = references(committed, index, plane, id);
                     change.push(if holders.is_empty() {
                         "No portal in the world names it.".into()
                     } else {
