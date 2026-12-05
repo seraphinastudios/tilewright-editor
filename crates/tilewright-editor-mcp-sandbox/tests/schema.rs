@@ -4,7 +4,7 @@
 //! The `edit` tool's input schema, as `tools/list` sends it, against the
 //! server: for every action kind, at and past each bound, a missing or
 //! extra member and an unknown kind, the schema and the server agree on
-//! whether the action has the proposal format's form. The schema is
+//! whether the action has the Action JSON form. The schema is
 //! evaluated by a small JSON Schema evaluator of the keywords the schema
 //! uses, which refuses any other keyword, so the schema cannot grow a
 //! keyword the test does not check. It knows no `oneOf` and no

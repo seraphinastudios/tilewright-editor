@@ -28,7 +28,6 @@
           6
         ]
       },
-      "proposals": 0,
       "recovery_failed": false,
       "state": {
         "revision": "<hex 2>",
@@ -462,7 +461,7 @@
       "code": "proposal.invalid",
       "engine": null,
       "step": null,
-      "message": "the action is not in the proposal format's form: unknown action kind",
+      "message": "the action is not in the Action JSON form: unknown action kind",
       "state": {
         "revision": "<hex 3>",
         "phase": "ready",
@@ -651,42 +650,6 @@
       }
     ],
     "structuredContent": {
-      "ok": false,
-      "request": "submit",
-      "code": "proposal.empty",
-      "engine": null,
-      "step": null,
-      "message": "no step is applied: a proposal needs at least one",
-      "state": {
-        "revision": "<hex 2>",
-        "phase": "ready",
-        "pending": false,
-        "undo": 0,
-        "redo": 1
-      }
-    },
-    "isError": true,
-    "_meta": {
-      "io.modelcontextprotocol/serverInfo": {
-        "name": "tilewright-editor",
-        "title": "Tilewright editor (sandbox editing)",
-        "version": "0.1.0-test"
-      }
-    }
-  }
-}
-{
-  "jsonrpc": "2.0",
-  "id": 1,
-  "result": {
-    "resultType": "complete",
-    "content": [
-      {
-        "type": "text",
-        "text": "<the structured content, serialized as sent>"
-      }
-    ],
-    "structuredContent": {
       "ok": true,
       "request": "redo",
       "pending": {
@@ -719,88 +682,6 @@
         "pending": true,
         "undo": 0,
         "redo": 1
-      }
-    },
-    "isError": false,
-    "_meta": {
-      "io.modelcontextprotocol/serverInfo": {
-        "name": "tilewright-editor",
-        "title": "Tilewright editor (sandbox editing)",
-        "version": "0.1.0-test"
-      }
-    }
-  }
-}
-{
-  "jsonrpc": "2.0",
-  "id": 1,
-  "result": {
-    "resultType": "complete",
-    "content": [
-      {
-        "type": "text",
-        "text": "<the structured content, serialized as sent>"
-      }
-    ],
-    "structuredContent": {
-      "ok": true,
-      "request": "submit",
-      "proposal": {
-        "file": "proposal-<hex 4>.json",
-        "body_sha256": "<hex 4>",
-        "bytes": 1798,
-        "steps": 1,
-        "base": "<hex 2>",
-        "result": "<hex 3>",
-        "existed": false
-      },
-      "state": {
-        "revision": "<hex 3>",
-        "phase": "ready",
-        "pending": false,
-        "undo": 1,
-        "redo": 0
-      }
-    },
-    "isError": false,
-    "_meta": {
-      "io.modelcontextprotocol/serverInfo": {
-        "name": "tilewright-editor",
-        "title": "Tilewright editor (sandbox editing)",
-        "version": "0.1.0-test"
-      }
-    }
-  }
-}
-{
-  "jsonrpc": "2.0",
-  "id": 1,
-  "result": {
-    "resultType": "complete",
-    "content": [
-      {
-        "type": "text",
-        "text": "<the structured content, serialized as sent>"
-      }
-    ],
-    "structuredContent": {
-      "ok": true,
-      "request": "submit",
-      "proposal": {
-        "file": "proposal-<hex 4>.json",
-        "body_sha256": "<hex 4>",
-        "bytes": 1798,
-        "steps": 1,
-        "base": "<hex 2>",
-        "result": "<hex 3>",
-        "existed": true
-      },
-      "state": {
-        "revision": "<hex 3>",
-        "phase": "ready",
-        "pending": false,
-        "undo": 1,
-        "redo": 0
       }
     },
     "isError": false,

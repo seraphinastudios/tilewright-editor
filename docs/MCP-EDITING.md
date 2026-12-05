@@ -5,16 +5,14 @@
 stdio: the sandbox runner's requests ([docs/SANDBOX.md](SANDBOX.md)) as
 MCP tools, and the read-only server's observe tools ([docs/MCP.md](MCP.md))
 on the sandbox world. An agent prepares, reviews and accepts steps in its
-own provisioned copy and submits them as a proposal file
-([docs/PROPOSALS.md](PROPOSALS.md)). **Only a person applies a proposal**,
-to their own world, one step at a time through the normal Review and
-Accept, in the desktop
-([applying in the desktop](PROPOSALS.md#applying-in-the-desktop)). No tool applies a
-proposal, makes, lists or deletes a sandbox, or reaches a person's world.
+own provisioned copy; what it accepts stays in that copy, and a person
+reviews the difference afterwards
+([ADR 0013](../decisions/0013-no-review-step.md)). No tool makes, lists or
+deletes a sandbox, or reaches a person's world.
 
 It is the crate `tilewright-editor-mcp-sandbox`. The read-only server
 (`tilewright-editor mcp ROOT`, crate `tilewright-editor-mcp`) is unchanged
-and cannot reach any of this: it names no session, sandbox or proposal
+and cannot reach any of this: it names no session or sandbox
 (`tools/check-architecture.sh`), and this crate depends on it, not the
 other way round.
 
@@ -26,10 +24,12 @@ provisioner, and the Linux packaging smoke test.
 
 The owner decided (2026-11-14 and 2026-11-15): MCP revision 2026-07-28
 only, hand-written JSON-RPC over stdio with no SDK and no async runtime;
-an agent edits and accepts only in its own provisioned sandbox and submits
-a proposal, and only a person applies it; no agent tool publishes to the
-project or creates a sandbox; the agent's actor comes from the operator's
-flag, and the name a client gives itself is only an untrusted label.
+an agent edits and accepts only in its own provisioned sandbox; no agent
+tool publishes to the project or creates a sandbox; the agent's actor comes from the operator's
+flag, and the name a client gives itself is only an untrusted label. On
+2026-12-03 the owner dropped the proposal (and the `submit` tool) an agent
+used to hand its steps over with: the person reviews the sandbox copy's
+difference instead.
 
 ## Starting it
 
@@ -60,8 +60,8 @@ serves one sandbox. The actor is the operator's choice, never the
 client's. Remove old sandboxes by hand; nothing deletes them.
 
 `tilewright-editor sandbox-mcp` takes exactly the runner's options
-(`--world-fd`, `--recovery-fd`, `--proposals-fd`, `--actor`,
-`--receipt-sha256`, `--client-label`) and refuses to start as the runner
+(`--world-fd`, `--recovery-fd`, `--actor`, `--receipt-sha256`,
+`--client-label`) and refuses to start as the runner
 does. Standard error gets the helper's line, then
 `tilewright-editor sandbox-mcp: ready actor=<actor> revision=<hex>`, and
 one line for each message refused as too long. The JSON-lines runner is
@@ -71,14 +71,11 @@ unchanged and still started without `--mcp`.
 
 The server's session is the sandbox's only run. There is no `quit` tool:
 the client ends the session by closing the server's standard input (or its
-output), and the server exits with status 0. **Steps not submitted by then
-are lost**: once a step was accepted, the sandbox's recovery store holds
-records and the sandbox cannot be started again, by this server or the
-runner, and a pending change is never kept. So an agent calls `submit`
-after each batch of steps worth keeping; a later `submit` records every
-step from the start again, so submitting often loses nothing. The sandbox
-itself, with its world copy and its proposals, stays on disk for the
-person.
+output), and the server exits with status 0. Once a step was accepted,
+the sandbox's recovery store holds records and the sandbox cannot be
+started again, by this server or the runner, and a pending change is never
+kept. What was accepted stays in the sandbox's world copy, which stays on
+disk for the person to review.
 
 ## Protocol
 
@@ -95,8 +92,8 @@ reply either (a documented divergence from JSON-RPC 2.0's own example).
 
 Three things differ. `serverInfo`'s title is `Tilewright editor (sandbox
 editing)`. Its log lines start `tilewright-editor sandbox-mcp:`. And a
-message is read under wider JSON limits, so every action the proposal
-format records fits as `params.arguments.action`: 4,096 array items, 256
+message is read under wider JSON limits, so every action in the Action
+JSON form fits as `params.arguments.action`: 4,096 array items, 256
 object members, 22,288 values, strings up to the message bound, nesting to
 32 (the read-only server's: 1,000, 128, 10,000, 16 KiB, 32). The 64 KiB
 line bound is the same, so the largest strokes fit only with small
@@ -104,21 +101,20 @@ coordinates.
 
 ## Tools
 
-`tools/list` gives the eight editing tools, then the five observe tools,
+`tools/list` gives the seven editing tools, then the five observe tools,
 on one page, in this order. Every tool has an input and an output schema
 (JSON Schema 2020-12). No tool takes a path, a descriptor, an actor, a
 label or a receipt.
 
 | Tool | Arguments | Runner request | Result besides `ok`, `request`, `state` |
 | --- | --- | --- | --- |
-| `status` | none | `status` | `actor`, `client`, `editor`, `receipt`, `catalog`, `catalog_verified`, `view`, `proposals`, `recovery_failed` |
+| `status` | none | `status` | `actor`, `client`, `editor`, `receipt`, `catalog`, `catalog_verified`, `view`, `recovery_failed` |
 | `edit` | `action` (required) | `edit` | `pending` |
 | `review` | none | `review` | `pending`, or `null` |
 | `accept` | none | `accept` | `applied`, or `null` for an accepted undo |
 | `cancel` | none | `cancel` | `pending`: `null` |
 | `undo` | none | `undo` | `pending` |
 | `redo` | none | `redo` | `pending` |
-| `submit` | none | `submit` | `proposal` |
 | `overview`, `tile`, `catalog`, `lint`, `render` | as in [docs/MCP.md](MCP.md#tools) | none | the read-only server's reports, on the sandbox world |
 
 The members are the runner's, described in
@@ -128,15 +124,16 @@ same request, and its first text content is that JSON serialized as sent;
 a test runs one script through both on twin sandboxes and compares them
 byte for byte. A refusal is the same: a result with `isError: true` whose
 structured content is the runner's refusal, with `ok: false`, its stable
-`code`, the engine's code in `engine` when the engine decided it, the
-proposal `step` it concerns, the runner's `message` (which may quote world
+`code`, the engine's code in `engine` when the engine decided it, `step`
+(always `null`, kept from when it named a proposal step), the runner's
+`message` (which may quote world
 text, as data) and the session's `state`. Each editing tool's output schema
 is an `anyOf` of its success and its refusal, which exclude each other
 through their `ok` consts.
 
 An argument a tool does not take (any argument but `action`, and `action`
 missing from `edit`) is refused the runner's way, with `request.invalid`,
-`engine` `null`. An `action` not in the proposal format's form is refused
+`engine` `null`. An `action` not in the Action JSON form is refused
 with `proposal.invalid` (or `proposal.budget` for a string, stroke or value
 over its bound), as the runner refuses it, within both readers' limits.
 Past them, both front ends refuse, but with different codes, because the
@@ -161,8 +158,9 @@ made from, holds that art, and `render` sends its pixels to the client.
 
 ### The `action` argument
 
-`action` is one Action in the proposal format's form
-([docs/PROPOSALS.md](PROPOSALS.md#actions)), the one wire form for edits:
+`action` is one Action in the Action JSON form
+([docs/SANDBOX.md](SANDBOX.md#the-action-json-form)), the one wire form
+for edits:
 `kind` and exactly that kind's members, every one present, `null` for an
 absent option, and `expected`, the sandbox revision it was made for
 (`state.revision`); a height edit may also hold `walkable`. The input
@@ -206,7 +204,7 @@ choice, so a member of the wrong type fails the one choice that applies;
 there is no ambiguity of the kind the revision warns about for
 compositions at a schema's root.
 
-The server stays the authority: it decodes `action` with the proposal
+The server stays the authority: it decodes `action` with the sandbox
 crate's decoder, as the runner does. A test evaluates the schema sent in
 `tools/list` and the server on every kind, at and past each bound, with
 each member missing, an extra member and an unknown kind, and requires them
@@ -214,7 +212,7 @@ to agree (more than 300 cases). To make them agree, the server rewrites a
 number with no fraction (`3.0`, `1e3`), which JSON Schema's `integer`
 admits, to the integer it is, in `x`, `y`, `layer`, `seed`, `amount`, `kernel`, a flatten's `target`, the cells, a
 stamp object's `offset` and a location's `layer` and `at`, and drops a
-height edit's `"walkable": false`, which the proposal form writes by
+height edit's `"walkable": false`, which the Action JSON form writes by
 leaving it out, before decoding; a field `value` is never
 rewritten to an integer: `1.0` stays a number. A `set_field` value's member
 order, number spelling within its kind and string escapes are not kept:
@@ -243,7 +241,7 @@ additive updates; default true), `idempotentHint` (calling it again with
 the same arguments has no additional effect; default false) and
 `openWorldHint` (it may interact with an open world of external entities;
 default true). Every tool sends all four. The tool's environment here is
-its sandbox: the session, the world copy, `recovery/` and `proposals/`.
+its sandbox: the session, the world copy and `recovery/`.
 Clients must treat annotations as untrusted hints, as the revision says.
 
 | Tool | `readOnlyHint` | `destructiveHint` | `idempotentHint` | `openWorldHint` |
@@ -255,7 +253,6 @@ Clients must treat annotations as untrusted hints, as the revision says.
 | `cancel` | false | false | true | false |
 | `undo` | false | false | true | false |
 | `redo` | false | false | true | false |
-| `submit` | false | false | true | false |
 | `overview` | true | false | true | false |
 | `tile` | true | false | true | false |
 | `catalog` | true | false | true | false |
@@ -280,8 +277,6 @@ tool:
   with the same `edit`; a retry does nothing.
 - `undo`, `redo`: prepare a pending change, as `edit` does; a retry while
   it is pending is refused (`pending.exists`).
-- `submit`: creates a proposal file and never replaces one; a retry gives
-  the same file (`existed: true`, nothing written).
 - The observe tools: read the copy; loading the snapshot again changes
   nothing.
 - Nothing reaches anything outside the sandbox, so every tool is
@@ -328,15 +323,15 @@ the next accepted step.
 
 Protocol errors are the read-only server's
 ([docs/MCP.md](MCP.md#errors)): `tool.unknown` for any tool but these
-thirteen, `quit` and `refresh` among them. Tool errors:
+twelve, `quit`, `refresh` and `submit` among them. Tool errors:
 
 | Code | When |
 | --- | --- |
-| The engine's codes ([docs/ENGINE.md](ENGINE.md#refusal-codes)) | As the runner returns them: `grant.missing`, `revision.stale` (an `expected` that is not the current revision), `pending.exists` (an edit, undo, redo or submit while a change is pending), `pending.none` (accept with nothing pending), `review.incomplete` (accept while the engine's review is incomplete), `history.nothing_to_undo`, and others. |
-| `proposal.invalid`, `proposal.budget` | `edit`: an action not in the proposal format's form, or over a bound. `submit`: `proposal.empty` with no step applied, `proposal.budget` past 256 steps or 16 MiB (undo steps and submit again), `proposal.store` when the file cannot be retained. |
+| The engine's codes ([docs/ENGINE.md](ENGINE.md#refusal-codes)) | As the runner returns them: `grant.missing`, `revision.stale` (an `expected` that is not the current revision), `pending.exists` (an edit, undo or redo while a change is pending), `pending.none` (accept with nothing pending), `review.incomplete` (accept while the engine's review is incomplete), `history.nothing_to_undo`, and others. |
+| `proposal.invalid`, `proposal.budget` | `edit`: an action not in the Action JSON form, or over a bound. The names are historical; a rename to `action.*` is planned with the removal of the review builder. |
 | `request.invalid` | An argument the tool does not take, or `edit` without `action`. |
-| `session.blocked` | A publication failed or could not be verified (`publish.failed`, `publish.unverified`) or World's history needs a reload: every editing tool but `status` and `review` is refused from then on, `submit` among them. The steps not submitted can never be submitted; start a new sandbox. The observe tools still answer, from the last snapshot loaded: after a publication that could not be verified, the copy on disk may differ from it. |
-| `recovery.failed` | The recovery store refused a record (at its 1,024 records or 64 MiB too). The change stays pending and the session is not blocked, but the store refuses every later record, so every later `accept` is refused at once with this code and says so, and `status` reports `recovery_failed: true`. Cancel, submit the steps so far, start a new sandbox. |
+| `session.blocked` | A publication failed or could not be verified (`publish.failed`, `publish.unverified`) or World's history needs a reload: every editing tool but `status` and `review` is refused from then on; start a new sandbox. The observe tools still answer, from the last snapshot loaded: after a publication that could not be verified, the copy on disk may differ from it. |
+| `recovery.failed` | The recovery store refused a record (at its 1,024 records or 64 MiB too). The change stays pending and the session is not blocked, but the store refuses every later record, so every later `accept` is refused at once with this code and says so, and `status` reports `recovery_failed: true`. Cancel and start a new sandbox; the steps accepted so far are in this sandbox's world copy. |
 | `output.budget` | Never expected: a runner reply too large for the result bound (below) is refused rather than sent. |
 
 These are the runner's rules, word for word
@@ -351,7 +346,6 @@ through MCP.
 | One runner reply taken into a result | 87,040 bytes (85 KiB) |
 | One `tools/call` result as sent, both copies counted | 262,144 (256 KiB), as in the read-only server |
 | Review | The engine's: 64 KiB of excerpt and 32 files; past them Accept is refused |
-| Proposal | 256 steps and 16 MiB |
 | History and recovery | 1,024 records, 64 MiB |
 | Observe tools | As in [docs/MCP.md](MCP.md#limits), `render`'s image caps included |
 
@@ -376,8 +370,7 @@ the runner's `message`, the view's `plane`, `applied.placed` (one uid
 for a `place`, the list of a `place_objects` in object order), and the
 `client` label (the operator's, untrusted, so marked too). Every other
 string is this editor's own: a code, a request name, a phase, a change
-kind, a revision or digest, the operator's actor, the editor version, or a
-proposal file name. A test writes a marker into a label, a client label,
+kind, a revision or digest, the operator's actor or the editor version. A test writes a marker into a label, a client label,
 field names, uids, prototypes and kinds, and checks that every string
 holding it is at a marked position and that every unmarked string is in
 that closed vocabulary. Every reply is escaped by the observe crate's
@@ -390,16 +383,14 @@ such characters too.
 The containment is of the protocol: what the tools can do. **It is not an
 operating-system sandbox.** A process running as the same user with a
 shell or file tools can read and write the person's world, the sandbox's
-receipt, `recovery/` and `proposals/` directly, and start a server of its
-own. Give an agent only this server. Against anything written outside the
-protocol, safety rests on the person's review when applying: every step is
-dispatched again under the person's grants, on the exact base, and
-reviewed and accepted by the person
-([what the digests protect](PROPOSALS.md#what-the-digests-protect)).
+receipt, the world copy and `recovery/` directly, and start a server of
+its own. Give an agent only this server. Against anything written outside
+the protocol, safety rests on the person's review of the difference before
+they take any of it into their own world.
 
 Within the protocol:
 
-- **Only its sandbox.** The binary receives the three directories as
+- **Only its sandbox.** The binary receives the two directories as
   descriptors; no tool argument is a path, and every tool's members are
   pinned by tests, which refuse `path`, `fd`, `actor`, `label`, `receipt`
   and other extra members. `tools/check-architecture.sh` pins the crate's
@@ -414,10 +405,10 @@ Within the protocol:
   request through its typed entry point (`Sandbox::respond`), so the
   runner's checks, the engine's grants and review gate, and its stores'
   refusals all apply.
-- **Accept publishes into the copy; submit writes one proposal file**, as
-  in the runner. The observe tools only read the copy.
-- **Nothing else.** No tool applies a proposal, makes or deletes a
-  sandbox, or opens the person's world.
+- **Accept publishes into the copy**, as in the runner. The observe tools
+  only read the copy.
+- **Nothing else.** No tool makes or deletes a sandbox, or opens the
+  person's world.
 
 ## Tests
 
@@ -425,18 +416,16 @@ Within the protocol:
 and the tool list against goldens, a session through every editing tool
 and its refusals against a golden, each editing tool's results against the
 line runner's on a twin sandbox, the observe tools after accepts and
-undos, cursors going stale, arguments refused, `review.incomplete`,
-`proposal.budget`, the recovery latch and a blocked session against
-goldens, the readers' depth limits against the runner's, nothing on the
+undos, cursors going stale, arguments refused, `review.incomplete`, the
+recovery latch and a blocked session against goldens, the readers' depth limits against the runner's, nothing on the
 process's standard output, the log), `schema.rs` (the `action` schema
 against the server, and what the schema cannot say; its evaluator knows
 no `oneOf` or `prefixItems`), `hostile.rs` (world-text marking, and random
 and mutated messages that each get exactly the replies the rules give).
 `crates/tilewright-editor-app/tests/mcp_sandbox.rs` runs the provisioner
 with `--mcp` and the binary, edits with undo and redo, observes and
-renders, submits, closes the input, reads the proposal back, applies it
-step by step to a second provisioned copy under a person's actor, and ends
-with byte-identical worlds and an untouched source; it then starts the same
+renders, closes the input, and checks that what it accepted is in the
+sandbox's copy and the source is untouched; it then starts the same
 command again and gets a new sandbox. `tools/test_sandbox_provision.py`
 checks the `--mcp` launch, and `tools/package-linux.sh` starts the packaged
 binary through the provisioner. Tests that rely on permissions skip when
@@ -449,7 +438,7 @@ omitted from requests and results):
 
 ```text
 > {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"status","arguments":{}}}
-< {"jsonrpc":"2.0","id":1,"result":{"resultType":"complete","content":[{"type":"text","text":"{\"ok\":true,…}"}],"structuredContent":{"ok":true,"request":"status","actor":"agent:docs","client":"example client","editor":"0.1.0-dev","receipt":"…","catalog":"…","catalog_verified":true,"view":{"plane":"main","layer":0,"bounds":[0,0,8,6]},"proposals":0,"recovery_failed":false,"state":{"revision":"3345…","phase":"ready","pending":false,"undo":0,"redo":0}},"isError":false}}
+< {"jsonrpc":"2.0","id":1,"result":{"resultType":"complete","content":[{"type":"text","text":"{\"ok\":true,…}"}],"structuredContent":{"ok":true,"request":"status","actor":"agent:docs","client":"example client","editor":"0.1.0-dev","receipt":"…","catalog":"…","catalog_verified":true,"view":{"plane":"main","layer":0,"bounds":[0,0,8,6]},"recovery_failed":false,"state":{"revision":"3345…","phase":"ready","pending":false,"undo":0,"redo":0}},"isError":false}}
 > {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"edit","arguments":{"action":{"kind":"move","uid":"marker_1","x":4,"y":2,"expected":"3345…"}}}}
 < {"jsonrpc":"2.0","id":2,"result":{…,"structuredContent":{"ok":true,"request":"edit","pending":{"base":"3345…","result":"7f41…","complete":true,"files":[{"path":"planes/main/layers/0/0_0.jsonc","change":"modified","before_bytes":4057,"after_bytes":4057}],…,"cut":false},"state":{"revision":"3345…","phase":"pending","pending":true,"undo":0,"redo":0}},"isError":false}}
 > {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"accept","arguments":{}}}
@@ -458,14 +447,13 @@ omitted from requests and results):
 < {"jsonrpc":"2.0","id":4,"result":{…,"structuredContent":{"ok":false,"request":"edit","code":"grant.missing","engine":"grant.missing","step":null,"message":"terrain capability or bounds refused","state":{…}},"isError":true}}
 > {"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"tile","arguments":{"plane":"main","layer":0,"x":4,"y":2}}}
 < {"jsonrpc":"2.0","id":5,"result":{…,"structuredContent":{"format":"tilewright.editor-tile/1","revision":"7f41…",…,"objects":[{"uid":"marker_1",…}],…},"isError":false}}
-> {"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"submit","arguments":{}}}
-< {"jsonrpc":"2.0","id":6,"result":{…,"structuredContent":{"ok":true,"request":"submit","proposal":{"file":"proposal-67df….json","body_sha256":"67df…","bytes":1781,"steps":1,"base":"3345…","result":"7f41…","existed":false},"state":{…}},"isError":false}}
 ```
 
-The client then closes the server's input, and the server exits.
+The client then closes the server's input, and the server exits; the
+sandbox's copy holds the move.
 
 ## Not here
 
-Applying a proposal (a person does, in the desktop), any tool that makes or deletes sandboxes or touches a person's
+Any tool that makes or deletes sandboxes or touches a person's
 world, an HTTP transport, resources and prompts, reachability, Windows and
 macOS editing, and attaching to a running desktop editor.

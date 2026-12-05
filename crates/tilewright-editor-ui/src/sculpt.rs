@@ -29,7 +29,7 @@ use crate::session::refusal::refuse;
 use crate::{RefusalCode, SessionError};
 
 /// The largest amount one action raises or lowers by, either way. Part of
-/// the `adjust_heights` wire form (proposals and the MCP schema), so it is
+/// the `adjust_heights` wire form (the Action JSON form and the MCP schema), so it is
 /// its own constant, independent of the catalog's
 /// [`tilewright_editor_preview::MAXIMUM_HEIGHT`].
 pub const MAXIMUM_AMOUNT: i32 = 1024;
@@ -105,8 +105,8 @@ pub fn check_amount(amount: i32) -> Result<(), SessionError> {
 /// the `height` grid changes in `world` under `catalog`, each with its
 /// height before and after, in stroke order: what dispatching an
 /// [`Action::AdjustHeights`](crate::Action::AdjustHeights) prepares, and
-/// what a proposal step's words count. Cells of chunks that do not exist
-/// are left out (a height is the ground's, and there is none), as are
+/// what the desktop's live preview counts. Cells of chunks that do not
+/// exist are left out (a height is the ground's, and there is none), as are
 /// cells at or beyond the end of the range the amount moves toward
 /// ([`adjusted`]).
 ///
@@ -248,7 +248,7 @@ fn stacks(base: i64, after: i32, [x, y]: [i64; 2], layer: i32) -> Result<(), Ses
 }
 
 /// The largest target height a flatten names, either way. Part of the
-/// `flatten_heights` wire form (proposals and the MCP schema), so it is its
+/// `flatten_heights` wire form (the Action JSON form and the MCP schema), so it is its
 /// own constant; it equals the catalog's
 /// [`tilewright_editor_preview::MAXIMUM_HEIGHT`], so every granted height
 /// is a target and no target lies past the hard bound of any range.
@@ -315,7 +315,7 @@ pub fn flatten_target(
 /// `height` grid changes in `world` under `catalog`, each with its height
 /// before and after (`target`), in stroke order: what dispatching an
 /// [`Action::FlattenHeights`](crate::Action::FlattenHeights) prepares, and
-/// what a proposal step's words and the desktop's live preview count.
+/// what the desktop's live preview counts.
 /// Cells of chunks that do not exist and cells already at `target` are
 /// left out ([`flattened`]). A cell outside the granted range is set to
 /// the target like any other: the target is in the range, so the result
@@ -477,7 +477,7 @@ pub struct SmoothCounts {
 /// before and after ([`smoothed`]), in stroke order, and the counts of the
 /// cells it leaves out: what dispatching an
 /// [`Action::SmoothHeights`](crate::Action::SmoothHeights) prepares, and
-/// what a proposal step's words and the desktop's live preview count. Every
+/// what the desktop's live preview counts. Every
 /// height read is a committed one, never another cell's new height, so the
 /// order of `cells` does not change any result. A cell up to two tiles away is read only
 /// inside the active view and in a chunk that exists.

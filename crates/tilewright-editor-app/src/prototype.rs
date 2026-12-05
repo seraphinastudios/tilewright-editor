@@ -70,8 +70,6 @@ type Result<T> = std::result::Result<T, String>;
 mod capture_view;
 #[path = "favourites_view.rs"]
 mod favourites_view;
-#[path = "proposal_view.rs"]
-mod proposal_view;
 type UiRows = Vec<(String, Option<Control>, bool, bool)>;
 /// A sidebar row's swatch colour and the outline around it.
 type RowSwatch = (Option<[f32; 4]>, Option<[f32; 4]>);
@@ -573,9 +571,6 @@ struct Application {
     /// Whether the last composed frame left out the stroke preview because
     /// World, preview and interface together exceeded the scene limits.
     preview_omitted: bool,
-    /// Whether the last composed frame left out the open proposal's map
-    /// highlight to fit the scene limits (said in the Proposal block).
-    highlight_omitted: bool,
     /// The zone of every in-view tile, computed once per redraw for the
     /// legend and the overlay, keyed by the World source revision and the
     /// frame it was computed for.
@@ -587,12 +582,8 @@ struct Application {
     /// defaults (`SceneLimits::default()`), never queried from the renderer;
     /// tests lower them.
     frame_limits: tilewright_scene::SceneLimits,
-    /// The proposal the person opened (`--proposal-fd`), if any.
-    proposal: Option<proposal_view::OpenProposal>,
     /// The person's favourites (`--palettes-fd`), if the helper passed them.
     favourites: Option<favourites_view::Personal>,
-    /// The proposal panel's state, derived once for the layout being built.
-    proposal_layout: Option<proposal_view::State>,
     /// The shared text field's compiler.
     shared_field: crate::shared_field::SharedField,
     /// The last accepted road, which Grade road flattens or smooths, and
@@ -617,15 +608,10 @@ pub fn run(arguments: &[String]) -> Result<()> {
     if world == recovery || world == evidence || recovery == evidence {
         return Err("provisioned descriptor numbers must be distinct".into());
     }
-    let (proposal_root, person) = proposal_arguments(arguments, [&world, &recovery, &evidence])?;
+    let person = actor_argument(arguments)?;
     let reference = arguments.iter().any(|argument| argument == "--reference");
     let demo = arguments.iter().any(|argument| argument == "--demo-script");
-    let palettes_root = palettes_argument(
-        arguments,
-        &[&world, &recovery, &evidence],
-        proposal_root.as_ref().map(|(root, _)| root),
-        demo,
-    )?;
+    let palettes_root = palettes_argument(arguments, &[&world, &recovery, &evidence], demo)?;
     let font_path = arguments
         .iter()
         .position(|arg| arg == "--font-pack")
@@ -649,7 +635,6 @@ pub fn run(arguments: &[String]) -> Result<()> {
     )
     .map_err(|error| error.to_string())?;
     let actor = tilewright_editor_ui::Actor::new(person).map_err(|error| error.to_string())?;
-    let proposal = proposal_view::read(proposal_root.as_ref(), demo && !reference)?;
     let mut session = Session::new(History::new(document), catalog, resources, actor);
     if demo {
         // Scripted evidence is reproducible: its placements get the same uids
@@ -686,13 +671,10 @@ pub fn run(arguments: &[String]) -> Result<()> {
         stroke_plans: std::cell::RefCell::new(Vec::new()),
         prepared_scenes: 1,
         preview_omitted: false,
-        highlight_omitted: false,
         zone_view: None,
         anchor_view: None,
         frame_limits: tilewright_scene::SceneLimits::default(),
-        proposal: None,
         favourites: None,
-        proposal_layout: None,
         shared_field: crate::shared_field::SharedField::new()?,
         roads: RoadMemory::default(),
     };
@@ -701,7 +683,6 @@ pub fn run(arguments: &[String]) -> Result<()> {
         println!("{}", terminal_field(&personal.summary()));
         app.favourites = Some(personal);
     }
-    app.open_proposal(proposal)?;
     println!(
         "{}\n{}",
         HELP,
@@ -715,37 +696,14 @@ pub fn run(arguments: &[String]) -> Result<()> {
                     .into(),
             );
         }
-        if app.proposal.is_some() {
-            app.proposal_demo()?;
-        } else {
-            app.demo_all()?;
-        }
+        app.demo_all()?;
         return Ok(());
     }
     native(app, demo)
 }
 
-/// The proposal to open (the provisioned `proposal/` directory and the file
-/// name in it, both or neither, the directory distinct from the others) and
-/// the session's actor (`--actor human:<name>`, else the fixed one).
-fn proposal_arguments(
-    arguments: &[String],
-    others: [&PathBuf; 3],
-) -> Result<(Option<(PathBuf, String)>, String)> {
-    let proposal_root = match (
-        arguments.iter().any(|argument| argument == "--proposal-fd"),
-        option(arguments, "--proposal-name")?,
-    ) {
-        (false, None) => None,
-        (true, Some(name)) => {
-            let root = descriptor(arguments, "--proposal-fd")?;
-            if others.contains(&&root) {
-                return Err("provisioned descriptor numbers must be distinct".into());
-            }
-            Some((root, name))
-        }
-        _ => return Err("--proposal-fd and --proposal-name go together".into()),
-    };
+/// The session's actor (`--actor human:<name>`, else the fixed one).
+fn actor_argument(arguments: &[String]) -> Result<String> {
     let person = match option(arguments, "--actor")? {
         None => ACTOR.to_owned(),
         Some(actor) if actor.starts_with(PERSON_PREFIX) && actor.len() > PERSON_PREFIX.len() => {
@@ -753,7 +711,7 @@ fn proposal_arguments(
         }
         Some(_) => return Err("--actor takes human:<name>".into()),
     };
-    Ok((proposal_root, person))
+    Ok(person)
 }
 
 /// The provisioned `palettes/` directory (`--palettes-fd`), distinct from
@@ -762,7 +720,6 @@ fn proposal_arguments(
 fn palettes_argument(
     arguments: &[String],
     others: &[&PathBuf],
-    proposal: Option<&PathBuf>,
     demo: bool,
 ) -> Result<Option<PathBuf>> {
     if !arguments.iter().any(|argument| argument == "--palettes-fd") {
@@ -772,7 +729,7 @@ fn palettes_argument(
         return Err("favourites are personal and never reach evidence: the scripted demonstration runs without --palettes-fd".into());
     }
     let root = descriptor(arguments, "--palettes-fd")?;
-    if others.contains(&&root) || proposal == Some(&root) {
+    if others.contains(&&root) {
         return Err("provisioned descriptor numbers must be distinct".into());
     }
     Ok(Some(root))
@@ -828,21 +785,6 @@ pub(crate) fn undrawable_advice(action: Option<&Action>) -> &'static str {
     }
 }
 
-/// What to do after [`UNDRAWABLE_CHANGE`] refused a proposal step of
-/// `action`: the person cannot change a recorded height step's amount or
-/// target, so for either height kind only zooming out is advice they can
-/// follow; any other step gets [`undrawable_advice`]'s.
-pub(crate) fn undrawable_step_advice(action: Option<&Action>) -> &'static str {
-    match action {
-        Some(
-            Action::AdjustHeights { .. }
-            | Action::FlattenHeights { .. }
-            | Action::SmoothHeights { .. },
-        ) => "Zoom out and prepare the step again.",
-        _ => undrawable_advice(action),
-    }
-}
-
 /// The notice for a change [`UNDRAWABLE_CHANGE`] refused: what to do
 /// ([`undrawable_advice`]) and the renderer's own `reason`.
 pub(crate) fn undrawable_notice(advice: &str, reason: &str) -> String {
@@ -867,9 +809,6 @@ impl Application {
             // An earlier input's refusal no longer applies; if the input
             // that ended the pause failed itself, its notice follows.
             self.notice = None;
-            // While blocked the proposal's highlight was dropped; the panel
-            // reads the session again now.
-            self.refresh_highlight();
         }
         Ok(())
     }
@@ -897,12 +836,8 @@ impl Application {
             .held_by()
             .filter(|_| self.clamp_to_window(previous.center));
         self.follow_camera();
-        let moved = self.view.bounds != bounds;
         if self.blocked.is_some() {
             self.rebuild()?;
-            if moved {
-                self.clear_outside_view_refusal();
-            }
             return Ok(());
         }
         if let Err(blocked) = self.rebuild_inner() {
@@ -920,32 +855,8 @@ impl Application {
             });
             return Ok(());
         }
-        if moved {
-            self.clear_outside_view_refusal();
-        }
         self.view_note = held.map(ViewNote::Held);
         Ok(())
-    }
-
-    /// A proposal step refused as outside the view is offered afresh once
-    /// the view has moved: only after the move's frame was prepared, so a
-    /// refused pan keeps the refusal.
-    fn clear_outside_view_refusal(&mut self) {
-        if let Some(open) = self.proposal.as_mut()
-            && matches!(
-                open.last,
-                proposal_view::Last::Refused {
-                    engine: Some(tilewright_editor_ui::RefusalCode::ScopeOutsideView),
-                    ..
-                } | proposal_view::Last::Refused {
-                    code: tilewright_editor_ui::RefusalCode::ScopeOutsideView,
-                    ..
-                }
-            )
-        {
-            open.last = proposal_view::Last::Nothing;
-            self.refresh_highlight();
-        }
     }
 
     /// Whether the view window stays where it is: while a change is
@@ -1006,15 +917,9 @@ impl Application {
         clamped
     }
 
-    /// Takes the session's moved view as the frame's, and works out an
-    /// open proposal's highlight again: which of its tiles are in the view
-    /// has changed.
+    /// Takes the session's moved view as the frame's.
     fn set_view_bounds(&mut self, bounds: [i64; 4]) {
         self.view.bounds = bounds;
-        if let Some(open) = self.proposal.as_mut() {
-            open.highlight = None;
-        }
-        self.refresh_highlight();
     }
 
     fn rebuild_inner(&mut self) -> std::result::Result<(), Blocked> {
@@ -1132,9 +1037,8 @@ impl Application {
             self.notice = Some(REVIEW_LIMIT_MESSAGE.into());
             return Err(REVIEW_LIMIT_MESSAGE.into());
         }
-        let accept = matches!(action, Action::Accept);
         let paused_cancel = self.blocked.is_some() && self.session.history().pending().is_some();
-        let result = self.funnel(accept, false, advice, |app| {
+        let result = self.funnel(advice, |app| {
             app.session
                 .dispatch(action, &mut app.recovery)
                 .map_err(|error| error.to_string())
@@ -1153,18 +1057,14 @@ impl Application {
         result
     }
 
-    /// The one path every edit, review and history action takes, and the
-    /// proposal's prepare: `dispatch`, then the recovery descriptor, a
-    /// rebuild from the session's actual World, the report, and settling an
-    /// open proposal. `accept` tells whether the action is an Accept.
+    /// The one path every edit, review and history action takes:
+    /// `dispatch`, then the recovery descriptor, a rebuild from the
+    /// session's actual World and the report.
     fn funnel(
         &mut self,
-        accept: bool,
-        prepare: bool,
         advice: &str,
         dispatch: impl FnOnce(&mut Self) -> Result<()>,
     ) -> Result<()> {
-        let records = self.recovery.records().len();
         let was_pending = self.session.history().pending().is_some();
         let before = self.session.history().document().revision();
         let mut result = dispatch(self);
@@ -1221,11 +1121,9 @@ impl Application {
             view: (plane, layer, bounds),
         });
         self.report();
-        let settled = self.settle_proposal(accept.then_some(records), prepare);
-        self.refresh_highlight();
         match result {
             Err(original) => Err(original),
-            Ok(()) => refreshed.and(settled),
+            Ok(()) => refreshed,
         }
     }
 
@@ -2255,8 +2153,7 @@ impl Application {
 
     /// The status line while hovering with the Fill or Replace rule.
     fn fill_status(&self) -> Option<String> {
-        // A pending change, a block or a proposal step under review keeps
-        // its own status line.
+        // A pending change or a block keeps its own status line.
         if self.blocked.is_some() || !self.session.can_edit() {
             return None;
         }
@@ -2311,12 +2208,9 @@ impl Application {
             self.zone_view = Some(ZoneView { key, tiles });
         }
         let mut ui = WorkspaceUi::new(self.ui.logical_size(), self.ui.size);
-        self.proposal_layout = None;
-        self.proposal_layout = self.proposal_state();
         self.toolbar(&mut ui);
         self.sidebar(&mut ui);
         self.review(&mut ui);
-        self.proposal_layout = None;
         // While a road is drawn, what it would refuse is laid out disabled.
         if self.tools.road().is_some() {
             for widget in &mut ui.widgets {
@@ -4106,8 +4000,7 @@ impl Application {
                 }
             };
         }
-        let mut y = self.proposal_panel(ui, 56);
-        y = self.pinned_rows(ui, y);
+        let mut y = self.pinned_rows(ui, 56);
         if let Some(snapshot) = self
             .tools
             .draft_snapshot()
@@ -4839,9 +4732,6 @@ impl Application {
         if let Some(status) = self.portal_status() {
             return status;
         }
-        if let Some(status) = self.proposal_review_status() {
-            return status;
-        }
         match self.session.status().phase {
             SessionPhase::Ready if self.session.status().applied == Some(true) => {
                 "Changes saved. Ready to edit."
@@ -5094,7 +4984,6 @@ impl Application {
             Control::Undo => self.action(Action::Undo),
             Control::Redo => self.action(Action::Redo),
             Control::Nudge(delta) => self.nudge(delta),
-            Control::ProposalPrepare | Control::ProposalContinue => self.proposal_control(),
             Control::BrushSize(delta) => {
                 self.tools
                     .set_brush(self.tools.brush().resized(i32::from(delta)));
@@ -5579,12 +5468,6 @@ impl Application {
                 "view".into(),
                 serde_json::json!({"plane": plane, "layer": layer, "bounds": bounds, "editable": self.session.catalog().editable()}),
             );
-        }
-        // Only while a proposal is open, so other frames are unchanged.
-        if let (Some(proposal), Some(record)) =
-            (self.proposal_frame(), frame_record.as_object_mut())
-        {
-            record.insert("proposal".into(), proposal);
         }
         // Only while project art is loaded, so other frames are unchanged.
         if let (true, Some(record)) = (project_art > 0, frame_record.as_object_mut()) {
@@ -7425,14 +7308,6 @@ fn native_key(app: &mut Application, key: Keycode) -> Result<()> {
         Keycode::Z => app.action(Action::Undo),
         Keycode::Y => app.action(Action::Redo),
         Keycode::R if !stamp_keys(app) => app.action(Action::Reopen),
-        // The proposal panel's control: prepare the step, or continue or
-        // resume the proposal. Nothing without an open proposal.
-        Keycode::G if app.proposal.is_some() => {
-            if !app.displayed_input_ready() {
-                return Err("the proposal waits for the current displayed panel".into());
-            }
-            app.proposal_control()
-        }
         Keycode::Delete => app.control(Control::Delete),
         Keycode::Left if app.tools.mode() == ToolMode::Move => app.nudge([-1, 0]),
         Keycode::Right if app.tools.mode() == ToolMode::Move => app.nudge([1, 0]),
@@ -7575,8 +7450,7 @@ fn road_allows(control: &Control) -> bool {
 /// The keys a road being drawn takes: Enter finishes it into one pending
 /// change for Review (a second Enter, on the next displayed frame, accepts
 /// as usual), Backspace takes away its last point, Esc drops it (and does
-/// nothing else). Undo, redo, reopen, delete and the proposal key are
-/// refused. `None` for every other key: the brush keys, F, the mode keys,
+/// nothing else). Undo, redo, reopen and delete are refused. `None` for every other key: the brush keys, F, the mode keys,
 /// the overlays, pans and zooms keep their meaning.
 fn road_key(app: &mut Application, key: Keycode) -> Option<Result<()>> {
     Some(match key {
@@ -7595,7 +7469,6 @@ fn road_key(app: &mut Application, key: Keycode) -> Option<Result<()>> {
             Ok(())
         }
         Keycode::Z | Keycode::Y | Keycode::R | Keycode::Delete => Err(ROAD_IN_PROGRESS.into()),
-        Keycode::G if app.proposal.is_some() => Err(ROAD_IN_PROGRESS.into()),
         _ => return None,
     })
 }
@@ -7763,8 +7636,7 @@ fn stroke_changes(app: &Application) -> Option<Vec<[i64; 2]>> {
 /// replaces their resting tint rather than stacking on it. A sculpt stroke
 /// marks the cells its release would change with
 /// [`crate::workspace_render::sculpt_overlay`]'s ringed centre marks, above
-/// all World content, which no height band, zone tint or highlight looks
-/// like.
+/// all World content, which no height band or zone tint looks like.
 fn stroke_overlay(app: &Application) -> Vec<tilewright_scene::Quad> {
     if app.tools.road().is_some() {
         return road_overlay(app);
@@ -7896,32 +7768,6 @@ fn fill_overlay(app: &Application) -> Vec<tilewright_scene::Quad> {
     crate::workspace_render::stroke_overlay(&app.prepared, &cells)
 }
 
-/// The cells the person's own preview marks: a running stroke's, or the
-/// hovered fill's.
-fn previewed_cells(app: &Application) -> std::collections::BTreeSet<[i64; 2]> {
-    if app.tools.road().is_some() {
-        return road_changes(app)
-            .map(|(_, cells)| cells.into_iter().collect())
-            .unwrap_or_default();
-    }
-    if let Some(preview) = app.stamp_preview() {
-        return preview.tiles.into_iter().collect();
-    }
-    if app.capture_dragging() {
-        return app.capture_tiles().into_iter().collect();
-    }
-    match app.tools.stroke() {
-        Some(_) => stroke_changes(app)
-            .unwrap_or_default()
-            .into_iter()
-            .collect(),
-        None => app
-            .fill_changes()
-            .map(|cells| cells.iter().copied().collect())
-            .unwrap_or_default(),
-    }
-}
-
 /// The hover preview of a stamp: the tile of every object a click would
 /// put down, marked like a terrain stroke's cells through the same
 /// overlay. Tiles outside the view have no prepared cell and are not
@@ -8007,29 +7853,6 @@ fn movement_marks(app: &Application) -> Vec<tilewright_scene::Quad> {
     )
 }
 
-/// The open proposal's highlight of the tiles its current step concerns
-/// (`proposal_view::Highlight`): copies of their prepared cell quads in the
-/// highlight's tints, in the World's draw order like the zone tints, after
-/// them and before the brush preview. Tiles the person's own running stroke
-/// previews are left to that preview, so a cell never shows both. Empty
-/// without a proposal or a step to highlight.
-fn proposal_overlay(app: &Application) -> Vec<tilewright_scene::Quad> {
-    let Some(highlight) = app.proposal_highlight() else {
-        return Vec::new();
-    };
-    if highlight.tints.is_empty() || app.prepared.frame_revision != app.view.frame_revision {
-        return Vec::new();
-    }
-    let previewed = previewed_cells(app);
-    crate::workspace_render::tile_overlay(&app.prepared, |at| {
-        if previewed.contains(&at) {
-            None
-        } else {
-            highlight.tints.get(&at).copied()
-        }
-    })
-}
-
 /// The anchor and portal badges of the in-view tiles, over the cached
 /// prepared cell scene: shown in Anchor mode, and wherever the zone overlay
 /// shows. Anchors on other layers or out of view are listed, not drawn.
@@ -8056,45 +7879,30 @@ fn cell_shape(app: &Application) -> crate::workspace_render::CellShape {
     }
 }
 
-/// An overlay a frame may be composed with, and what composing with it
-/// leaves out: the person's own overlays (the zone and height tints, badges,
-/// marks and brush preview) and the proposal highlight.
+/// An overlay a frame may be composed with, and whether composing with it
+/// leaves out the person's own overlays (the zone and height tints,
+/// badges, marks and brush preview).
 #[derive(Clone, Copy, Debug)]
 struct ComposeCandidate<'a> {
     overlay: &'a [tilewright_scene::Quad],
     preview_omitted: bool,
-    highlight_omitted: bool,
 }
 
 /// The overlays to compose a frame with, in the order they are tried: the
-/// whole `overlay` (the person's own overlays with the proposal highlight,
-/// when `highlighted`, among them); then, when highlighted, `person`
-/// alone, so the highlight gives way first; then no overlay at all. An
-/// empty overlay before the last is the same frame as the last, so it is
-/// not listed; the last is always the bare frame.
-fn compose_candidates<'a>(
-    overlay: &'a [tilewright_scene::Quad],
-    person: &'a [tilewright_scene::Quad],
-    highlighted: bool,
-) -> Vec<ComposeCandidate<'a>> {
+/// whole `overlay`, then no overlay at all. An empty overlay is the same
+/// frame as the bare one, so it is not listed; the last is always the bare
+/// frame.
+fn compose_candidates(overlay: &[tilewright_scene::Quad]) -> Vec<ComposeCandidate<'_>> {
     let whole = ComposeCandidate {
         overlay,
         preview_omitted: false,
-        highlight_omitted: false,
-    };
-    let without_highlight = ComposeCandidate {
-        overlay: person,
-        preview_omitted: false,
-        highlight_omitted: true,
     };
     let bare = ComposeCandidate {
         overlay: &[],
-        preview_omitted: !person.is_empty(),
-        highlight_omitted: highlighted,
+        preview_omitted: !overlay.is_empty(),
     };
-    [Some(whole), highlighted.then_some(without_highlight)]
+    [whole]
         .into_iter()
-        .flatten()
         .filter(|candidate| !candidate.overlay.is_empty())
         .chain([bare])
         .collect()
@@ -8105,9 +7913,8 @@ fn compose_candidates<'a>(
 /// [`compose_candidates`] builds it. A candidate before the last whose
 /// overlay would take the frame past the scene limits gives way to the
 /// next; any other error is returned, and so is whatever the last (bare)
-/// candidate gives. Returns the presentation and the candidate's flags:
-/// whether the person's overlays were left out and whether the highlight
-/// was.
+/// candidate gives. Returns the presentation and whether the person's
+/// overlays were left out.
 fn compose_first_fitting(
     candidates: &[ComposeCandidate<'_>],
     mut compose: impl FnMut(
@@ -8117,7 +7924,7 @@ fn compose_first_fitting(
         crate::workspace_render::CompositionError,
     >,
 ) -> std::result::Result<
-    (crate::workspace_render::Presentation, bool, bool),
+    (crate::workspace_render::Presentation, bool),
     crate::workspace_render::CompositionError,
 > {
     debug_assert!(
@@ -8129,13 +7936,8 @@ fn compose_first_fitting(
     let Some((last, before)) = candidates.split_last() else {
         unreachable!("the candidates end with the bare frame");
     };
-    let flagged = |candidate: &ComposeCandidate<'_>, presentation| {
-        (
-            presentation,
-            candidate.preview_omitted,
-            candidate.highlight_omitted,
-        )
-    };
+    let flagged =
+        |candidate: &ComposeCandidate<'_>, presentation| (presentation, candidate.preview_omitted);
     for candidate in before {
         match compose(candidate.overlay) {
             Err(crate::workspace_render::CompositionError::Scene(
@@ -8148,12 +7950,11 @@ fn compose_first_fitting(
 }
 
 fn workspace_presentation(app: &mut Application) -> Result<crate::workspace_render::Presentation> {
-    // Height tints, zone tints, the proposal highlight and a terrain, zone
-    // or scatter stroke preview take the World's cell slots: each copy
-    // draws right after its tile's terrain, and copies sharing a slot draw
-    // in the order passed here, so a zone tint draws over a height tint,
-    // the highlight over both and that preview, passed last, over all of
-    // them. Badges and sculpt marks share one slot after the last World
+    // Height tints, zone tints and a terrain, zone or scatter stroke
+    // preview take the World's cell slots: each copy draws right after its
+    // tile's terrain, and copies sharing a slot draw in the order passed
+    // here, so a zone tint draws over a height tint and that preview,
+    // passed last, over both. Badges and sculpt marks share one slot after the last World
     // quad, above every tile and object; the marks are passed first, so
     // the badges draw over them.
     let mut person = height_overlay(app);
@@ -8182,19 +7983,14 @@ fn workspace_presentation(app: &mut Application) -> Result<crate::workspace_rend
     // Road points, like sculpt marks, take the slot above the World.
     person.extend(road_point_marks(app));
     person.extend(badge_overlay(app));
-    let mut overlay = person.clone();
-    let highlight = proposal_overlay(app);
-    let highlighted = !highlight.is_empty();
-    overlay.extend(highlight);
-    overlay.extend(stroke.iter().copied());
     person.extend(stroke);
     // The shared text field is compiled first, so the editor's frame is
     // fitted with room for its quads and its raster samples: near the
-    // budget the highlight and the preview give way, as without it, instead
-    // of the frame failing. The field is then composed under the editor's
+    // budget the preview gives way, as without it, instead of the frame
+    // failing. The field is then composed under the editor's
     // whole limits as a backstop (`PreparedField::attach`).
     let mut field = prepare_shared_field(app)?;
-    let candidates = compose_candidates(&overlay, &person, highlighted);
+    let candidates = compose_candidates(&person);
     let compose = |app: &mut Application, (quads, samples): (usize, u64)| {
         let limits = tilewright_scene::SceneLimits {
             maximum_quads: app.frame_limits.maximum_quads.saturating_sub(quads),
@@ -8217,24 +8013,19 @@ fn workspace_presentation(app: &mut Application) -> Result<crate::workspace_rend
         .map_err(|error| error.to_string())
     };
     let reserved = shared_field_reservation(field.as_ref());
-    let (mut presentation, mut omitted, mut highlight) = compose(app, reserved)?;
+    let (mut presentation, mut omitted) = compose(app, reserved)?;
     presentation.unsupported_runs += shared_field_unsupported(app, field.as_ref());
-    if app.unsupported_runs != presentation.unsupported_runs
-        || app.preview_omitted != omitted
-        || app.highlight_omitted != highlight
-    {
+    if app.unsupported_runs != presentation.unsupported_runs || app.preview_omitted != omitted {
         app.unsupported_runs = presentation.unsupported_runs;
         app.preview_omitted = omitted;
-        app.highlight_omitted = highlight;
         app.refresh_ui();
         // The new layout may move the row, show it or hide it: prepare the
         // field and its reservation again.
         field = prepare_shared_field(app)?;
         let reserved = shared_field_reservation(field.as_ref());
-        (presentation, omitted, highlight) = compose(app, reserved)?;
+        (presentation, omitted) = compose(app, reserved)?;
         presentation.unsupported_runs += shared_field_unsupported(app, field.as_ref());
         app.preview_omitted = omitted;
-        app.highlight_omitted = highlight;
     }
     if let Some(field) = field {
         field.attach(&mut presentation, app.frame_limits)?;

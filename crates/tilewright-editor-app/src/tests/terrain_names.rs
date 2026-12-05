@@ -5,7 +5,7 @@
 //! its value is in, with the value's thumbnail, through the application
 //! object and real SDL pointer events; choosing a row still writes exactly
 //! the granted value, for the brush, Fill and Replace.
-use super::proposal::edit_json;
+use super::fixtures::edit_json;
 use super::zones::{button, key, route};
 use super::{BRUSH_WINDOW, acknowledge_ui, application_with_source, cell_pixel, terrain_value};
 use crate::prototype::Application;

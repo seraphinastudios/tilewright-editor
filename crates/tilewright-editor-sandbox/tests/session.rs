@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 //! The runner's requests on a sandbox laid out as the provisioner lays it
-//! out: edits, review, accept, cancel, undo and redo, submit, and what
-//! each leaves on disk. Linux only, as the stores are.
+//! out: edits, review, accept, cancel, undo and redo, and what each
+//! leaves on disk. Linux only, as the stores are.
 #![cfg(target_os = "linux")]
 
 mod common;
@@ -12,7 +12,7 @@ use common::{ACTOR, EDITOR, Layout, RECEIPT, label, move_marker, ok, paint, refu
 use serde_json::{Value, json};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use tilewright_editor_proposal::{hex, read_proposal};
+use tilewright_editor_document::revision_hex as hex;
 use tilewright_editor_sandbox::Sandbox;
 use tilewright_editor_ui::Actor;
 use tilewright_source::SourceRoot;
@@ -21,7 +21,7 @@ const HOSTILE: &str = "Bell\u{7}\u{1b}[2J \u{202e}reversed\u{200b} \"quoted\" \\
 
 #[test]
 #[allow(clippy::too_many_lines)]
-fn a_session_edits_reviews_accepts_and_submits_only_in_its_sandbox() {
+fn a_session_edits_reviews_and_accepts_only_in_its_sandbox() {
     let layout = Layout::new(|_| {});
     let original = layout.files("world");
     let mut driver = layout.open(Some("client \u{1b}[31m"));
@@ -35,7 +35,7 @@ fn a_session_edits_reviews_accepts_and_submits_only_in_its_sandbox() {
         status["view"],
         json!({"plane": "main", "layer": 0, "bounds": [0, 0, 8, 6]})
     );
-    assert_eq!(status["proposals"], 0);
+    assert!(status.get("proposals").is_none(), "{status}");
     let base = status["state"]["revision"].as_str().unwrap().to_owned();
     assert_eq!(
         status["state"],
@@ -109,57 +109,18 @@ fn a_session_edits_reviews_accepts_and_submits_only_in_its_sandbox() {
     let assigned = placed["applied"]["placed"].as_str().unwrap().to_owned();
     assert!(assigned.starts_with("o."), "a generated object id");
 
-    // Submit retains one proposal file of the applied steps.
-    let submitted = ok(driver.simple("submit"));
-    let proposal = &submitted["proposal"];
-    assert_eq!(proposal["steps"], 3);
-    assert_eq!(proposal["base"], base.as_str());
-    assert_eq!(proposal["result"], submitted["state"]["revision"]);
-    assert_eq!(proposal["existed"], false);
-    let name = proposal["file"].as_str().unwrap().to_owned();
-    assert_eq!(
-        name,
-        format!(
-            "proposal-{}.json",
-            proposal["body_sha256"].as_str().unwrap()
-        )
-    );
-    let files = layout.files("proposals");
-    assert_eq!(files.keys().collect::<Vec<_>>(), [&name]);
-    assert_eq!(proposal["bytes"], files[&name].len());
-    let read = read_proposal(&SourceRoot::new(&layout.path("proposals")), &name).unwrap();
-    assert_eq!(read.actor().as_str(), ACTOR);
-    assert_eq!(read.client(), Some("client \u{1b}[31m"));
-    assert_eq!(read.receipt(), RECEIPT);
-    assert_eq!(read.editor(), EDITOR);
-    assert_eq!(read.steps()[2].placed(), Some(assigned.as_str()));
-    // Submitting the same steps again is the same file, written once.
-    let again = ok(driver.simple("submit"));
-    assert_eq!(again["proposal"]["file"], name.as_str());
-    assert_eq!(again["proposal"]["existed"], true);
-    assert_eq!(layout.files("proposals"), files);
-
-    // The session goes on after a submit; a later submit is a new proposal
-    // of every applied step from the sandbox's start.
-    ok(driver.edit(paint(1, 0, "sand")));
-    refused(&driver.simple("submit"), "pending.exists");
-    ok(driver.simple("accept"));
-    let later = ok(driver.simple("submit"));
-    assert_eq!(later["proposal"]["steps"], 4);
-    assert_eq!(later["proposal"]["base"], base.as_str());
-    assert_ne!(later["proposal"]["file"], name.as_str());
-    assert_eq!(layout.files("proposals").len(), 2);
-    assert_eq!(ok(driver_status(&mut driver))["proposals"], 3);
-
-    // The sandbox holds nothing but the three directories, and recovery
+    // What was accepted stays in the world copy: the person reviews its
+    // difference afterwards.
+    assert_ne!(layout.files("world"), original);
+    // The sandbox holds nothing but its two directories, and recovery
     // holds one inverse per accepted change.
     let mut entries: Vec<_> = fs::read_dir(layout.root.path())
         .unwrap()
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
         .collect();
     entries.sort();
-    assert_eq!(entries, ["proposals", "recovery", "world"]);
-    assert_eq!(layout.files("recovery").len(), 6);
+    assert_eq!(entries, ["recovery", "world"]);
+    assert_eq!(layout.files("recovery").len(), 5);
     // Quit ends serving: the request after it is not read.
     let (replies, _) = driver.serve(b"{\"request\":\"quit\"}\n{\"request\":\"status\"}\n");
     assert_eq!(replies.len(), 1);
@@ -179,7 +140,6 @@ fn refusals_are_replies_with_the_engines_codes_and_change_nothing() {
     let mut driver = layout.open(None);
     let revision = driver.revision();
     refused(&driver.simple("accept"), "pending.none");
-    refused(&driver.simple("submit"), "proposal.empty");
     refused(&driver.simple("undo"), "history.nothing_to_undo");
     refused(&driver.simple("redo"), "history.nothing_to_redo");
     // Cancel with nothing pending is what the engine makes of it: nothing.
@@ -195,7 +155,6 @@ fn refusals_are_replies_with_the_engines_codes_and_change_nothing() {
     ok(driver.edit(move_marker(4, 2)));
     refused(&driver.edit(move_marker(5, 2)), "pending.exists");
     refused(&driver.simple("undo"), "pending.exists");
-    refused(&driver.simple("submit"), "pending.exists");
     ok(driver.simple("cancel"));
     // Targets, scope and input the engine refuses.
     refused(
@@ -210,7 +169,6 @@ fn refusals_are_replies_with_the_engines_codes_and_change_nothing() {
     assert_eq!(driver.revision(), revision);
     assert_eq!(layout.files("world"), original);
     assert!(layout.files("recovery").is_empty());
-    assert!(layout.files("proposals").is_empty());
 }
 
 #[test]
@@ -241,7 +199,7 @@ fn warnings_with_hostile_world_text_are_escaped_in_replies() {
 
 #[test]
 #[allow(clippy::too_many_lines)]
-fn a_failed_publication_blocks_the_run_and_unsubmitted_steps_stay_unsubmitted() {
+fn a_failed_publication_blocks_the_run() {
     let layout = Layout::new(|_| {});
     let mut driver = layout.open(None);
     ok(driver.edit(move_marker(4, 2)));
@@ -259,9 +217,9 @@ fn a_failed_publication_blocks_the_run_and_unsubmitted_steps_stay_unsubmitted() 
     refused(&failed, "publish.failed");
     assert_eq!(failed["engine"], "publish.failed");
     assert_eq!(failed["state"]["phase"], "blocked");
-    // From then on every change and every submit is refused, with the
-    // engine's code beside it, and the accepted step cannot be submitted.
-    for request in ["submit", "cancel", "accept", "undo", "redo"] {
+    // From then on every change is refused, with the engine's code beside
+    // it.
+    for request in ["cancel", "accept", "undo", "redo"] {
         let reply = driver.simple(request);
         refused(&reply, "session.blocked");
         assert_eq!(reply["engine"], "session.blocked", "{request}");
@@ -270,13 +228,11 @@ fn a_failed_publication_blocks_the_run_and_unsubmitted_steps_stay_unsubmitted() 
     refused(&driver.edit(move_marker(6, 2)), "session.blocked");
     assert_eq!(ok(driver.simple("status"))["state"]["phase"], "blocked");
     ok(driver.simple("review"));
-    assert!(layout.files("proposals").is_empty());
     drop(driver);
     // Nor can the sandbox be started again: its recovery store has records.
     let restarted = Sandbox::open(
         &layout.path("world"),
         SourceRoot::new(&layout.path("recovery")),
-        SourceRoot::new(&layout.path("proposals")),
         Actor::new(ACTOR).unwrap(),
         Layout::settings(None),
     );
@@ -297,7 +253,7 @@ fn permissions_bind(directory: &std::path::Path) -> bool {
 }
 
 #[test]
-fn after_the_recovery_store_refuses_once_no_accept_can_succeed_but_submit_can() {
+fn after_the_recovery_store_refuses_once_no_accept_can_succeed() {
     let layout = Layout::new(|_| {});
     let mut driver = layout.open(None);
     ok(driver.edit(move_marker(4, 2)));
@@ -328,10 +284,7 @@ fn after_the_recovery_store_refuses_once_no_accept_can_succeed_but_submit_can() 
         "{again}"
     );
     assert_eq!(ok(driver.simple("status"))["recovery_failed"], true);
-    // The steps accepted so far can still be submitted.
     ok(driver.simple("cancel"));
-    let submitted = ok(driver.simple("submit"));
-    assert_eq!(submitted["proposal"]["steps"], 1);
     ok(driver.edit(move_marker(6, 2)));
     refused(&driver.simple("accept"), "recovery.failed");
 }
@@ -343,9 +296,6 @@ fn engine_and_runner_refusals_name_their_source() {
     let engine = driver.simple("accept");
     refused(&engine, "pending.none");
     assert_eq!(engine["engine"], "pending.none");
-    let empty = driver.simple("submit");
-    refused(&empty, "proposal.empty");
-    assert_eq!(empty["engine"], Value::Null);
     let runner = driver.send("[]");
     refused(&runner, "request.invalid");
     assert_eq!(runner["engine"], Value::Null);
@@ -354,7 +304,7 @@ fn engine_and_runner_refusals_name_their_source() {
     refused(&codec, "proposal.invalid");
     assert_eq!(codec["engine"], Value::Null);
     ok(driver.edit(move_marker(4, 2)));
-    let pending = driver.simple("submit");
+    let pending = driver.edit(move_marker(5, 2));
     refused(&pending, "pending.exists");
     assert_eq!(pending["engine"], "pending.exists");
 }
@@ -375,6 +325,7 @@ fn malformed_oversized_and_unknown_lines_each_get_one_refusal_and_serving_goes_o
         "{\"request\":\"status\",}",
         "{\"request\":\"status\"} {}",
         "{\"request\":\"shell\"}",
+        "{\"request\":\"submit\"}",
         "{\"request\":\"status\",\"path\":\"/etc\"}",
         "{\"request\":\"edit\",\"action\":{\"kind\":\"move\"}}",
         oversized.as_str(),
@@ -404,6 +355,7 @@ fn malformed_oversized_and_unknown_lines_each_get_one_refusal_and_serving_goes_o
             json!("request.invalid"),
             json!("request.parse"),
             json!("request.parse"),
+            json!("request.unknown"),
             json!("request.unknown"),
             json!("request.invalid"),
             json!("proposal.invalid"),
@@ -503,7 +455,6 @@ fn a_sandbox_opens_only_on_provisioned_stores_with_an_agent_actor() {
         Sandbox::open(
             &layout.path("world"),
             SourceRoot::new(&layout.path("recovery")),
-            SourceRoot::new(&layout.path("proposals")),
             Actor::new(actor).unwrap(),
             Layout::settings(client),
         )
@@ -527,16 +478,6 @@ fn a_sandbox_opens_only_on_provisioned_stores_with_an_agent_actor() {
     let used = Layout::new(|_| {});
     fs::write(used.path("recovery/inverse-0001.json"), b"{}").unwrap();
     assert!(open(&used, ACTOR, None).unwrap_err().contains("recovery"));
-    let public = Layout::new(|_| {});
-    fs::set_permissions(public.path("proposals"), fs::Permissions::from_mode(0o755)).unwrap();
-    assert!(
-        open(&public, ACTOR, None)
-            .unwrap_err()
-            .contains("proposal store")
-    );
-    let missing = Layout::new(|_| {});
-    fs::remove_dir(missing.path("proposals")).unwrap();
-    assert!(open(&missing, ACTOR, None).is_err());
     // One process per store: a second runner on the same sandbox is
     // refused while the first holds it.
     let first = layout.open(None);
@@ -546,7 +487,7 @@ fn a_sandbox_opens_only_on_provisioned_stores_with_an_agent_actor() {
 }
 
 #[test]
-fn a_stamp_reports_its_uids_as_a_list_and_submits_them() {
+fn a_stamp_reports_its_uids_as_a_list() {
     let layout = Layout::new(|_| {});
     let mut driver = layout.open(None);
     ok(driver.edit(
@@ -562,11 +503,6 @@ fn a_stamp_reports_its_uids_as_a_list_and_submits_them() {
         .collect();
     assert_eq!(placed.len(), 2);
     assert!(placed.iter().all(|uid| uid.starts_with("o.")));
-    let submitted = ok(driver.simple("submit"));
-    let name = submitted["proposal"]["file"].as_str().unwrap().to_owned();
-    let read = read_proposal(&SourceRoot::new(&layout.path("proposals")), &name).unwrap();
-    assert_eq!(read.steps()[0].placed_objects(), placed.as_slice());
-    assert_eq!(read.steps()[0].placed(), None);
 }
 
 #[test]

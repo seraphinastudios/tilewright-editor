@@ -46,17 +46,9 @@ bypass anything the desktop app enforces. See
   and undo and redo transactions themselves are never steps. Steps of a
   History the session was built with have no origin. Reading them changes
   nothing: what is published, the recovery records and every other
-  behaviour stay as they were. `Session::dispatch_placing` dispatches a
-  `Place` that assigns a given generated uid (refused with the code
-  input.invalid for anything else, and with uid.unavailable when the
-  World already has it), for one dispatch only; the session's own uid
-  source is restored after it. `Session::dispatch_placing_objects` does
-  the same for a `PlaceObjects` with one recorded uid per object, in
-  object order (input.invalid for another action, another count, a uid
-  that is not generated or one given twice; uid.unavailable, after the
-  stamp's grants and view, for one the World already has); it draws
-  nothing from the session's source. [Proposals](PROPOSALS.md) are built on
-  both. The kept origins add memory that History's 64 MiB byte budget
+  behaviour stay as they were. The sandbox runner's `accept` reply reads
+  the uid a placement assigned from them ([docs/SANDBOX.md](SANDBOX.md)).
+  The kept origins add memory that History's 64 MiB byte budget
   does not count: one Action per undo and redo entry, so at most
   `MAX_HISTORY` (1,024, the bound on undo and redo together) times the
   largest Action. That is a stroke of 4,096 cells (about 64 KiB) or a
@@ -133,8 +125,8 @@ compact JSON as serde_json encodes it: object keys in sorted order, each
 integer as an integer, and every other number as a 64-bit float. A number
 draft in the desktop inspector gives a float, so `2` is written `2.0`,
 `2.5` as `2.5` and `1e3` as `1000.0`; an integer draft gives an integer.
-Values from MCP `set_field` and proposal steps are decoded into the same
-form, so `2.50` is written `2.5`, `1e3` as `1000.0` and `{"b": 1, "a": 2}`
+Values from the sandbox runner's and the MCP editing server's `set_field`
+are decoded into the same form, so `2.50` is written `2.5`, `1e3` as `1000.0` and `{"b": 1, "a": 2}`
 as `{"a":2,"b":1}`, while `2` stays `2`.
 
 ## Fill and replace
@@ -179,8 +171,7 @@ can cover other cells, and then it prepares another change.
 
 `Session::fill_changes` answers, for a `FillTerrain`, the cells dispatching
 it would change now, from the same code; it prepares nothing. The desktop's
-hover preview and a proposal step's map highlight use it, or the region
-function it is built on.
+hover preview uses it.
 
 ## Scatter
 
@@ -226,15 +217,13 @@ the text above (`crates/tilewright-editor-ui/src/scatter.rs` and
 `tests/scatter.rs`). For example, seed 0 on layer 0 at cell (0, 0) draws
 `h = 0x2130748aaac80268`.
 
-The palette is named, not copied into the action. A recorded scatter
-prepared again under a catalog whose palette of that name has other values
-or weights may draw other values for its cells; it then prepares another
-transaction, and a proposal step is reported as diverged and not applied
-(see [proposals](PROPOSALS.md)). It may also draw the same values: scaling
-every weight of a palette by the same factor (3 and 1 to 6 and 2) changes
-no draw at all, and a small stroke can draw the same values under other
-weights by chance. Either way the step is applied only when its whole
-transaction is the recorded one, which is what keeps a replay exact.
+The palette is named, not copied into the action. The same scatter
+dispatched under a catalog whose palette of that name has other values or
+weights may draw other values for its cells; it then prepares another
+transaction. It may also draw the same values: scaling every weight of a
+palette by the same factor (3 and 1 to 6 and 2) changes no draw at all,
+and a small stroke can draw the same values under other weights by
+chance.
 
 The desktop draws a fresh seed for each scatter stroke from the session's
 uid source when the stroke begins (`Session::draw_seed`: the operating
@@ -293,13 +282,12 @@ a different rule (a falloff, or a flatten) needs a new kind. With
 result is then [kept walkable](#keep-walkable); without it, it is exactly
 the rule above.
 
-The range is named by the grant, not copied into the action. A recorded
-adjustment prepared again under another range can stop at another end and
-then prepares another transaction; a proposal step is then reported as
-diverged and not applied. When no cell reaches either end the heights, and
-the transaction, are the same. `tilewright_editor_ui::sculpt::plan` answers
-which cells an adjustment would change, from the same code; a proposal
-step's words count them, and the desktop's
+The range is named by the grant, not copied into the action. The same
+adjustment dispatched under another range can stop at another end and
+then prepares another transaction. When no cell reaches either end the
+heights, and the transaction, are the same.
+`tilewright_editor_ui::sculpt::plan` answers which cells an adjustment
+would change, from the same code, and the desktop's
 [Sculpt mode](OFFLINE-PROTOTYPE.md#sculpt-mode) marks them while a stroke is
 dragged (`Session::stroke_changes`) and releases the stroke as one
 `AdjustHeights` by its signed step.
@@ -340,10 +328,9 @@ and the range are bounded, and nothing subtracts heights. No refusal code
 is new. This rule is part of what a recorded `flatten_heights` step means
 and is frozen for that kind ([ADR 0007](../decisions/0007-flatten-heights.md)).
 Under any range that still holds the target, the same world gives the
-same transaction; under one that does not, a proposal step is refused with
-the engine's grant.missing. `flatten_plan` answers which cells a flatten
-would change, from the same code; a proposal step's words count them,
-and the desktop's [Sculpt mode](OFFLINE-PROTOTYPE.md#sculpt-mode) Flatten
+same transaction; under one that does not, it is refused with the
+engine's grant.missing. `flatten_plan` answers which cells a flatten
+would change, from the same code, and the desktop's [Sculpt mode](OFFLINE-PROTOTYPE.md#sculpt-mode) Flatten
 tool marks them while a stroke is dragged and releases the stroke as one
 `FlattenHeights` to the height it read under the press
 (`sculpt::flatten_target`, on the committed World).
@@ -427,12 +414,12 @@ one); a straight step of 2 becomes 0, 1, 1, 2 and a step of 1 is already
 even ([ADR 0008](../decisions/0008-smooth-heights.md)
 has the measurements). Because the view decides which cells are read along
 its edges, a covered cell within two tiles of the view's edge depends on
-where the view ends: a recorded step prepared again under a catalog whose
-view reads other cells prepares another transaction (a proposal step is
-then diverged), as a raise does under another range; under the same view,
-or one that differs only more than two tiles from every covered cell, it
-applies. `smooth_plan` answers which cells a smooth would change, from the
-same code; a proposal step's words count them, and the desktop's
+where the view ends: the same smooth dispatched under a catalog whose
+view reads other cells prepares another transaction, as a raise does under
+another range; under the same view, or one that differs only more than two
+tiles from every covered cell, it prepares the same one. `smooth_plan`
+answers which cells a smooth would change, from the same code, and the
+desktop's
 [Sculpt mode](OFFLINE-PROTOTYPE.md#sculpt-mode) Smooth tool marks them
 while a stroke is dragged and releases the stroke as one
 `SmoothHeights` with kernel 1.
@@ -517,8 +504,7 @@ edit that gives an empty chunk content makes its edges judged, including
 edges between tiles the edit leaves alone (whose heights the clamp did
 not choose), and one that empties a chunk removes them. Review notes how
 keeping walkable changed the rule's result ("Kept walkable (steps of at
-most 2): 5 cells eased, 1 cell held at its height."), and a proposal step's
-words say "kept walkable". `walkable` with a `max_step` of 4,294,967,295
+most 2): 5 cells eased, 1 cell held at its height."). `walkable` with a `max_step` of 4,294,967,295
 changes nothing: every edge is a step.
 
 ## Stamps
@@ -612,21 +598,14 @@ Messages are for people and may be reworded; codes are stable.
 | `publish.unverified` | Publication was applied, but the reopened source differs or does not reopen. |
 | `reopen.blocked` | Reopen found differing source or an uncertain publication. |
 | `uid.unavailable` | No unused uid could be drawn for a new object. |
-| `proposal.invalid` | A proposal is malformed, records a non-edit action, or a step disagrees with its action or actor. |
-| `proposal.budget` | A proposal exceeds a step, size or length bound. |
-| `proposal.digest` | A proposal's body digest or a step's transaction digest does not match its bytes. |
-| `proposal.chain` | A proposal's revisions do not link from its base through every step to its result, or to the session it is built from. |
-| `proposal.empty` | A proposal would have no steps. |
-| `proposal.base_stale` | The world is not at the revision the next proposal step starts from. |
-| `proposal.step_diverged` | A proposal step, prepared again, gave another transaction than it recorded; it was cancelled. |
-| `proposal.step_refused` | The engine refused to prepare a proposal step again; its own code is reported beside this one. |
-| `proposal.closed` | The proposal was stopped by a Cancel, or every step is applied. |
-| `proposal.store` | The proposal store could not retain or read a proposal file. |
-| `proposal.resume_ambiguous` | The world is at more than one position of a proposal's chain, so where to resume it is not known. |
+| `proposal.invalid` | An action is not in the [Action JSON form](SANDBOX.md#the-action-json-form) the sandbox runner and the MCP editing server take. The name is historical. |
+| `proposal.budget` | An action in the Action JSON form exceeds a string, stroke or value bound. The name is historical. |
 | `internal.unexpected` | An unexpected internal failure: a bug, not a property of the input. |
 
-A test checks that every code is listed here exactly once. The
-`proposal.*` codes are those of the `tilewright-editor-proposal` crate's
-refusals; [docs/PROPOSALS.md](PROPOSALS.md) says when each is given. The
+A test checks that every code is listed here exactly once. The two
+`proposal.*` codes are the sandbox crate's refusals of an action's JSON
+form; their names are historical, from the change-set proposals that
+[ADR 0013](../decisions/0013-no-review-step.md) removed, and a rename to
+`action.*` is planned with the removal of the review builder. The
 sandbox runner returns these codes as they are and adds its own `request.*`
 codes for lines it cannot read as a request ([docs/SANDBOX.md](SANDBOX.md)).

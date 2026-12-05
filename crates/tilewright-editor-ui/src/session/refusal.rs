@@ -102,39 +102,14 @@ refusal_codes! {
     ReopenBlocked => "reopen.blocked",
     /// No unused uid could be drawn for a new object.
     UidUnavailable => "uid.unavailable",
-    /// A proposal document is malformed: wrong format tag, unknown or
-    /// missing member, wrong type, a non-canonical encoding, an action
-    /// that cannot be recorded, or a step whose transaction does not agree
-    /// with its action or actor.
+    /// An action is not in the Action JSON form the sandbox runner and
+    /// the MCP editing server take: unknown or missing member, wrong type,
+    /// a non-canonical encoding or an action that is not an edit. The name
+    /// is historical, from when change-set proposals recorded this form.
     ProposalInvalid => "proposal.invalid",
-    /// A proposal exceeds a step, size or length bound.
+    /// An action in the Action JSON form exceeds a string, stroke or value
+    /// bound. The name is historical, as for `proposal.invalid`.
     ProposalBudget => "proposal.budget",
-    /// A proposal's body digest or a step's transaction digest does not
-    /// match its bytes.
-    ProposalDigest => "proposal.digest",
-    /// A proposal's revisions do not link: from its base through every
-    /// step to its result, or to the session it is built from.
-    ProposalChain => "proposal.chain",
-    /// A proposal would have no steps.
-    ProposalEmpty => "proposal.empty",
-    /// The world is not at the revision the next proposal step starts
-    /// from: it moved on, the proposal was already applied, or it was made
-    /// from another world.
-    ProposalBaseStale => "proposal.base_stale",
-    /// A proposal step, prepared again, gave a different transaction than
-    /// it recorded; it was cancelled.
-    ProposalStepDiverged => "proposal.step_diverged",
-    /// The engine refused to prepare a proposal step again; the engine's
-    /// own code is reported beside this one.
-    ProposalStepRefused => "proposal.step_refused",
-    /// The proposal was stopped, or every step is applied.
-    ProposalClosed => "proposal.closed",
-    /// The proposal store could not retain or read a proposal file.
-    ProposalStore => "proposal.store",
-    /// The world is at more than one position of a proposal's chain (the
-    /// chain returns to a revision it passed), so where to resume is not
-    /// known.
-    ProposalResumeAmbiguous => "proposal.resume_ambiguous",
     /// An unexpected internal failure: a bug, not a property of the input.
     Internal => "internal.unexpected",
 }

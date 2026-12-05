@@ -19,7 +19,6 @@ use tilewright_editor_mcp::{Endpoint, PROTOCOL_VERSION};
 use tilewright_editor_mcp_sandbox::{Editing, output_schema, server};
 use tilewright_editor_observe::node::json_string;
 use tilewright_editor_preview::{PreviewLimits, ReferenceFrame, loader};
-use tilewright_editor_proposal::ProposalStore;
 use tilewright_editor_recovery::DurableRecovery;
 use tilewright_editor_sandbox::{Sandbox, Settings};
 use tilewright_editor_ui::{Actor, Session};
@@ -93,7 +92,7 @@ fn private(directory: &Path) {
 }
 
 /// A sandbox laid out as the provisioner lays it out: `world/` (the
-/// neutral fixture, changed by `configure`), `recovery/`, `proposals/`.
+/// neutral fixture, changed by `configure`) and `recovery/`.
 pub struct Layout {
     pub root: tempfile::TempDir,
 }
@@ -113,7 +112,6 @@ impl Layout {
         );
         configure(&root.path().join("world"));
         fs::create_dir(root.path().join("recovery")).unwrap();
-        fs::create_dir(root.path().join("proposals")).unwrap();
         fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700)).unwrap();
         private(root.path());
         Self { root }
@@ -140,7 +138,6 @@ impl Layout {
         let sandbox = Sandbox::open(
             &self.path("world"),
             SourceRoot::new(&self.path("recovery")),
-            SourceRoot::new(&self.path("proposals")),
             Actor::new(ACTOR).unwrap(),
             Self::settings(client),
         )
@@ -163,8 +160,7 @@ impl Layout {
             resources,
             Actor::new(ACTOR).unwrap(),
         );
-        let store = ProposalStore::open(SourceRoot::new(&self.path("proposals"))).unwrap();
-        let sandbox = Sandbox::new(session, recovery, store, Self::settings(None)).unwrap();
+        let sandbox = Sandbox::new(session, recovery, Self::settings(None)).unwrap();
         Client::new(server(sandbox, &self.path("world"), EDITOR, fake_encode))
     }
 }

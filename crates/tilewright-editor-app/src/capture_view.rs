@@ -288,17 +288,6 @@ impl Application {
             }
         ))
     }
-
-    /// The tiles Copy area's rectangle covers while it is dragged.
-    pub(super) fn capture_tiles(&self) -> Vec<[i64; 2]> {
-        if !self.capturing() || self.prepared.frame_revision != self.view.frame_revision {
-            return Vec::new();
-        }
-        self.tools
-            .capture_area(self.session.catalog())
-            .map(|area| area.tiles().collect())
-            .unwrap_or_default()
-    }
 }
 
 /// The rectangle being dragged, marked like a stamp's preview: every tile

@@ -4,15 +4,15 @@
 //! Copy area in Place mode through real SDL pointer and key events, on the
 //! CPU scene path: C arms it, a drag spans the rectangle, the release
 //! copies, and the copy is then stamped exactly as a catalog stamp is (the
-//! same preview, review, proposal step and undo). Every world is a
+//! same preview, review, recorded step and undo). Every world is a
 //! temporary copy of the MIT neutral sample (view 8 x 6); the catalog
 //! stamps of `stamps::with_stamps` are there so a copy can be seen
 //! replacing one.
 // Colours are copied, never computed, so they compare exactly.
 #![allow(clippy::float_cmp)]
-use super::proposal::edit_json;
+use super::fixtures::edit_json;
 use super::stamps::{
-    click, hover, hover_at, marked, place_objects, press, press_widget, proposal,
+    click, hover, hover_at, marked, place_objects, press, press_widget, recorded,
     stamp_application, tiles, turn_row, with_stamps,
 };
 use super::zones::{button, key, route, sidebar_texts, zone_application};
@@ -319,23 +319,23 @@ fn a_dragged_copy_stamps_exactly_a_direct_place_objects_in_every_turn_and_mirror
         steps.push((anchor, objects));
     }
     assert_eq!(states.len(), 8);
-    // The same proposal, step for step and byte for byte; every step is
-    // the copy with the turned and mirrored offsets.
-    let (mine, theirs) = (proposal(&app), proposal(&twin));
-    assert_eq!(mine.bytes(), theirs.bytes());
-    assert_eq!(mine.steps().len(), 8);
-    for (step, (anchor, objects)) in mine.steps().iter().zip(&steps) {
+    // The same steps, byte for byte; every step is the copy with the
+    // turned and mirrored offsets.
+    let (mine, theirs) = (recorded(&app), recorded(&twin));
+    assert_eq!(mine, theirs);
+    assert_eq!(mine.len(), 8);
+    for ((action, placed, _), (anchor, objects)) in mine.iter().zip(&steps) {
         let Action::PlaceObjects {
             x,
             y,
-            objects: recorded,
+            objects: stamped,
             ..
-        } = step.action()
+        } = action
         else {
             panic!("every step is a stamp");
         };
-        assert_eq!(([*x, *y], recorded), (*anchor, objects));
-        assert_eq!(step.placed_objects().len(), 3);
+        assert_eq!(([*x, *y], stamped), (*anchor, objects));
+        assert_eq!(placed.len(), 3);
     }
     assert_eq!(
         every_file(&planes),
@@ -344,11 +344,7 @@ fn a_dragged_copy_stamps_exactly_a_direct_place_objects_in_every_turn_and_mirror
     // The copies carry the grant's layer and defaults, never the
     // originals' label, settings or portal.
     let world = app.session.world();
-    for uid in mine
-        .steps()
-        .iter()
-        .flat_map(tilewright_editor_proposal::ProposalStep::placed_objects)
-    {
+    for uid in mine.iter().flat_map(|(_, placed, _)| placed) {
         let object = world.object(uid).unwrap();
         // The proto names the object in a failure; a uid is never printed.
         assert!(object.fields.is_empty(), "{}", object.proto);

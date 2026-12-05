@@ -7,7 +7,7 @@
 //! by default the catalog's own view).
 // Camera centres move in whole tiles, so they compare exactly.
 #![allow(clippy::float_cmp)]
-use super::proposal::edit_json;
+use super::fixtures::edit_json;
 use super::road::{click, enabled, points, road_application};
 use super::view_refusal::steep;
 use super::zones::{key, route, zone_application};

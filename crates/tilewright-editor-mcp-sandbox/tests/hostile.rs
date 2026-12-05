@@ -18,8 +18,7 @@ use serde_json::{Value, json};
 const MARKER: &str = "QZXW";
 
 /// A string of this editor's own: a code, a request, a phase, a change
-/// kind, a revision, the operator's actor, the editor version, or a
-/// proposal file name.
+/// kind, a revision, the operator's actor or the editor version.
 fn own(text: &str) -> bool {
     let hex = |text: &str| {
         text.len() == 64
@@ -37,7 +36,7 @@ fn own(text: &str) -> bool {
         })
     };
     let requests = [
-        "status", "edit", "review", "accept", "cancel", "undo", "redo", "submit",
+        "status", "edit", "review", "accept", "cancel", "undo", "redo",
     ];
     let words = [
         "ready",
@@ -55,10 +54,6 @@ fn own(text: &str) -> bool {
         || words.contains(&text)
         || text == ACTOR
         || text == EDITOR
-        || text
-            .strip_prefix("proposal-")
-            .and_then(|rest| rest.strip_suffix(".json"))
-            .is_some_and(hex)
 }
 
 fn check_marking(called: &Called) {
@@ -110,7 +105,6 @@ fn world_text_is_only_at_marked_positions() {
         json!({"kind": "place", "plane": "main", "layer": 0, "x": 1, "y": 1, "proto": MARKER}),
     ));
     check(client.call("edit", &json!({"action": {"kind": MARKER}})));
-    check(client.simple("submit"));
     check(client.simple("undo"));
     check(client.simple("accept"));
     check(client.simple("status"));
@@ -188,7 +182,7 @@ fn random_and_mutated_messages_get_exactly_one_reply_per_request() {
         json!({"jsonrpc": "2.0", "method": 1}).to_string(),
         json!({"jsonrpc": "2.0", "id": 9, "result": {}}).to_string(),
     ];
-    for tool in ["submit", "cancel", "redo", "review"] {
+    for tool in ["cancel", "redo", "review"] {
         templates.push(call_line(8, tool, &json!({})));
     }
     let alphabet = b"{}[]\":,0123456789.-eE \\nulltruefalseidmethodparams_meta\x00\xff\r";

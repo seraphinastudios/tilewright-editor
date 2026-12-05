@@ -2,10 +2,10 @@
 """Provision a fresh Linux-only agent sandbox and start the headless runner in it.
 
 Every start makes a new uniquely named child of --destination-parent with
-private world/, recovery/ and proposals/ directories, copies the world into
+private world/ and recovery/ directories, copies the world into
 it with the prototype provisioner's rules and limits, writes provision.json,
 and replaces itself with `tilewright-editor sandbox` (or, with --mcp, the
-MCP editing server `tilewright-editor sandbox-mcp`), passing the three
+MCP editing server `tilewright-editor sandbox-mcp`), passing the two
 directories as open descriptors. Nothing is adopted, reused or deleted.
 
 Standard output belongs to the runner's protocol: this helper prints
@@ -34,7 +34,7 @@ ACTOR_PREFIX = 'agent:'
 MAX_ACTOR = 256
 MAX_CLIENT_LABEL = 256
 MAX_NOTICE = 8192
-CHILDREN = ('world', 'recovery', 'proposals')
+CHILDREN = ('world', 'recovery')
 ATTEMPTS = 8
 
 
@@ -143,7 +143,7 @@ def main():
                         help='existing directory on persistent local storage; each start makes a new child')
     parser.add_argument('--world', type=Path, required=True, help='existing world to copy as data')
     parser.add_argument('--actor', required=True, help='agent:<name>, the actor of every sandbox step')
-    parser.add_argument('--client-label', help='untrusted label recorded in proposals, at most 256 bytes')
+    parser.add_argument('--client-label', help='untrusted label the runner reports in its status, at most 256 bytes')
     parser.add_argument('--editor', type=Path, help='trusted built editor executable; omit to provision only')
     parser.add_argument('--mcp', action='store_true',
                         help='start the MCP editing server (sandbox-mcp) instead of the line runner; needs --editor')
@@ -181,7 +181,7 @@ def main():
             held.append(fd)
             children[child] = fd
             ids[child] = provision.identity(fd)
-        if len({(v['device'], v['inode']) for v in ids.values()}) != 4:
+        if len({(v['device'], v['inode']) for v in ids.values()}) != 1 + len(CHILDREN):
             raise ValueError('provisioned directory identity collision')
         copied = copy_from(world_fd, children['world'])
         os.fsync(task_fd)
@@ -213,11 +213,10 @@ def main():
         command = [str(executable), 'sandbox-mcp' if args.mcp else 'sandbox',
                    '--world-fd', str(children['world']),
                    '--recovery-fd', str(children['recovery']),
-                   '--proposals-fd', str(children['proposals']),
                    '--actor', actor, '--receipt-sha256', digest]
         if label is not None:
             command += ['--client-label', label]
-        # Only the standard streams and the three children cross into the
+        # Only the standard streams and the two children cross into the
         # runner. The helper's own descriptors are close-on-exec; any other
         # descriptor it inherited from whoever started it is closed here.
         for fd in children.values():

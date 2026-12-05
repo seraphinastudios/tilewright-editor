@@ -4,9 +4,8 @@
 //! A stamp through the editing server: `place_objects` with an inline list
 //! of objects prepares one change, the review warns for occupied tiles,
 //! `accept` reports the new uids as a list in object order (the output
-//! schema allows it), `tile` shows them, and the submitted proposal
-//! records the step with that list. Linux only, as the sandbox server
-//! tests are.
+//! schema allows it), and `tile` shows them. Linux only, as the sandbox
+//! server tests are.
 #![cfg(target_os = "linux")]
 
 mod common;
@@ -106,8 +105,7 @@ fn an_agent_places_a_stamp_and_accept_lists_its_uids() {
             json!(vec![json!({"proto": "marker", "offset": [0, 0]}); 65]),
         ))
         .refused("proposal.budget");
-    let submitted = client.simple("submit");
-    assert_eq!(submitted.ok()["proposal"]["steps"], 2);
+    assert_eq!(client.simple("status").ok()["state"]["undo"], 2);
 }
 
 #[test]

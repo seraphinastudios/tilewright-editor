@@ -1,13 +1,13 @@
 // Copyright 2026 Seraphina Studios
 // SPDX-License-Identifier: MIT
 
-//! The `edit` tool's `action`: the proposal format's Action form
-//! (`docs/PROPOSALS.md`) as a JSON Schema, and the one rewrite the server
-//! makes before the proposal crate's decoder, which stays the authority on
-//! what an action is.
+//! The `edit` tool's `action`: the Action JSON form (`docs/SANDBOX.md`)
+//! as a JSON Schema, and the one rewrite the server makes before the
+//! sandbox crate's decoder, which stays the authority on what an action
+//! is.
 
 use std::fmt::Write as _;
-use tilewright_editor_proposal::limits;
+use tilewright_editor_sandbox::limits;
 use tilewright_jsonc::Value;
 
 /// Every action kind and its members besides `kind` and `expected`, in
@@ -178,7 +178,7 @@ pub fn action_schema() -> String {
         );
     }
     format!(
-        r#"{{"type":"object","properties":{{"kind":{{"enum":[{kinds}]}}}},"required":["kind","expected"],"anyOf":[{choices}],"description":"One Action in the proposal format's form (docs/PROPOSALS.md): kind and exactly that kind's members, every one present (but a height edit's walkable, which may be left out), null for an absent option. Strings count UTF-8 bytes on the server: at most {} bytes."}}"#,
+        r#"{{"type":"object","properties":{{"kind":{{"enum":[{kinds}]}}}},"required":["kind","expected"],"anyOf":[{choices}],"description":"One Action in the Action JSON form (docs/SANDBOX.md): kind and exactly that kind's members, every one present (but a height edit's walkable, which may be left out), null for an absent option. Strings count UTF-8 bytes on the server: at most {} bytes."}}"#,
         limits::TEXT_BYTES
     )
 }
@@ -192,8 +192,8 @@ pub fn action_schema() -> String {
 /// object's `offset`, and a portal target's `layer` and `at`; a field `value`
 /// is never touched, so it keeps its kind; the decoder then gives it
 /// `serde_json`'s form (docs/ENGINE.md, Field values). A height edit's
-/// `walkable` of `false` is dropped: the proposal form writes it only as
-/// `true`.
+/// `walkable` of `false` is dropped: the Action JSON form writes it only
+/// as `true`.
 pub fn normalized(action: &Value) -> Value {
     let height_edit = action
         .get("kind")
@@ -202,7 +202,7 @@ pub fn normalized(action: &Value) -> Value {
     let mut action = action.clone();
     if let Value::Object { members, .. } = &mut action {
         // A height edit's `walkable` of false is the action without it,
-        // the proposal format's one form.
+        // the Action JSON form's one form.
         if height_edit {
             members.retain(|member| {
                 member.key != "walkable"

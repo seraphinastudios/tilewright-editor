@@ -1,6 +1,12 @@
 # ADR 0003: change sets as proposals applied step by step
 
-Status: accepted.
+Status: superseded by ADR 0013.
+
+[ADR 0013](0013-no-review-step.md) (2026-12-03) dropped proposals: an agent
+edits its own copy and the person reviews the difference afterwards. The
+proposal crate, its documentation and the desktop's proposal panel were
+removed; the text below is kept as it was, and its links to
+`docs/PROPOSALS.md` point at that file as it last stood.
 
 Issue #57 lets agents edit worlds. The owner decided on 2026-11-14 that an
 agent edits and accepts only in its own provisioned copy (a sandbox) and
@@ -62,7 +68,7 @@ library code):
 
 The digests detect corruption, not forgery by a same-user agent; safety
 comes from dispatching again under the person's grants, the strict base
-and the person's review of every step. [docs/PROPOSALS.md](../docs/PROPOSALS.md)
+and the person's review of every step. [docs/PROPOSALS.md](https://github.com/seraphinastudios/tilewright-editor/blob/b5fa5d6531db6a9a04deea0d0633afe379c9e71c/docs/PROPOSALS.md)
 describes the format. MCP editing tools and the desktop's proposal review
 are later work, as are rebasing a proposal onto a newer world and
 reviewing it as one change.
@@ -197,7 +203,7 @@ the proposal; each applied step is a normal undo entry and recovery record;
 the evidence maps applied steps to the proposal's digest.
 
 The PR worker's decisions, easy to revisit
-([docs/PROPOSALS.md](../docs/PROPOSALS.md#applying-in-the-desktop) has the details):
+([docs/PROPOSALS.md](https://github.com/seraphinastudios/tilewright-editor/blob/b5fa5d6531db6a9a04deea0d0633afe379c9e71c/docs/PROPOSALS.md#applying-in-the-desktop) has the details):
 
 - One control under the panel and the free **G** key: prepare the next
   step, or continue (resume) from where the world is. Preparing goes

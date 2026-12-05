@@ -124,11 +124,6 @@ pub enum Control {
     EditDraft,
     ApplyDraft,
     CancelDraft,
-    /// Prepare the open proposal's next step for review.
-    ProposalPrepare,
-    /// Continue the open proposal from where the world is (after the
-    /// person's own edits, an undo, or a Cancel).
-    ProposalContinue,
 }
 
 #[derive(Clone, Debug)]
@@ -369,13 +364,7 @@ mod tests {
             width: 300,
             height: 26,
         };
-        ui.widget(
-            button,
-            "Prepare step 2 (G)",
-            Some(Control::ProposalPrepare),
-            true,
-            false,
-        );
+        ui.widget(button, "Apply", Some(Control::ApplyDraft), true, false);
         ui.shared_editable(Rect {
             x: 410,
             y: 490,
@@ -385,7 +374,7 @@ mod tests {
         assert_eq!(ui.widgets.len(), 1);
         assert!(!ui.widgets[0].shared);
         assert_eq!(ui.shared_field, None);
-        assert_eq!(ui.hit(500, 460), Hit::Control(Control::ProposalPrepare));
+        assert_eq!(ui.hit(500, 460), Hit::Control(Control::ApplyDraft));
         // A field inside the window reserves its row.
         let inside = Rect {
             x: 410,

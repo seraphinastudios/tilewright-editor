@@ -1,7 +1,6 @@
 """Check private fresh-root provisioning and refusal without source mutation."""
 # Copyright 2026 Seraphina Studios. SPDX-License-Identifier: MIT
 import argparse
-import hashlib
 import importlib.util
 import json
 import os
@@ -126,13 +125,10 @@ class ProvisionTests(unittest.TestCase):
                 copy('ab', [6, 5])
 
 
-NAME = 'proposal-' + '0123456789abcdef' * 4 + '.json'
-
-
 @unittest.skipUnless(sys.platform == 'linux', 'Linux descriptor provisioning')
-class ProposalOptionTests(unittest.TestCase):
-    """--proposal and --actor: checked before anything is created, the file
-    copied into a private proposal/ child and recorded in the receipt."""
+class ActorOptionTests(unittest.TestCase):
+    """--actor: checked before anything is created and recorded in the
+    receipt."""
 
     def persistent_root(self, temporary):
         root = Path(temporary)
@@ -154,35 +150,27 @@ class ProposalOptionTests(unittest.TestCase):
         command = [sys.executable, str(SCRIPT), '--world', str(source), '--destination', str(root / 'session'), *extra]
         return subprocess.run(command, capture_output=True)
 
-    def test_the_proposal_is_copied_into_a_private_child_and_recorded(self):
+    def test_the_actor_is_recorded_in_the_receipt(self):
         with tempfile.TemporaryDirectory(dir=os.environ.get('TILEWRIGHT_PERSISTENT_TEST_ROOT')) as temporary:
             root = self.persistent_root(temporary)
-            data = b'{"proposal": "bytes as given"}' * 1000
-            source = root / 'agent' / NAME
-            source.parent.mkdir()
-            source.write_bytes(data)
-            os.chmod(source, 0o444)
-            before = source.stat()
-            result = self.run_helper(root, '--proposal', str(source), '--actor', 'human:tester')
+            result = self.run_helper(root, '--actor', 'human:tester')
             self.assertEqual(result.returncode, 0, result.stderr)
             session = root / 'session'
-            copied = session / 'proposal' / NAME
-            self.assertEqual(copied.read_bytes(), data)
-            self.assertEqual(sorted(path.name for path in (session / 'proposal').iterdir()), [NAME])
-            self.assertEqual(stat.S_IMODE((session / 'proposal').stat().st_mode), 0o700)
-            self.assertEqual(stat.S_IMODE(copied.stat().st_mode), 0o600)
-            self.assertNotEqual(copied.stat().st_ino, source.stat().st_ino)
-            # The source is neither changed nor touched.
-            self.assertEqual(source.read_bytes(), data)
-            after = source.stat()
-            self.assertEqual((before.st_mode, before.st_mtime_ns, before.st_size), (after.st_mode, after.st_mtime_ns, after.st_size))
+            self.assertEqual(sorted(path.name for path in session.iterdir()),
+                             ['evidence', 'provision.json', 'recovery', 'world'])
             receipt = json.loads((session / 'provision.json').read_text())
-            self.assertEqual(receipt['proposal'], {'name': NAME, 'bytes': len(data),
-                                                   'sha256': hashlib.sha256(data).hexdigest()})
             self.assertEqual(receipt['actor'], 'human:tester')
-            self.assertEqual(set(receipt['roots']), {'session', 'world', 'recovery', 'evidence', 'proposal'})
+            self.assertEqual(set(receipt['roots']), {'session', 'world', 'recovery', 'evidence'})
             printed = json.loads(result.stdout)
             self.assertEqual(printed['provision'], receipt)
+
+    def test_the_retired_proposal_option_is_refused_before_anything_is_created(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            result = self.run_helper(root, '--proposal', str(root / 'any.json'))
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(b'unrecognized arguments', result.stderr)
+            self.assertFalse((root / 'session').exists())
 
     def test_without_the_options_the_session_and_the_receipt_are_unchanged(self):
         with tempfile.TemporaryDirectory(dir=os.environ.get('TILEWRIGHT_PERSISTENT_TEST_ROOT')) as temporary:
@@ -228,41 +216,17 @@ class ProposalOptionTests(unittest.TestCase):
             for old in (False, True):
                 args = argparse.Namespace(font_pack=Path('/fonts'), demo_script=False, reference=False,
                                           editor_text_field=opt_out, shared_string_field=old)
-                command = provision.editor_command(Path('/editor'), children, args, None, None)
+                command = provision.editor_command(Path('/editor'), children, args, None)
                 self.assertEqual(command[:2], ['/editor', 'prototype'])
                 self.assertNotIn('--editor-text-field', command)
                 self.assertNotIn('--shared-string-field', command)
 
-    def test_bad_proposals_and_actors_are_refused_before_anything_is_created(self):
+    def test_bad_actors_are_refused_before_anything_is_created(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            agent = root / 'agent'
-            agent.mkdir()
-            good = agent / NAME
-            good.write_bytes(b'{}')
-            link = agent / ('proposal-' + 'a' * 64 + '.json')
-            link.symlink_to(good)
-            directory = agent / ('proposal-' + 'b' * 64 + '.json')
-            directory.mkdir()
-            oversize = agent / ('proposal-' + 'c' * 64 + '.json')
-            with open(oversize, 'wb') as stream:
-                stream.truncate((16 << 20) + 1)
-            badly_named = agent / 'proposal.json'
-            badly_named.write_bytes(b'{}')
-            upper = agent / ('proposal-' + 'A' * 64 + '.json')
-            upper.write_bytes(b'{}')
-            fifo = agent / ('proposal-' + 'd' * 64 + '.json')
-            os.mkfifo(fifo)
             cases = [
-                (['--proposal', str(link)], b'not a link'),
-                (['--proposal', str(directory)], b'regular file'),
-                (['--proposal', str(oversize)], b'16 MiB'),
-                (['--proposal', str(badly_named)], b'proposal-<64'),
-                (['--proposal', str(upper)], b'proposal-<64'),
-                (['--proposal', str(agent / ('proposal-' + 'e' * 64 + '.json'))], b'existing readable'),
-                (['--proposal', str(fifo)], b'regular file'),
-                (['--proposal', str(good), '--actor', 'agent:tester'], b'human:<name>'),
-                (['--proposal', str(good), '--actor', 'human:'], b'human:<name>'),
+                (['--actor', 'agent:tester'], b'human:<name>'),
+                (['--actor', 'human:'], b'human:<name>'),
                 (['--actor', 'human:t\u00e9ster'], b'printable ASCII'),
                 (['--actor', 'human:tester '], b'end with a space'),
                 (['--actor', 'human:' + 'x' * 251], b'256'),
@@ -273,9 +237,6 @@ class ProposalOptionTests(unittest.TestCase):
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn(message, result.stderr)
                     self.assertFalse((root / 'session').exists())
-            # The agent's files are as they were.
-            self.assertEqual(good.read_bytes(), b'{}')
-            self.assertEqual(os.stat(oversize).st_size, (16 << 20) + 1)
 
     def test_a_valid_actor_alone_is_passed_and_recorded(self):
         self.assertEqual(provision.person_actor('human:A. Person (desk 2)'), 'human:A. Person (desk 2)')

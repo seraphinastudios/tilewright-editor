@@ -3,9 +3,8 @@
 
 //! Raise, lower, flatten and smooth through the editing server: on a temporary copy of the
 //! neutral sample with a height range and generated heights, `catalog`
-//! reports the range, `adjust_heights` prepares one change, `tile` shows the
-//! new heights after Accept, and the submitted proposal records the step
-//! as intent. Linux only, as the sandbox server tests are.
+//! reports the range, `adjust_heights` prepares one change, and `tile` shows the
+//! new heights after Accept. Linux only, as the sandbox server tests are.
 #![cfg(target_os = "linux")]
 
 mod common;
@@ -81,8 +80,7 @@ fn an_agent_raises_and_lowers_heights_and_tile_shows_them() {
     client
         .edit(json!({"kind": "adjust_heights", "plane": "main", "layer": 0, "cells": cells, "amount": 0}))
         .refused("proposal.invalid");
-    let submitted = client.simple("submit");
-    assert_eq!(submitted.ok()["proposal"]["steps"], 2);
+    assert_eq!(client.simple("status").ok()["state"]["undo"], 2);
 }
 
 #[test]
@@ -126,8 +124,7 @@ fn an_agent_flattens_heights_to_a_target_in_the_range() {
     client.simple("accept").ok();
     assert_eq!(tile_height(&mut client, 0, 0), -4);
     assert_eq!(tile_height(&mut client, 1, 0), -4);
-    let submitted = client.simple("submit");
-    assert_eq!(submitted.ok()["proposal"]["steps"], 2);
+    assert_eq!(client.simple("status").ok()["state"]["undo"], 2);
 }
 
 #[test]
@@ -159,8 +156,7 @@ fn an_agent_smooths_heights_toward_their_neighbours() {
     client
         .edit(json!({"kind": "smooth_heights", "plane": "main", "layer": 0, "cells": [[3, 6]], "kernel": 1}))
         .refused("scope.outside_view");
-    let submitted = client.simple("submit");
-    assert_eq!(submitted.ok()["proposal"]["steps"], 1);
+    assert_eq!(client.simple("status").ok()["state"]["undo"], 1);
 }
 
 #[test]
@@ -205,8 +201,7 @@ fn an_agent_keeps_a_raise_walkable_when_it_asks() {
     client
         .edit(json!({"kind": "paint_stroke", "plane": "main", "layer": 0, "grid": "floor", "cells": [[0, 0]], "proto": "sand", "walkable": false}))
         .refused("proposal.invalid");
-    let submitted = client.simple("submit");
-    assert_eq!(submitted.ok()["proposal"]["steps"], 1);
+    assert_eq!(client.simple("status").ok()["state"]["undo"], 1);
 }
 
 #[test]

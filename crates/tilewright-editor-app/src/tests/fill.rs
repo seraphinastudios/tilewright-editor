@@ -603,46 +603,6 @@ fn a_pending_changes_status_lines_outrank_the_fill() {
 }
 
 #[test]
-fn a_proposal_step_keeps_its_status_and_the_fill_preview_wins_its_cells() {
-    let mut twin = super::proposal::twin(3, |_| {}, |_| {}, None);
-    super::proposal::open(&mut twin);
-    let app = &mut twin.app;
-    app.control(Control::Terrain).unwrap();
-    choose(app, "sand");
-    route(app, &key(Keycode::F)).unwrap();
-    acknowledge_ui(app);
-    // Step 1 moves marker_1 from (3, 2) to (4, 2). The fill from (1, 1)
-    // previews the grass of columns 0 to 3, so (3, 2) shows the preview and
-    // only (4, 2) the highlight.
-    let grass = cell_pixel(app, 1, 1);
-    route(app, &hover(grass)).unwrap();
-    assert!(app.fill_changes().unwrap().contains(&[3, 2]));
-    app.refresh_ui();
-    let highlighted: Vec<[i64; 2]> = crate::prototype::proposal_overlay(app)
-        .iter()
-        .map(
-            |quad| match app.prepared.cell_picks.get(&quad.semantic_id) {
-                Some(SelectionKey::Cell { x, y, .. }) => [*x, *y],
-                _ => panic!("a highlight copy of no cell"),
-            },
-        )
-        .collect();
-    assert!(highlighted.contains(&[4, 2]), "{highlighted:?}");
-    assert!(!highlighted.contains(&[3, 2]), "{highlighted:?}");
-    // The step pending: its status line stays through pointer motion.
-    acknowledge_ui(app);
-    route(app, &key(Keycode::G)).unwrap();
-    assert!(app.session.history().pending().is_some());
-    let status = app.status_label();
-    assert!(
-        status.starts_with("Step 1 of 3 matches its recording"),
-        "{status}"
-    );
-    route(app, &hover(grass)).unwrap();
-    assert_eq!(app.status_label(), status);
-}
-
-#[test]
 fn the_preview_follows_the_terrain_and_a_cancel_without_pointer_motion() {
     let (_temporary, mut app) = brush_application();
     route(&mut app, &key(Keycode::F)).unwrap();

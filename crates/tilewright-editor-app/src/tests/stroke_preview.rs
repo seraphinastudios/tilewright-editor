@@ -614,9 +614,8 @@ fn a_preview_past_the_scene_limits_is_left_out_and_reported_not_blocking() {
             tilewright_scene::Error::LimitExceeded
         ))
     ));
-    let (presentation, omitted, highlight_omitted) =
-        compose_candidates_with(&mut app, &overlay).unwrap();
-    assert!(omitted && !highlight_omitted);
+    let (presentation, omitted) = compose_candidates_with(&mut app, &overlay).unwrap();
+    assert!(omitted);
     assert!(!presentation.scene.quads().iter().any(is_preview));
     // Any other composition failure is not mistaken for a too-large
     // preview: identities colliding with an interface texture fail as is.
@@ -632,16 +631,14 @@ fn a_preview_past_the_scene_limits_is_left_out_and_reported_not_blocking() {
     assert!(compose_candidates_with(&mut app, &[colliding]).is_err());
 }
 
-/// Compose the frame with `overlay` as the person's own, no highlight
-/// among it, the way the native loop tries its candidates.
+/// Compose the frame with `overlay` as the person's own, the way the
+/// native loop tries its candidates.
 fn compose_candidates_with(
     app: &mut Application,
     overlay: &[Quad],
-) -> Result<
-    (crate::workspace_render::Presentation, bool, bool),
-    crate::workspace_render::CompositionError,
-> {
-    let candidates = crate::prototype::compose_candidates(overlay, overlay, false);
+) -> Result<(crate::workspace_render::Presentation, bool), crate::workspace_render::CompositionError>
+{
+    let candidates = crate::prototype::compose_candidates(overlay);
     crate::prototype::compose_first_fitting(&candidates, |overlay| {
         crate::workspace_render::compose_with_overlay(
             &mut app.text,

@@ -112,8 +112,8 @@ The provisioning helper (`tools/provision-prototype.py`) copies the whole
 tree, so it has room for that budget, the catalog's resources (64 MiB) and
 the catalog (up to 1 MiB), with margin for assets the catalog does not name
 and files World does not read: 65,536 entries and files, 160 MiB. It syncs every file: copying the 8,159-file world took
-9.4 s here, so a session start or a proposal's second copy of a world at the
-file budget takes about 20 s.
+9.4 s here, so a session or sandbox start of a world at the file budget
+takes about 20 s.
 
 The preview's plane chunk budget (`PreviewLimits::maximum_chunks`, 8,192) is
 unchanged: the scene build stays under 15 ms at 8,100 chunks, and a plane

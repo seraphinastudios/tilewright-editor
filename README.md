@@ -8,7 +8,7 @@ with a live preview of the cells a stroke will change,
 object placement from a searchable palette of granted prototypes with thumbnails, object deletion,
 a zone overlay with a legend and a zone brush, zone management (display name, parent, new zones, deleting unused ones),
 anchor and portal badges with an anchor list, anchor editing (create, move, delete anchors no portal names), portal editing one object at a time (an anchor from a list, a tile picked in the view, a typed location, or none), reviewed changes and undo/redo. Deterministic reference capture accompanies native
-window testing; a read-only MCP server observes a world for agents, and an MCP editing server lets an agent edit in its own sandbox and submit a proposal; a full widget system remains future work.
+window testing; a read-only MCP server observes a world for agents, and an MCP editing server lets an agent edit in its own sandbox; a full widget system remains future work.
 
 Tilewright is maintained by Seraphina Studios alongside
 [tilewright-world](https://github.com/seraphinastudios/tilewright-world), the
@@ -123,17 +123,17 @@ cargo run --locked --package tilewright-editor -- mcp crates/tilewright-editor-t
 ## Agent sandboxes
 
 An agent edits only in its own sandbox, a fresh private copy of a world that
-`tools/provision-sandbox.py` makes for each run (Linux only), and submits a
-proposal; only a person applies a proposal, step by step, through Review and
-Accept: `tools/provision-prototype.py --proposal FILE --actor human:NAME`
-opens it in the desktop ([applying in the desktop](docs/PROPOSALS.md#applying-in-the-desktop)). The helper starts `tilewright-editor sandbox`, which reads one JSON
+`tools/provision-sandbox.py` makes for each run (Linux only). What it
+accepts stays in that copy, and a person reviews the difference afterwards
+([ADR 0013](decisions/0013-no-review-step.md)). The helper starts
+`tilewright-editor sandbox`, which reads one JSON
 request per line on standard input (`status`, `edit`, `review`, `accept`,
-`cancel`, `undo`, `redo`, `submit`, `quit`) and answers one JSON line each.
+`cancel`, `undo`, `redo`, `quit`) and answers one JSON line each.
 With `--mcp` it starts `tilewright-editor sandbox-mcp` instead, which serves
 the same requests as MCP tools over stdio, with the observe tools on the
 sandbox world; no MCP client product has been tested against it.
-See [agent sandboxes](docs/SANDBOX.md), [the MCP editing server](docs/MCP-EDITING.md)
-and [proposals](docs/PROPOSALS.md).
+See [agent sandboxes](docs/SANDBOX.md) and
+[the MCP editing server](docs/MCP-EDITING.md).
 
 A person can bring their favourites (short lists of terrain values, scatter
 palettes and prototypes the catalog grants) into a desktop session with
@@ -161,4 +161,4 @@ Linux and Windows packages include checksums, CycloneDX SBOMs, provenance,
 license, and third-party notices; no game content, server or client, recovery
 data, or mutable project state is bundled. The original MIT neutral sample is
 included through an exact data/resource allowlist, with the prototype,
-sandbox, proposal, engine, MCP and CLI guides.
+sandbox, MCP editing, engine, MCP and CLI guides.

@@ -18,11 +18,10 @@ jq -e '
   deps("tilewright-editor-preview"; "dev") == ["pollster","serde_json","tempfile","tilewright-edit","tilewright-editor-commands","tilewright-editor-document","tilewright-editor-testkit","tilewright-render-wgpu"] and
   deps("tilewright-editor-preview"; "build") == [] and
   deps("tilewright-editor-testkit") == ["serde_json","sha2","tilewright-editor-project","tilewright-source"] and
-  deps("tilewright-editor-proposal") == ["serde_json","tempfile","tilewright-edit","tilewright-editor-commands","tilewright-editor-document","tilewright-editor-preview","tilewright-editor-testkit","tilewright-editor-ui","tilewright-jsonc","tilewright-source"] and
-  deps("tilewright-editor-sandbox") == ["serde_json","tempfile","tilewright-editor-commands","tilewright-editor-document","tilewright-editor-observe","tilewright-editor-preview","tilewright-editor-proposal","tilewright-editor-recovery","tilewright-editor-testkit","tilewright-editor-ui","tilewright-jsonc","tilewright-source"] and
-  deps("tilewright-editor-mcp-sandbox") == ["serde_json","tempfile","tilewright-editor-commands","tilewright-editor-document","tilewright-editor-mcp","tilewright-editor-observe","tilewright-editor-preview","tilewright-editor-proposal","tilewright-editor-recovery","tilewright-editor-sandbox","tilewright-editor-testkit","tilewright-editor-ui","tilewright-jsonc","tilewright-source"] and
+  deps("tilewright-editor-sandbox") == ["serde_json","tempfile","tilewright-editor-commands","tilewright-editor-document","tilewright-editor-observe","tilewright-editor-preview","tilewright-editor-recovery","tilewright-editor-testkit","tilewright-editor-ui","tilewright-jsonc","tilewright-source"] and
+  deps("tilewright-editor-mcp-sandbox") == ["serde_json","tempfile","tilewright-editor-commands","tilewright-editor-document","tilewright-editor-mcp","tilewright-editor-observe","tilewright-editor-preview","tilewright-editor-recovery","tilewright-editor-sandbox","tilewright-editor-testkit","tilewright-editor-ui","tilewright-jsonc","tilewright-source"] and
   deps("tilewright-editor-recovery") == ["sha2","tempfile","tilewright-edit","tilewright-editor-commands","tilewright-editor-document","tilewright-editor-testkit","tilewright-source"] and
-  deps("tilewright-editor") == ["png","pollster","sdl3","serde_json","sha2","tempfile","tilewright-edit","tilewright-editor-commands","tilewright-editor-document","tilewright-editor-mcp","tilewright-editor-mcp-sandbox","tilewright-editor-observe","tilewright-editor-preview","tilewright-editor-proposal","tilewright-editor-recovery","tilewright-editor-sandbox","tilewright-editor-testkit","tilewright-editor-ui","tilewright-render-api","tilewright-render-resources","tilewright-render-sdl3","tilewright-render-testkit","tilewright-render-ui","tilewright-render-wgpu","tilewright-render-world","tilewright-scene","tilewright-source","tilewright-ui","tilewright-ui-render"] and
+  deps("tilewright-editor") == ["png","pollster","sdl3","serde_json","sha2","tempfile","tilewright-edit","tilewright-editor-commands","tilewright-editor-document","tilewright-editor-mcp","tilewright-editor-mcp-sandbox","tilewright-editor-observe","tilewright-editor-preview","tilewright-editor-recovery","tilewright-editor-sandbox","tilewright-editor-testkit","tilewright-editor-ui","tilewright-render-api","tilewright-render-resources","tilewright-render-sdl3","tilewright-render-testkit","tilewright-render-ui","tilewright-render-wgpu","tilewright-render-world","tilewright-scene","tilewright-source","tilewright-ui","tilewright-ui-render"] and
   ([.packages[].name | select(test("(client|protocol|server)"; "i"))] | length == 0) and
   all(.packages[].dependencies[];
     (.source // "") as $source |
@@ -40,7 +39,7 @@ if grep -RnE --include='*.rs' --exclude-dir=tests --exclude=tests.rs \
 fi
 
 # The read-only reports, and the MCP server that serves them, never reach
-# an editing session, history, recovery, proposals, the sandbox runner or
+# an editing session, history, recovery, the sandbox runner or
 # provisioning: not even through the ui crate that exports them. A missing
 # source directory fails rather than passing an empty search.
 read_only=(crates/tilewright-editor-observe/src crates/tilewright-editor-mcp/src)
@@ -51,15 +50,15 @@ for directory in "${read_only[@]}"; do
   }
 done
 if grep -RnE --include='*.rs' \
-  '\b(Session|History|DurableRecovery|RecoveryStore|Proposal|ProposalStore|Sandbox)\b|tilewright_edit::|tilewright_editor_(commands|proposal|recovery|sandbox|ui)\b|provision' \
+  '\b(Session|History|DurableRecovery|RecoveryStore|Sandbox)\b|tilewright_edit::|tilewright_editor_(commands|recovery|sandbox|ui)\b|provision' \
   crates/tilewright-editor-mcp/src | grep -vE '^[^:]+:[0-9]+:[[:space:]]*//' >/dev/null; then
   echo "the read-only MCP server reaches the ui crate, editing, history, recovery, the sandbox or provisioning" >&2
   exit 1
 fi
 if grep -RnE --include='*.rs' \
-  '\b(Session|History|DurableRecovery|RecoveryStore|Proposal|Sandbox)\b|tilewright_edit::|tilewright_editor_(commands|proposal|recovery|sandbox)|provision' \
+  '\b(Session|History|DurableRecovery|RecoveryStore|Sandbox)\b|tilewright_edit::|tilewright_editor_(commands|recovery|sandbox)|provision' \
   "${read_only[@]}" | grep -vE '^[^:]+:[0-9]+:[[:space:]]*//' >/dev/null; then
-  echo "the read-only observe crate or MCP server reaches editing, history, recovery, proposals, the sandbox or provisioning" >&2
+  echo "the read-only observe crate or MCP server reaches editing, history, recovery, the sandbox or provisioning" >&2
   exit 1
 fi
 # The sandbox runner is held to the same import rule below: it reaches files
@@ -117,21 +116,23 @@ if grep -RnE --include='*.rs' \
 fi
 
 # The sandbox runner reads no environment, and opens only the directories
-# it is given: a request carries no path, so the module that reads requests
-# names no path, root or OS string type. The crate's tests pin each
-# request's members, which is what keeps paths out of requests.
+# it is given: a request carries no path, so the modules that read requests
+# and their actions name no path, root or OS string type. The crate's tests
+# pin each request's members, which is what keeps paths out of requests.
 if grep -RnE --include='*.rs' '\benv[[:space:]]*(::|!|;|,|\}|as[[:space:]])' "${sandbox}" "${mcp_editing}" |
   grep -vE '^[^:]+:[0-9]+:[[:space:]]*//' >/dev/null; then
   echo "the sandbox runner or the MCP editing server reads the environment" >&2
   exit 1
 fi
-sandbox_requests=crates/tilewright-editor-sandbox/src/request.rs
-test -f "${sandbox_requests}" || {
-  echo "missing ${sandbox_requests}" >&2
-  exit 1
-}
+sandbox_requests=(crates/tilewright-editor-sandbox/src/request.rs crates/tilewright-editor-sandbox/src/action.rs)
+for file in "${sandbox_requests[@]}"; do
+  test -f "${file}" || {
+    echo "missing ${file}" >&2
+    exit 1
+  }
+done
 if grep -nE '\b(Path|PathBuf|OsStr|OsString|SourceRoot|SourceDirectory)\b|std::(path|env)' \
-  "${sandbox_requests}" | grep -vE '^[0-9]+:[[:space:]]*//' >/dev/null; then
+  "${sandbox_requests[@]}" | grep -vE '^([^:]+:)?[0-9]+:[[:space:]]*//' >/dev/null; then
   echo "the sandbox runner's requests name a path, root or environment" >&2
   exit 1
 fi

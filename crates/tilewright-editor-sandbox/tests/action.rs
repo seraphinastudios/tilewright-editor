@@ -4,11 +4,9 @@
 //! The typed JSON form of the edit Actions: exact round trips and strict,
 //! fail-closed reading.
 
-mod common;
-
-use common::{KINDS, edit};
 use serde_json::{Value, json};
-use tilewright_editor_proposal::{decode_action, encode_action, limits};
+use tilewright_editor_sandbox::{decode_action, encode_action, limits};
+use tilewright_editor_ui::stamp::StampObject;
 use tilewright_editor_ui::{Action, PortalTarget, RefusalCode, SelectionKey};
 use tilewright_jsonc as jsonc;
 
@@ -832,7 +830,7 @@ fn a_stamp_round_trips_at_its_bounds_and_refuses_every_other_form() {
 fn walkable_is_written_only_when_true_and_old_steps_read_as_before() {
     let revision = [7; 32];
     for kind in [18, 21, 19] {
-        let plain = common::edit(kind, revision);
+        let plain = edit(kind, revision);
         // The form recorded before `walkable` existed: no such member.
         let text = encode_action(&plain).unwrap().to_string();
         assert!(!text.contains("walkable"), "{text}");
@@ -894,5 +892,220 @@ fn walkable_is_written_only_when_true_and_old_steps_read_as_before() {
         without.as_object_mut().unwrap().remove("walkable");
         assert_eq!(without.to_string(), text);
         round_trip(&walkable);
+    }
+}
+
+/// The edit actions of every kind, in an order in which each applies
+/// after the ones before it on the neutral fixture; the fill twice, once
+/// as a fill and once as a replace.
+const KINDS: usize = 22;
+#[allow(clippy::too_many_lines)]
+fn edit(kind: usize, expected: [u8; 32]) -> Action {
+    let main = || String::from("main");
+    match kind {
+        0 => Action::Move {
+            uid: "marker_1".into(),
+            x: 4,
+            y: 2,
+            expected,
+        },
+        1 => Action::SetField {
+            uid: "marker_1".into(),
+            field: "label".into(),
+            value: json!("Renamed \"marker\" \\ \u{e9}"),
+            expected,
+        },
+        2 => Action::Paint {
+            plane: main(),
+            layer: 0,
+            grid: "floor".into(),
+            x: 0,
+            y: 0,
+            proto: "sand".into(),
+            expected,
+        },
+        3 => Action::PaintStroke {
+            plane: main(),
+            layer: 0,
+            grid: "floor".into(),
+            cells: vec![[0, 1], [1, 1]],
+            proto: "sand".into(),
+            expected,
+        },
+        4 => Action::PaintZones {
+            plane: main(),
+            layer: 0,
+            cells: vec![[6, 0]],
+            zone: Some("path".into()),
+            expected,
+        },
+        5 => Action::Remove {
+            uid: "marker_2".into(),
+            expected,
+        },
+        6 => Action::Place {
+            plane: main(),
+            layer: 0,
+            x: 2,
+            y: 2,
+            proto: "marker".into(),
+            expected,
+        },
+        7 => Action::RenameZone {
+            plane: main(),
+            zone: "path".into(),
+            name: Some("Trail".into()),
+            expected,
+        },
+        8 => Action::SetZoneParent {
+            plane: main(),
+            zone: "path".into(),
+            parent: Some("meadow".into()),
+            expected,
+        },
+        9 => Action::CreateZone {
+            plane: main(),
+            zone: "camp".into(),
+            name: Some("Camp".into()),
+            parent: None,
+            expected,
+        },
+        10 => Action::DeleteZone {
+            plane: main(),
+            zone: "spare".into(),
+            expected,
+        },
+        11 => Action::CreateAnchor {
+            plane: main(),
+            anchor: "camp".into(),
+            x: 2,
+            y: 2,
+            expected,
+        },
+        12 => Action::MoveAnchor {
+            plane: main(),
+            anchor: "arrival".into(),
+            x: 6,
+            y: 3,
+            expected,
+        },
+        13 => Action::DeleteAnchor {
+            plane: main(),
+            anchor: "lookout".into(),
+            expected,
+        },
+        14 => Action::SetPortal {
+            uid: "gate_west".into(),
+            target: Some(PortalTarget::Anchor {
+                plane: main(),
+                anchor: "arrival".into(),
+            }),
+            expected,
+        },
+        // The sand block east of x = 4, not the sand painted at x < 2.
+        15 => Action::FillTerrain {
+            plane: main(),
+            layer: 0,
+            grid: "floor".into(),
+            x: 5,
+            y: 0,
+            proto: "grass".into(),
+            contiguous: true,
+            expected,
+        },
+        // Every sand cell left in the view.
+        16 => Action::FillTerrain {
+            plane: main(),
+            layer: 0,
+            grid: "floor".into(),
+            x: 1,
+            y: 1,
+            proto: "grass".into(),
+            contiguous: false,
+            expected,
+        },
+        // Speckle over the now all-grass west half of the view.
+        17 => Action::ScatterTerrain {
+            plane: main(),
+            layer: 0,
+            grid: "floor".into(),
+            cells: (0..4).flat_map(|x| (0..6).map(move |y| [x, y])).collect(),
+            palette: "speckle".into(),
+            seed: 1234,
+            expected,
+        },
+        // Raise the view's top two rows, which have no height grid yet.
+        18 => Action::AdjustHeights {
+            plane: main(),
+            layer: 0,
+            cells: (0..8).flat_map(|x| (0..2).map(move |y| [x, y])).collect(),
+            amount: 5,
+            walkable: false,
+            expected,
+        },
+        // Smooth the view's rows 1 to 3, across the raised edge.
+        19 => Action::SmoothHeights {
+            plane: main(),
+            layer: 0,
+            cells: (0..8).flat_map(|x| (1..4).map(move |y| [x, y])).collect(),
+            kernel: 1,
+            walkable: false,
+            expected,
+        },
+        // A stamp: two markers on one tile, a stone and a bush near them.
+        20 => Action::PlaceObjects {
+            plane: main(),
+            layer: 0,
+            x: 5,
+            y: 3,
+            objects: stamp_objects(),
+            expected,
+        },
+        // Flatten the view's top three rows to -2.
+        _ => Action::FlattenHeights {
+            plane: main(),
+            layer: 0,
+            cells: (0..8).flat_map(|x| (0..3).map(move |y| [x, y])).collect(),
+            target: -2,
+            walkable: false,
+            expected,
+        },
+    }
+}
+
+/// The members of the stamp of [`edit`]'s kind 20.
+fn stamp_objects() -> Vec<StampObject> {
+    [
+        ("marker", [0, 0]),
+        ("stone", [1, 1]),
+        ("marker", [0, 0]),
+        ("bush", [-1, 1]),
+    ]
+    .into_iter()
+    .map(|(proto, offset)| StampObject {
+        proto: proto.into(),
+        offset,
+    })
+    .collect()
+}
+
+#[test]
+fn a_revision_is_exactly_64_lowercase_hexadecimal_digits() {
+    let digits = "0123456789abcdef".repeat(4);
+    let action =
+        |expected: &str| format!(r#"{{"kind":"remove","uid":"marker_1","expected":"{expected}"}}"#);
+    assert!(read(&action(&digits)).is_ok());
+    for other in [
+        digits.to_uppercase(),
+        digits[..63].to_owned(),
+        format!("{digits}0"),
+        format!("{}g", &digits[..63]),
+        format!(" {}", &digits[1..]),
+    ] {
+        assert_eq!(
+            read(&action(&other)),
+            Err(RefusalCode::ProposalInvalid),
+            "{other}"
+        );
     }
 }

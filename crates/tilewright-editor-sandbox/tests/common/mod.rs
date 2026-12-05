@@ -44,8 +44,8 @@ pub fn edit_json(root: &Path, path: &str, change: impl FnOnce(&mut Value)) {
 }
 
 /// A sandbox laid out as the provisioner lays it out: `world/` (the
-/// neutral fixture, changed by `configure`), `recovery/` and `proposals/`,
-/// each private.
+/// neutral fixture, changed by `configure`) and `recovery/`, each
+/// private.
 pub struct Layout {
     pub root: tempfile::TempDir,
 }
@@ -65,7 +65,6 @@ impl Layout {
         );
         configure(&root.path().join("world"));
         fs::create_dir(root.path().join("recovery")).unwrap();
-        fs::create_dir(root.path().join("proposals")).unwrap();
         fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700)).unwrap();
         private(root.path());
         Self { root }
@@ -85,7 +84,6 @@ impl Layout {
         let sandbox = Sandbox::open(
             &self.path("world"),
             SourceRoot::new(&self.path("recovery")),
-            SourceRoot::new(&self.path("proposals")),
             Actor::new(ACTOR).unwrap(),
             Self::settings(client),
         )
@@ -205,7 +203,7 @@ pub fn reply(line: &str) -> Value {
             value["engine"].is_string() || value["engine"].is_null(),
             "{line}"
         );
-        assert!(value["step"].is_u64() || value["step"].is_null(), "{line}");
+        assert!(value["step"].is_null(), "{line}");
     }
     value
 }

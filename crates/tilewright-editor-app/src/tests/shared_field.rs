@@ -599,80 +599,6 @@ fn the_shared_field_has_no_button_of_its_own_and_its_text_takes_the_row() {
     assert_eq!(caret, "Trail marker".len());
 }
 
-#[test]
-fn the_frame_leaves_room_for_the_shared_field_before_the_highlight() {
-    let mut twin = highlighted();
-    let app = &mut twin.app;
-    let full = crate::prototype::workspace_presentation(app).unwrap();
-    let shared = full
-        .scene
-        .quads()
-        .iter()
-        .filter(|quad| quad.semantic_id.0 >= SHARED_FIRST_SEMANTIC)
-        .count();
-    assert!(highlight(&full.scene) > 0 && shared > 0);
-    // The editor fits its own frame to the budget less the field's quads,
-    // so the composed frame never exceeds the budget. With exactly room
-    // for everything it is drawn whole.
-    let total = full.scene.quads().len();
-    app.frame_limits.maximum_quads = total;
-    let fitted = crate::prototype::workspace_presentation(app).unwrap();
-    assert_eq!(fitted.scene.quads().len(), total);
-    assert!(!app.highlight_omitted);
-    // One quad less: the editor's frame must give way within its share.
-    // Here the "Highlight left out" note costs more quads than the two
-    // highlighted tiles, so leaving the highlight out does not fit either
-    // and the frame is refused; it is never drawn over the budget.
-    app.frame_limits.maximum_quads = total - 1;
-    app.refresh_ui();
-    match crate::prototype::workspace_presentation(app) {
-        Ok(presentation) => assert!(presentation.scene.quads().len() < total),
-        // The editor's own frame is what does not fit, not the field: its
-        // quads were set aside.
-        Err(error) => assert!(
-            error.contains("LimitExceeded") && !error.starts_with("shared field"),
-            "{error}"
-        ),
-    }
-    assert!(app.tools.shared_draft().is_some(), "the draft is kept");
-    // The editor's share alone, with the field compiled first, is what was
-    // fitted: the field's quads are reserved, not added on top.
-    app.frame_limits = tilewright_scene::SceneLimits::default();
-    app.highlight_omitted = false;
-    app.refresh_ui();
-    let again = crate::prototype::workspace_presentation(app).unwrap();
-    assert_eq!(again.scene.quads().len(), total);
-    assert_eq!(highlight(&again.scene), highlight(&full.scene));
-    assert!(shared > 0);
-}
-
-#[test]
-fn the_field_follows_its_row_when_the_frame_is_laid_out_again() {
-    let mut twin = super::proposal::twin(1, |_| {}, |_| {}, None);
-    super::proposal::open(&mut twin);
-    let app = &mut twin.app;
-    app.select_visible_object(crate::prototype::Capability::Field)
-        .unwrap();
-    app.control(Control::Field("label".into())).unwrap();
-    // Laid out as if the highlight had been left out, its note above the
-    // field; the frame then has room for the highlight, so it is laid out
-    // again without the note and the field's row moves up.
-    app.highlight_omitted = true;
-    app.refresh_ui();
-    let before = app.ui.shared_field.unwrap();
-    let presentation = crate::prototype::workspace_presentation(app).unwrap();
-    assert!(!app.highlight_omitted);
-    let row = app.ui.shared_field.unwrap();
-    assert!(row.y < before.y, "the row moved: {before:?} -> {row:?}");
-    let clip = presentation.editable.unwrap().clip;
-    #[allow(clippy::cast_precision_loss)]
-    let (top, bottom) = (row.y as f32, (row.y + row.height) as f32);
-    assert!(
-        clip.y >= top && clip.y + clip.height <= bottom,
-        "the field is drawn in its new row {row:?}, not at {clip:?}"
-    );
-}
-
 /// The raster samples drawing `quads` takes, found with the scene
 /// library's own check.
 pub(super) fn raster_samples(
@@ -935,37 +861,6 @@ fn the_shared_field_does_not_cycle_beside_a_guard_in_right_to_left_text() {
     }
 }
 
-/// The proposal twin with the shared field open on a marker's label, its
-/// highlight on screen.
-fn highlighted() -> super::proposal::Twin {
-    highlighted_at(1.0)
-}
-
-/// [`highlighted`] with the camera at `zoom`.
-fn highlighted_at(zoom: f32) -> super::proposal::Twin {
-    let mut twin = super::proposal::twin(1, |_| {}, |_| {}, None);
-    super::proposal::open(&mut twin);
-    let app = &mut twin.app;
-    app.view.camera.zoom = zoom;
-    app.rebuild().unwrap();
-    app.select_visible_object(crate::prototype::Capability::Field)
-        .unwrap();
-    app.control(Control::Field("label".into())).unwrap();
-    acknowledge_ui(app);
-    twin
-}
-
-fn highlight(scene: &tilewright_scene::SceneBundle) -> usize {
-    use crate::prototype::proposal_view::{HIGHLIGHT_FROM_TINT, HIGHLIGHT_TINT};
-    scene
-        .quads()
-        .iter()
-        .filter(|quad| {
-            !quad.pickable && (quad.color == HIGHLIGHT_TINT || quad.color == HIGHLIGHT_FROM_TINT)
-        })
-        .count()
-}
-
 pub(super) fn field_drawn(scene: &tilewright_scene::SceneBundle) -> bool {
     scene
         .quads()
@@ -974,84 +869,11 @@ pub(super) fn field_drawn(scene: &tilewright_scene::SceneBundle) -> bool {
 }
 
 #[test]
-fn the_frame_leaves_room_for_the_shared_fields_raster_samples_before_the_highlight() {
-    // Zoomed in, the highlighted tiles cost more samples than the note that
-    // reports them left out, by less than the field's samples.
-    let mut twin = highlighted_at(2.0);
-    let app = &mut twin.app;
-    let full = crate::prototype::workspace_presentation(app).unwrap();
-    let field = crate::prototype::prepare_shared_field(app)
-        .unwrap()
-        .unwrap();
-    let samples = field.raster_samples();
-    let quads = full.scene.quads();
-    let editor: Vec<_> = quads
-        .iter()
-        .copied()
-        .filter(|quad| quad.semantic_id.0 < SHARED_FIRST_SEMANTIC)
-        .collect();
-    let own = raster_samples(&full.scene, &editor);
-    // The field's count is exactly what it adds, by the scene library's
-    // own check, so the boundary is computed, not searched for.
-    let total = own + samples;
-    assert_eq!(raster_samples(&full.scene, quads), total);
-    assert!(samples > 0 && highlight(&full.scene) > 0);
-    // Exactly enough: drawn whole.
-    app.frame_limits.maximum_raster_samples = total;
-    let fitted = crate::prototype::workspace_presentation(app).unwrap();
-    assert_eq!(fitted.scene.quads(), quads);
-    assert!(!app.highlight_omitted);
-    // One sample less: the field's samples are set aside first, so the
-    // editor's frame gives way within its share (the highlight is left
-    // out) and the field is still drawn; nothing pauses.
-    app.frame_limits.maximum_raster_samples = total - 1;
-    let fitted = crate::prototype::workspace_presentation(app).unwrap();
-    assert!(app.highlight_omitted);
-    assert_eq!(highlight(&fitted.scene), 0);
-    assert!(field_drawn(&fitted.scene));
-    assert!(raster_samples(&fitted.scene, fitted.scene.quads()) < total);
-    assert!(app.tools.shared_draft().is_some(), "the draft is kept");
-}
-
-/// When the frame is laid out again (the "Highlight left out" note comes or
-/// goes), the field is prepared again and its own samples set aside anew.
-/// In a 1280×300 window the note pushes the field's row off the sidebar:
-/// the first pass, laid out with the note, has no field and reserves
-/// nothing; the frame then has room for the highlight, the note goes and
-/// the row is shown, so the second pass must reserve the field's samples.
-#[test]
-fn a_frame_laid_out_again_reserves_the_fields_samples_again() {
-    let mut twin = super::proposal::twin(1, |_| {}, |_| {}, None);
-    super::proposal::open(&mut twin);
-    let app = &mut twin.app;
-    app.ui = WorkspaceUi::new((1280, 300), (1280, 300));
-    app.view.camera.width = 1280;
-    app.view.camera.height = 300;
-    app.rebuild().unwrap();
-    app.select_visible_object(crate::prototype::Capability::Field)
-        .unwrap();
-    app.control(Control::Field("label".into())).unwrap();
-    acknowledge_ui(app);
-    let full = crate::prototype::workspace_presentation(app).unwrap();
-    assert!(field_drawn(&full.scene) && highlight(&full.scene) > 0);
-    app.highlight_omitted = true;
-    app.refresh_ui();
-    assert!(app.ui.shared_field.is_none(), "the note hides the row");
-    // One sample short of the whole frame, the first pass laid out with
-    // the note.
-    let total = raster_samples(&full.scene, full.scene.quads());
-    app.frame_limits.maximum_raster_samples = total - 1;
-    let fitted = crate::prototype::workspace_presentation(app).unwrap();
-    assert!(app.highlight_omitted);
-    assert_eq!(highlight(&fitted.scene), 0);
-    assert!(field_drawn(&fitted.scene));
-    assert!(raster_samples(&fitted.scene, fitted.scene.quads()) < total);
-}
-
-#[test]
 fn composing_the_field_checks_the_editors_own_limits_as_a_backstop() {
-    let mut twin = highlighted();
-    let app = &mut twin.app;
+    let (_temporary, mut app) = labelled("Trail marker", (960, 640));
+    app.control(Control::Field("label".into())).unwrap();
+    acknowledge_ui(&mut app);
+    let app = &mut app;
     let world = crate::workspace_render::compose_with_overlay(
         &mut app.text,
         &app.ui,
@@ -1367,6 +1189,92 @@ fn an_unsupported_glyph_in_the_string_field_counts_in_the_banner() {
                 "{case}"
             );
         }
+    }
+}
+
+/// A character the font pack lacks, typed into the open string field,
+/// brings the toolbar's unsupported-text banner: the first frame after it
+/// is laid out again with the field open. The field is prepared again and
+/// drawn in its row, and its quads and raster samples are set aside again
+/// for the frame with the banner: a budget of exactly that frame draws it
+/// whole, and one quad or one sample short refuses the editor's own frame,
+/// never the field drawn over the budget.
+#[test]
+fn a_frame_laid_out_again_reserves_the_shared_field_again() {
+    let (_temporary, mut app) = opened("Trail marker", (1280, 800), 1, |_| {});
+    let app = &mut app;
+    assert_eq!(app.unsupported_runs, 0);
+    app.tools.input("\u{e000}").unwrap();
+    // Each frame below is the first after the glyph is typed: laid out
+    // without the banner, then, the field counted, again with it.
+    let typed = |app: &mut Application| {
+        app.unsupported_runs = 0;
+        app.refresh_ui();
+        assert_eq!(banner(app), None);
+    };
+    typed(app);
+    let full = crate::prototype::workspace_presentation(app).unwrap();
+    assert!(app.unsupported_runs >= 1);
+    assert!(banner(app).is_some(), "laid out again with the banner");
+    // The field follows its row in the new layout.
+    let row = app.ui.shared_field.unwrap();
+    let clip = full.editable.as_ref().unwrap().clip;
+    #[allow(clippy::cast_precision_loss)]
+    let (left, top) = (row.x as f32, row.y as f32);
+    #[allow(clippy::cast_precision_loss)]
+    let (right, bottom) = ((row.x + row.width) as f32, (row.y + row.height) as f32);
+    assert!(
+        clip.x >= left
+            && clip.y >= top
+            && clip.x + clip.width <= right
+            && clip.y + clip.height <= bottom,
+        "the field is drawn in its row {row:?}, not at {clip:?}"
+    );
+    let field = crate::prototype::prepare_shared_field(app)
+        .unwrap()
+        .unwrap();
+    let (quads, samples) = (field.quads(), field.raster_samples());
+    let all = full.scene.quads();
+    let editor: Vec<_> = all
+        .iter()
+        .copied()
+        .filter(|quad| quad.semantic_id.0 < SHARED_FIRST_SEMANTIC)
+        .collect();
+    assert!(quads > 0 && samples > 0);
+    assert_eq!(all.len() - editor.len(), quads);
+    let total = raster_samples(&full.scene, all);
+    assert_eq!(raster_samples(&full.scene, &editor) + samples, total);
+    // Exactly enough room for the frame with the banner: drawn whole.
+    typed(app);
+    app.frame_limits.maximum_quads = all.len();
+    app.frame_limits.maximum_raster_samples = total;
+    let fitted = crate::prototype::workspace_presentation(app).unwrap();
+    assert!(banner(app).is_some());
+    // The text atlas's revision moves on with each frame; the quads and
+    // their samples do not.
+    assert_eq!(fitted.scene.quads().len(), all.len());
+    assert_eq!(raster_samples(&fitted.scene, fitted.scene.quads()), total);
+    assert!(field_drawn(&fitted.scene));
+    // One quad or one sample short: the first layout, without the banner,
+    // fits, but the frame laid out again does not once the field's share
+    // is set aside again. With no preview to leave out, the editor's own
+    // frame is refused; the field is never drawn over the budget.
+    for short in [(1, 0), (0, 1)] {
+        typed(app);
+        app.frame_limits = tilewright_scene::SceneLimits {
+            maximum_quads: all.len() - short.0,
+            maximum_raster_samples: total - short.1,
+            ..tilewright_scene::SceneLimits::default()
+        };
+        let error = crate::prototype::workspace_presentation(app)
+            .err()
+            .unwrap_or_else(|| panic!("{short:?}: fitted though one short"));
+        assert!(
+            error.contains("LimitExceeded") && !error.starts_with("shared field"),
+            "{short:?}: {error}"
+        );
+        assert!(banner(app).is_some(), "{short:?}: laid out again");
+        assert!(app.tools.shared_draft().is_some(), "the draft is kept");
     }
 }
 

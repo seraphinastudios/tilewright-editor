@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 //! `Session::applied_steps` reads the undo stack with the Action of each
-//! step, and `Session::dispatch_placing` reproduces a placement's uid.
+//! step, and the uid a placement assigned.
 //! Publishing is checked on Linux only; elsewhere World refuses it.
 #![cfg(target_os = "linux")]
 
@@ -12,7 +12,7 @@ use tilewright_editor_commands::{History, RecoveryStore};
 use tilewright_editor_document::WorldDocument;
 use tilewright_editor_preview::{PreviewLimits, loader};
 use tilewright_editor_testkit::fixture_world;
-use tilewright_editor_ui::uid::{SeededUidSource, format_uid};
+use tilewright_editor_ui::uid::SeededUidSource;
 use tilewright_editor_ui::{Action, Actor, RefusalCode, Session};
 
 fn copy_tree(source: &Path, destination: &Path) {
@@ -159,48 +159,4 @@ fn applied_steps_follow_accept_undo_redo_and_new_edits() {
     run(&mut session, Action::Accept);
     assert_eq!(actions(&session), [first, third]);
     assert_eq!(session.history().depths(), (2, 0));
-}
-
-#[test]
-fn a_placement_with_a_fixed_uid_places_exactly_it_once() {
-    let dir = tempfile::tempdir().unwrap();
-    copy_tree(&fixture_world("prototype-neutral"), dir.path());
-    let mut session = open(dir.path());
-    let fixed = format_uid([0x24; 16]);
-    let error = session
-        .dispatch_placing(label(&session, "x"), &fixed, &mut Records)
-        .unwrap_err();
-    assert_eq!(error.code(), RefusalCode::InputInvalid);
-    let error = session
-        .dispatch_placing(place(&session), "marker_9", &mut Records)
-        .unwrap_err();
-    assert_eq!(error.code(), RefusalCode::InputInvalid);
-    assert!(session.history().pending().is_none());
-    session
-        .dispatch_placing(place(&session), &fixed, &mut Records)
-        .unwrap();
-    run(&mut session, Action::Accept);
-    assert!(session.world().object(&fixed).is_some());
-    assert_eq!(
-        session
-            .applied_steps()
-            .last()
-            .unwrap()
-            .origin
-            .unwrap()
-            .placed(),
-        Some(fixed.as_str())
-    );
-    // Taken now: the one-shot source has nothing else to give.
-    let error = session
-        .dispatch_placing(place(&session), &fixed, &mut Records)
-        .unwrap_err();
-    assert_eq!(error.code(), RefusalCode::UidUnavailable);
-    // The session's own source is back.
-    let again = place(&session);
-    run(&mut session, again);
-    let sealed: Value =
-        serde_json::from_str(session.history().pending().unwrap().sealed()).unwrap();
-    let drawn = sealed["operations"][0]["object"]["uid"].as_str().unwrap();
-    assert_ne!(drawn, fixed);
 }

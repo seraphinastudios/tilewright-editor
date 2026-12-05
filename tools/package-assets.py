@@ -12,7 +12,7 @@ PREFIX = Path('crates/tilewright-editor-testkit/fixtures/prototype-neutral')
 # guides and every page they link to, so that no link between shipped
 # guides leaves the archive. Links to the design records (`../decisions/`)
 # still do; those records are not shipped.
-DOCS = ('OFFLINE-PROTOTYPE.md', 'SANDBOX.md', 'MCP-EDITING.md', 'PROPOSALS.md', 'ENGINE.md', 'MCP.md', 'CLI.md')
+DOCS = ('OFFLINE-PROTOTYPE.md', 'SANDBOX.md', 'MCP-EDITING.md', 'ENGINE.md', 'MCP.md', 'CLI.md')
 
 
 LICENSE = re.compile(rb'"license"\s*:\s*("(?:[^"\\]|\\.)*"|[^\s,}\]]+)')

@@ -8,7 +8,7 @@
 //!
 //! Choosing a favourite is choosing the same value in the catalog's own
 //! list, so it prepares exactly the action that choice prepares: nothing
-//! new is recorded, and proposals, MCP and replay are unchanged. The file's
+//! new is recorded, and the sandbox, MCP and replay are unchanged. The file's
 //! shape is strict, closed and bounded; a file that breaks it is refused as
 //! a whole, with a reason that never quotes its contents. An entry the
 //! current catalog does not grant still loads; it cannot be chosen, only
