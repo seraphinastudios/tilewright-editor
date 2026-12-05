@@ -20,9 +20,10 @@ MIT art; nothing else enters the world.
 
 `crates/tilewright-editor-preview/tests/large_worlds.rs` holds checks that
 run with the workspace's tests (the app's budget opens and shows a
-16 × 16-chunk world, past the old 256-file cap; the edit path reuses
-unchanged chunks, [below](#incremental-reload)) and a benchmark that is
-ignored by default. Run the benchmark in release:
+16 × 16-chunk world, past the old 256-file cap; the edit path gives what
+full loads give) and two benchmarks that are ignored by default: this one,
+and the reuse check [below](#incremental-reload). Run the benchmark in
+release:
 
 ```sh
 TMPDIR=/path/on/a/disk cargo test --release -p tilewright-editor-preview \
@@ -66,8 +67,11 @@ size run alone. Before is main at World 0.2.4 (full loads); after is World
 | 2,026 | 2,084 | 6.8 MB | 151 ms | 270 → 121 ms | 431 → 261 ms | 6.2 ms | 3,661 | 268 → 260 MB |
 | 8,101 | 8,159 | 26.8 MB | 665 ms | 1,176-1,210 → 427 ms | 1,933-1,948 → 1,046-1,085 ms | 7.5 ms | 3,661 | 1.0 GB |
 
-Open, scene build and quads are the same before and after (within the
-runs' spread); the 8,101-chunk row is two runs of each. The scene build
+The 170- and 2,026-chunk rows are single runs of each, and the 8,101-chunk
+row two runs of each. Open does not depend on this change: it is the same
+full indexed load before and after (the 2,026-chunk open measured 151 ms
+before and 188 ms after, single runs). Scene build and quads do not
+change either. The scene build
 and draw were measured on 2026-11-30 (renderer 0.7.2, World 0.2.2) on three
 drivers, which were within about 10% of each other, except the scene build
 on lavapipe (up to 12 ms). Draw of the same scene:
@@ -115,15 +119,29 @@ The editor uses the document's World as the base:
 | Commit: the freshness check (`current_revision`, also the session's revision and reopen checks) | full load | `load_next` from the document's World |
 | Commit: publish's check again | full load | `load_next` from the plan's World (inside World) |
 | Commit: the reopen | full indexed load | full indexed load (unchanged) |
-| Reload of an unindexed document (reports) | full load | `load_next` from its World |
+| `WorldDocument::reload` of an unindexed document (no production caller today: the reports, and the MCP server's refresh, open again with a full load) | full load | `load_next` from its World |
 
 A base loaded under other JSONC limits than the load's options takes
 nothing, with no sign. Each call uses the options the document was opened
 with, the ones its World was loaded under, so the limits always match.
-World gives no count of the chunks it takes;
-`the_edit_path_reuses_the_chunks_that_did_not_change` shows the reuse by
-time, and runs with the workspace's tests: on about 600 dense chunks the edit preview and the
-revision check take about a quarter of the full loads they replace.
+World gives no count of the chunks it takes, so
+`the_edit_path_gives_what_full_loads_give`, which runs with the
+workspace's tests, checks only that the results are the same, and
+`the_edit_path_reuses_the_chunks_that_did_not_change`, ignored by default,
+shows the reuse by time. On about 600 chunks of 64 objects it runs a full
+load and the editor's path in turn, seven rounds each, and requires the
+fastest revision check and edit preview to take under 0.6 of the fastest
+full loads they replace. It prints both ratios to standard error. Run it
+in release:
+
+```sh
+TMPDIR=/path/on/a/disk cargo test --release -p tilewright-editor-preview \
+  --test large_worlds -- --ignored --nocapture the_edit_path_reuses_the_chunks_that_did_not_change
+```
+
+On the machine above (2026-12-05), three runs gave 0.28 for the revision
+check (16-19 ms against 57-68 ms) and 0.27-0.28 for the edit preview
+(31-32 ms against 112-115 ms).
 
 ## The native app's load budget
 

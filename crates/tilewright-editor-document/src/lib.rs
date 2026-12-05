@@ -131,9 +131,11 @@ impl WorldDocument {
     /// An unindexed document reloads with World's `load_next` from its own
     /// World, under the limits that World was loaded with, so chunks whose
     /// bytes did not change are not parsed again. The result is that of a
-    /// full load. An indexed document reloads with a full indexed load:
-    /// World has no indexed `load_next`, and the World and its index must
-    /// come from one read.
+    /// full load; no production path reloads an unindexed document today
+    /// (the reports and the MCP server's refresh open again with a full
+    /// load). An indexed document reloads with a full indexed load: World
+    /// has no indexed `load_next`, and the World and its index must come
+    /// from one read.
     pub fn reload(&self) -> Result<Self, Error> {
         if self.references.is_some() {
             return Self::load(self.root.clone(), self.source.clone(), self.options, true);
