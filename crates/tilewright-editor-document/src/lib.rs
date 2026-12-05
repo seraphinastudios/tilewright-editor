@@ -17,11 +17,11 @@ use tilewright_source::{
 };
 
 /// The world format and toolkit release the editor builds against.
-pub const TOOLKIT_COMPATIBILITY: &str = "tilewright.world/1 tilewright-source/0.2.5";
+pub const TOOLKIT_COMPATIBILITY: &str = "tilewright.world/1 tilewright-source/0.2.6";
 
 /// The toolkit release alone, as the prototype's frame evidence records it:
 /// the exact version the workspace pins (tested).
-pub const TOOLKIT_VERSION: &str = "0.2.5";
+pub const TOOLKIT_VERSION: &str = "0.2.6";
 
 /// Most diagnostics opening a world reports. Past one fewer, the toolkit
 /// keeps the last place for a `source.budget` diagnostic about the rest.
@@ -128,24 +128,40 @@ impl WorldDocument {
     /// Reload the originally opened toolkit root, never re-resolving its display path.
     /// The reloaded document has a reference index when this one has.
     ///
-    /// An unindexed document reloads with World's `load_next` from its own
-    /// World, under the limits that World was loaded with, so chunks whose
-    /// bytes did not change are not parsed again. The result is that of a
-    /// full load; no production path reloads an unindexed document today
-    /// (the reports and the MCP server's refresh open again with a full
-    /// load). An indexed document reloads with a full indexed load: World
-    /// has no indexed `load_next`, and the World and its index must come
-    /// from one read.
+    /// Both reloads start from this document's own World, under the limits
+    /// that World was loaded with, so chunks whose bytes did not change are
+    /// not parsed again; every file is still read and hashed, and the result
+    /// is that of a full load. An indexed document (the History's, so the
+    /// reopen after a commit, undo or redo) reloads with World's
+    /// `load_indexed_next` from its World and the index loaded with it: the
+    /// references of the chunks taken are copied from that index, and the
+    /// new World and its index still come from one read and describe one
+    /// revision, as [`load_indexed_in`](tilewright_source::load_indexed_in)
+    /// gives them. An unindexed document reloads with World's `load_next`;
+    /// no production path reloads one today (the reports and the MCP
+    /// server's refresh open again with a full load).
     pub fn reload(&self) -> Result<Self, Error> {
-        if self.references.is_some() {
-            return Self::load(self.root.clone(), self.source.clone(), self.options, true);
-        }
-        let world = self.load_next(&Overlay::new()).map_err(Error::Invalid)?;
+        let (world, references) = match &self.references {
+            Some(references) => {
+                let (world, references) = tilewright_source::load_indexed_next(
+                    &self.source,
+                    &self.options,
+                    (&self.world, references),
+                    &Overlay::new(),
+                )
+                .map_err(Error::Invalid)?;
+                (world, Some(Arc::new(references)))
+            }
+            None => (
+                self.load_next(&Overlay::new()).map_err(Error::Invalid)?,
+                None,
+            ),
+        };
         Ok(Self {
             root: self.root.clone(),
             source: self.source.clone(),
             world: Arc::new(world),
-            references: None,
+            references,
             options: self.options,
         })
     }
