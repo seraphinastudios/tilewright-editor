@@ -1192,6 +1192,92 @@ fn an_unsupported_glyph_in_the_string_field_counts_in_the_banner() {
     }
 }
 
+/// A character the font pack lacks, typed into the open string field,
+/// brings the toolbar's unsupported-text banner: the first frame after it
+/// is laid out again with the field open. The field is prepared again and
+/// drawn in its row, and its quads and raster samples are set aside again
+/// for the frame with the banner: a budget of exactly that frame draws it
+/// whole, and one quad or one sample short refuses the editor's own frame,
+/// never the field drawn over the budget.
+#[test]
+fn a_frame_laid_out_again_reserves_the_shared_field_again() {
+    let (_temporary, mut app) = opened("Trail marker", (1280, 800), 1, |_| {});
+    let app = &mut app;
+    assert_eq!(app.unsupported_runs, 0);
+    app.tools.input("\u{e000}").unwrap();
+    // Each frame below is the first after the glyph is typed: laid out
+    // without the banner, then, the field counted, again with it.
+    let typed = |app: &mut Application| {
+        app.unsupported_runs = 0;
+        app.refresh_ui();
+        assert_eq!(banner(app), None);
+    };
+    typed(app);
+    let full = crate::prototype::workspace_presentation(app).unwrap();
+    assert!(app.unsupported_runs >= 1);
+    assert!(banner(app).is_some(), "laid out again with the banner");
+    // The field follows its row in the new layout.
+    let row = app.ui.shared_field.unwrap();
+    let clip = full.editable.as_ref().unwrap().clip;
+    #[allow(clippy::cast_precision_loss)]
+    let (left, top) = (row.x as f32, row.y as f32);
+    #[allow(clippy::cast_precision_loss)]
+    let (right, bottom) = ((row.x + row.width) as f32, (row.y + row.height) as f32);
+    assert!(
+        clip.x >= left
+            && clip.y >= top
+            && clip.x + clip.width <= right
+            && clip.y + clip.height <= bottom,
+        "the field is drawn in its row {row:?}, not at {clip:?}"
+    );
+    let field = crate::prototype::prepare_shared_field(app)
+        .unwrap()
+        .unwrap();
+    let (quads, samples) = (field.quads(), field.raster_samples());
+    let all = full.scene.quads();
+    let editor: Vec<_> = all
+        .iter()
+        .copied()
+        .filter(|quad| quad.semantic_id.0 < SHARED_FIRST_SEMANTIC)
+        .collect();
+    assert!(quads > 0 && samples > 0);
+    assert_eq!(all.len() - editor.len(), quads);
+    let total = raster_samples(&full.scene, all);
+    assert_eq!(raster_samples(&full.scene, &editor) + samples, total);
+    // Exactly enough room for the frame with the banner: drawn whole.
+    typed(app);
+    app.frame_limits.maximum_quads = all.len();
+    app.frame_limits.maximum_raster_samples = total;
+    let fitted = crate::prototype::workspace_presentation(app).unwrap();
+    assert!(banner(app).is_some());
+    // The text atlas's revision moves on with each frame; the quads and
+    // their samples do not.
+    assert_eq!(fitted.scene.quads().len(), all.len());
+    assert_eq!(raster_samples(&fitted.scene, fitted.scene.quads()), total);
+    assert!(field_drawn(&fitted.scene));
+    // One quad or one sample short: the first layout, without the banner,
+    // fits, but the frame laid out again does not once the field's share
+    // is set aside again. With no preview to leave out, the editor's own
+    // frame is refused; the field is never drawn over the budget.
+    for short in [(1, 0), (0, 1)] {
+        typed(app);
+        app.frame_limits = tilewright_scene::SceneLimits {
+            maximum_quads: all.len() - short.0,
+            maximum_raster_samples: total - short.1,
+            ..tilewright_scene::SceneLimits::default()
+        };
+        let error = crate::prototype::workspace_presentation(app)
+            .err()
+            .unwrap_or_else(|| panic!("{short:?}: fitted though one short"));
+        assert!(
+            error.contains("LimitExceeded") && !error.starts_with("shared field"),
+            "{short:?}: {error}"
+        );
+        assert!(banner(app).is_some(), "{short:?}: laid out again");
+        assert!(app.tools.shared_draft().is_some(), "the draft is kept");
+    }
+}
+
 /// A zone draft's field is compiled first and the editor's frame fitted to
 /// leave its quads and raster samples free, as for the string field.
 #[test]
