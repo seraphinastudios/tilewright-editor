@@ -45,7 +45,8 @@ python3 tools/provision-sandbox.py --mcp \
 ```
 
 The helper is the one of [docs/SANDBOX.md](SANDBOX.md#starting-a-sandbox),
-with the same checks, copy, receipt and descriptors; `--mcp` only makes it
+with the same checks, copy (or git worktree, with `--repository`,
+`--base` and `--world-path`), receipt and descriptors; `--mcp` only makes it
 replace itself with `tilewright-editor sandbox-mcp` instead of
 `tilewright-editor sandbox`, with the same options. It prints nothing on
 standard output, so the server's protocol owns standard output from its
@@ -56,7 +57,8 @@ configuration of stdio servers, for example `{"command": "python3",
 "args": ["/path/to/tools/provision-sandbox.py", "--mcp", "--world",
 "/path/to/world", "--destination-parent", "/absolute/private/sandboxes",
 "--actor", "agent:example", "--editor", "/path/to/tilewright-editor"]}`.
-Every start makes a new sandbox under the parent; one server process
+Every start makes a new sandbox under the parent (with the git options,
+a new worktree on a new branch each time); one server process
 serves one sandbox. The actor is the operator's choice, never the
 client's. Remove old sandboxes by hand; nothing deletes them.
 
@@ -75,7 +77,8 @@ the client ends the session by closing the server's standard input (or its
 output), and the server exits with status 0. Once a step was published,
 the sandbox's recovery store holds records and the sandbox cannot be
 started again, by this server or the runner. What was published stays in the sandbox's world copy, which stays on
-disk for the person to review.
+disk for the person to review; in a worktree sandbox, `git status` and
+`git diff` in its checkout show it ([docs/SANDBOX.md](SANDBOX.md#a-sandbox-that-is-a-git-worktree)).
 
 ## Protocol
 

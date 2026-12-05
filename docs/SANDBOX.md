@@ -1,7 +1,9 @@
 # Agent sandboxes
 
-An agent edits a world only in its own sandbox: a fresh private copy that
-the provisioning helper makes for one run. There it edits through the
+An agent edits a world only in its own sandbox: a fresh private copy, or
+a fresh git worktree of the content repository
+([below](#a-sandbox-that-is-a-git-worktree)), that the provisioning
+helper makes for one run. There it edits through the
 same editing engine the desktop uses, under the same grants, and each
 edit, undo and redo is published into the sandbox's copy, `world/`, at
 once. What it published stays there; a person reviews the difference
@@ -41,7 +43,11 @@ from the operator's flag, and the name a client gives itself is only an
 untrusted label. On 2026-12-03 the owner dropped the proposal an agent
 submitted from its sandbox: the person reviews the sandbox copy's
 difference instead, and each edit is published at once, with no review
-step ([ADR 0013](../decisions/0013-no-review-step.md)).
+step ([ADR 0013](../decisions/0013-no-review-step.md)). On 2026-12-05
+the owner decided that a sandbox can be a git worktree of the content
+repository, that nothing commits (the worktree's `git status` and
+`git diff` are the record), and that plain git shows the difference, with
+no editor view; a private copy stays for worlds that are not in git.
 
 ## Starting a sandbox
 
@@ -59,7 +65,10 @@ that starts its server: every start makes a new sandbox.
 | Option | |
 |---|---|
 | `--destination-parent DIR` | An existing directory on persistent local storage. Each start makes a new child of it. |
-| `--world DIR` | The world to copy, as data. It is only read. |
+| `--world DIR` | The world to copy, as data. It is only read. Give this, or the three git options below. |
+| `--repository DIR` | Instead of `--world`: the top of a git work tree; the sandbox is a new worktree of it ([below](#a-sandbox-that-is-a-git-worktree)). Needs `--base` and `--world-path`. |
+| `--base REF` | With `--repository`: the commit the worktree starts at, any name git resolves to a commit. |
+| `--world-path SUBDIR` | With `--repository`: the world's directory in the repository, relative and normalised (no empty, `.` or `..` part, no trailing slash, never `.git`). The runner edits it. |
 | `--actor agent:<name>` | The actor of every step: `agent:` and a name, 1 to 256 printable ASCII characters in all, not ending with a space (the engine's actor rule, with the prefix required, so a sandbox step can never pass for a person's). |
 | `--client-label TEXT` | Optional. An untrusted label, 1 to 256 bytes of UTF-8, recorded in the receipt and reported by the runner's `status` as given, escaped. It is never an actor. |
 | `--editor PATH` | The trusted editor executable. Without it the helper makes the sandbox and stops. |
@@ -104,7 +113,9 @@ given instead). A refusal is one line on standard error, its detail
 escaped the same way, and a non-zero exit.
 
 A sandbox is never reused, adopted or deleted, not even after a failure
-part-way: what was made is kept for inspection. Remove old sandboxes by
+part-way: what was made is kept for inspection. (A worktree sandbox that
+fails before the runner starts is rolled back instead,
+[below](#making-it).) Remove old sandboxes by
 hand when they are no longer wanted.
 
 ```text
@@ -114,7 +125,8 @@ sandbox-20261115T182752Z-48f54df1c1ee2413/
   recovery/           the inverse of every published change
 ```
 
-The receipt (`tilewright.sandbox-provision/1`) records the platform, the
+The receipt of a copy (`tilewright.sandbox-provision/1`, unchanged by
+the worktree option) records the platform, the
 identity of the three directories (device, inode, owner, mode and mount),
 what was copied (files and bytes), the actor and the label. Its SHA-256 is
 the `receipt` the runner's `status` reports, which ties a run to its
@@ -122,6 +134,196 @@ receipt. The prototype helper's `--proposal` option and its receipt's
 `proposal` member were removed with the proposals
 ([ADR 0013](../decisions/0013-no-review-step.md)); its receipt is
 otherwise unchanged.
+
+## A sandbox that is a git worktree
+
+```sh
+python3 tools/provision-sandbox.py \
+  --repository /path/to/content-repository --base main \
+  --world-path worlds/example \
+  --destination-parent /absolute/private/sandboxes \
+  --actor agent:example --editor target/debug/tilewright-editor
+```
+
+With `--repository`, `--base` and `--world-path` in place of `--world`,
+the sandbox's world is a new git worktree of the content repository, on a
+new branch, and the runner edits the world path inside it. Each edit, undo
+and redo is published into the worktree's files at once, as into a copy.
+Nothing commits: the worktree's `git status` and `git diff` are the
+record of what the agent published, and the person, or the agent's
+harness, commits it and opens a pull request in the content repository.
+The runner and its protocol do not change, and with `--mcp` the MCP
+editing server works the same way.
+
+### Git never writes the checkout
+
+A repository's configuration can name commands for git to run: hooks, an
+fsmonitor, filter drivers, transports. It can do so conditionally, too,
+for example through an `includeIf` that only matches inside a new
+worktree or on an `agent/` branch, so a list of settings to switch off
+cannot be complete. The helper therefore never asks git to do anything
+that could run one of them. Git only:
+
+- reads: `rev-parse`, `for-each-ref`, `ls-tree`, `cat-file --batch`
+  (without `--filters`, so a blob's bytes as stored) and `check-attr`;
+- registers the worktree and its branch: `worktree add --no-checkout`,
+  which writes only the checkout's `.git` file;
+- writes the checkout's index: `read-tree COMMIT`, without `-u`, so no
+  file in the work tree is read or written;
+- after a late failure, removes what the run made: `worktree remove
+  --force` (which, forced, checks no status) and `branch -D`.
+
+The helper writes every file of the commit itself, from `cat-file`'s
+bytes. Every git command also has a fixed argument list, never a shell,
+with `--` before paths and `--end-of-options` before the base, and runs
+with umask 077, its output read as it comes and bounded (64 MiB; nothing
+reaches the helper's standard output), and a clean environment: none of
+the caller's variables (no `GIT_DIR`, `GIT_WORK_TREE` or other `GIT_*`),
+no system or global configuration, no replace objects, no lazy fetch
+(`GIT_NO_LAZY_FETCH`) and no transport at all (`GIT_ALLOW_PROTOCOL`
+empty, which a repository's `protocol.<name>.allow` cannot widen), and a
+fixed identity for the branch's reflog. As defence in depth, settings
+given on its command line (`GIT_CONFIG_COUNT`), which win over the
+repository's own and its includes, switch off hooks
+(`core.hooksPath=/dev/null`), the fsmonitor, sparse checkout, credential
+helpers, automatic maintenance and submodule recursion.
+
+Because files are written as stored, nothing of the repository's
+checkout conversions applies: no filter, and no `core.autocrlf`,
+`core.eol`, `text` or `eol` (a file keeps the line endings it is stored
+with). The person's own git looks at every file again later (the index
+is written without the files' status, so the first `git status` reads
+each one) and would clean or re-encode a file whose stored bytes are not
+its checked-out form, showing changes the agent never made. So a
+repository is refused if any file in its tree has a `filter` attribute,
+except `filter=lfs` outside the world (cleaning a stored LFS pointer
+gives the same pointer), or a `working-tree-encoding`; a world file is
+refused with any filter, LFS among them. Line-ending conversions are
+not refused: a file stored with LF shows no change, but one stored with
+CRLF and marked `text` shows as modified in the person's `git status`,
+as it does in a plain `git worktree add` of the same commit.
+
+### Checks before anything is created
+
+Besides what it checks for a copy (and, for both, that the editor is an
+executable file), the helper checks:
+
+- that it runs on Python 3.11 or later and git 2.40 or later
+  (`shutil.rmtree` on a descriptor for a rollback, and
+  `git check-attr --source`);
+- that the repository is the top of a git work tree, and that the base
+  resolves to a commit (it is resolved once, and everything after uses
+  the commit);
+- the commit's whole tree, from one bounded listing: every path one git
+  itself would put in an index (as observed of git's own path check,
+  with its default NTFS protection: no empty, `.` or `..` part, no
+  `.git` or `git~1` in any case, nor followed by spaces, dots or an NTFS
+  stream `:...`, also as a part between backslashes, and no link named
+  `.gitmodules` or one of its short names), no path twice, at most 128 parts, links at most 4,095 bytes,
+  and no object missing (a missing object is refused as an incomplete
+  repository; it is never fetched). The listing is read up to 64 MiB,
+  so a repository of more than about 600,000 entries is refused too;
+- every file's `filter` and `working-tree-encoding` attributes at the
+  commit, as above (`git check-attr`, which runs nothing);
+- that the world path is valid and is a directory at that commit,
+  holding only regular files and directories within the copy's limits
+  (65,536 entries, 65,536 files, 160 MiB counted as the stored blobs'
+  bytes, 32 levels), with no link, no submodule, no Git LFS pointer and
+  no file with a `filter` attribute;
+- that the new branch's name is free (no branch has it, and none is
+  named as a directory or file of its path);
+- that the destination parent is not inside the repository's work tree
+  or its git directories.
+
+Links and submodules elsewhere in the repository are written as git
+writes them: a link as a link, a submodule as an empty directory.
+
+### Making it
+
+Then it makes the sandbox as for a copy, with `checkout/` and `recovery/`
+in it, and:
+
+1. runs `git worktree add --no-checkout -b BRANCH -- <sandbox>/checkout
+   COMMIT`, on the new branch `agent/<name>/<UTC time>-<8 hex digits>`
+   (`<name>` is the actor's name with every character but letters,
+   digits, `_` and `-` made `-`, at most 64 characters, or `agent` if
+   none is left), and checks, through the descriptor it holds, that git's
+   `.git` file is all that appeared in the directory it made;
+2. checks the attributes again from the checkout, so that what the
+   person's git will see there (a conditional include, for example, that
+   only matches in the checkout) is checked too;
+3. writes the commit's tree into `checkout/` through descriptors, never
+   following a link: directories 0700, files new (exclusive create) 0600,
+   or 0700 for a file stored as executable, so git sees no mode change,
+   as World's transactions need (they refuse files that reach different
+   audiences); then syncs every file and directory;
+4. runs `git read-tree COMMIT` in the checkout for its index, and checks
+   that HEAD and the branch are at the commit;
+5. passes `<sandbox>/checkout/<world path>`, opened through descriptors
+   one directory at a time, to the runner as its world, with
+   `recovery/`.
+
+Every directory it makes is set to 0700 whatever the caller's umask.
+
+If any of this, or anything up to starting the runner (the runner's
+`exec` among it), fails, the helper rolls back what this run made, and
+only that: the worktree entry and its checkout, the branch (if it still
+points at the base commit), and the sandbox's child. It first opens the
+destination parent again by path, and checks that it, the sandbox's
+child and its `checkout/` are each the directory this run made; if one
+is not, it removes nothing, not even the worktree entry or the branch,
+and says so. The refusal says `refused and rolled back`, what was
+removed, and what was left.
+
+A limit: the helper holds the sandbox's directories by descriptor, but
+git is given the checkout's path. A process running as the same user
+that swaps one of the path's directories in the instant between the two
+could make git register the worktree elsewhere; the helper then finds no
+`.git` file in the directory it holds and refuses. Its rollback checks
+the directories' identities first: if the path still leads to the other
+place, it removes nothing and says so; if it leads back to the run's
+own directories, the rollback goes on by path, and the refusal names
+whatever git would not remove. In the instant between that check and
+`git worktree remove --force`, the same swap could still point git at
+the other place. This is the same-user boundary the rest of this
+page describes.
+
+The receipt is `tilewright.sandbox-provision/2`. It records what `/1`
+does, with the roots `session`, `checkout`, `world` (the world path in
+the checkout) and `recovery`, and in place of `copy`:
+
+- `git`: `repository` (the repository's path), `base` (the resolved
+  commit), `branch`, `world_path` and `checkout` (`checkout`, the
+  checkout's name in the sandbox);
+- `world`: the world path's files and their bytes, counted as the stored
+  blobs' sizes.
+
+```text
+sandbox-20261205T182752Z-48f54df1c1ee2413/
+  provision.json      the receipt
+  checkout/           the worktree; the runner edits checkout/<world path>
+  recovery/           the inverse of every published change
+```
+
+### What a worktree sandbox leaves
+
+Besides the sandbox, a worktree sandbox leaves its branch and an entry in
+the repository's `git worktree list`. Nothing removes any of them after
+a run that started (only a failure before the runner starts is rolled
+back). To review and remove one by hand:
+
+```sh
+git -C <sandbox>/checkout status        # what the agent published
+git -C <sandbox>/checkout diff
+# ... commit it, or not ...
+git -C <repository> worktree remove --force <sandbox>/checkout
+git -C <repository> branch -D <branch>  # once nothing needs it
+rm -r <sandbox>                         # the receipt and recovery/
+```
+
+`--force` is needed when the checkout has changes git has not committed.
+If the sandbox was removed first, `git -C <repository> worktree prune`
+removes the stale entry.
 
 ## The runner
 
@@ -384,19 +586,32 @@ person's review of the difference is the safeguard against it.
   runner at a used or shared tree fails before anything is read.
 - **Every edit publishes into the copy.** As in the prototype, through World's
   transactions under the session's retained root.
-- **Nothing else.** The runner writes only in `world/` and `recovery/`;
-  the helper writes `provision.json` and the copy.
+- **Nothing else.** The runner writes only in its world (`world/`, or
+  the world path in `checkout/`) and `recovery/`; the helper writes
+  `provision.json` and the copy, or makes the worktree and its branch.
 
 Tests: `tools/test_sandbox_provision.py` (fresh unique children, refusals
 before any state, nothing on standard output, the receipt, the
-descriptors and streams the runner gets); the `tilewright-editor-sandbox`
+descriptors and streams the runner gets; and for a worktree sandbox, on a
+repository the test makes: the commit, the branch and the private modes,
+that `git diff` shows exactly what the runner wrote, that the source
+repository's work tree and branches are untouched, every refusal before
+any state (invalid paths, NTFS names, links, submodules, LFS pointers,
+filter and encoding attributes anywhere, missing objects, the limits at
+their boundaries, an editor that cannot run), modes under a restrictive
+umask, that a
+hostile repository configuration, conditional includes among it, runs no
+hook, filter or fsmonitor and fetches nothing, and that a late failure
+is rolled back); the `tilewright-editor-sandbox`
 crate's tests (every request, the Action JSON form's round trips and
 refusals, the engine's refusals, malformed and oversized lines, hostile
 world text, an edit of a large file (past the size limit the removed review once had), cut replies, the recovery store's refusals,
 random lines that each get exactly one reply); and
 `crates/tilewright-editor-app/tests/sandbox.rs`, which provisions a
 sandbox, drives the binary over its streams, and checks that what it
-published is in the sandbox's copy and the source is untouched.
+published is in the sandbox's copy and the source is untouched, and then
+does the same in a worktree sandbox, where `git status` and `git diff`
+show what was published.
 
 ## A short session
 
@@ -415,5 +630,6 @@ Trimmed (`…` for digests):
 
 ## Not here
 
-A blocked session's Reopen (start a new sandbox instead); pointing a
-sandbox at a git worktree; Windows and macOS editing.
+A blocked session's Reopen (start a new sandbox instead); commits or
+pushes by the helper or the runner; a view of the difference in the
+desktop; Windows and macOS editing.

@@ -58,7 +58,8 @@ Three pull requests, in order, because they share files:
    and `pending.exists` codes if nothing uses them. ADR 0002's review gate
    goes with pull requests 2 and 3.
 
-Pointing a sandbox at a git worktree is later work.
+Pointing a sandbox at a git worktree was later work; see
+[Sandbox as a git worktree](#sandbox-as-a-git-worktree-2026-12-05).
 
 ## Coordinator decisions for pull request 1, 2026-12-03
 
@@ -166,8 +167,65 @@ These are easy to revisit.
   layout pass is gone: that pass changes only the toolbar banner and the
   status words, never the field's row.
 
+## Sandbox as a git worktree, 2026-12-05
+
+The owner decided on 2026-12-05: the provisioning helper's sandbox can be
+a git worktree of the content repository (`--repository`, `--base`,
+`--world-path`), and the private copy stays for worlds that are not in
+git; nothing commits, so the worktree's `git status` and `git diff` are
+the record and the person or the agent's harness commits; plain git
+shows the difference, with no editor view. The coordinator's design
+points, easy to revisit
+([docs/SANDBOX.md](../docs/SANDBOX.md#a-sandbox-that-is-a-git-worktree)
+has the details):
+
+- **The runner keeps its rules.** Only the Python helper runs git; the
+  runner protocol does not change, and `--mcp` works the same way.
+- **Git never writes the checkout.** A repository's configuration can
+  make git run commands (hooks, an fsmonitor, filter drivers,
+  transports), also conditionally, through an `includeIf` that matches
+  only in a new worktree or on an `agent/` branch; a first design that
+  switched settings off by name was shown to miss such a filter in
+  review. So git runs only plumbing that applies no filter and writes no
+  work-tree file: `rev-parse`, `for-each-ref`, `ls-tree`, `cat-file
+  --batch`, `check-attr`, `worktree add --no-checkout`, `read-tree`
+  without `-u`, and for a rollback `worktree remove --force` and
+  `branch -D`. The helper writes every file of the commit itself, as
+  stored, through descriptors (directories 0700, files 0600 or 0700 when
+  executable, since World refuses a transaction whose files reach
+  different audiences). Git runs with a clean environment, no transport
+  (`GIT_ALLOW_PROTOCOL` empty), no lazy fetch, umask 077 and bounded
+  output; hooks, fsmonitor and the rest are switched off on its command
+  line as defence in depth. Checkout conversions do not apply, so a
+  repository with a `filter` attribute anywhere (but `filter=lfs`
+  outside the world) or a `working-tree-encoding` is refused: the
+  person's git would clean or re-encode those files and show changes the
+  agent never made. The attributes are checked before anything is made
+  and again from the new checkout.
+- **Everything is checked before anything is created:** the repository,
+  the commit, every path of the commit's tree (as git's own path check
+  with NTFS protection, at most 128 parts, nothing missing), the world
+  path (a tree at the commit, within the copy's limits, with no link,
+  submodule, Git LFS pointer or filter attribute), the editor
+  (executable), Python 3.11 and git 2.40, the free branch name and where
+  the sandbox goes (on persistent local storage, not inside the
+  repository or its git directories).
+- **A late failure rolls back** what that run made (its worktree entry
+  and checkout, its branch, its sandbox child) and names anything it
+  could not remove. A run that started is never removed automatically.
+- **The branch is `agent/<name>/<UTC time>-<8 hex digits>`**, from the
+  operator's actor, sanitised to a valid branch name.
+- **Receipt `/2` only for worktrees.** A worktree sandbox's receipt is
+  `tilewright.sandbox-provision/2`, with the repository, the resolved
+  base commit, the branch and the world path; a copy's stays `/1`, byte
+  for byte as before.
+- **What a run leaves:** the sandbox, its branch and its `git worktree
+  list` entry; the docs say how to remove them by hand. Recovery stays in `<sandbox>/recovery/`, outside the
+  checkout.
+- **The prototype helper does not change.**
+
 ## Not decided here
 
-How a sandbox becomes a git worktree, how the difference is shown to a
-person, and anything of the game's or another project's review guidance,
-which is theirs to change.
+A view of the difference in the desktop, commits by the helper, and
+anything of the game's or another project's review guidance, which is
+theirs to change.
