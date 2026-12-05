@@ -3,7 +3,7 @@
 
 //! Zone management through Session, History and the World undo check: a
 //! display name, a parent, a new zone and the deletion of an unused zone are
-//! each one reviewed transaction on `planes/<p>/zones.jsonc`, granted only by
+//! each one transaction on `planes/<p>/zones.jsonc`, granted only by
 //! `editing.zones.manage` and undone byte for byte. Zone ids are fixed.
 use std::{fs, path::Path};
 use tilewright_editor_commands::{History, RecoveryStore};
@@ -100,10 +100,18 @@ fn delete(session: &Session, zone: &str) -> Action {
         expected: revision(session),
     }
 }
-fn operations(session: &Session) -> Vec<serde_json::Value> {
-    let sealed: serde_json::Value =
-        serde_json::from_str(session.history().pending().unwrap().sealed()).unwrap();
-    sealed["operations"].as_array().unwrap().clone()
+/// The operations and notes of the change the session prepares for
+/// `action`, which it does not publish.
+fn prepare(session: &mut Session, action: Action) -> (Vec<serde_json::Value>, Vec<String>) {
+    session
+        .dry_run(action, |prepared| {
+            let sealed: serde_json::Value = serde_json::from_str(prepared.change.sealed()).unwrap();
+            (
+                sealed["operations"].as_array().unwrap().clone(),
+                prepared.notes.to_vec(),
+            )
+        })
+        .unwrap()
 }
 /// Build the action first, then borrow the session mutably.
 macro_rules! refused {
@@ -113,15 +121,15 @@ macro_rules! refused {
     }};
 }
 #[cfg(target_os = "linux")]
-macro_rules! accept_undo_redo {
+macro_rules! publish_undo_redo {
     ($root:expr, $session:expr, $action:expr, $files:expr $(,)?) => {{
         let action = $action;
-        accept_undo_redo_now($root, $session, action, $files)
+        publish_undo_redo_now($root, $session, action, $files)
     }};
 }
 
 /// Dispatch `action` and expect a refusal containing `reason`, with nothing
-/// pending and the session ready.
+/// prepared and the session ready.
 fn refused_now(session: &mut Session, action: Action, reason: &str) -> String {
     let mut records = Records::default();
     let error = session
@@ -165,38 +173,13 @@ fn management_needs_the_manage_grant_and_paint_alone_is_not_enough() {
     // With the grant (the fixture's), the same rename prepares.
     let (_dir, mut session) = fixture();
     assert!(session.catalog().editing().zones.manage);
-    session
-        .dispatch(
-            rename(&session, "meadow", Some("Open meadow")),
-            &mut Records::default(),
-        )
-        .unwrap();
-    assert_eq!(session.status().phase, SessionPhase::Pending);
+    let action = rename(&session, "meadow", Some("Open meadow"));
+    session.dry_run(action, |_| ()).unwrap();
 }
 
 #[test]
-fn a_pending_change_fences_management_and_a_stale_revision_is_refused() {
+fn a_stale_revision_and_another_plane_are_refused() {
     let (_dir, mut session) = fixture();
-    let mut records = Records::default();
-    session
-        .dispatch(
-            rename(&session, "meadow", Some("Open meadow")),
-            &mut records,
-        )
-        .unwrap();
-    let sealed = session.history().pending().unwrap().sealed().to_owned();
-    for action in [
-        rename(&session, "path", Some("Wide path")),
-        reparent(&session, "path", Some("meadow")),
-        create(&session, "grove", None, None),
-        delete(&session, "meadow.pond"),
-    ] {
-        let error = session.dispatch(action, &mut records).unwrap_err();
-        assert!(error.to_string().contains("Accept or Cancel"), "{error}");
-        // The reviewed diff is untouched.
-        assert_eq!(session.history().pending().unwrap().sealed(), sealed);
-    }
-    session.dispatch(Action::Cancel, &mut records).unwrap();
     // An author's revision from before another change is stale.
     let mut stale = rename(&session, "path", Some("Wide path"));
     if let Action::RenameZone { expected, .. } = &mut stale {
@@ -232,21 +215,14 @@ fn an_external_edit_and_a_failed_expect_guard_prepare_nothing() {
     // The operation Session writes carries the committed name as `expect`;
     // the same operation with a guard that does not hold is refused by
     // World as a whole.
-    let mut records = Records::default();
-    session
-        .dispatch(
-            rename(&session, "meadow", Some("Open meadow")),
-            &mut records,
-        )
-        .unwrap();
-    let operation = operations(&session)[0].clone();
+    let action = rename(&session, "meadow", Some("Open meadow"));
+    let operation = prepare(&mut session, action).0[0].clone();
     assert_eq!(operation["op"], "set");
     assert_eq!(operation["expect"], "Quiet meadow");
     assert_eq!(
         operation["pointer"],
         serde_json::json!(["zones", {"id": "meadow"}, "name"])
     );
-    session.dispatch(Action::Cancel, &mut records).unwrap();
     let mut conflicting = serde_json::json!({
         "format": "tilewright.transaction/1",
         "title": "Editor semantic action",
@@ -274,10 +250,8 @@ fn an_external_edit_and_a_failed_expect_guard_prepare_nothing() {
             .push(serde_json::json!({"id": "spare", "name": "Spare"}));
         fs::write(path, serde_json::to_vec_pretty(&zones).unwrap()).unwrap();
     });
-    fresh
-        .dispatch(delete(&fresh, "spare"), &mut records)
-        .unwrap();
-    let operation = operations(&fresh)[0].clone();
+    let action = delete(&fresh, "spare");
+    let operation = prepare(&mut fresh, action).0[0].clone();
     assert_eq!(operation["op"], "remove");
     assert_eq!(
         operation["expect"],
@@ -286,10 +260,10 @@ fn an_external_edit_and_a_failed_expect_guard_prepare_nothing() {
 }
 
 #[cfg(target_os = "linux")]
-/// Accept, undo and redo `action`; every step publishes one recovery record,
+/// Publish, undo and redo `action`; every step publishes one recovery record,
 /// the result loads as a valid World and each undo restores `files` byte for
 /// byte (an absent file reads as `None`).
-fn accept_undo_redo_now(
+fn publish_undo_redo_now(
     root: &Path,
     session: &mut Session,
     action: Action,
@@ -305,11 +279,11 @@ fn accept_undo_redo_now(
     let original = read();
     session.dispatch(action, &mut records).unwrap();
     assert!(
-        session.history().pending().is_some(),
+        session.history().pending().is_none(),
         "{}",
         session.status()
     );
-    session.dispatch(Action::Accept, &mut records).unwrap();
+    assert_eq!(session.status().phase, SessionPhase::Ready);
     assert_eq!(records.0.len(), 1, "one change retains one inverse");
     let changed = read();
     assert_ne!(changed, original);
@@ -317,10 +291,8 @@ fn accept_undo_redo_now(
     tilewright_source::load(root).unwrap();
     open(root);
     session.dispatch(Action::Undo, &mut records).unwrap();
-    session.dispatch(Action::Accept, &mut records).unwrap();
     assert_eq!(read(), original, "undo is byte-exact");
     session.dispatch(Action::Redo, &mut records).unwrap();
-    session.dispatch(Action::Accept, &mut records).unwrap();
     assert_eq!(read(), changed, "redo is byte-exact");
     assert_eq!(records.0.len(), 3);
     changed
@@ -333,7 +305,7 @@ fn display_names_are_set_added_and_removed_with_guards_and_undo_byte_for_byte() 
     let root = dir.path().to_owned();
     let mut records = Records::default();
     // A named zone: one guarded `set`.
-    let changed = accept_undo_redo!(
+    let changed = publish_undo_redo!(
         &root,
         &mut session,
         rename(&session, "meadow", Some("Open meadow")),
@@ -346,13 +318,8 @@ fn display_names_are_set_added_and_removed_with_guards_and_undo_byte_for_byte() 
         Some("Open meadow")
     );
     // An unnamed zone: an absent test and a `set` that adds the member.
-    session
-        .dispatch(
-            rename(&session, "meadow.pond", Some("Still pond")),
-            &mut records,
-        )
-        .unwrap();
-    let ops = operations(&session);
+    let action = rename(&session, "meadow.pond", Some("Still pond"));
+    let (ops, notes) = prepare(&mut session, action);
     assert_eq!(
         (ops[0]["op"].as_str(), ops[0]["absent"].as_bool()),
         (Some("test"), Some(true))
@@ -360,16 +327,12 @@ fn display_names_are_set_added_and_removed_with_guards_and_undo_byte_for_byte() 
     assert_eq!(ops[1]["op"], "set");
     assert!(ops[1].get("expect").is_none());
     assert!(
-        session
-            .pending_warnings()
-            .contains(&"Names zone meadow.pond 'Still pond'.".to_owned()),
-        "{:?}",
-        session.pending_warnings()
+        notes.contains(&"Names zone meadow.pond 'Still pond'.".to_owned()),
+        "{notes:?}"
     );
-    session.dispatch(Action::Cancel, &mut records).unwrap();
     // An empty name is no name: the member is removed, and the zone shows
     // the name its parents give it, if any.
-    let changed = accept_undo_redo!(
+    let changed = publish_undo_redo!(
         &root,
         &mut session,
         rename(&session, "path", Some("")),
@@ -377,20 +340,17 @@ fn display_names_are_set_added_and_removed_with_guards_and_undo_byte_for_byte() 
     );
     let text = String::from_utf8(changed[0].clone().unwrap()).unwrap();
     assert!(!text.contains("Stone path"), "{text}");
-    session
-        .dispatch(rename(&session, "meadow", None), &mut records)
-        .unwrap();
-    assert_eq!(operations(&session)[0]["op"], "remove");
-    assert_eq!(operations(&session)[0]["expect"], "Open meadow");
+    let action = rename(&session, "meadow", None);
+    let (ops, notes) = prepare(&mut session, action);
+    assert_eq!(ops[0]["op"], "remove");
+    assert_eq!(ops[0]["expect"], "Open meadow");
     assert!(
-        session.pending_warnings().contains(
+        notes.contains(
             &"Removes the display name 'Open meadow' of zone meadow; it shows no display name."
                 .to_owned()
         ),
-        "{:?}",
-        session.pending_warnings()
+        "{notes:?}"
     );
-    session.dispatch(Action::Cancel, &mut records).unwrap();
     // The same name, and no name for an unnamed zone, change nothing.
     refused!(
         &mut session,
@@ -442,7 +402,7 @@ fn parents_change_with_guards_and_cycles_and_unknown_parents_are_refused_by_sess
     assert!(zone(&session, "meadow.pond.reeds").is_some());
     let mut records = Records::default();
     // A top-level zone gets a parent: an absent test and a `set`.
-    let changed = accept_undo_redo!(
+    let changed = publish_undo_redo!(
         &root,
         &mut session,
         reparent(&session, "path", Some("meadow")),
@@ -452,31 +412,20 @@ fn parents_change_with_guards_and_cycles_and_unknown_parents_are_refused_by_sess
     assert!(text.contains("\"parent\": \"meadow\""), "{text}");
     // Another parent: a guarded `set`; and back to the top level: a
     // guarded `remove`.
-    session
-        .dispatch(
-            reparent(&session, "meadow.pond.reeds", Some("path")),
-            &mut records,
-        )
-        .unwrap();
-    let ops = operations(&session);
+    let action = reparent(&session, "meadow.pond.reeds", Some("path"));
+    let (ops, notes) = prepare(&mut session, action);
     assert_eq!(
         (ops[0]["op"].as_str(), ops[0]["expect"].as_str()),
         (Some("set"), Some("meadow.pond"))
     );
-    assert!(
-        session
-            .pending_warnings()
-            .contains(&"Moves zone meadow.pond.reeds under path.".to_owned())
-    );
-    session.dispatch(Action::Cancel, &mut records).unwrap();
-    accept_undo_redo!(
+    assert!(notes.contains(&"Moves zone meadow.pond.reeds under path.".to_owned()));
+    publish_undo_redo!(
         &root,
         &mut session,
         reparent(&session, "meadow.pond", None),
         &[ZONES],
     );
     session.dispatch(Action::Undo, &mut records).unwrap();
-    session.dispatch(Action::Accept, &mut records).unwrap();
     // Session refuses a cycle on its own, whatever list the UI offered:
     // itself, a child and a grandchild.
     for parent in ["meadow", "meadow.pond", "meadow.pond.reeds"] {
@@ -513,12 +462,11 @@ fn parents_change_with_guards_and_cycles_and_unknown_parents_are_refused_by_sess
             &mut records,
         )
         .unwrap();
-    session.dispatch(Action::Accept, &mut records).unwrap();
     session
         .dispatch(rename(&session, "meadow.pond.reeds", None), &mut records)
         .unwrap();
     assert_eq!(
-        session.pending_warnings(),
+        session.notes(),
         [
             "Removes the display name 'Reeds' of zone meadow.pond.reeds; it shows 'Quiet meadow' from zone meadow."
         ]
@@ -531,13 +479,8 @@ fn a_new_zone_is_inserted_at_the_end_and_can_be_painted() {
     let (dir, mut session) = fixture();
     let root = dir.path().to_owned();
     let mut records = Records::default();
-    session
-        .dispatch(
-            create(&session, "meadow.grove", Some("Grove"), Some("meadow")),
-            &mut records,
-        )
-        .unwrap();
-    let ops = operations(&session);
+    let action = create(&session, "meadow.grove", Some("Grove"), Some("meadow"));
+    let (ops, notes) = prepare(&mut session, action);
     assert_eq!(ops.len(), 2);
     assert_eq!(ops[0]["op"], "test");
     assert_eq!(
@@ -548,11 +491,10 @@ fn a_new_zone_is_inserted_at_the_end_and_can_be_painted() {
     assert_eq!(ops[1]["op"], "insert");
     assert_eq!(ops[1]["pointer"], serde_json::json!(["zones", 3]));
     assert_eq!(
-        session.pending_warnings(),
+        notes,
         ["Creates zone meadow.grove under meadow, named 'Grove'."]
     );
-    session.dispatch(Action::Cancel, &mut records).unwrap();
-    let changed = accept_undo_redo!(
+    let changed = publish_undo_redo!(
         &root,
         &mut session,
         create(&session, "meadow.grove", Some("Grove"), Some("meadow")),
@@ -584,7 +526,6 @@ fn a_new_zone_is_inserted_at_the_end_and_can_be_painted() {
             &mut records,
         )
         .unwrap();
-    session.dispatch(Action::Accept, &mut records).unwrap();
     assert_eq!(
         zones::tile_zone(&session.world().planes()["main"], 0, 4, 4)
             .unwrap()
@@ -592,14 +533,11 @@ fn a_new_zone_is_inserted_at_the_end_and_can_be_painted() {
         Some("Grove")
     );
     // A top-level zone without a name.
-    session
-        .dispatch(create(&session, "north", None, None), &mut records)
-        .unwrap();
+    let action = create(&session, "north", None, None);
     assert_eq!(
-        session.pending_warnings(),
+        prepare(&mut session, action).1,
         ["Creates zone north at the top level."]
     );
-    session.dispatch(Action::Cancel, &mut records).unwrap();
     // Refusals: the identifier shape, a used id, an unknown parent.
     for id in ["", "Grove", "-grove", "a b", &"x".repeat(129)] {
         refused!(
@@ -642,15 +580,11 @@ fn a_plane_without_zones_jsonc_gets_one_and_undo_removes_it() {
     });
     let root = dir.path().to_owned();
     assert!(session.world().planes()["main"].zones.is_empty());
-    let mut records = Records::default();
-    session
-        .dispatch(create(&session, "first", Some("First"), None), &mut records)
-        .unwrap();
-    let ops = operations(&session);
+    let action = create(&session, "first", Some("First"), None);
+    let (ops, _) = prepare(&mut session, action);
     assert_eq!(ops.len(), 1);
     assert_eq!(ops[0]["op"], "document.create");
-    session.dispatch(Action::Cancel, &mut records).unwrap();
-    let changed = accept_undo_redo!(
+    let changed = publish_undo_redo!(
         &root,
         &mut session,
         create(&session, "first", Some("First"), None),
@@ -660,7 +594,7 @@ fn a_plane_without_zones_jsonc_gets_one_and_undo_removes_it() {
     assert!(changed[0].is_some(), "created");
     assert!(root.join(ZONES).exists());
     // Deleting the only zone leaves an empty array; the document stays.
-    accept_undo_redo!(&root, &mut session, delete(&session, "first"), &[ZONES]);
+    publish_undo_redo!(&root, &mut session, delete(&session, "first"), &[ZONES]);
     let text = fs::read_to_string(root.join(ZONES)).unwrap();
     let value: serde_json::Value = serde_json::from_str(&text).unwrap();
     assert_eq!(value["zones"], serde_json::json!([]), "{text}");
@@ -749,7 +683,6 @@ fn deleting_a_used_zone_is_refused_with_each_reason_and_an_unused_one_is_removed
             &mut records,
         )
         .unwrap();
-    session.dispatch(Action::Accept, &mut records).unwrap();
     let error = refused!(&mut session, delete(&session, "meadow.pond"), "in use");
     assert!(
         error.contains("2 tiles hold it, in 2 chunks on 2 layers"),
@@ -784,20 +717,16 @@ fn deleting_a_used_zone_is_refused_with_each_reason_and_an_unused_one_is_removed
     listed
         .dispatch(paint(&listed, Some("path")), &mut records)
         .unwrap();
-    listed.dispatch(Action::Accept, &mut records).unwrap();
     assert_eq!(
         zones::zone_use(&listed.world().planes()["main"], "meadow.pond").listed,
         1
     );
     for zone in [Some("meadow.pond"), None] {
         listed.dispatch(paint(&listed, zone), &mut records).unwrap();
-        listed.dispatch(Action::Accept, &mut records).unwrap();
     }
     assert!(zones::zone_use(&listed.world().planes()["main"], "meadow.pond").unused());
-    listed
-        .dispatch(delete(&listed, "meadow.pond"), &mut records)
-        .unwrap();
-    listed.dispatch(Action::Cancel, &mut records).unwrap();
+    let action = delete(&listed, "meadow.pond");
+    listed.dry_run(action, |_| ()).unwrap();
 
     // An unused zone is removed with one guarded `remove`, and back.
     let (dir, mut session) = fixture();
@@ -805,20 +734,18 @@ fn deleting_a_used_zone_is_refused_with_each_reason_and_an_unused_one_is_removed
     session
         .dispatch(create(&session, "spare", None, Some("path")), &mut records)
         .unwrap();
-    session.dispatch(Action::Accept, &mut records).unwrap();
     let before = fs::read(root.join(ZONES)).unwrap();
-    accept_undo_redo!(&root, &mut session, delete(&session, "spare"), &[ZONES]);
+    publish_undo_redo!(&root, &mut session, delete(&session, "spare"), &[ZONES]);
     session.dispatch(Action::Undo, &mut records).unwrap();
-    session.dispatch(Action::Accept, &mut records).unwrap();
     assert_eq!(fs::read(root.join(ZONES)).unwrap(), before);
     session
         .dispatch(delete(&session, "spare"), &mut records)
         .unwrap();
-    assert_eq!(session.pending_warnings(), ["Deletes unused zone spare."]);
+    assert_eq!(session.notes(), ["Deletes unused zone spare."]);
 }
 
 #[test]
-fn a_world_refusal_surfaces_clearly_with_nothing_pending_and_properties_are_read_only() {
+fn a_world_refusal_surfaces_clearly_with_nothing_prepared_and_properties_are_read_only() {
     // A profile whose zone properties require `music`: every existing zone
     // has it, so the World loads, but a zone created without properties is
     // refused by World's own schema check when the change is prepared.
@@ -871,33 +798,31 @@ fn a_world_refusal_surfaces_clearly_with_nothing_pending_and_properties_are_read
         [("music".to_owned(), "\"calm\"".to_owned())]
     );
     // Editing a name keeps them.
-    session
-        .dispatch(
-            rename(&session, "meadow", Some("Open meadow")),
-            &mut Records::default(),
-        )
+    let action = rename(&session, "meadow", Some("Open meadow"));
+    let properties = session
+        .dry_run(action, |prepared| {
+            zones::properties(&prepared.change.world().planes()["main"].zones["meadow"])
+        })
         .unwrap();
-    assert_eq!(
-        zones::properties(zone(&session, "meadow").unwrap()),
-        [("music".to_owned(), "\"calm\"".to_owned())]
-    );
+    assert_eq!(properties, [("music".to_owned(), "\"calm\"".to_owned())]);
 }
 
 #[test]
-fn tints_follow_definitions_in_pending_and_after_cancel() {
+fn tints_follow_definitions_in_a_prepared_world_and_after_it() {
     let (_dir, mut session) = fixture();
-    let mut records = Records::default();
     let before = zones::plane_tints(&session.world().planes()["main"])
         .into_iter()
         .map(|(zone, tint)| (zone.to_owned(), tint))
         .collect::<std::collections::BTreeMap<_, _>>();
-    session
-        .dispatch(create(&session, "grove", None, None), &mut records)
+    let action = create(&session, "grove", None, None);
+    let (grove, prepared) = session
+        .dry_run(action, |prepared| {
+            let tints = zones::plane_tints(&prepared.change.world().planes()["main"]);
+            (tints.contains_key("grove"), tints.len())
+        })
         .unwrap();
-    let pending = zones::plane_tints(&session.world().planes()["main"]);
-    assert!(pending.contains_key("grove"));
-    assert_eq!(pending.len(), before.len() + 1);
-    session.dispatch(Action::Cancel, &mut records).unwrap();
+    assert!(grove);
+    assert_eq!(prepared, before.len() + 1);
     let after = zones::plane_tints(&session.world().planes()["main"])
         .into_iter()
         .map(|(zone, tint)| (zone.to_owned(), tint))
@@ -942,7 +867,7 @@ fn crlf_comments_tabs_and_compact_spacing_survive_every_edit_byte_for_byte() {
         reparent(&session, "meadow.pond", None),
         delete(&session, "spare"),
     ] {
-        let changed = accept_undo_redo!(&root, &mut session, action, &[ZONES]);
+        let changed = publish_undo_redo!(&root, &mut session, action, &[ZONES]);
         let after = String::from_utf8(changed[0].clone().unwrap()).unwrap();
         assert!(
             after.contains("// open land") && after.contains("/* last */"),
@@ -952,7 +877,6 @@ fn crlf_comments_tabs_and_compact_spacing_survive_every_edit_byte_for_byte() {
         // Undo each to start the next edit from the original bytes.
         let mut records = Records::default();
         session.dispatch(Action::Undo, &mut records).unwrap();
-        session.dispatch(Action::Accept, &mut records).unwrap();
         assert_eq!(fs::read_to_string(root.join(ZONES)).unwrap(), text);
     }
 }
@@ -963,16 +887,12 @@ fn an_empty_zones_array_with_a_comment_takes_a_first_zone() {
     let text = "{\n  \"format\": \"tilewright.zones/1\",\n  \"zones\": [ /* none yet */ ]\n}\n";
     let (dir, mut session) = fixture_with(|root| with_zones_text(root, text, false));
     let root = dir.path().to_owned();
-    let mut records = Records::default();
-    session
-        .dispatch(create(&session, "first", None, None), &mut records)
-        .unwrap();
+    let action = create(&session, "first", None, None);
     assert_eq!(
-        operations(&session)[1]["pointer"],
+        prepare(&mut session, action).0[1]["pointer"],
         serde_json::json!(["zones", 0])
     );
-    session.dispatch(Action::Cancel, &mut records).unwrap();
-    let changed = accept_undo_redo!(
+    let changed = publish_undo_redo!(
         &root,
         &mut session,
         create(&session, "first", Some("First"), None),

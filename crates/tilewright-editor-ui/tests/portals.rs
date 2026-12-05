@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 //! Portal editing through Session, History and the World undo check: set,
-//! change and clear are each one reviewed transaction on the object's
+//! change and clear are each one transaction on the object's
 //! `portal` member, addressed by its uid, granted only by `portal: true` on
 //! its prototype's `editing.objects` entry, limited to top-level objects of
 //! the active view and undone byte for byte. The target may be anywhere.
@@ -13,7 +13,7 @@ use tilewright_editor_document::WorldDocument;
 use tilewright_editor_preview::{PreviewLimits, loader};
 use tilewright_editor_testkit::fixture_world;
 use tilewright_editor_ui::{Action, PortalTarget, Session, SessionPhase, anchors, portals};
-use tilewright_source::Portal;
+use tilewright_source::{Portal, World};
 
 const CHUNK: &str = "planes/main/layers/0/0_0.jsonc";
 const WEST_CHUNK: &str = "planes/main/layers/0/-1_0.jsonc";
@@ -111,11 +111,6 @@ fn clear(session: &Session, object: &str) -> Action {
         expected: revision(session),
     }
 }
-fn operations(session: &Session) -> Vec<Value> {
-    let sealed: Value =
-        serde_json::from_str(session.history().pending().unwrap().sealed()).unwrap();
-    sealed["operations"].as_array().unwrap().clone()
-}
 fn portal(session: &Session, object: &str) -> Option<Portal> {
     session.world().object(object).unwrap().portal.clone()
 }
@@ -127,14 +122,14 @@ macro_rules! refused {
     }};
 }
 /// Build the action first, then borrow the session mutably.
-macro_rules! pending {
+macro_rules! prepared {
     ($session:expr, $action:expr $(,)?) => {{
         let action = $action;
-        pending_now($session, action)
+        prepared_now($session, action)
     }};
 }
 /// Dispatch `action` and expect a refusal containing `reason`, with nothing
-/// pending, the session ready and no recovery record.
+/// prepared, the session ready and no recovery record.
 fn refused_now(session: &mut Session, action: Action, reason: &str) -> String {
     let mut records = Records::default();
     let error = session
@@ -147,17 +142,31 @@ fn refused_now(session: &mut Session, action: Action, reason: &str) -> String {
     assert!(records.0.is_empty());
     error
 }
-fn pending_now(session: &mut Session, action: Action) {
-    session.dispatch(action, &mut Records::default()).unwrap();
+/// What a dry run of an action prepares: its operations and its notes.
+struct Change {
+    operations: Vec<Value>,
+    notes: Vec<String>,
+}
+/// Dry-run `action` and expect it prepared, leaving the session ready
+/// with nothing prepared.
+fn prepared_now(session: &mut Session, action: Action) -> Change {
+    let change = session
+        .dry_run(action, |prepared| {
+            let sealed: Value = serde_json::from_str(prepared.change.sealed()).unwrap();
+            Change {
+                operations: sealed["operations"].as_array().unwrap().clone(),
+                notes: prepared.notes.to_vec(),
+            }
+        })
+        .unwrap();
     assert_eq!(
         session.status().phase,
-        SessionPhase::Pending,
+        SessionPhase::Ready,
         "{}",
         session.status()
     );
-}
-fn warnings(session: &Session) -> Vec<String> {
-    session.pending_warnings().to_vec()
+    assert!(session.history().pending().is_none());
+    change
 }
 
 #[test]
@@ -210,7 +219,7 @@ fn editing_needs_the_portal_member_of_the_objects_grant() {
         to_anchor(&session, "no_such_object", "main", "arrival"),
         "unknown UID"
     );
-    pending!(
+    prepared!(
         &mut session,
         to_anchor(&session, "gate_east", "main", "lookout")
     );
@@ -250,30 +259,25 @@ fn only_top_level_objects_of_the_active_view_are_edited_but_targets_may_be_anywh
         "not objects carried in an inventory"
     );
     // A target out of view, on another layer, is allowed.
-    pending!(
+    prepared!(
         &mut session,
         to_tile(&session, "gate_east", "main", 1, [2, 2])
     );
 }
 
 #[test]
-fn a_pending_change_fences_portal_edits_and_a_stale_revision_is_refused() {
+fn edits_prepare_one_after_another_and_a_stale_revision_is_refused() {
     let (_dir, mut session) = fixture();
-    let mut records = Records::default();
-    pending!(
+    prepared!(
         &mut session,
         to_anchor(&session, "gate_east", "main", "lookout")
     );
-    let sealed = session.history().pending().unwrap().sealed().to_owned();
     for action in [
         clear(&session, "gate_west"),
         to_tile(&session, "gate_west", "main", 0, [2, 2]),
     ] {
-        let error = session.dispatch(action, &mut records).unwrap_err();
-        assert!(error.to_string().contains("Accept or Cancel"), "{error}");
-        assert_eq!(session.history().pending().unwrap().sealed(), sealed);
+        prepared_now(&mut session, action);
     }
-    session.dispatch(Action::Cancel, &mut records).unwrap();
     let mut stale = clear(&session, "gate_west");
     if let Action::SetPortal { expected, .. } = &mut stale {
         *expected = [0; 32];
@@ -328,42 +332,38 @@ fn planes_anchors_and_no_op_changes_are_refused_before_world_sees_them() {
 #[test]
 fn each_edit_is_one_guarded_operation_on_the_portal_member() {
     let (dir, mut session) = fixture();
-    let mut records = Records::default();
     // Change: one `set` expecting the committed portal; the own plane is
     // left out.
-    pending!(
+    let change = prepared!(
         &mut session,
         to_tile(&session, "gate_east", "main", 0, [3, 4])
     );
     assert_eq!(
-        operations(&session),
+        change.operations,
         [
             json!({"op": "set", "object": {"uid": "gate_east"}, "pointer": ["portal"],
             "expect": {"anchor": "arrival"}, "value": {"layer": 0, "at": [3, 4]}})
         ]
     );
-    session.dispatch(Action::Cancel, &mut records).unwrap();
     // Clear: one `remove` expecting it.
-    pending!(&mut session, clear(&session, "gate_west"));
+    let change = prepared!(&mut session, clear(&session, "gate_west"));
     assert_eq!(
-        operations(&session),
+        change.operations,
         [
             json!({"op": "remove", "object": {"uid": "gate_west"}, "pointer": ["portal"],
             "expect": {"layer": 0, "at": [-2, 2]}})
         ]
     );
-    session.dispatch(Action::Cancel, &mut records).unwrap();
     // Another plane is named explicitly.
     let (_other, mut session) = fixture_with(|root| with_other_plane(root, "far_anchor"));
-    pending!(
+    let change = prepared!(
         &mut session,
         to_anchor(&session, "gate_east", "other", "far_anchor")
     );
     assert_eq!(
-        operations(&session)[0]["value"],
+        change.operations[0]["value"],
         json!({"plane": "other", "anchor": "far_anchor"})
     );
-    session.dispatch(Action::Cancel, &mut records).unwrap();
     // Add: an absent test, then a `set` that adds the member.
     let (_added, mut session) = fixture_with(|root| {
         edit_json(root, CHUNK, |chunk| {
@@ -373,12 +373,12 @@ fn each_edit_is_one_guarded_operation_on_the_portal_member() {
                 .remove("portal");
         });
     });
-    pending!(
+    let change = prepared!(
         &mut session,
         to_anchor(&session, "gate_east", "main", "lookout")
     );
     assert_eq!(
-        operations(&session),
+        change.operations,
         [
             json!({"op": "test", "object": {"uid": "gate_east"}, "pointer": ["portal"], "absent": true}),
             json!({"op": "set", "object": {"uid": "gate_east"}, "pointer": ["portal"],
@@ -402,7 +402,7 @@ fn each_edit_is_one_guarded_operation_on_the_portal_member() {
     );
     assert!(history.pending().is_none());
     // A World refusal (here an anchor the target plane lacks, past the
-    // editor's own check) surfaces with nothing pending.
+    // editor's own check) surfaces with nothing prepared.
     conflicting["operations"][0] = json!({"op": "set", "object": {"uid": "gate_east"},
         "pointer": ["portal"], "expect": {"anchor": "arrival"}, "value": {"anchor": "nowhere"}});
     assert!(
@@ -442,30 +442,22 @@ fn with_other_plane(root: &Path, anchor: &str) {
 }
 
 #[cfg(target_os = "linux")]
-/// Accept, undo and redo `action`; every step publishes exactly one
+/// Publish, undo and redo `action`; every step publishes exactly one
 /// recovery record, the result loads as a valid World and undo and redo
 /// are byte-exact. Returns the changed chunk text.
-fn accept_undo_redo(root: &Path, session: &mut Session, action: Action) -> String {
+fn publish_undo_redo(root: &Path, session: &mut Session, action: Action) -> String {
     let mut records = Records::default();
     let read = || fs::read(root.join(CHUNK)).unwrap();
     let original = read();
     session.dispatch(action, &mut records).unwrap();
-    assert!(
-        session.history().pending().is_some(),
-        "{}",
-        session.status()
-    );
-    session.dispatch(Action::Accept, &mut records).unwrap();
     assert_eq!(records.0.len(), 1, "one change retains one inverse");
     let changed = read();
     assert_ne!(changed, original);
     tilewright_source::load(root).unwrap();
     session.dispatch(Action::Undo, &mut records).unwrap();
-    session.dispatch(Action::Accept, &mut records).unwrap();
     assert_eq!(records.0.len(), 2);
     assert_eq!(read(), original, "undo is byte-exact");
     session.dispatch(Action::Redo, &mut records).unwrap();
-    session.dispatch(Action::Accept, &mut records).unwrap();
     assert_eq!(read(), changed, "redo is byte-exact");
     assert_eq!(records.0.len(), 3);
     tilewright_source::load(root).unwrap();
@@ -477,11 +469,10 @@ fn accept_undo_redo(root: &Path, session: &mut Session, action: Action) -> Strin
 fn set_change_and_clear_publish_once_and_undo_byte_for_byte() {
     let (dir, mut session) = fixture();
     let root = dir.path().to_owned();
-    let mut records = Records::default();
-    // Change to another anchor, accepted: the old anchor is named by no
+    // Change to another anchor, published: the old anchor is named by no
     // portal now, so its deletion is allowed.
     let action = to_anchor(&session, "gate_east", "main", "lookout");
-    accept_undo_redo(&root, &mut session, action);
+    publish_undo_redo(&root, &mut session, action);
     assert_eq!(
         portal(&session, "gate_east"),
         Some(Portal::Anchor {
@@ -492,25 +483,22 @@ fn set_change_and_clear_publish_once_and_undo_byte_for_byte() {
     // Clear, then set on the cleared gate: an absent test and an added
     // member.
     let action = clear(&session, "gate_west");
-    accept_undo_redo(&root, &mut session, action);
+    publish_undo_redo(&root, &mut session, action);
     assert_eq!(portal(&session, "gate_west"), None);
     let action = to_tile(&session, "gate_west", "main", 0, [4, 3]);
-    let text = accept_undo_redo(&root, &mut session, action);
+    let text = publish_undo_redo(&root, &mut session, action);
     assert!(
         text.contains("\"portal\": {\"layer\": 0, \"at\": [4, 3]}"),
         "{text}"
     );
-    session
-        .dispatch(
-            Action::DeleteAnchor {
-                plane: "main".into(),
-                anchor: "arrival".into(),
-                expected: revision(&session),
-            },
-            &mut records,
-        )
-        .unwrap();
-    session.dispatch(Action::Cancel, &mut records).unwrap();
+    prepared!(
+        &mut session,
+        Action::DeleteAnchor {
+            plane: "main".into(),
+            anchor: "arrival".into(),
+            expected: revision(&session),
+        }
+    );
 }
 
 #[cfg(target_os = "linux")]
@@ -527,40 +515,37 @@ fn crlf_comments_and_compact_spacing_survive_every_edit_byte_for_byte() {
         (clear(&session, "gate_east"), false),
         (to_anchor(&session, "gate_west", "main", "arrival"), true),
     ] {
-        let changed = accept_undo_redo(&root, &mut session, action);
+        let changed = publish_undo_redo(&root, &mut session, action);
         assert!(changed.contains("// A small chunk.\r\n"), "{changed}");
         assert!(changed.contains("/* to the arrival */"), "{changed}");
         assert_eq!(changed.contains("// the east gate\r\n"), keeps, "{changed}");
         let mut records = Records::default();
         session.dispatch(Action::Undo, &mut records).unwrap();
-        session.dispatch(Action::Accept, &mut records).unwrap();
         assert_eq!(fs::read_to_string(root.join(CHUNK)).unwrap(), text);
     }
 }
 
 #[test]
-fn review_notes_describe_each_change_and_warn_without_blocking() {
+fn notes_describe_each_change_and_warn_without_blocking() {
     let (_dir, mut session) = fixture();
-    let mut records = Records::default();
-    pending!(
+    let change = prepared!(
         &mut session,
         to_anchor(&session, "gate_west", "main", "arrival")
     );
     assert_eq!(
-        warnings(&session),
+        change.notes,
         [
             "gate_west now leads to anchor arrival (main, layer 0, (7, 3)); it led to main, layer 0, (-2, 2)."
         ]
     );
-    session.dispatch(Action::Cancel, &mut records).unwrap();
-    pending!(&mut session, clear(&session, "gate_east"));
+    let change = prepared!(&mut session, clear(&session, "gate_east"));
     assert_eq!(
-        warnings(&session),
+        change.notes,
         ["gate_east no longer has a portal; it led to anchor arrival (main, layer 0, (7, 3))."]
     );
-    session.dispatch(Action::Cancel, &mut records).unwrap();
     // A tile with no ground on the pick grid, a tile in a chunk that does
-    // not exist, and the gate's own tile: warnings that never block Accept.
+    // not exist, and the gate's own tile: warnings that never block
+    // publication.
     assert_eq!(
         portals::pick_grid(session.world(), session.catalog()),
         Some("floor")
@@ -570,8 +555,8 @@ fn review_notes_describe_each_change_and_warn_without_blocking() {
         ([40, 2], "in a map chunk that does not exist"),
         ([7, 0], "leads to the tile the object stands on"),
     ] {
-        pending!(&mut session, to_tile(&session, "gate_east", "main", 0, at));
-        let lines = warnings(&session);
+        let action = to_tile(&session, "gate_east", "main", 0, at);
+        let lines = prepared_now(&mut session, action.clone()).notes;
         assert!(
             lines
                 .iter()
@@ -581,7 +566,9 @@ fn review_notes_describe_each_change_and_warn_without_blocking() {
         );
         #[cfg(target_os = "linux")]
         {
-            session.dispatch(Action::Accept, &mut records).unwrap();
+            let mut records = Records::default();
+            session.dispatch(action, &mut records).unwrap();
+            assert_eq!(session.notes(), lines);
             assert_eq!(
                 portal(&session, "gate_east"),
                 Some(Portal::Location {
@@ -591,24 +578,21 @@ fn review_notes_describe_each_change_and_warn_without_blocking() {
                 })
             );
             session.dispatch(Action::Undo, &mut records).unwrap();
-            session.dispatch(Action::Accept, &mut records).unwrap();
         }
-        #[cfg(not(target_os = "linux"))]
-        session.dispatch(Action::Cancel, &mut records).unwrap();
     }
     // A target with ground and a chunk: no warning. A tile on another
     // layer is checked in the loaded world and said to be out of sight.
-    pending!(
+    let lines = prepared!(
         &mut session,
         to_tile(&session, "gate_east", "main", 0, [-1, 1])
-    );
-    assert_eq!(warnings(&session).len(), 1, "{:?}", warnings(&session));
-    session.dispatch(Action::Cancel, &mut records).unwrap();
-    pending!(
+    )
+    .notes;
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    let lines = prepared!(
         &mut session,
         to_tile(&session, "gate_east", "main", 3, [1, 1])
-    );
-    let lines = warnings(&session);
+    )
+    .notes;
     assert!(
         lines
             .iter()
@@ -626,25 +610,24 @@ fn review_notes_describe_each_change_and_warn_without_blocking() {
 #[test]
 fn anchor_reference_counts_and_deletion_follow_a_portal_change() {
     let (_dir, mut session) = fixture();
-    let mut records = Records::default();
-    let counts = |session: &Session| {
-        let counts = anchors::reference_counts(session.world(), "main");
+    let counts = |world: &World| {
+        let counts = anchors::reference_counts(world, "main");
         (
             counts.get("arrival").copied(),
             counts.get("lookout").copied(),
         )
     };
-    assert_eq!(counts(&session), (Some(1), None));
-    // The pending World is what the sidebar shows: the counts move with it.
-    pending!(
-        &mut session,
-        to_anchor(&session, "gate_east", "main", "lookout")
-    );
-    assert_eq!(counts(&session), (None, Some(1)));
-    session.dispatch(Action::Cancel, &mut records).unwrap();
-    assert_eq!(counts(&session), (Some(1), None));
+    assert_eq!(counts(session.world()), (Some(1), None));
+    // The counts move with the World a change would publish.
+    let action = to_anchor(&session, "gate_east", "main", "lookout");
+    let prepared = session
+        .dry_run(action, |prepared| counts(prepared.change.world()))
+        .unwrap();
+    assert_eq!(prepared, (None, Some(1)));
+    assert_eq!(counts(session.world()), (Some(1), None));
     #[cfg(target_os = "linux")]
     {
+        let mut records = Records::default();
         let delete = |session: &Session| Action::DeleteAnchor {
             plane: "main".into(),
             anchor: "arrival".into(),
@@ -657,11 +640,9 @@ fn anchor_reference_counts_and_deletion_follow_a_portal_change() {
                 &mut records,
             )
             .unwrap();
-        session.dispatch(Action::Accept, &mut records).unwrap();
-        assert_eq!(counts(&session), (None, Some(1)));
+        assert_eq!(counts(session.world()), (None, Some(1)));
         // Retargeted away, `arrival` is deletable; `lookout` is not.
-        pending!(&mut session, delete(&session));
-        session.dispatch(Action::Cancel, &mut records).unwrap();
+        prepared!(&mut session, delete(&session));
         refused!(
             &mut session,
             Action::DeleteAnchor {
@@ -721,15 +702,13 @@ fn a_target_in_the_west_chunk_with_ground_is_not_warned() {
     // [-1, 0]: retargeting gate_east there warns about nothing.
     let (dir, mut session) = fixture();
     assert!(dir.path().join(WEST_CHUNK).is_file());
-    pending!(
+    let lines = prepared!(
         &mut session,
         to_tile(&session, "gate_east", "main", 0, [-2, 2])
-    );
+    )
+    .notes;
     assert!(
-        warnings(&session)
-            .iter()
-            .all(|line| !line.starts_with("Warning:")),
-        "{:?}",
-        warnings(&session)
+        lines.iter().all(|line| !line.starts_with("Warning:")),
+        "{lines:?}"
     );
 }

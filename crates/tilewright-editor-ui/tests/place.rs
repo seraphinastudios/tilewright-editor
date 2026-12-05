@@ -1,7 +1,7 @@
 // Copyright 2026 Seraphina Studios
 // SPDX-License-Identifier: MIT
 
-//! Object placement: one reviewed `object.insert` per click, granted per
+//! Object placement: one `object.insert` per click, granted per
 //! prototype by `editing.objects`, with a new uid from an injectable source.
 use serde_json::{Value, json};
 use std::{fs, path::Path};
@@ -173,11 +173,8 @@ fn placement_needs_a_grant_and_a_tile_of_the_active_view() {
     );
     // The last tiles inside the view are placeable.
     for (x, y) in [(7, 5), (0, 0), (7, 0), (0, 5)] {
-        session
-            .dispatch(place(&session, x, y, "marker"), &mut records)
-            .unwrap();
-        assert!(session.history().pending().is_some());
-        session.dispatch(Action::Cancel, &mut records).unwrap();
+        let action = place(&session, x, y, "marker");
+        session.dry_run(action, |_| ()).unwrap();
     }
     assert!(records.0.is_empty());
     assert_eq!(fs::read(dir.path().join(CHUNK)).unwrap(), original);
@@ -191,90 +188,71 @@ fn one_click_is_one_object_insert_with_explicit_layer_uid_and_defaults() {
     let mut records = Records::default();
     let uids = seeded(2);
 
+    let action = place(&session, 6, 1, "stone");
     session
-        .dispatch(place(&session, 6, 1, "stone"), &mut records)
-        .unwrap();
-    assert_eq!(session.status().phase, SessionPhase::Pending);
-    let pending = session.history().pending().unwrap();
-    let sealed: Value = serde_json::from_str(pending.sealed()).unwrap();
-    assert_eq!(
-        sealed["operations"],
-        json!([{"op": "object.insert", "plane": "main", "layer": 0, "at": [6, 1],
+        .dry_run(action, |prepared| {
+            let pending = prepared.change;
+            let sealed: Value = serde_json::from_str(pending.sealed()).unwrap();
+            assert_eq!(
+                sealed["operations"],
+                json!([{"op": "object.insert", "plane": "main", "layer": 0, "at": [6, 1],
             "object": {"uid": uids[0], "proto": "stone", "layer": "item",
                 "fields": {"label": "New stone", "settings": {"active": false, "visits": 0}}}}])
-    );
-    // No `index`: the object goes on top of the tile's stack.
-    assert!(sealed["operations"][0].get("index").is_none());
-    assert_eq!(pending.changed().count(), 1);
-    // The new object's members keep the written order in source.
-    let after = pending.changed().next().unwrap().after.clone().unwrap();
-    let written = after.find(&uids[0]).unwrap();
-    assert!(
-        after[written..].find("\"proto\"") < after[written..].find("\"layer\"")
-            && after[written..].find("\"layer\"") < after[written..].find("\"fields\""),
-        "{after}"
-    );
-    assert!(session.world().object(&uids[0]).is_some());
-    assert_eq!(fs::read(&path).unwrap(), original);
-    assert_eq!(
-        session.pending_warnings(),
-        [format!(
-            "Adds stone at tile (6, 1) of main layer 0, with uid {}.",
-            uids[0]
-        )]
-    );
-
-    // A pending placement fences every other preparation, Place included,
-    // and Place is refused while another edit is pending.
-    for action in [
-        place(&session, 5, 1, "marker"),
-        Action::Remove {
-            uid: "marker_2".into(),
-            expected: session.history().document().revision(),
-        },
-        Action::Undo,
-    ] {
-        let error = session.dispatch(action, &mut records).unwrap_err();
-        assert!(error.to_string().contains("review pending"), "{error}");
-    }
-    // Cancel writes nothing and retains nothing.
-    session.dispatch(Action::Cancel, &mut records).unwrap();
-    assert!(session.pending_warnings().is_empty());
+            );
+            // No `index`: the object goes on top of the tile's stack.
+            assert!(sealed["operations"][0].get("index").is_none());
+            assert_eq!(pending.changed().count(), 1);
+            // The new object's members keep the written order in source.
+            let after = pending.changed().next().unwrap().after.clone().unwrap();
+            let written = after.find(&uids[0]).unwrap();
+            assert!(
+                after[written..].find("\"proto\"") < after[written..].find("\"layer\"")
+                    && after[written..].find("\"layer\"") < after[written..].find("\"fields\""),
+                "{after}"
+            );
+            assert!(pending.world().object(&uids[0]).is_some());
+            assert_eq!(fs::read(&path).unwrap(), original);
+            assert_eq!(
+                prepared.notes,
+                [format!(
+                    "Adds stone at tile (6, 1) of main layer 0, with uid {}.",
+                    uids[0]
+                )]
+            );
+        })
+        .unwrap();
+    // A dry run writes nothing, retains nothing and leaves nothing prepared.
+    assert!(session.history().pending().is_none());
+    assert!(session.notes().is_empty());
     assert!(session.world().object(&uids[0]).is_none());
     assert_eq!(fs::read(&path).unwrap(), original);
-    session
-        .dispatch(
-            Action::Remove {
-                uid: "marker_2".into(),
-                expected: session.history().document().revision(),
-            },
-            &mut records,
-        )
-        .unwrap();
-    let error = session
-        .dispatch(place(&session, 6, 1, "stone"), &mut records)
-        .unwrap_err();
-    assert!(error.to_string().contains("review pending"), "{error}");
-    session.dispatch(Action::Cancel, &mut records).unwrap();
     assert!(records.0.is_empty());
 
     // Publication is checked on Linux only; other platforms refuse it.
     if !cfg!(target_os = "linux") {
         return;
     }
-    // The cancelled placement used the first uid; this one draws the next.
+    // The dry run used the first uid; this one draws the next.
     session
         .dispatch(place(&session, 6, 1, "stone"), &mut records)
         .unwrap();
-    session.dispatch(Action::Accept, &mut records).unwrap();
+    assert_eq!(session.status().phase, SessionPhase::Ready);
+    assert!(session.history().pending().is_none());
     let placed = fs::read(&path).unwrap();
     assert_ne!(placed, original);
     assert_eq!(records.0.len(), 1);
+    assert_eq!(
+        session.notes(),
+        [format!(
+            "Adds stone at tile (6, 1) of main layer 0, with uid {}.",
+            uids[1]
+        )]
+    );
     let object = session.world().object(&uids[1]).unwrap();
     assert_eq!(object.proto, "stone");
     assert_eq!(object.at, Some([6, 1]));
     assert_eq!(object.layer.as_deref(), Some("item"));
-    // The accepted placement selects the new object.
+    // The placement selects the new object.
     assert_eq!(
         session.selection(),
         Some(&SelectionKey::Object {
@@ -283,12 +261,10 @@ fn one_click_is_one_object_insert_with_explicit_layer_uid_and_defaults() {
     );
 
     session.dispatch(Action::Undo, &mut records).unwrap();
-    session.dispatch(Action::Accept, &mut records).unwrap();
     assert_eq!(fs::read(&path).unwrap(), original);
     assert!(session.world().object(&uids[1]).is_none());
     assert_eq!(records.0.len(), 2);
     session.dispatch(Action::Redo, &mut records).unwrap();
-    session.dispatch(Action::Accept, &mut records).unwrap();
     assert_eq!(fs::read(&path).unwrap(), placed);
     assert_eq!(records.0.len(), 3);
     assert_eq!(session.history().depths(), (1, 0));
@@ -342,17 +318,17 @@ fn uids_are_formatted_deterministic_under_injection_and_drawn_again_on_collision
     });
     let mut records = Records::default();
     session.set_uid_source(Box::new(Fixed { colliding: 3 }));
-    session
-        .dispatch(place(&session, 6, 1, "marker"), &mut records)
+    let action = place(&session, 6, 1, "marker");
+    let sealed: Value = session
+        .dry_run(action, |prepared| {
+            serde_json::from_str(prepared.change.sealed()).unwrap()
+        })
         .unwrap();
-    let sealed: Value =
-        serde_json::from_str(session.history().pending().unwrap().sealed()).unwrap();
     assert_eq!(
         sealed["operations"][0]["object"]["uid"],
         json!(format_uid([1; 16]))
     );
     assert_ne!(sealed["operations"][0]["object"]["uid"], json!(taken));
-    session.dispatch(Action::Cancel, &mut records).unwrap();
 
     // A bounded number of draws, then a plain refusal with nothing pending.
     session.set_uid_source(Box::new(Fixed { colliding: 1000 }));
@@ -371,30 +347,30 @@ fn uids_are_formatted_deterministic_under_injection_and_drawn_again_on_collision
 }
 
 #[test]
-fn the_same_prototype_on_the_tile_warns_but_never_blocks_accept() {
+fn the_same_prototype_on_the_tile_warns_but_never_blocks_the_edit() {
     let (_dir, mut session) = fixture();
     let mut records = Records::default();
     let uids = seeded(3);
     let uid = &uids[0];
     // marker_2 stands on (1, 4).
-    session
-        .dispatch(place(&session, 1, 4, "marker"), &mut records)
+    let action = place(&session, 1, 4, "marker");
+    let notes = session
+        .dry_run(action, |prepared| prepared.notes.to_vec())
         .unwrap();
     assert_eq!(
-        session.pending_warnings(),
+        notes,
         [
             format!("Adds marker at tile (1, 4) of main layer 0, with uid {uid}."),
             "Warning: 1 marker object is already on this tile; the new one is added on top."
                 .to_owned(),
         ]
     );
-    session.dispatch(Action::Cancel, &mut records).unwrap();
     // Another prototype on the same tile is no warning.
-    session
-        .dispatch(place(&session, 1, 4, "stone"), &mut records)
+    let action = place(&session, 1, 4, "stone");
+    let notes = session
+        .dry_run(action, |prepared| prepared.notes.len())
         .unwrap();
-    assert_eq!(session.pending_warnings().len(), 1);
-    session.dispatch(Action::Cancel, &mut records).unwrap();
+    assert_eq!(notes, 1);
 
     // Publication is checked on Linux only; other platforms refuse it.
     if !cfg!(target_os = "linux") {
@@ -403,10 +379,20 @@ fn the_same_prototype_on_the_tile_warns_but_never_blocks_accept() {
     session
         .dispatch(place(&session, 1, 4, "marker"), &mut records)
         .unwrap();
-    session.dispatch(Action::Accept, &mut records).unwrap();
     assert_eq!(records.0.len(), 1);
-    // Appended after marker_2: on top of the tile's stack. Two cancelled
-    // placements drew the first two uids.
+    assert_eq!(
+        session.notes(),
+        [
+            format!(
+                "Adds marker at tile (1, 4) of main layer 0, with uid {}.",
+                uids[2]
+            ),
+            "Warning: 1 marker object is already on this tile; the new one is added on top."
+                .to_owned(),
+        ]
+    );
+    // Appended after marker_2: on top of the tile's stack. The two dry
+    // runs drew the first two uids.
     let chunk = &session.world().planes()["main"].chunks[&(0, 0, 0)];
     let on_tile: Vec<_> = chunk
         .objects
@@ -428,26 +414,30 @@ fn placing_in_a_chunk_without_a_file_creates_it_and_undo_removes_it() {
     let path = dir.path().join(new);
     assert!(!path.exists());
     let mut records = Records::default();
+    let action = place(&session, 33, 1, "marker");
     session
-        .dispatch(place(&session, 33, 1, "marker"), &mut records)
+        .dry_run(action, |prepared| {
+            let change = prepared.change.changed().next().unwrap();
+            assert_eq!(change.path, new);
+            assert!(change.before.is_none());
+        })
         .unwrap();
-    let pending = session.history().pending().unwrap();
-    let change = pending.changed().next().unwrap();
-    assert_eq!(change.path, new);
-    assert!(change.before.is_none());
+    assert!(!path.exists());
     // Publication is checked on Linux only; other platforms refuse it.
     if !cfg!(target_os = "linux") {
         return;
     }
-    session.dispatch(Action::Accept, &mut records).unwrap();
+    session
+        .dispatch(place(&session, 33, 1, "marker"), &mut records)
+        .unwrap();
     assert!(path.exists());
-    let uid = seeded(1).remove(0);
+    // The dry run drew the first uid; the placement the second.
+    let uid = seeded(2).remove(1);
     assert_eq!(
         session.world().object_location(&uid).unwrap().chunk,
         (0, 1, 0)
     );
     session.dispatch(Action::Undo, &mut records).unwrap();
-    session.dispatch(Action::Accept, &mut records).unwrap();
     assert!(!path.exists());
     assert_eq!(records.0.len(), 2);
 }
@@ -484,7 +474,6 @@ fn a_placed_object_is_selectable_movable_editable_and_deletable_through_its_gran
     session
         .dispatch(place(&session, 6, 1, "marker"), &mut records)
         .unwrap();
-    session.dispatch(Action::Accept, &mut records).unwrap();
     // No per-uid grant names the random uid: the prototype entry grants it.
     let world = session.world();
     assert!(!session.catalog().editing().movable_uids.contains(&uid));
@@ -516,7 +505,6 @@ fn a_placed_object_is_selectable_movable_editable_and_deletable_through_its_gran
             &mut records,
         )
         .unwrap();
-    session.dispatch(Action::Accept, &mut records).unwrap();
     assert_eq!(session.world().object(&uid).unwrap().at, Some([6, 2]));
     session
         .dispatch(
@@ -529,7 +517,6 @@ fn a_placed_object_is_selectable_movable_editable_and_deletable_through_its_gran
             &mut records,
         )
         .unwrap();
-    session.dispatch(Action::Accept, &mut records).unwrap();
     assert!(fs::read_to_string(&path).unwrap().contains("Placed"));
     session
         .dispatch(
@@ -542,11 +529,10 @@ fn a_placed_object_is_selectable_movable_editable_and_deletable_through_its_gran
         .unwrap();
     assert!(
         session
-            .pending_warnings()
+            .notes()
             .iter()
             .any(|line| line.contains(&uid) && line.contains("do not reuse"))
     );
-    session.dispatch(Action::Accept, &mut records).unwrap();
     assert!(session.world().object(&uid).is_none());
     assert_eq!(records.0.len(), 4);
     assert_eq!(session.history().depths(), (4, 0));
@@ -567,7 +553,7 @@ fn the_place_tool_builds_one_action_from_a_picked_tile_and_a_granted_choice() {
     let mut tools = ToolState::default();
     assert!(tools.choose_placement(catalog, "grass").is_err());
     tools.choose_placement(catalog, "stone").unwrap();
-    // Only in Place mode, and never while an edit is pending.
+    // Only in Place mode, and never while paused.
     assert!(tools.place_action(catalog, &cell, revision, false).is_err());
     tools.set_mode(ToolMode::Place);
     assert_eq!(tools.placement_choice(), Some("stone"));
@@ -632,20 +618,20 @@ fn a_profile_field_named_like_an_object_member_is_a_valid_default() {
         session.catalog().editing().objects["marker"].defaults,
         [("layer".to_owned(), r#""top shelf""#.to_owned())]
     );
-    let mut records = Records::default();
-    session
-        .dispatch(place(&session, 6, 1, "marker"), &mut records)
-        .unwrap();
-    let sealed: Value =
-        serde_json::from_str(session.history().pending().unwrap().sealed()).unwrap();
-    let object = &sealed["operations"][0]["object"];
-    assert_eq!(object["layer"], json!("item"));
-    assert_eq!(object["fields"], json!({"layer": "top shelf"}));
     let uid = seeded(1).remove(0);
-    let placed = session.world().object(&uid).unwrap();
-    assert_eq!(placed.layer.as_deref(), Some("item"));
-    assert!(placed.fields.contains(&(
-        "layer".into(),
-        tilewright_source::FieldValue::String("top shelf".into())
-    )));
+    let action = place(&session, 6, 1, "marker");
+    session
+        .dry_run(action, |prepared| {
+            let sealed: Value = serde_json::from_str(prepared.change.sealed()).unwrap();
+            let object = &sealed["operations"][0]["object"];
+            assert_eq!(object["layer"], json!("item"));
+            assert_eq!(object["fields"], json!({"layer": "top shelf"}));
+            let placed = prepared.change.world().object(&uid).unwrap();
+            assert_eq!(placed.layer.as_deref(), Some("item"));
+            assert!(placed.fields.contains(&(
+                "layer".into(),
+                tilewright_source::FieldValue::String("top shelf".into())
+            )));
+        })
+        .unwrap();
 }

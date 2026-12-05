@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 //! The zone brush through Session, History and the World undo check: one
-//! gesture is one reviewed `terrain.set` on the grid `zone`, guarded per cell,
+//! gesture is one `terrain.set` on the grid `zone`, guarded per cell,
 //! granted only by `editing.zones.paint` and undone byte for byte.
 use std::{fs, path::Path};
 use tilewright_editor_commands::{History, RecoveryStore};
@@ -12,6 +12,7 @@ use tilewright_editor_testkit::fixture_world;
 use tilewright_editor_ui::brush::{Brush, BrushShape, MAXIMUM_STROKE_CELLS, StrokeTarget};
 use tilewright_editor_ui::tools::{ToolMode, ToolState, ZoneChoice, zone_palette};
 use tilewright_editor_ui::{Action, SelectionKey, Session, SessionPhase, inspector, zones};
+use tilewright_source::World;
 
 fn copy_tree(source: &Path, destination: &Path) {
     fs::create_dir_all(destination).unwrap();
@@ -81,8 +82,8 @@ fn cell(x: i64, y: i64) -> SelectionKey {
     }
 }
 /// The `zone` cell value of tile `x, y` in the session's current World.
-fn zone_at(session: &Session, x: i64, y: i64) -> Option<String> {
-    zones::cell_zone(&session.world().planes()["main"], 0, x, y).map(str::to_owned)
+fn zone_at(world: &World, x: i64, y: i64) -> Option<String> {
+    zones::cell_zone(&world.planes()["main"], 0, x, y).map(str::to_owned)
 }
 fn zone_action(session: &Session, cells: Vec<[i64; 2]>, zone: Option<&str>) -> Action {
     Action::PaintZones {
@@ -93,16 +94,21 @@ fn zone_action(session: &Session, cells: Vec<[i64; 2]>, zone: Option<&str>) -> A
         expected: session.history().document().revision(),
     }
 }
-/// The single `terrain.set` of the pending transaction.
-fn prepared_operation(session: &Session) -> serde_json::Value {
-    let sealed: serde_json::Value =
-        serde_json::from_str(session.history().pending().unwrap().sealed()).unwrap();
+/// The sealed transaction a dry run of `action` prepares.
+fn sealed(session: &mut Session, action: Action) -> String {
+    session
+        .dry_run(action, |prepared| prepared.change.sealed().to_owned())
+        .unwrap()
+}
+/// The single `terrain.set` of a sealed transaction.
+fn prepared_operation(sealed: &str) -> serde_json::Value {
+    let sealed: serde_json::Value = serde_json::from_str(sealed).unwrap();
     let operations = sealed["operations"].as_array().unwrap();
     assert_eq!(operations.len(), 1, "{sealed}");
     operations[0].clone()
 }
-fn prepared_cells(session: &Session) -> Vec<[i64; 2]> {
-    prepared_operation(session)["cells"]
+fn prepared_cells(sealed: &str) -> Vec<[i64; 2]> {
+    prepared_operation(sealed)["cells"]
         .as_array()
         .unwrap()
         .iter()
@@ -237,7 +243,7 @@ fn zone_painting_needs_the_paint_grant() {
 }
 
 #[test]
-fn zone_painting_needs_the_view_a_defined_zone_a_change_and_no_pending_change() {
+fn zone_painting_needs_the_view_a_defined_zone_and_a_change() {
     let mut records = Records::default();
     let (_dir, mut session) = fixture();
     for (cells, zone) in [
@@ -282,7 +288,7 @@ fn zone_painting_needs_the_view_a_defined_zone_a_change_and_no_pending_change() 
         *expected = [0; 32];
     }
     assert!(session.dispatch(stale, &mut records).is_err());
-    // Every covered cell already has the zone: nothing to review.
+    // Every covered cell already has the zone: nothing to change.
     let refused = session
         .dispatch(
             zone_action(&session, vec![[0, 5], [1, 5]], Some("path")),
@@ -299,26 +305,14 @@ fn zone_painting_needs_the_view_a_defined_zone_a_change_and_no_pending_change() 
     );
     assert!(session.history().pending().is_none());
 
-    // A pending zone stroke fences every further preparation.
-    session
-        .dispatch(
-            zone_action(&session, vec![[6, 0]], Some("path")),
-            &mut records,
-        )
-        .unwrap();
-    let inverse = session.history().pending().unwrap().inverse().to_owned();
-    let refused = session
-        .dispatch(
-            zone_action(&session, vec![[6, 1]], Some("path")),
-            &mut records,
-        )
-        .unwrap_err()
-        .to_string();
-    assert!(refused.contains("Accept or Cancel"), "{refused}");
-    assert_eq!(session.history().pending().unwrap().inverse(), inverse);
-    // And no stroke begins while it is pending.
+    // A prepared zone stroke leaves nothing behind: the next is prepared
+    // and a stroke begins as usual.
+    for y in [0, 1] {
+        let action = zone_action(&session, vec![[6, y]], Some("path"));
+        session.dry_run(action, |_| ()).unwrap();
+    }
     let mut tools = zone_tools(&session, ZoneChoice::Zone("path".into()), 0);
-    assert!(press(&mut session, &mut tools, &mut records, [6, 2]).is_err());
+    press(&mut session, &mut tools, &mut records, [6, 2]).unwrap();
     assert!(records.0.is_empty());
 }
 
@@ -336,11 +330,20 @@ fn one_zone_stroke_is_one_terrain_set_on_the_zone_grid_with_a_guard_per_cell() {
     };
     assert_eq!(cells, &(0..6).map(|y| [5, y]).collect::<Vec<_>>());
     assert_eq!(zone.as_deref(), Some("path"));
-    session.dispatch(action, &mut records).unwrap();
-    assert_eq!(session.status().phase, SessionPhase::Pending);
-    let pending = session.history().pending().unwrap();
-    assert_eq!(pending.changed().count(), 1);
-    let operation = prepared_operation(&session);
+    let (text, changed, notes, painted) = session
+        .dry_run(action, |prepared| {
+            let world = prepared.change.world();
+            (
+                prepared.change.sealed().to_owned(),
+                prepared.change.changed().count(),
+                prepared.notes.to_vec(),
+                (0..6).map(|y| zone_at(world, 5, y)).collect::<Vec<_>>(),
+            )
+        })
+        .unwrap();
+    assert_eq!(session.status().phase, SessionPhase::Ready);
+    assert_eq!(changed, 1);
+    let operation = prepared_operation(&text);
     assert_eq!(operation["op"], "terrain.set");
     assert_eq!(operation["grid"], "zone");
     assert_eq!(operation["plane"], "main");
@@ -348,57 +351,66 @@ fn one_zone_stroke_is_one_terrain_set_on_the_zone_grid_with_a_guard_per_cell() {
     // (5, 5) is already on the path and is left out; every other cell
     // expects its empty value.
     assert_eq!(
-        prepared_cells(&session),
+        prepared_cells(&text),
         (0..5).map(|y| [5, y]).collect::<Vec<_>>()
     );
     for cell in operation["cells"].as_array().unwrap() {
         assert_eq!(cell["value"], "path");
         assert!(cell["expect"].is_null(), "{cell}");
     }
-    assert_eq!(
-        session.pending_warnings(),
-        ["Zones: 5 tiles move to path (Stone path)."]
-    );
-    for y in 0..6 {
-        assert_eq!(zone_at(&session, 5, y).as_deref(), Some("path"));
+    assert_eq!(notes, ["Zones: 5 tiles move to path (Stone path)."]);
+    for zone in painted {
+        assert_eq!(zone.as_deref(), Some("path"));
     }
-    // The pick grid is untouched: the floor still reads as before.
+    // A dry run writes nothing and leaves the committed World as it was.
     assert_eq!(fs::read(&chunk).unwrap(), original);
     assert!(records.0.is_empty());
-    session.dispatch(Action::Cancel, &mut records).unwrap();
-    assert_eq!(zone_at(&session, 5, 0), None);
-    assert!(session.pending_warnings().is_empty());
+    assert_eq!(zone_at(session.world(), 5, 0), None);
+    assert!(session.notes().is_empty());
 
     // The default-zone row writes `null`, expecting each cell's zone.
     let mut tools = zone_tools(&session, ZoneChoice::Default, 0);
     let action = drag(&mut session, &mut tools, &mut records, [0, 5], [2, 5]);
-    session.dispatch(action, &mut records).unwrap();
-    let operation = prepared_operation(&session);
+    let (text, notes, cell, tile) = session
+        .dry_run(action, |prepared| {
+            let world = prepared.change.world();
+            (
+                prepared.change.sealed().to_owned(),
+                prepared.notes.to_vec(),
+                zone_at(world, 1, 5),
+                zones::tile_zone(&world.planes()["main"], 0, 1, 5)
+                    .unwrap()
+                    .id
+                    .to_owned(),
+            )
+        })
+        .unwrap();
+    let operation = prepared_operation(&text);
     assert_eq!(operation["grid"], "zone");
     for cell in operation["cells"].as_array().unwrap() {
         assert!(cell["value"].is_null(), "{cell}");
         assert_eq!(cell["expect"], "path");
     }
     assert_eq!(
-        session.pending_warnings(),
+        notes,
         ["Zones: 3 tiles return to the default zone, meadow (Quiet meadow)."]
     );
-    assert_eq!(zone_at(&session, 1, 5), None);
-    let plane = &session.world().planes()["main"];
-    assert_eq!(zones::tile_zone(plane, 0, 1, 5).unwrap().id, "meadow");
-    session.dispatch(Action::Cancel, &mut records).unwrap();
+    assert_eq!(cell, None);
+    assert_eq!(tile, "meadow");
 
     // Painting the default zone into an empty cell writes it explicitly:
-    // the cell's own value changes, so it is a change to review.
-    session
-        .dispatch(
-            zone_action(&session, vec![[6, 0]], Some("meadow")),
-            &mut records,
-        )
+    // the cell's own value changes, so it is a change.
+    let action = zone_action(&session, vec![[6, 0]], Some("meadow"));
+    let (text, cell) = session
+        .dry_run(action, |prepared| {
+            (
+                prepared.change.sealed().to_owned(),
+                zone_at(prepared.change.world(), 6, 0),
+            )
+        })
         .unwrap();
-    assert_eq!(prepared_cells(&session), [[6, 0]]);
-    assert_eq!(zone_at(&session, 6, 0).as_deref(), Some("meadow"));
-    session.dispatch(Action::Cancel, &mut records).unwrap();
+    assert_eq!(prepared_cells(&text), [[6, 0]]);
+    assert_eq!(cell.as_deref(), Some("meadow"));
     assert_eq!(fs::read(&chunk).unwrap(), original);
     assert!(records.0.is_empty());
 }
@@ -406,18 +418,10 @@ fn one_zone_stroke_is_one_terrain_set_on_the_zone_grid_with_a_guard_per_cell() {
 #[test]
 fn a_cell_guard_that_no_longer_matches_is_refused_by_world() {
     let (dir, mut session) = fixture();
-    let mut records = Records::default();
-    session
-        .dispatch(
-            zone_action(&session, vec![[1, 1], [6, 0]], Some("path")),
-            &mut records,
-        )
-        .unwrap();
-    let sealed: serde_json::Value =
-        serde_json::from_str(session.history().pending().unwrap().sealed()).unwrap();
+    let action = zone_action(&session, vec![[1, 1], [6, 0]], Some("path"));
+    let sealed: serde_json::Value = serde_json::from_str(&sealed(&mut session, action)).unwrap();
     let operation = &sealed["operations"][0];
     assert_eq!(operation["cells"][0]["expect"], "meadow.pond");
-    session.dispatch(Action::Cancel, &mut records).unwrap();
     // The same operation with one guard that does not hold: World refuses
     // the whole transaction and nothing is prepared.
     let mut conflicting = serde_json::json!({
@@ -451,9 +455,9 @@ fn a_cell_guard_that_no_longer_matches_is_refused_by_world() {
 }
 
 #[cfg(target_os = "linux")]
-/// Accept, undo and redo `action`; every step publishes one recovery record
-/// and each undo restores `files` byte for byte.
-fn accept_undo_redo(
+/// Publish, undo and redo `action`; every step publishes one recovery
+/// record and each undo restores `files` byte for byte.
+fn publish_undo_redo(
     root: &Path,
     session: &mut Session,
     records: &mut Records,
@@ -469,7 +473,6 @@ fn accept_undo_redo(
     let original = read();
     let before = records.0.len();
     session.dispatch(action, records).unwrap();
-    session.dispatch(Action::Accept, records).unwrap();
     assert_eq!(
         records.0.len(),
         before + 1,
@@ -481,14 +484,11 @@ fn accept_undo_redo(
     tilewright_source::load(root).unwrap();
     open(root);
     session.dispatch(Action::Undo, records).unwrap();
-    session.dispatch(Action::Accept, records).unwrap();
     assert_eq!(read(), original, "undo is byte-exact");
     session.dispatch(Action::Redo, records).unwrap();
-    session.dispatch(Action::Accept, records).unwrap();
     assert_eq!(read(), painted, "redo is byte-exact");
     assert_eq!(records.0.len(), before + 3);
     session.dispatch(Action::Undo, records).unwrap();
-    session.dispatch(Action::Accept, records).unwrap();
     assert_eq!(read(), original);
     painted
 }
@@ -509,14 +509,14 @@ fn undo_and_redo_restore_zone_palettes_and_grids_byte_for_byte() {
 
     // A zone the east chunk's palette lacks gets a new palette entry.
     let action = zone_action(&session, vec![[6, 0], [7, 0]], Some("meadow"));
-    let painted = accept_undo_redo(&root, &mut session, &mut records, action, &[east]);
+    let painted = publish_undo_redo(&root, &mut session, &mut records, action, &[east]);
     let painted = String::from_utf8(painted[0].clone()).unwrap();
     assert!(painted.contains("\"meadow\""), "{painted}");
     assert!(!text(east).contains("\"meadow\""));
 
     // Emptying every pond cell removes the pond's palette entry.
     let action = zone_action(&session, vec![[1, 1], [1, 2], [2, 1], [2, 2]], None);
-    let painted = accept_undo_redo(&root, &mut session, &mut records, action, &[east]);
+    let painted = publish_undo_redo(&root, &mut session, &mut records, action, &[east]);
     let painted = String::from_utf8(painted[0].clone()).unwrap();
     assert!(!painted.contains("meadow.pond"), "{painted}");
     assert!(text(east).contains("meadow.pond"));
@@ -525,25 +525,23 @@ fn undo_and_redo_restore_zone_palettes_and_grids_byte_for_byte() {
     // chunks, and loses it again on undo.
     let mut tools = zone_tools(&session, ZoneChoice::Zone("meadow.pond".into()), 0);
     let action = drag(&mut session, &mut tools, &mut records, [-2, 3], [1, 3]);
-    let painted = accept_undo_redo(&root, &mut session, &mut records, action, &[east, west]);
+    let painted = publish_undo_redo(&root, &mut session, &mut records, action, &[east, west]);
     let west_painted = String::from_utf8(painted[1].clone()).unwrap();
     assert!(west_painted.contains("\"zone\""), "{west_painted}");
     assert!(!text(west).contains("\"zone\""));
 
     // And a grid whose last cell is emptied is removed: paint one west
-    // cell, accept, then empty it again.
+    // cell, then empty it again.
     session
         .dispatch(
             zone_action(&session, vec![[-1, 0]], Some("path")),
             &mut records,
         )
         .unwrap();
-    session.dispatch(Action::Accept, &mut records).unwrap();
     assert!(text(west).contains("\"zone\""));
     session
         .dispatch(zone_action(&session, vec![[-1, 0]], None), &mut records)
         .unwrap();
-    session.dispatch(Action::Accept, &mut records).unwrap();
     assert!(!text(west).contains("\"zone\""));
     tilewright_source::load(&root).unwrap();
     session.dispatch(Action::Reopen, &mut records).unwrap();
@@ -572,9 +570,7 @@ fn the_live_preview_is_exactly_the_cells_the_zone_release_prepares() {
             .finish_stroke(session.generation(), false)
             .unwrap()
             .unwrap();
-        session.dispatch(action, &mut records).unwrap();
-        assert_eq!(preview, prepared_cells(&session));
-        session.dispatch(Action::Cancel, &mut records).unwrap();
+        assert_eq!(preview, prepared_cells(&sealed(&mut session, action)));
     }
     // A stroke that changes nothing previews nothing and is refused alike.
     let mut tools = zone_tools(&session, ZoneChoice::Zone("path".into()), 0);
@@ -669,16 +665,13 @@ fn zone_mode_needs_a_choice_and_the_overlay_toggle_is_per_mode() {
 }
 
 #[test]
-fn review_notes_agree_in_number_and_name_explicit_default_writes() {
+fn notes_agree_in_number_and_name_explicit_default_writes() {
     let (_dir, mut session) = fixture();
-    let mut records = Records::default();
     let mut note = |cells: Vec<[i64; 2]>, zone: Option<&str>| {
+        let action = zone_action(&session, cells, zone);
         session
-            .dispatch(zone_action(&session, cells, zone), &mut records)
-            .unwrap();
-        let notes = session.pending_warnings().to_vec();
-        session.dispatch(Action::Cancel, &mut records).unwrap();
-        notes
+            .dry_run(action, |prepared| prepared.notes.to_vec())
+            .unwrap()
     };
     assert_eq!(
         note(vec![[6, 0]], Some("path")),
@@ -742,19 +735,22 @@ fn zone_strokes_and_the_overlay_leave_tiles_of_missing_chunks_alone() {
         .finish_stroke(session.generation(), false)
         .unwrap()
         .unwrap();
-    session.dispatch(action, &mut records).unwrap();
-    assert_eq!(prepared_cells(&session), preview);
-    // The pending diff changes only the existing chunk: no chunk document
+    let (text, files) = session
+        .dry_run(action, |prepared| {
+            (
+                prepared.change.sealed().to_owned(),
+                prepared
+                    .change
+                    .changed()
+                    .map(|file| file.path.clone())
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .unwrap();
+    assert_eq!(prepared_cells(&text), preview);
+    // The prepared diff changes only the existing chunk: no chunk document
     // holding only zones would be created.
-    let pending = session.history().pending().unwrap();
-    assert_eq!(
-        pending
-            .changed()
-            .map(|file| file.path.as_str())
-            .collect::<Vec<_>>(),
-        ["planes/main/layers/0/0_0.jsonc"]
-    );
-    session.dispatch(Action::Cancel, &mut records).unwrap();
+    assert_eq!(files, ["planes/main/layers/0/0_0.jsonc"]);
     assert!(!missing.exists());
     // A stroke entirely in the missing chunk changes nothing.
     let refused = session

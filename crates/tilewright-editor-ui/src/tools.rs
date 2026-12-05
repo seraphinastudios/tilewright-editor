@@ -1743,11 +1743,7 @@ impl ToolState {
         });
         Ok(())
     }
-    pub fn begin_move(
-        &mut self,
-        inspector: &Inspector<'_>,
-        paused: bool,
-    ) -> Result<(), ToolError> {
+    pub fn begin_move(&mut self, inspector: &Inspector<'_>, paused: bool) -> Result<(), ToolError> {
         available(paused)?;
         let Some(SelectionSummary::Object {
             at: Some([x, y]),

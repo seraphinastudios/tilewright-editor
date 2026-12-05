@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 //! Scatter (`Action::ScatterTerrain`): a catalog palette drawn by weight for
-//! each cell of a brush stroke, from a recorded seed, as one reviewed
+//! each cell of a brush stroke, from a recorded seed, as one
 //! `terrain.set`. The draw is pinned by golden values computed outside this
 //! repository from the definition in `src/scatter.rs`.
 use serde_json::{Value, json};
@@ -95,10 +95,9 @@ fn view_cells() -> Vec<[i64; 2]> {
     // The fixture's view is [0, 0, 8, 6]; stroke order is x, then y.
     (0..8).flat_map(|x| (0..6).map(move |y| [x, y])).collect()
 }
-/// The cells of the pending `terrain.set`: `at` to (value, expect).
-fn pending_cells(session: &Session) -> BTreeMap<[i64; 2], (String, Value)> {
-    let sealed: Value =
-        serde_json::from_str(session.history().pending().unwrap().sealed()).unwrap();
+/// The cells of the sealed `terrain.set`: `at` to (value, expect).
+fn cells_of(sealed: &str) -> BTreeMap<[i64; 2], (String, Value)> {
+    let sealed: Value = serde_json::from_str(sealed).unwrap();
     let operations = sealed["operations"].as_array().unwrap();
     assert_eq!(operations.len(), 1);
     assert_eq!(operations[0]["op"], "terrain.set");
@@ -121,8 +120,11 @@ fn pending_cells(session: &Session) -> BTreeMap<[i64; 2], (String, Value)> {
         })
         .collect()
 }
-fn sealed(session: &Session) -> String {
-    session.history().pending().unwrap().sealed().to_owned()
+/// The sealed transaction a dry run of `action` prepares.
+fn sealed(session: &mut Session, action: Action) -> String {
+    session
+        .dry_run(action, |prepared| prepared.change.sealed().to_owned())
+        .unwrap()
 }
 
 /// Seed 1234, layer 0, `speckle` (grass 3, sand 1) over the fixture's
@@ -147,14 +149,8 @@ fn letter(value: Option<&str>) -> char {
 #[test]
 fn a_scatter_writes_the_golden_draw_and_leaves_out_cells_that_hold_it() {
     let (_dir, mut session) = fixture_with(|_| {});
-    let mut records = Records::default();
-    session
-        .dispatch(
-            scatter_action(&session, view_cells(), "speckle", 1234),
-            &mut records,
-        )
-        .unwrap();
-    let cells = pending_cells(&session);
+    let action = scatter_action(&session, view_cells(), "speckle", 1234);
+    let cells = cells_of(&sealed(&mut session, action));
     for (y, (golden, committed)) in GOLDEN_1234.iter().zip(COMMITTED).enumerate() {
         for (x, (want, held)) in golden.chars().zip(committed.chars()).enumerate() {
             let at = [i64::try_from(x).unwrap(), i64::try_from(y).unwrap()];
@@ -185,7 +181,7 @@ fn a_scatter_writes_the_golden_draw_and_leaves_out_cells_that_hold_it() {
 // Publication is checked, which only Linux provides (see `session.rs`).
 #[cfg(target_os = "linux")]
 #[test]
-fn an_accepted_scatter_holds_the_golden_draw_and_undoes_in_one_step() {
+fn a_published_scatter_holds_the_golden_draw_and_undoes_in_one_step() {
     let (_dir, mut session) = fixture_with(|_| {});
     let mut records = Records::default();
     session
@@ -194,8 +190,7 @@ fn an_accepted_scatter_holds_the_golden_draw_and_undoes_in_one_step() {
             &mut records,
         )
         .unwrap();
-    // Accept, then undo and redo, each in one step.
-    session.dispatch(Action::Accept, &mut records).unwrap();
+    // Published, then undone and redone, each in one step.
     for (y, golden) in GOLDEN_1234.iter().enumerate() {
         for (x, want) in golden.chars().enumerate() {
             let at = [i64::try_from(x).unwrap(), i64::try_from(y).unwrap()];
@@ -207,10 +202,9 @@ fn an_accepted_scatter_holds_the_golden_draw_and_undoes_in_one_step() {
     }
     let after = revision(&session);
     session.dispatch(Action::Undo, &mut records).unwrap();
-    session.dispatch(Action::Accept, &mut records).unwrap();
     session.dispatch(Action::Redo, &mut records).unwrap();
-    session.dispatch(Action::Accept, &mut records).unwrap();
     assert_eq!(revision(&session), after);
+    assert_eq!(records.0.len(), 3);
 }
 
 /// The definition again, written differently: 128-bit products and a
@@ -278,19 +272,15 @@ fn the_draw_agrees_with_a_second_implementation_and_follows_the_weights() {
 fn the_same_seed_gives_the_same_bytes_and_a_cell_keeps_its_value_in_any_stroke() {
     let (dir, mut first) = fixture_with(|_| {});
     let mut second = open(dir.path(), "editor:prototype");
-    let mut records = Records::default();
-    for session in [&mut first, &mut second] {
+    let [one, two] = [&mut first, &mut second].map(|session| {
         let action = scatter_action(session, view_cells(), "speckle", 99);
-        session.dispatch(action, &mut records).unwrap();
-    }
-    assert_eq!(sealed(&first), sealed(&second));
-    let whole = pending_cells(&first);
-    second.dispatch(Action::Cancel, &mut records).unwrap();
+        sealed(session, action)
+    });
+    assert_eq!(one, two);
+    let whole = cells_of(&one);
     // Another seed scatters differently.
     let action = scatter_action(&second, view_cells(), "speckle", 100);
-    second.dispatch(action, &mut records).unwrap();
-    assert_ne!(sealed(&first), sealed(&second));
-    second.dispatch(Action::Cancel, &mut records).unwrap();
+    assert_ne!(sealed(&mut second, action), one);
     // A partial stroke with the same seed gives each of its cells the value
     // the whole stroke gave it: the draw is per cell.
     let part: Vec<[i64; 2]> = view_cells()
@@ -298,8 +288,7 @@ fn the_same_seed_gives_the_same_bytes_and_a_cell_keeps_its_value_in_any_stroke()
         .filter(|[x, y]| (x + y) % 3 == 0)
         .collect();
     let action = scatter_action(&second, part.clone(), "speckle", 99);
-    second.dispatch(action, &mut records).unwrap();
-    let partial = pending_cells(&second);
+    let partial = cells_of(&sealed(&mut second, action));
     assert!(!partial.is_empty());
     for at in &part {
         assert_eq!(partial.get(at), whole.get(at), "{at:?}");
@@ -310,18 +299,15 @@ fn the_same_seed_gives_the_same_bytes_and_a_cell_keeps_its_value_in_any_stroke()
 fn the_palette_is_read_from_the_catalog_when_prepared() {
     // The same action under a catalog whose speckle has other weights.
     let (dir, mut session) = fixture_with(|_| {});
-    let mut records = Records::default();
     let action = scatter_action(&session, view_cells(), "speckle", 1234);
-    session.dispatch(action.clone(), &mut records).unwrap();
-    let before = sealed(&session);
+    let before = sealed(&mut session, action.clone());
     set_palettes(
         dir.path(),
         &json!([{"name": "speckle", "grid": "floor", "entries": [
             {"value": "sand", "weight": 3}, {"value": "grass", "weight": 1}]}]),
     );
     let mut changed = open(dir.path(), "editor:prototype");
-    changed.dispatch(action, &mut records).unwrap();
-    assert_ne!(sealed(&changed), before);
+    assert_ne!(sealed(&mut changed, action), before);
 }
 
 #[test]
@@ -387,15 +373,10 @@ fn refusals_carry_the_codes_of_a_brush_stroke() {
         let error = session.dispatch(action.clone(), &mut records).unwrap_err();
         assert_eq!(error.code(), code, "{action:?}");
         assert!(session.history().pending().is_none());
+        let error = session.dry_run(action.clone(), |_| ()).unwrap_err();
+        assert_eq!(error.code(), code, "dry run of {action:?}");
     }
-    // A pending change fences a scatter.
-    session
-        .dispatch(with(vec![[0, 0]], "floor", "sandy"), &mut records)
-        .unwrap();
-    let error = session
-        .dispatch(with(vec![[1, 0]], "floor", "sandy"), &mut records)
-        .unwrap_err();
-    assert_eq!(error.code(), RefusalCode::PendingExists);
+    assert!(records.0.is_empty());
 }
 
 fn cell(x: i64, y: i64) -> SelectionKey {
@@ -462,11 +443,11 @@ fn a_scatter_stroke_previews_exactly_what_its_release_prepares() {
         panic!("not a scatter: {action:?}");
     };
     assert_eq!((palette.as_str(), seed), ("speckle", 1234));
-    session.dispatch(action, &mut records).unwrap();
-    let prepared: Vec<[i64; 2]> = pending_cells(&session).into_keys().collect();
+    let cells = cells_of(&sealed(&mut session, action));
+    let prepared: Vec<[i64; 2]> = cells.keys().copied().collect();
     assert_eq!(preview, prepared);
     // The values are the golden draw's.
-    for (at, (value, _)) in pending_cells(&session) {
+    for (at, (value, _)) in cells {
         let golden = GOLDEN_1234[usize::try_from(at[1]).unwrap()]
             .chars()
             .nth(usize::try_from(at[0]).unwrap())
@@ -541,7 +522,6 @@ fn a_palette_scatters_only_on_its_own_grid() {
                 .push(json!({"grid": "edge", "values": ["grass", "sand"]}));
         });
     });
-    let mut records = Records::default();
     let mut on = |grid: &str| {
         let action = Action::ScatterTerrain {
             plane: "main".into(),
@@ -552,11 +532,9 @@ fn a_palette_scatters_only_on_its_own_grid() {
             seed: 77,
             expected: revision(&session),
         };
-        let result = session.dispatch(action, &mut records);
-        if result.is_ok() {
-            session.dispatch(Action::Cancel, &mut records).unwrap();
-        }
-        result.map_err(|error| error.code())
+        session
+            .dry_run(action, |_| ())
+            .map_err(|error| error.code())
     };
     assert_eq!(on("edge"), Err(RefusalCode::GrantMissing));
     assert_eq!(on("floor"), Ok(()));

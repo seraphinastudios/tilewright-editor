@@ -87,7 +87,7 @@ fn the_filter_needs_no_selection_or_revision_and_never_becomes_an_action() {
     tools.input("st").unwrap();
     assert_eq!(tools.palette_filter(), "st");
     assert_eq!(tools.draft_text(), Some("st"));
-    // A filter draft is never reviewed, with or without a selection.
+    // A filter draft is never applied, with or without a selection.
     let inspected = inspector::inspect(
         session.world(),
         session.catalog(),
@@ -154,7 +154,7 @@ fn filter_text_survives_focus_changes_and_session_actions_but_not_leaving_place(
 #[test]
 fn escape_clears_focus_and_text_first_and_then_reports_nothing_to_clear() {
     let mut tools = place_tools();
-    // Nothing to clear: Esc keeps its next meaning (cancel a pending edit).
+    // Nothing to clear: Esc keeps its next meaning.
     assert!(!tools.clear_filter());
     tools.focus_filter().unwrap();
     // A focused empty filter still takes one Esc, to release focus.
@@ -226,7 +226,6 @@ fn matching_is_a_case_insensitive_substring_with_per_character_unicode_lowercase
 #[test]
 fn the_filter_narrows_rows_only_and_never_what_session_allows() {
     let (dir, mut session) = fixture();
-    let mut records = Records::default();
     let original = fs::read(dir.path().join(CHUNK)).unwrap();
     let catalog = session.catalog();
     let mut tools = place_tools();
@@ -264,30 +263,24 @@ fn the_filter_narrows_rows_only_and_never_what_session_allows() {
         panic!("not a placement");
     };
     assert_eq!(proto, "marker");
-    session.dispatch(action, &mut records).unwrap();
-    assert_eq!(session.status().phase, SessionPhase::Pending);
+    session.dry_run(action, |_| ()).unwrap();
+    assert_eq!(session.status().phase, SessionPhase::Ready);
     assert_eq!(fs::read(dir.path().join(CHUNK)).unwrap(), original);
-    session.dispatch(Action::Cancel, &mut records).unwrap();
-    assert!(records.0.is_empty());
 }
 
 #[test]
-fn while_a_diff_is_pending_the_filter_stays_editable_and_prepares_nothing() {
-    let (_dir, mut session) = fixture();
-    let mut records = Records::default();
+fn while_editing_is_paused_the_filter_stays_editable_and_prepares_nothing() {
+    let (dir, session) = fixture();
+    let original = fs::read(dir.path().join(CHUNK)).unwrap();
     let revision = session.history().document().revision();
     let mut tools = place_tools();
     tools.choose_placement(session.catalog(), "stone").unwrap();
-    let action = tools
-        .place_action(session.catalog(), &cell(6, 1), revision, false)
-        .unwrap();
-    session.dispatch(action, &mut records).unwrap();
-    let sealed = session.history().pending().unwrap().sealed().to_owned();
-    // Focus and typing need no free history: the filter touches no World.
+    // Focus and typing need no editable session: the filter touches no
+    // World.
     tools.focus_filter().unwrap();
     tools.input("bu").unwrap();
     assert_eq!(tools.filtered_palette(session.catalog()), ["bush"]);
-    // Placing and reviewing stay refused while the diff is pending.
+    // Placing and applying stay refused while editing is paused.
     tools.release_filter();
     assert!(
         tools
@@ -303,12 +296,11 @@ fn while_a_diff_is_pending_the_filter_stays_editable_and_prepares_nothing() {
         revision,
     );
     assert!(tools.build_action(&inspected, true).is_err());
-    assert_eq!(session.history().pending().unwrap().sealed(), sealed);
-    // Esc's first press clears the filter; the pending diff is untouched.
+    // Esc's first press clears the filter; nothing was prepared.
     assert!(tools.clear_filter());
-    assert_eq!(session.history().pending().unwrap().sealed(), sealed);
-    session.dispatch(Action::Cancel, &mut records).unwrap();
-    assert!(records.0.is_empty());
+    assert!(session.history().pending().is_none());
+    assert_eq!(session.history().document().revision(), revision);
+    assert_eq!(fs::read(dir.path().join(CHUNK)).unwrap(), original);
 }
 
 #[test]

@@ -1346,17 +1346,17 @@ impl Session {
             &mut DryRun,
             |prepared| {
                 seen = Some(inspect(prepared));
-                Err(refuse(RefusalCode::Internal, "dry run: nothing is published"))
+                Err(refuse(
+                    RefusalCode::Internal,
+                    "dry run: nothing is published",
+                ))
             },
             true,
         );
         match (seen, result) {
             (Some(seen), _) => Ok(seen),
             (None, Err(error)) => Err(error),
-            (None, Ok(())) => Err(refuse(
-                RefusalCode::Internal,
-                "dry run prepared nothing",
-            )),
+            (None, Ok(())) => Err(refuse(RefusalCode::Internal, "dry run prepared nothing")),
         }
     }
     fn run(
@@ -2057,6 +2057,9 @@ impl Session {
     }
     /// Publish the prepared change after retaining its inverse.
     fn publish(&mut self, recovery: &mut impl RecoveryStore) -> Result<(), SessionError> {
+        // The catalog and source are checked again here, so one changed
+        // since preparation (or by the check) refuses before retention.
+        self.verify_catalog()?;
         self.verify_revision(self.history.document().revision())?;
         let changed = self
             .history

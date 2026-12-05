@@ -208,13 +208,6 @@ fn the_parent_list_is_capped_like_the_palette_and_follows_definition_changes() {
     assert!(!tools.parent_choices_open());
 }
 
-struct NoRecovery;
-impl tilewright_editor_commands::RecoveryStore for NoRecovery {
-    fn retain(&mut self, _: &str) -> Result<(), String> {
-        Err("this test never accepts".into())
-    }
-}
-
 #[test]
 fn an_open_parent_list_is_recomputed_when_the_definitions_change() {
     let (_dir, mut session) = fixture_with(|_| {});
@@ -224,42 +217,39 @@ fn an_open_parent_list_is_recomputed_when_the_definitions_change() {
         .unwrap();
     let listed = |tools: &ToolState| tools.parent_choices().unwrap().zones.clone();
     assert_eq!(listed(&tools), ["meadow", "meadow.pond"]);
-    // A pending new zone is in the shown World: the open list takes it,
-    // and stays open.
+    // A World with a new zone: the open list takes it, and stays open.
+    let expected = revision(&session);
     session
-        .dispatch(
+        .dry_run(
             Action::CreateZone {
                 plane: "main".into(),
                 zone: "grove".into(),
                 name: None,
                 parent: None,
-                expected: revision(&session),
+                expected,
             },
-            &mut NoRecovery,
+            |prepared| tools.revalidate_zones(prepared.change.world(), prepared.catalog),
         )
         .unwrap();
-    tools.revalidate_zones(session.world(), session.catalog());
     assert!(tools.parent_choices_open());
     assert_eq!(listed(&tools), ["grove", "meadow", "meadow.pond"]);
     assert_eq!(tools.parent_choices().unwrap().total, 3);
-    // Cancelled, it is gone from the list again.
-    session.dispatch(Action::Cancel, &mut NoRecovery).unwrap();
+    // Back on the session's World, it is gone from the list again.
     tools.revalidate_zones(session.world(), session.catalog());
     assert_eq!(listed(&tools), ["meadow", "meadow.pond"]);
-    // A pending reparent that makes `meadow` a child of `path` takes it
-    // out of `path`'s parent choices: it would make a cycle.
+    // A reparent that makes `meadow` a child of `path` takes it out of
+    // `path`'s parent choices: it would make a cycle.
     session
-        .dispatch(
+        .dry_run(
             Action::SetZoneParent {
                 plane: "main".into(),
                 zone: "meadow".into(),
                 parent: Some("path".into()),
-                expected: revision(&session),
+                expected,
             },
-            &mut NoRecovery,
+            |prepared| tools.revalidate_zones(prepared.change.world(), prepared.catalog),
         )
         .unwrap();
-    tools.revalidate_zones(session.world(), session.catalog());
     assert!(listed(&tools).is_empty(), "{:?}", listed(&tools));
 }
 

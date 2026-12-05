@@ -2,16 +2,18 @@
 // SPDX-License-Identifier: MIT
 
 //! The engine boundary that every front end relies on: the actor reaches
-//! every transaction, every edit is addressed without the frame selection,
-//! Accept through `Session::dispatch` enforces review completeness, every
-//! refusal carries its code, and the pending summary is bounded.
+//! every transaction, every edit is addressed without the frame selection
+//! and publishes in its dispatch, every refusal carries its code, and the
+//! summary of a prepared change is bounded.
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, fs, path::Path};
 use tilewright_editor_commands::{History, RecoveryStore};
 use tilewright_editor_document::WorldDocument;
 use tilewright_editor_preview::{PreviewLimits, SelectionKey, loader};
 use tilewright_editor_testkit::fixture_world;
-use tilewright_editor_ui::review::{ChangeKind, MAXIMUM_REVIEW_FILES, REVIEW_LIMIT_MESSAGE};
+use tilewright_editor_ui::review::{
+    ChangeKind, MAXIMUM_REVIEW_FILES, PendingSummary, REVIEW_LIMIT_MESSAGE, Review,
+};
 use tilewright_editor_ui::stamp::StampObject;
 use tilewright_editor_ui::uid::SeededUidSource;
 use tilewright_editor_ui::{Action, Actor, PortalTarget, RefusalCode, Session, SessionPhase};
@@ -102,16 +104,20 @@ impl RecoveryStore for Records {
 fn revision(session: &Session) -> [u8; 32] {
     session.history().document().revision()
 }
-fn sealed(session: &Session) -> String {
-    session.history().pending().unwrap().sealed().to_owned()
+/// The sealed transaction the session prepares for `action`, which it
+/// does not publish.
+fn sealed(session: &mut Session, action: Action) -> String {
+    session
+        .dry_run(action, |prepared| prepared.change.sealed().to_owned())
+        .unwrap_or_else(|error| panic!("{} {error}", error.code()))
 }
-fn sealed_actor(session: &Session) -> String {
-    let sealed: Value = serde_json::from_str(&sealed(session)).unwrap();
+fn actor_of(sealed: &str) -> String {
+    let sealed: Value = serde_json::from_str(sealed).unwrap();
     sealed["actor"].as_str().unwrap().to_owned()
 }
 
-/// The name of every edit `Action`; `None` for selection, review and
-/// history actions. The match has no wildcard, so a new variant does not
+/// The name of every edit `Action`; `None` for selection and history
+/// actions. The match has no wildcard, so a new variant does not
 /// compile until it is classified here, and an edit must then join
 /// [`EDIT_KINDS`] and [`edits`].
 fn edit_kind(action: &Action) -> Option<&'static str> {
@@ -139,8 +145,6 @@ fn edit_kind(action: &Action) -> Option<&'static str> {
         Action::SetPortal { .. } => Some("SetPortal"),
         Action::Select { .. }
         | Action::ClearSelection
-        | Action::Accept
-        | Action::Cancel
         | Action::Undo
         | Action::Redo
         | Action::Reopen => None,
@@ -338,8 +342,6 @@ fn the_table_covers_every_edit_action() {
     assert_eq!(kinds, EDIT_KINDS);
     for other in [
         Action::ClearSelection,
-        Action::Accept,
-        Action::Cancel,
         Action::Undo,
         Action::Redo,
         Action::Reopen,
@@ -353,7 +355,6 @@ fn every_edit_is_addressed_without_the_selection_and_carries_the_sessions_actor(
     let dir = fixture_with(spare_zone);
     let mut agent = open(dir.path(), AGENT_ACTOR);
     let mut app = open(dir.path(), APP_ACTOR);
-    let mut records = Records::default();
     let encoded_agent = Value::String(AGENT_ACTOR.into()).to_string();
     let encoded_app = Value::String(APP_ACTOR.into()).to_string();
     let expected = revision(&agent);
@@ -362,26 +363,21 @@ fn every_edit_is_addressed_without_the_selection_and_carries_the_sessions_actor(
         for session in [&agent, &app] {
             assert!(session.selection().is_none(), "{kind}");
         }
-        agent
-            .dispatch(agent_action, &mut records)
-            .unwrap_or_else(|error| panic!("{kind}: {} {error}", error.code()));
-        app.dispatch(app_action, &mut records)
-            .unwrap_or_else(|error| panic!("{kind}: {} {error}", error.code()));
-        assert_eq!(agent.status().phase, SessionPhase::Pending, "{kind}");
-        assert_eq!(sealed_actor(&agent), AGENT_ACTOR, "{kind}");
-        assert_eq!(sealed_actor(&app), APP_ACTOR, "{kind}");
+        let agent_sealed = sealed(&mut agent, agent_action);
+        let app_sealed = sealed(&mut app, app_action);
+        assert_eq!(actor_of(&agent_sealed), AGENT_ACTOR, "{kind}");
+        assert_eq!(actor_of(&app_sealed), APP_ACTOR, "{kind}");
         // The actor is the only difference between the two transactions.
         assert_eq!(
-            sealed(&agent).replace(&encoded_agent, &encoded_app),
-            sealed(&app),
+            agent_sealed.replace(&encoded_agent, &encoded_app),
+            app_sealed,
             "{kind}"
         );
-        for session in [&mut agent, &mut app] {
-            session.dispatch(Action::Cancel, &mut records).unwrap();
+        for session in [&agent, &app] {
+            assert!(session.history().pending().is_none(), "{kind}");
             assert!(session.selection().is_none(), "{kind}");
         }
     }
-    assert!(records.inverses.is_empty());
 }
 
 /// The text a transaction writer wrote with the fixed actor, from the
@@ -392,7 +388,6 @@ type FixedText = Box<dyn Fn(&Value) -> String>;
 fn the_apps_transactions_are_byte_identical_to_the_fixed_actor_text() {
     let dir = fixture_with(|_| {});
     let mut session = open(dir.path(), APP_ACTOR);
-    let mut records = Records::default();
     let expected = revision(&session);
     // Each of the three transaction writers, with the text it wrote when the
     // actor was the fixed string `editor:prototype`.
@@ -460,16 +455,15 @@ fn the_apps_transactions_are_byte_identical_to_the_fixed_actor_text() {
         }),
     ));
     for (action, before) in cases {
-        session.dispatch(action, &mut records).unwrap();
-        let text = before(&serde_json::from_str(&sealed(&session)).unwrap());
+        let prepared = sealed(&mut session, action);
+        let text = before(&serde_json::from_str(&prepared).unwrap());
         let mut history = History::new(WorldDocument::open(dir.path()).unwrap());
         let fixed = history
             .prepare(expected, "editor:action", &text)
             .unwrap()
             .sealed()
             .to_owned();
-        assert_eq!(sealed(&session), fixed);
-        session.dispatch(Action::Cancel, &mut records).unwrap();
+        assert_eq!(prepared, fixed);
     }
 }
 
@@ -484,20 +478,19 @@ fn a_redo_keeps_the_edits_actor_and_an_undo_records_none() {
     session
         .dispatch(edits(expected).swap_remove(2), &mut records)
         .unwrap();
-    session.dispatch(Action::Accept, &mut records).unwrap();
+    let undo: Value = serde_json::from_str(&sealed(&mut session, Action::Undo)).unwrap();
     session.dispatch(Action::Undo, &mut records).unwrap();
-    let undo: Value = serde_json::from_str(&sealed(&session)).unwrap();
-    session.dispatch(Action::Accept, &mut records).unwrap();
-    session.dispatch(Action::Redo, &mut records).unwrap();
-    assert_eq!(sealed_actor(&session), AGENT_ACTOR);
-    // An undo replays World's inverse of the accepted edit, which records
+    assert_eq!(actor_of(&sealed(&mut session, Action::Redo)), AGENT_ACTOR);
+    // An undo replays World's inverse of the published edit, which records
     // no actor; a redo replays the edit itself, with its actor.
     assert!(undo["actor"].is_null());
-    session.dispatch(Action::Cancel, &mut records).unwrap();
+    assert_eq!(records.inverses.len(), 2);
+    assert_eq!(session.history().depths(), (0, 1));
 }
 
-/// A fixture whose `marker_1` label is too large for a complete review.
-fn oversized_review() -> (tempfile::TempDir, Session) {
+/// A fixture whose `marker_1` label is too large for a complete review,
+/// and the edit of that label.
+fn oversized_review() -> (tempfile::TempDir, Session, Action) {
     let dir = fixture_with(|root| {
         edit_json(root, "profile/schema/object.jsonc", |schema| {
             schema["fields"]["label"]["max_length"] = Value::from(80_000);
@@ -506,78 +499,80 @@ fn oversized_review() -> (tempfile::TempDir, Session) {
             chunk["objects"][0]["fields"]["label"] = Value::String("a".repeat(70_000));
         });
     });
-    let mut session = open(dir.path(), AGENT_ACTOR);
-    let mut records = Records::default();
-    session
-        .dispatch(
-            Action::SetField {
-                uid: "marker_1".into(),
-                field: "label".into(),
-                value: json!("b".repeat(100)),
-                expected: revision(&session),
-            },
-            &mut records,
-        )
-        .unwrap();
-    (dir, session)
+    let session = open(dir.path(), AGENT_ACTOR);
+    let action = Action::SetField {
+        uid: "marker_1".into(),
+        field: "label".into(),
+        value: json!("b".repeat(100)),
+        expected: revision(&session),
+    };
+    (dir, session, action)
 }
 
 #[test]
-fn accept_through_dispatch_refuses_an_incomplete_review() {
-    let (dir, mut session) = oversized_review();
+fn an_edit_too_large_for_a_complete_review_is_published() {
+    let (dir, mut session, action) = oversized_review();
     let original = fs::read(dir.path().join(CHUNK)).unwrap();
-    let pending = sealed(&session);
-    assert!(!session.review().complete);
-    assert_eq!(session.review().lines[0], REVIEW_LIMIT_MESSAGE);
-    let summary = session.pending_summary().unwrap();
-    assert!(!summary.complete);
-    assert_eq!(summary.files.len(), 1);
+    let base = revision(&session);
+    let (complete, first, summary_complete, files) = session
+        .dry_run(action.clone(), |prepared| {
+            let review = Review::of(Some(prepared.change), prepared.notes);
+            let summary = PendingSummary::of(base, prepared.change, &review, prepared.notes);
+            (
+                review.complete,
+                review.lines[0].clone(),
+                summary.complete,
+                summary.files.len(),
+            )
+        })
+        .unwrap();
+    assert!(!complete);
+    assert_eq!(first, REVIEW_LIMIT_MESSAGE);
+    assert!(!summary_complete);
+    assert_eq!(files, 1);
+    // Publishing is checked on Linux only; elsewhere World refuses it.
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    // There is no review gate: the edit publishes as any other.
     let mut records = Records::default();
-    let refused = session.dispatch(Action::Accept, &mut records).unwrap_err();
-    assert_eq!(refused.code(), RefusalCode::ReviewIncomplete);
-    assert_eq!(refused.message(), REVIEW_LIMIT_MESSAGE);
-    // Nothing was retained or published; the change stays for Cancel.
-    assert!(records.inverses.is_empty());
-    assert_eq!(fs::read(dir.path().join(CHUNK)).unwrap(), original);
-    assert_eq!(sealed(&session), pending);
-    assert_eq!(session.status().phase, SessionPhase::Pending);
-    session.dispatch(Action::Cancel, &mut records).unwrap();
-    assert!(session.review().complete);
-    assert!(session.pending_summary().is_none());
+    session.dispatch(action, &mut records).unwrap();
+    assert_eq!(records.inverses.len(), 1);
+    assert_ne!(fs::read(dir.path().join(CHUNK)).unwrap(), original);
+    assert!(session.history().pending().is_none());
+    assert_eq!(session.status().phase, SessionPhase::Ready);
 }
 
 #[test]
-fn the_pending_summary_reports_files_review_warnings_and_revisions() {
+fn the_summary_of_a_prepared_change_reports_files_review_warnings_and_revisions() {
     let dir = fixture_with(|_| {});
     let mut session = open(dir.path(), AGENT_ACTOR);
-    let mut records = Records::default();
-    assert!(session.pending_summary().is_none());
     let base = revision(&session);
+    let action = Action::Remove {
+        uid: "marker_2".into(),
+        expected: base,
+    };
     session
-        .dispatch(
-            Action::Remove {
-                uid: "marker_2".into(),
-                expected: base,
-            },
-            &mut records,
-        )
+        .dry_run(action, |prepared| {
+            let review = Review::of(Some(prepared.change), prepared.notes);
+            let summary = PendingSummary::of(base, prepared.change, &review, prepared.notes);
+            assert_eq!(summary.base, base);
+            assert_eq!(summary.result, prepared.change.world().source_digest());
+            assert_ne!(summary.result, base);
+            assert_eq!(summary.files.len(), 1);
+            assert_eq!(summary.files_omitted, 0);
+            let file = summary.files[0];
+            assert_eq!(file.path, CHUNK);
+            assert_eq!(file.kind, ChangeKind::Modified);
+            assert!(file.after_bytes.unwrap() < file.before_bytes.unwrap());
+            assert!(summary.complete);
+            assert_eq!(summary.review, &review);
+            assert_eq!(summary.warnings, prepared.notes);
+            assert!(!summary.warnings.is_empty());
+            assert_eq!(summary.warnings_omitted, 0);
+            assert!(summary.files.len() <= MAXIMUM_REVIEW_FILES);
+        })
         .unwrap();
-    let summary = session.pending_summary().unwrap();
-    assert_eq!(summary.base, base);
-    assert_eq!(summary.result, session.world().source_digest());
-    assert_ne!(summary.result, base);
-    assert_eq!(summary.files.len(), 1);
-    assert_eq!(summary.files_omitted, 0);
-    let file = summary.files[0];
-    assert_eq!(file.path, CHUNK);
-    assert_eq!(file.kind, ChangeKind::Modified);
-    assert!(file.after_bytes.unwrap() < file.before_bytes.unwrap());
-    assert!(summary.complete);
-    assert_eq!(summary.review, session.review());
-    assert_eq!(summary.warnings, session.pending_warnings());
-    assert_eq!(summary.warnings_omitted, 0);
-    assert!(summary.files.len() <= MAXIMUM_REVIEW_FILES);
-    session.dispatch(Action::Cancel, &mut records).unwrap();
 }
 
 /// Dispatch `action` and expect a refusal with `code`.
@@ -693,7 +688,6 @@ fn refusals_carry_codes_by_meaning() {
         ),
         (Action::Undo, RefusalCode::HistoryNothingToUndo),
         (Action::Redo, RefusalCode::HistoryNothingToRedo),
-        (Action::Accept, RefusalCode::PendingNone),
         (
             Action::SetField {
                 uid: "marker_1".into(),
@@ -719,22 +713,18 @@ fn refusals_carry_codes_by_meaning() {
         assert!(session.history().pending().is_none(), "{name}");
         seen.insert(code);
     }
-    // A pending change fences the next edit.
-    session
-        .dispatch(paint(0, "sand", expected), &mut records)
-        .unwrap();
-    assert_eq!(
-        refused(&mut session, paint(1, "sand", expected), &mut records),
-        RefusalCode::PendingExists
-    );
-    // A failed recovery retention publishes nothing.
+    // A failed recovery retention publishes nothing and leaves nothing
+    // prepared.
+    let original = fs::read(dir.path().join(CHUNK)).unwrap();
     records.fail = true;
     assert_eq!(
-        refused(&mut session, Action::Accept, &mut records),
+        refused(&mut session, paint(0, "sand", expected), &mut records),
         RefusalCode::RecoveryFailed
     );
     records.fail = false;
-    session.dispatch(Action::Cancel, &mut records).unwrap();
+    assert!(session.history().pending().is_none());
+    assert!(records.inverses.is_empty());
+    assert_eq!(fs::read(dir.path().join(CHUNK)).unwrap(), original);
     // A source change behind the session's back is found before preparing.
     let chunk = dir.path().join(CHUNK);
     let mut text = fs::read(&chunk).unwrap();
@@ -1207,7 +1197,7 @@ impl RecoveryStore for ConcurrentEdit {
 }
 
 #[test]
-fn pending_blocked_and_failed_publication_have_their_own_codes() {
+fn blocked_and_failed_publication_have_their_own_codes() {
     let dir = fixture_with(|_| {});
     let mut session = open(dir.path(), AGENT_ACTOR);
     let mut records = Records::default();
@@ -1244,25 +1234,17 @@ fn pending_blocked_and_failed_publication_have_their_own_codes() {
     let stroke = tools.stroke().unwrap().clone();
     assert!(session.stroke_changes(&stroke).is_ok());
     let expected = revision(&session);
-    session
-        .dispatch(edits(expected).swap_remove(2), &mut records)
-        .unwrap();
-    let refusal = session.stroke_changes(&stroke).unwrap_err();
-    assert_eq!(refusal.code(), RefusalCode::PendingExists);
-    assert_eq!(
-        refusal.message(),
-        "review pending transaction: Accept or Cancel before another edit"
-    );
     let mut failing = ConcurrentEdit {
         chunk: dir.path().join(CHUNK),
     };
-    let error = session.dispatch(Action::Accept, &mut failing).unwrap_err();
+    let error = session
+        .dispatch(edits(expected).swap_remove(2), &mut failing)
+        .unwrap_err();
     assert_eq!(error.code(), RefusalCode::PublishFailed, "{error}");
     assert_eq!(session.status().phase, SessionPhase::Blocked);
-    // Blocked, with the failed change still pending for inspection.
+    // Blocked, with the failed change kept for inspection.
     assert!(session.history().pending().is_some());
-    // The preview says so as dispatch does, not as if only a change were
-    // pending: Accept and Cancel are refused too.
+    // The preview says so as dispatch does.
     let refusal = session.stroke_changes(&stroke).unwrap_err();
     assert_eq!(refusal.code(), RefusalCode::SessionBlocked);
     assert_eq!(
@@ -1273,7 +1255,7 @@ fn pending_blocked_and_failed_publication_have_their_own_codes() {
         session.prepare_refusal(),
         Some(tilewright_editor_ui::PrepareRefusal::Blocked)
     );
-    for action in [Action::Accept, Action::Undo, Action::Cancel] {
+    for action in [Action::Undo, Action::Redo, edits(expected).swap_remove(2)] {
         assert_eq!(
             refused(&mut session, action, &mut records),
             RefusalCode::SessionBlocked
@@ -1369,4 +1351,81 @@ fn a_per_uid_move_needs_an_object_in_the_active_plane_and_layer() {
     );
     // Granted per uid, the placed object in the view still moves.
     session.dispatch(to_view("marker_1"), &mut records).unwrap();
+}
+
+#[test]
+fn every_edit_kind_publishes_at_once_as_one_undo_step() {
+    // Publication is checked on Linux only; other platforms refuse it.
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    for index in 0..EDIT_KINDS.len() {
+        let dir = fixture_with(spare_zone);
+        let mut session = open(dir.path(), AGENT_ACTOR);
+        let mut records = Records::default();
+        let before = revision(&session);
+        let action = edits(before).swap_remove(index);
+        let kind = edit_kind(&action).unwrap();
+        session
+            .dispatch(action, &mut records)
+            .unwrap_or_else(|error| panic!("{kind}: {} {error}", error.code()));
+        // Published in the same call: nothing prepared is left, the
+        // committed revision moved and one inverse was retained.
+        let after = revision(&session);
+        assert_ne!(after, before, "{kind}");
+        assert!(session.history().pending().is_none(), "{kind}");
+        assert_eq!(session.status().phase, SessionPhase::Ready, "{kind}");
+        assert_eq!(session.status().applied, Some(true), "{kind}");
+        assert_eq!(session.history().depths(), (1, 0), "{kind}");
+        assert_eq!(records.inverses.len(), 1, "{kind}");
+        assert_eq!(
+            session.applied_steps().last().unwrap().after,
+            after,
+            "{kind}"
+        );
+        // Undo and Redo publish too, each one step.
+        session.dispatch(Action::Undo, &mut records).unwrap();
+        assert_eq!(revision(&session), before, "{kind}");
+        assert_eq!(session.history().depths(), (0, 1), "{kind}");
+        session.dispatch(Action::Redo, &mut records).unwrap();
+        assert_eq!(revision(&session), after, "{kind}");
+        assert_eq!(session.history().depths(), (1, 0), "{kind}");
+        assert_eq!(records.inverses.len(), 3, "{kind}");
+        assert!(session.history().pending().is_none(), "{kind}");
+    }
+}
+
+#[test]
+fn a_check_refusal_publishes_nothing_and_a_dry_run_changes_nothing() {
+    let dir = fixture_with(|_| {});
+    let mut session = open(dir.path(), AGENT_ACTOR);
+    let mut records = Records::default();
+    let before = revision(&session);
+    let chunk = fs::read(dir.path().join(CHUNK)).unwrap();
+    let action = edits(before).swap_remove(2);
+    let error = session
+        .dispatch_checked(action.clone(), &mut records, |prepared| {
+            assert!(prepared.change.changed().next().is_some());
+            Err(tilewright_editor_ui::SessionError::new(
+                RefusalCode::TargetUnsupported,
+                "cannot be drawn",
+            ))
+        })
+        .unwrap_err();
+    assert_eq!(error.code(), RefusalCode::TargetUnsupported);
+    assert_eq!(session.status().message, "cannot be drawn");
+    let sealed = session
+        .dry_run(action, |prepared| prepared.change.sealed().to_owned())
+        .unwrap();
+    assert!(!sealed.is_empty());
+    for _ in 0..2 {
+        assert!(session.history().pending().is_none());
+        assert_eq!(revision(&session), before);
+        assert_eq!(session.history().depths(), (0, 0));
+        assert!(records.inverses.is_empty());
+        assert_eq!(fs::read(dir.path().join(CHUNK)).unwrap(), chunk);
+    }
+    // A dry run takes only an edit, Undo or Redo.
+    let error = session.dry_run(Action::ClearSelection, |_| ()).unwrap_err();
+    assert_eq!(error.code(), RefusalCode::InputInvalid);
 }

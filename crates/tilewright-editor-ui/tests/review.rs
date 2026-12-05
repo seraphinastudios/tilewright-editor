@@ -5,7 +5,7 @@
 //! and the bounds of `PendingSummary`.
 use serde_json::{Value, json};
 use std::{fs, path::Path};
-use tilewright_editor_commands::{History, Preview, RecoveryStore};
+use tilewright_editor_commands::{History, Preview};
 use tilewright_editor_document::WorldDocument;
 use tilewright_editor_preview::{PreviewLimits, loader};
 use tilewright_editor_testkit::fixture_world;
@@ -59,13 +59,6 @@ fn open(root: &Path) -> Session {
         Actor::new("agent:review-test").unwrap(),
     )
 }
-#[derive(Default)]
-struct Records;
-impl RecoveryStore for Records {
-    fn retain(&mut self, _inverse: &str) -> Result<(), String> {
-        Ok(())
-    }
-}
 fn revision(session: &Session) -> [u8; 32] {
     session.history().document().revision()
 }
@@ -81,6 +74,14 @@ fn digest(lines: &[String]) -> u64 {
 }
 fn strings(lines: &[&str]) -> Vec<String> {
     lines.iter().map(|line| (*line).to_owned()).collect()
+}
+/// The review of `action` as the session would prepare it.
+fn review_of(session: &mut Session, action: Action) -> Review {
+    session
+        .dry_run(action, |prepared| {
+            Review::of(Some(prepared.change), prepared.notes)
+        })
+        .unwrap()
 }
 /// A raw transaction prepared by History alone.
 fn prepared(root: &Path, operations: &Value) -> (History, [u8; 32]) {
@@ -120,8 +121,7 @@ fn a_small_edit_reviews_a_change_centred_excerpt() {
         proto: "sand".into(),
         expected: revision(&session),
     };
-    session.dispatch(action, &mut Records).unwrap();
-    let review = session.review();
+    let review = review_of(&mut session, action);
     assert!(review.complete);
     assert_eq!(
         review.lines,
@@ -142,8 +142,7 @@ fn warnings_come_first_and_long_excerpts_split_into_256_byte_rows() {
         uid: "marker_2".into(),
         expected: revision(&session),
     };
-    session.dispatch(action, &mut Records).unwrap();
-    let review = session.review();
+    let review = review_of(&mut session, action);
     assert!(review.complete);
     assert_eq!(review.warnings_shown, 1);
     assert_eq!(
@@ -173,12 +172,12 @@ fn a_long_change_is_cut_into_rows_of_at_most_256_escaped_bytes() {
         value: json!("x".repeat(600)),
         expected: revision(&session),
     };
-    session.dispatch(action, &mut Records).unwrap();
+    let review = review_of(&mut session, action);
     let start = r#"s": {\u{a}        "label": ""#;
     let end = r#"",\u{a}        "settings": {"#;
     assert_eq!(start.len() + 228, 256);
     assert_eq!(
-        session.review().lines,
+        review.lines,
         vec![
             HEADER.to_owned(),
             OMITTED.to_owned(),
