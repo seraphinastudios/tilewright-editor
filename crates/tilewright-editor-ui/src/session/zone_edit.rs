@@ -2,12 +2,12 @@
 // SPDX-License-Identifier: MIT
 
 //! Zone management: display name, parent, creation and deletion of the zone
-//! definitions in a plane's `zones.jsonc`, each one reviewed World
+//! definitions in a plane's `zones.jsonc`, each one World
 //! transaction. Zone ids are fixed; nothing here changes one. The editor
 //! checks only what it must to refuse clearly (the grant, identifier shape,
 //! duplicates, cycles and use); World validates the result when it is
 //! prepared and its refusal leaves nothing pending.
-use super::{Action, RefusalCode, Session, SessionError, SessionPhase, invalid_source, refuse};
+use super::{Action, RefusalCode, Session, SessionError, invalid_source, refuse};
 use serde_json::{Value, json};
 use tilewright_source::Plane;
 
@@ -186,8 +186,6 @@ impl Session {
                     format!("{refused}: {error}"),
                 )
             })?;
-        self.status.phase = SessionPhase::Pending;
-        self.status.message = "Pending World diff; Accept publishes, Cancel writes nothing".into();
         self.invalidate_frame()
     }
 }

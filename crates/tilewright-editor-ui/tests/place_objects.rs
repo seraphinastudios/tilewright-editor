@@ -1,7 +1,7 @@
 // Copyright 2026 Seraphina Studios
 // SPDX-License-Identifier: MIT
 
-//! Stamps (`Action::PlaceObjects`, ADR 0009): one reviewed transaction of
+//! Stamps (`Action::PlaceObjects`, ADR 0009): one transaction of
 //! one `object.insert` per member, in member order, each exactly what
 //! Place writes for one object; refused whole before anything is
 //! prepared; a warning, never a refusal, for occupied tiles; and an exact
@@ -135,8 +135,21 @@ impl<F: FnOnce(&Session) -> Action> BuildAction for F {
         self(session)
     }
 }
-fn sealed(session: &Session) -> Value {
-    serde_json::from_str(session.history().pending().unwrap().sealed()).unwrap()
+/// The sealed transaction the session prepares for `action`, which it
+/// does not publish.
+fn sealed(session: &mut Session, action: Action) -> Value {
+    session
+        .dry_run(action, |prepared| {
+            serde_json::from_str(prepared.change.sealed()).unwrap()
+        })
+        .unwrap()
+}
+/// The notes of the change the session prepares for `action`, which it
+/// does not publish.
+fn notes(session: &mut Session, action: Action) -> Vec<String> {
+    session
+        .dry_run(action, |prepared| prepared.notes.to_vec())
+        .unwrap()
 }
 fn code(session: &mut Session, action: impl BuildAction) -> RefusalCode {
     let action = action.build(session);
@@ -155,23 +168,25 @@ fn a_stamp_is_one_transaction_of_inserts_in_member_order() {
     let mut records = Records::default();
     let uids = seeded(3);
     // Two markers on one tile and a stone beside them.
-    session
-        .dispatch(
-            stamp(
-                &session,
-                5,
-                2,
-                vec![
-                    object("marker", 0, 0),
-                    object("stone", 1, -1),
-                    object("marker", 0, 0),
-                ],
-            ),
-            &mut records,
-        )
+    let action = stamp(
+        &session,
+        5,
+        2,
+        vec![
+            object("marker", 0, 0),
+            object("stone", 1, -1),
+            object("marker", 0, 0),
+        ],
+    );
+    let (transaction, notes, changed) = session
+        .dry_run(action, |prepared| {
+            (
+                serde_json::from_str::<Value>(prepared.change.sealed()).unwrap(),
+                prepared.notes.to_vec(),
+                prepared.change.changed().count(),
+            )
+        })
         .unwrap();
-    assert_eq!(session.status().phase, SessionPhase::Pending);
-    let transaction = sealed(&session);
     assert_eq!(
         transaction["operations"],
         json!([
@@ -184,9 +199,9 @@ fn a_stamp_is_one_transaction_of_inserts_in_member_order() {
                 "object": {"uid": uids[2], "proto": "marker", "layer": "item"}},
         ])
     );
-    // One review: the occupied-tile warning first, then each insertion.
+    // The occupied-tile warning first, then each insertion.
     assert_eq!(
-        session.pending_warnings(),
+        notes,
         [
             "Warning: 1 of the 3 new objects lands on a tile that already holds an object or another new one; each is added on top.".to_owned(),
             format!("Adds marker at tile (5, 2) of main layer 0, with uid {}.", uids[0]),
@@ -194,12 +209,10 @@ fn a_stamp_is_one_transaction_of_inserts_in_member_order() {
             format!("Adds marker at tile (5, 2) of main layer 0, with uid {}.", uids[2]),
         ]
     );
-    assert!(session.review().complete);
-    assert_eq!(session.history().pending().unwrap().changed().count(), 1);
-    // Nothing is written before Accept, and Cancel writes nothing.
-    assert_eq!(tree(dir.path()), original);
-    session.dispatch(Action::Cancel, &mut records).unwrap();
-    assert!(session.pending_warnings().is_empty());
+    assert_eq!(changed, 1);
+    // A dry run writes nothing and leaves nothing prepared.
+    assert!(session.history().pending().is_none());
+    assert!(session.notes().is_empty());
     assert_eq!(tree(dir.path()), original);
     assert!(records.0.is_empty());
 
@@ -207,7 +220,9 @@ fn a_stamp_is_one_transaction_of_inserts_in_member_order() {
     if !cfg!(target_os = "linux") {
         return;
     }
+    // The dry run drew the first three uids.
     let uids = seeded(6)[3..].to_vec();
+    let selection = session.selection().cloned();
     session
         .dispatch(
             stamp(
@@ -223,8 +238,6 @@ fn a_stamp_is_one_transaction_of_inserts_in_member_order() {
             &mut records,
         )
         .unwrap();
-    let selection = session.selection().cloned();
-    session.dispatch(Action::Accept, &mut records).unwrap();
     // One recovery record, one undo step; the selection stays as it was.
     assert_eq!(records.0.len(), 1);
     assert_eq!(session.history().depths(), (1, 0));
@@ -248,13 +261,11 @@ fn a_stamp_is_one_transaction_of_inserts_in_member_order() {
 
     // Undo is the exact inverse: every byte of the world as before.
     session.dispatch(Action::Undo, &mut records).unwrap();
-    session.dispatch(Action::Accept, &mut records).unwrap();
     assert_eq!(tree(dir.path()), original);
     for uid in &uids {
         assert!(session.world().object(uid).is_none());
     }
     session.dispatch(Action::Redo, &mut records).unwrap();
-    session.dispatch(Action::Accept, &mut records).unwrap();
     assert_eq!(tree(dir.path()), placed);
     assert_eq!(records.0.len(), 3);
     // A redone stamp keeps its origin and uids.
@@ -272,36 +283,32 @@ fn a_stamp_across_chunks_creates_the_missing_chunk_and_undo_removes_it() {
     });
     let original = tree(dir.path());
     let mut records = Records::default();
-    session
-        .dispatch(
-            stamp(
-                &session,
-                31,
-                1,
-                vec![
-                    object("marker", 0, 0),
-                    object("lamp", 1, 0),
-                    object("bush", 2, 1),
-                ],
-            ),
-            &mut records,
-        )
+    let members = vec![
+        object("marker", 0, 0),
+        object("lamp", 1, 0),
+        object("bush", 2, 1),
+    ];
+    let action = stamp(&session, 31, 1, members.clone());
+    let changed: Vec<_> = session
+        .dry_run(action, |prepared| {
+            prepared
+                .change
+                .changed()
+                .map(|change| change.path.clone())
+                .collect()
+        })
         .unwrap();
-    let pending = session.history().pending().unwrap();
-    let changed: Vec<_> = pending
-        .changed()
-        .map(|change| change.path.clone())
-        .collect();
     assert_eq!(changed.len(), 2, "{changed:?}");
     assert!(changed.iter().any(|path| path == new));
     assert!(changed.iter().any(|path| path == CHUNK));
     if !cfg!(target_os = "linux") {
         return;
     }
-    session.dispatch(Action::Accept, &mut records).unwrap();
+    session
+        .dispatch(stamp(&session, 31, 1, members), &mut records)
+        .unwrap();
     assert!(dir.path().join(new).exists());
     session.dispatch(Action::Undo, &mut records).unwrap();
-    session.dispatch(Action::Accept, &mut records).unwrap();
     assert!(!dir.path().join(new).exists());
     assert_eq!(tree(dir.path()), original);
 }
@@ -326,21 +333,19 @@ fn a_stamp_is_refused_whole_before_anything_is_prepared() {
         RefusalCode::InputBudget
     );
     // 64 members on one tile are a valid stamp.
-    session
-        .dispatch(
-            stamp(
-                &session,
-                1,
-                1,
-                vec![object("marker", 0, 0); MAXIMUM_STAMP_OBJECTS],
-            ),
-            &mut Records::default(),
-        )
-        .unwrap();
-    assert_eq!(sealed(&session)["operations"].as_array().unwrap().len(), 64);
-    session
-        .dispatch(Action::Cancel, &mut Records::default())
-        .unwrap();
+    let action = stamp(
+        &session,
+        1,
+        1,
+        vec![object("marker", 0, 0); MAXIMUM_STAMP_OBJECTS],
+    );
+    assert_eq!(
+        sealed(&mut session, action)["operations"]
+            .as_array()
+            .unwrap()
+            .len(),
+        64
+    );
     // An offset past the bound, even far outside any view.
     let far = MAXIMUM_STAMP_OFFSET + 1;
     assert_eq!(
@@ -391,23 +396,15 @@ fn a_stamp_is_refused_whole_before_anything_is_prepared() {
         );
     }
     // The anchor itself need not be a member's tile, nor in the view.
-    session
-        .dispatch(
-            stamp(
-                &session,
-                -3,
-                9,
-                vec![object("marker", 3, -9), object("marker", 10, -4)],
-            ),
-            &mut Records::default(),
-        )
-        .unwrap();
-    let operations = sealed(&session)["operations"].clone();
+    let action = stamp(
+        &session,
+        -3,
+        9,
+        vec![object("marker", 3, -9), object("marker", 10, -4)],
+    );
+    let operations = sealed(&mut session, action)["operations"].clone();
     assert_eq!(operations[0]["at"], json!([0, 0]));
     assert_eq!(operations[1]["at"], json!([7, 5]));
-    session
-        .dispatch(Action::Cancel, &mut Records::default())
-        .unwrap();
     // Another plane or spatial layer.
     for (plane, layer) in [("other", 0), ("main", 1)] {
         let action = Action::PlaceObjects {
@@ -434,28 +431,11 @@ fn a_stamp_is_refused_whole_before_anything_is_prepared() {
         expected: [7; 32],
     };
     assert_eq!(code(&mut session, action), RefusalCode::RevisionStale);
-    // A pending change fences a stamp, and a stamp fences the next edit.
-    session
-        .dispatch(
-            stamp(&session, 1, 1, vec![object("marker", 0, 0)]),
-            &mut Records::default(),
-        )
-        .unwrap();
-    let error = session
-        .dispatch(
-            stamp(&session, 2, 1, vec![object("marker", 0, 0)]),
-            &mut Records::default(),
-        )
-        .unwrap_err();
-    assert_eq!(error.code(), RefusalCode::PendingExists);
-    session
-        .dispatch(Action::Cancel, &mut Records::default())
-        .unwrap();
     assert_eq!(tree(dir.path()), original);
 }
 
 #[test]
-fn world_refusing_a_member_refuses_the_stamp_with_nothing_pending() {
+fn world_refusing_a_member_refuses_the_stamp_with_nothing_prepared() {
     // The catalog checks that `settings` is an object; World checks inside.
     let (_dir, mut session) = fixture_with(|root| {
         edit_json(root, "preview.jsonc", |catalog| {
@@ -485,195 +465,53 @@ fn world_refusing_a_member_refuses_the_stamp_with_nothing_pending() {
 #[test]
 fn occupied_tiles_warn_and_never_refuse() {
     let (_dir, mut session) = fixture();
-    let mut records = Records::default();
     // marker_2 stands on (1, 4); nothing stands on (2, 4) or (3, 4).
-    session
-        .dispatch(
-            stamp(
-                &session,
-                1,
-                4,
-                vec![object("stone", 0, 0), object("bush", 1, 0)],
-            ),
-            &mut records,
-        )
-        .unwrap();
+    let action = stamp(
+        &session,
+        1,
+        4,
+        vec![object("stone", 0, 0), object("bush", 1, 0)],
+    );
     assert_eq!(
-        session.pending_warnings()[0],
+        notes(&mut session, action)[0],
         "Warning: 1 of the 2 new objects lands on a tile that already holds an object or another new one; each is added on top."
     );
-    session.dispatch(Action::Cancel, &mut records).unwrap();
     // Three on one empty tile: the second and third land on the first.
-    session
-        .dispatch(
-            stamp(&session, 3, 4, vec![object("bush", 0, 0); 3]),
-            &mut records,
-        )
-        .unwrap();
+    let action = stamp(&session, 3, 4, vec![object("bush", 0, 0); 3]);
     assert_eq!(
-        session.pending_warnings()[0],
+        notes(&mut session, action)[0],
         "Warning: 2 of the 3 new objects land on tiles that already hold an object or another new one; each is added on top."
     );
-    session.dispatch(Action::Cancel, &mut records).unwrap();
     // A single member on an occupied tile.
-    session
-        .dispatch(
-            stamp(&session, 1, 4, vec![object("marker", 0, 0)]),
-            &mut records,
-        )
-        .unwrap();
+    let action = stamp(&session, 1, 4, vec![object("marker", 0, 0)]);
     assert_eq!(
-        session.pending_warnings()[0],
+        notes(&mut session, action)[0],
         "Warning: 1 of the 1 new object lands on a tile that already holds an object or another new one; each is added on top."
     );
-    session.dispatch(Action::Cancel, &mut records).unwrap();
     // No occupied tile: no stamp warning, only the insertion notes.
-    session
-        .dispatch(
-            stamp(
-                &session,
-                2,
-                4,
-                vec![object("stone", 0, 0), object("bush", 1, 0)],
-            ),
-            &mut records,
-        )
-        .unwrap();
+    let action = stamp(
+        &session,
+        2,
+        4,
+        vec![object("stone", 0, 0), object("bush", 1, 0)],
+    );
+    let lines = notes(&mut session, action);
     assert!(
-        session
-            .pending_warnings()
-            .iter()
-            .all(|line| !line.starts_with("Warning")),
-        "{:?}",
-        session.pending_warnings()
+        lines.iter().all(|line| !line.starts_with("Warning")),
+        "{lines:?}"
     );
     // A single Place keeps its own notes, with no stamp warning.
-    session.dispatch(Action::Cancel, &mut records).unwrap();
-    session
-        .dispatch(
-            Action::Place {
-                plane: "main".into(),
-                layer: 0,
-                x: 1,
-                y: 4,
-                proto: "stone".into(),
-                expected: session.history().document().revision(),
-            },
-            &mut records,
-        )
-        .unwrap();
-    assert_eq!(session.pending_warnings().len(), 1);
-    assert!(session.pending_warnings()[0].starts_with("Adds stone"));
-}
-
-#[test]
-#[allow(clippy::too_many_lines)]
-fn a_recorded_stamp_assigns_exactly_its_uids_or_is_refused() {
-    let (_dir, mut session) = fixture();
-    let mut records = Records::default();
-    let recorded = vec![format_uid([1; 16]), format_uid([2; 16])];
-    let objects = vec![object("marker", 0, 0), object("stone", 1, 0)];
-    session
-        .dispatch_placing_objects(
-            stamp(&session, 2, 2, objects.clone()),
-            &recorded,
-            &mut records,
-        )
-        .unwrap();
-    let operations = sealed(&session)["operations"].clone();
-    assert_eq!(operations[0]["object"]["uid"], json!(recorded[0]));
-    assert_eq!(operations[1]["object"]["uid"], json!(recorded[1]));
-    session.dispatch(Action::Cancel, &mut records).unwrap();
-    // The session's own source is untouched: the next stamp draws from it.
-    session
-        .dispatch(
-            stamp(&session, 2, 2, vec![object("marker", 0, 0)]),
-            &mut records,
-        )
-        .unwrap();
-    assert_eq!(
-        sealed(&session)["operations"][0]["object"]["uid"],
-        json!(seeded(1)[0])
-    );
-    session.dispatch(Action::Cancel, &mut records).unwrap();
-
-    let refused = |session: &mut Session, action: &dyn Fn(&Session) -> Action, uids: &[String]| {
-        let action = action(session);
-        let error = session
-            .dispatch_placing_objects(action, uids, &mut Records::default())
-            .unwrap_err();
-        assert!(session.history().pending().is_none());
-        error.code()
-    };
-    let place = Action::Place {
+    let action = Action::Place {
         plane: "main".into(),
         layer: 0,
-        x: 2,
-        y: 2,
-        proto: "marker".into(),
+        x: 1,
+        y: 4,
+        proto: "stone".into(),
         expected: session.history().document().revision(),
     };
-    assert_eq!(
-        refused(&mut session, &|_: &Session| place.clone(), &recorded[..1]),
-        RefusalCode::InputInvalid
-    );
-    for (case, uids) in [
-        recorded[..1].to_vec(),
-        vec![
-            recorded[0].clone(),
-            recorded[1].clone(),
-            format_uid([3; 16]),
-        ],
-        vec![recorded[0].clone(), "marker_9".into()],
-        vec![recorded[0].clone(), recorded[0].clone()],
-    ]
-    .iter()
-    .enumerate()
-    {
-        assert_eq!(
-            refused(
-                &mut session,
-                &|s: &Session| stamp(s, 2, 2, objects.clone()),
-                uids
-            ),
-            RefusalCode::InputInvalid,
-            "case {case}"
-        );
-    }
-    // A taken uid is uid.unavailable, never drawn again, and only after
-    // the grants and the view.
-    let taken = vec![recorded[0].clone(), "o.aaaaaaaaaaaaaaaaaaaaaaaaaa".into()];
-    let (_dir, mut session) = fixture_with(|root| {
-        edit_json(root, CHUNK, |chunk| {
-            chunk["objects"].as_array_mut().unwrap().push(
-                json!({"uid": "o.aaaaaaaaaaaaaaaaaaaaaaaaaa", "at": [0, 0], "proto": "marker", "layer": "item"}),
-            );
-        });
-    });
-    assert_eq!(
-        refused(
-            &mut session,
-            &|s: &Session| stamp(s, 2, 2, objects.clone()),
-            &taken
-        ),
-        RefusalCode::UidUnavailable
-    );
-    assert_eq!(
-        refused(
-            &mut session,
-            &|s: &Session| stamp(s, 2, 2, vec![object("marker", 0, 0), object("grass", 1, 0)]),
-            &taken
-        ),
-        RefusalCode::GrantMissing
-    );
-    assert_eq!(
-        refused(
-            &mut session,
-            &|s: &Session| stamp(s, 7, 2, objects.clone()),
-            &taken
-        ),
-        RefusalCode::ScopeOutsideView
-    );
+    let lines = notes(&mut session, action);
+    assert_eq!(lines.len(), 1);
+    assert!(lines[0].starts_with("Adds stone"));
 }
 
 #[test]
@@ -700,25 +538,22 @@ fn every_draw_is_unused_in_the_world_and_among_the_stamps_own() {
     session.set_uid_source(Box::new(Repeating(vec![
         [0; 16], [1; 16], [0; 16], [1; 16], [2; 16],
     ])));
-    session
-        .dispatch(
-            stamp(
-                &session,
-                2,
-                2,
-                vec![object("marker", 0, 0), object("marker", 1, 0)],
-            ),
-            &mut Records::default(),
-        )
-        .unwrap();
-    let operations = sealed(&session)["operations"].clone();
+    let action = stamp(
+        &session,
+        2,
+        2,
+        vec![object("marker", 0, 0), object("marker", 1, 0)],
+    );
+    let operations = sealed(&mut session, action)["operations"].clone();
     // The world's uid is skipped, and so is the one the first member took.
     assert_eq!(operations[0]["object"]["uid"], json!(format_uid([1; 16])));
     assert_eq!(operations[1]["object"]["uid"], json!(format_uid([2; 16])));
 }
 
 /// A deterministic sequence for the property test (`SplitMix64`).
+#[cfg(target_os = "linux")]
 struct Draws(u64);
+#[cfg(target_os = "linux")]
 impl Draws {
     fn next(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
@@ -736,19 +571,21 @@ impl Draws {
 
 /// Random stamps: 1 to 64 members, offsets that overlap, touch the view's
 /// edges and sometimes leave it, of every granted prototype and some that
-/// are not. A refused stamp changes nothing; an accepted one, undone,
-/// restores every byte of the world, and the recorded step, prepared again
-/// with its uids on the world it started from, gives the same transaction
-/// byte for byte.
+/// are not. A refused stamp changes nothing; a published one, undone,
+/// restores every byte of the world.
 #[cfg(target_os = "linux")]
 #[test]
-fn random_stamps_undo_exactly_and_replay_identically() {
+fn random_stamps_undo_exactly() {
     const GRANTED: [&str; 6] = ["bush", "crate", "gate", "lamp", "marker", "stone"];
     let (dir, mut session) = fixture();
     let original = tree(dir.path());
     let mut draws = Draws(0x5eed);
     let mut records = Records::default();
     let (mut accepted, mut outside, mut ungranted) = (0, 0, 0);
+    // Publication is checked, which only Linux provides (see `session.rs`).
+    if !cfg!(target_os = "linux") {
+        return;
+    }
     for case in 0..64 {
         let count = usize::try_from(draws.within(1, 64)).unwrap();
         // The view is x 0..=7, y 0..=5. Most stamps keep every member in
@@ -782,7 +619,16 @@ fn random_stamps_undo_exactly_and_replay_identically() {
         });
         let granted = objects.iter().all(|object| object.proto != "grass");
         let action = stamp(&session, anchor[0], anchor[1], objects.clone());
-        let result = session.dispatch(action.clone(), &mut records);
+        let records_before = records.0.len();
+        let mut prepared = None;
+        let result = session.dispatch_checked(action, &mut records, |change| {
+            prepared = Some(change.change.sealed().to_owned());
+            Ok(())
+        });
+        if result.is_err() {
+            assert!(prepared.is_none(), "case {case}");
+            assert_eq!(records.0.len(), records_before, "case {case}");
+        }
         if !granted {
             assert_eq!(
                 result.unwrap_err().code(),
@@ -802,29 +648,21 @@ fn random_stamps_undo_exactly_and_replay_identically() {
             continue;
         }
         result.unwrap_or_else(|error| panic!("case {case}: {error}"));
-        let prepared = session.history().pending().unwrap().sealed().to_owned();
-        let operations = sealed(&session)["operations"].as_array().unwrap().len();
-        assert_eq!(operations, count, "case {case}");
-        session.dispatch(Action::Accept, &mut records).unwrap();
+        let prepared = prepared.unwrap();
+        let operations: Value = serde_json::from_str(&prepared).unwrap();
+        assert_eq!(
+            operations["operations"].as_array().unwrap().len(),
+            count,
+            "case {case}"
+        );
+        assert_eq!(records.0.len(), records_before + 1, "case {case}");
         let step = session.applied_steps().last().unwrap();
         assert_eq!(step.transaction, prepared, "case {case}");
         let uids = step.origin.unwrap().placed_objects().to_vec();
         assert_eq!(uids.len(), count, "case {case}");
         assert_ne!(tree(dir.path()), original, "case {case}");
         session.dispatch(Action::Undo, &mut records).unwrap();
-        session.dispatch(Action::Accept, &mut records).unwrap();
         assert_eq!(tree(dir.path()), original, "case {case}");
-        // Prepared again with its recorded uids on the same world: the
-        // same transaction, byte for byte (the same actor here).
-        let mut replay = open(dir.path());
-        replay
-            .dispatch_placing_objects(action, &uids, &mut Records::default())
-            .unwrap_or_else(|error| panic!("case {case}: {error}"));
-        assert_eq!(
-            replay.history().pending().unwrap().sealed(),
-            prepared,
-            "case {case}"
-        );
         accepted += 1;
     }
     assert_eq!(tree(dir.path()), original);
@@ -836,7 +674,7 @@ fn random_stamps_undo_exactly_and_replay_identically() {
 }
 
 #[test]
-fn the_revision_is_checked_after_the_grants_and_view_and_before_the_uids() {
+fn the_revision_is_checked_after_the_grants_and_view() {
     let (_dir, mut session) = fixture();
     let stale = |objects: Vec<StampObject>, x: i64| Action::PlaceObjects {
         plane: "main".into(),
@@ -862,32 +700,6 @@ fn the_revision_is_checked_after_the_grants_and_view_and_before_the_uids() {
         ),
         RefusalCode::ScopeOutsideView
     );
-    // A stale replay whose recorded uid the World already holds: the
-    // revision is judged before any uid.
-    let taken = "o.aaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned();
-    let (_dir, mut session) = fixture_with(|root| {
-        edit_json(root, CHUNK, |chunk| {
-            chunk["objects"].as_array_mut().unwrap().push(
-                json!({"uid": "o.aaaaaaaaaaaaaaaaaaaaaaaaaa", "at": [0, 0], "proto": "marker", "layer": "item"}),
-            );
-        });
-    });
-    let uids = vec![format_uid([1; 16]), taken];
-    let objects = vec![object("marker", 0, 0), object("stone", 1, 0)];
-    let error = session
-        .dispatch_placing_objects(stale(objects.clone(), 2), &uids, &mut Records::default())
-        .unwrap_err();
-    assert_eq!(error.code(), RefusalCode::RevisionStale);
-    assert!(session.history().pending().is_none());
-    // Current, the same replay reaches the uids.
-    let error = session
-        .dispatch_placing_objects(
-            stamp(&session, 2, 1, objects),
-            &uids,
-            &mut Records::default(),
-        )
-        .unwrap_err();
-    assert_eq!(error.code(), RefusalCode::UidUnavailable);
 }
 
 #[test]
@@ -914,15 +726,10 @@ fn only_objects_on_the_stamps_spatial_layer_occupy_its_tiles() {
         tilewright_editor_ui::stamp::occupied(world, "main", 1, [3, 4], &objects),
         1
     );
-    session
-        .dispatch(stamp(&session, 3, 4, objects), &mut Records::default())
-        .unwrap();
+    let action = stamp(&session, 3, 4, objects);
+    let lines = notes(&mut session, action);
     assert!(
-        session
-            .pending_warnings()
-            .iter()
-            .all(|line| !line.starts_with("Warning")),
-        "{:?}",
-        session.pending_warnings()
+        lines.iter().all(|line| !line.starts_with("Warning")),
+        "{lines:?}"
     );
 }

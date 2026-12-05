@@ -5,12 +5,9 @@
 //! text among them, through the observe crate's JSON string escaping.
 //! Every reply ends with the session's state.
 use std::fmt::Write as _;
+use tilewright_editor_document::revision_hex as hex;
 use tilewright_editor_observe::node::json_string;
-use tilewright_editor_proposal::{Proposal, ProposalError, StoredProposal, hex};
-use tilewright_editor_ui::review::{ChangeKind, PendingSummary};
-use tilewright_editor_ui::{
-    AppliedStep, RefusalCode, Session, SessionError, SessionPhase, StepOrigin,
-};
+use tilewright_editor_ui::{AppliedStep, Session, SessionError, SessionPhase, StepOrigin};
 
 /// Most bytes of a message taken into a reply, before escaping.
 const MAXIMUM_MESSAGE_BYTES: usize = 4096;
@@ -46,7 +43,6 @@ fn escaped(text: &str) -> String {
 const fn phase(phase: SessionPhase) -> &'static str {
     match phase {
         SessionPhase::Ready => "ready",
-        SessionPhase::Pending => "pending",
         SessionPhase::Retaining => "retaining",
         SessionPhase::Publishing => "publishing",
         SessionPhase::Blocked => "blocked",
@@ -63,15 +59,11 @@ impl Reply {
     }
 
     /// A refusal with a stable `code`, the engine's code when the engine
-    /// decided it (`engine`), the proposal step it concerns, and a
-    /// `message`, clipped. Every refusal has all four members.
-    pub fn refused(
-        request: Option<&str>,
-        code: &str,
-        engine: Option<&str>,
-        step: Option<usize>,
-        message: &str,
-    ) -> Self {
+    /// decided it (`engine`), `step` and a `message`, clipped. Every
+    /// refusal has all four members. `step` named the proposal step a
+    /// refusal concerned; with proposals gone it is always `null`, kept so
+    /// the reply's members stay as they were.
+    pub fn refused(request: Option<&str>, code: &str, engine: Option<&str>, message: &str) -> Self {
         let mut reply = Self {
             text: String::from("{\"ok\":false"),
         };
@@ -79,12 +71,7 @@ impl Reply {
         reply.string("code", code);
         reply.optional_string("engine", engine);
         reply.key("step");
-        match step {
-            Some(step) => {
-                let _ = write!(reply.text, "{step}");
-            }
-            None => reply.text.push_str("null"),
-        }
+        reply.text.push_str("null");
         reply.string("message", clip(message, MAXIMUM_MESSAGE_BYTES));
         reply
     }
@@ -92,20 +79,7 @@ impl Reply {
     /// A refusal the engine gave.
     pub fn engine_refused(request: &str, error: &SessionError) -> Self {
         let code = error.code().as_str();
-        Self::refused(Some(request), code, Some(code), None, error.message())
-    }
-
-    /// A refusal from the proposal crate: its code, and the engine's: the
-    /// engine's own code beside `proposal.step_refused`, or the code itself
-    /// when it is one of the engine's (`session.blocked`,
-    /// `pending.exists`); `null` for the proposal crate's own codes.
-    pub fn proposal_refused(request: &str, error: &ProposalError) -> Self {
-        let code = error.code().as_str();
-        let engine = error
-            .engine_code()
-            .map(RefusalCode::as_str)
-            .or_else(|| (!code.starts_with("proposal.")).then_some(code));
-        Self::refused(Some(request), code, engine, error.step(), error.message())
+        Self::refused(Some(request), code, Some(code), error.message())
     }
 
     fn key(&mut self, key: &str) {
@@ -150,59 +124,17 @@ impl Reply {
         );
     }
 
-    /// The pending change, or `null`: its revisions, completeness, files,
-    /// notes and warnings, and review lines, each list cut to what fits in
-    /// `cap` bytes with the count left out.
-    pub fn pending(&mut self, summary: Option<&PendingSummary<'_>>, cap: usize) {
-        self.key("pending");
-        let Some(summary) = summary else {
-            self.text.push_str("null");
-            return;
-        };
+    /// The published change's notes and warnings, cut to what fits in
+    /// `cap` bytes, with the count left out.
+    pub fn warnings(&mut self, notes: &[String], cap: usize) {
         let mut remaining = cap.saturating_sub(self.text.len() + RESERVED_BYTES);
-        let _ = write!(
-            self.text,
-            "{{\"base\":\"{}\",\"result\":\"{}\",\"complete\":{}",
-            hex(&summary.base),
-            hex(&summary.result),
-            summary.complete
-        );
-        let files = summary.files.iter().map(|file| {
-            let mut item = String::from("{\"path\":");
-            json_string(file.path, &mut item);
-            let change = match file.kind {
-                ChangeKind::Created => "created",
-                ChangeKind::Modified => "modified",
-                ChangeKind::Removed => "removed",
-            };
-            let size =
-                |bytes: Option<usize>| bytes.map_or_else(|| "null".into(), |b| b.to_string());
-            let _ = write!(
-                item,
-                ",\"change\":\"{change}\",\"before_bytes\":{},\"after_bytes\":{}}}",
-                size(file.before_bytes),
-                size(file.after_bytes)
-            );
-            item
-        });
-        let cut_files = self.list("files", files, &mut remaining);
-        self.number("files_omitted", summary.files_omitted + cut_files);
-        let cut_warnings = self.list(
+        let cut = self.list(
             "warnings",
-            summary.warnings.iter().map(|line| escaped(line)),
+            notes.iter().map(|line| escaped(line)),
             &mut remaining,
         );
-        self.number("warnings_omitted", summary.warnings_omitted + cut_warnings);
-        let cut_review = self.list(
-            "review",
-            summary.review.lines.iter().map(|line| escaped(line)),
-            &mut remaining,
-        );
-        self.number("review_omitted", cut_review);
-        self.boolean("cut", cut_files + cut_warnings + cut_review > 0);
-        self.text.push('}');
+        self.number("warnings_omitted", cut);
     }
-
     /// A JSON array of `items` (each already JSON), in order, until one
     /// does not fit in `remaining`; returns how many were left out.
     fn list(
@@ -231,7 +163,7 @@ impl Reply {
         total - kept
     }
 
-    /// The step an Accept added, or `null` when it removed one (an Undo).
+    /// The step a dispatch added, or `null` when it removed one (an Undo).
     pub fn applied(&mut self, step: Option<&AppliedStep<'_>>) {
         self.key("applied");
         let Some(step) = step else {
@@ -263,32 +195,15 @@ impl Reply {
         self.text.push('}');
     }
 
-    /// The proposal `submit` retained.
-    pub fn proposal(&mut self, proposal: &Proposal, stored: &StoredProposal) {
-        self.key("proposal");
-        self.text.push('{');
-        // The store names the file; its name is fixed ASCII.
-        self.text.push_str("\"file\":");
-        json_string(&stored.name, &mut self.text);
-        self.string("body_sha256", &hex(&proposal.body_sha256()));
-        let _ = write!(self.text, ",\"bytes\":{}", stored.bytes);
-        self.number("steps", proposal.steps().len());
-        self.string("base", &hex(&proposal.base()));
-        self.string("result", &hex(&proposal.result()));
-        self.boolean("existed", stored.existed);
-        self.text.push('}');
-    }
-
     /// The reply, closed with the session's state.
     pub fn finish(mut self, session: &Session) -> String {
         let history = session.history();
         let (undo, redo) = history.depths();
         let _ = write!(
             self.text,
-            ",\"state\":{{\"revision\":\"{}\",\"phase\":\"{}\",\"pending\":{},\"undo\":{undo},\"redo\":{redo}}}}}",
+            ",\"state\":{{\"revision\":\"{}\",\"phase\":\"{}\",\"undo\":{undo},\"redo\":{redo}}}}}",
             hex(&history.document().revision()),
             phase(session.status().phase),
-            history.pending().is_some()
         );
         self.text
     }
@@ -299,24 +214,9 @@ mod tests {
     use super::{MAXIMUM_MESSAGE_BYTES, Reply, clip};
 
     #[test]
-    fn a_proposal_refusal_names_its_step() {
-        // A proposal whose first step is malformed: the reader refuses it
-        // at that step, before any digest is checked.
-        let digest = "0".repeat(64);
-        let document = format!(
-            r#"{{"body":{{"actor":"agent:a","base":"{digest}","catalog":"{digest}","client":null,"editor":"1","receipt":"{digest}","result":"{digest}","steps":[{{}}]}},"body_sha256":"{digest}","format":"tilewright.editor-proposal/1"}}"#
-        );
-        let error = tilewright_editor_proposal::Proposal::decode(document.as_bytes()).unwrap_err();
-        assert_eq!(error.step(), Some(0), "{error}");
-        let reply = Reply::proposal_refused("submit", &error).text;
-        assert!(reply.contains(",\"step\":0,"), "{reply}");
-        assert!(reply.contains(",\"engine\":null,"), "{reply}");
-    }
-
-    #[test]
     fn messages_are_clipped_before_escaping() {
         let long = "\u{e9}".repeat(MAXIMUM_MESSAGE_BYTES);
-        let reply = Reply::refused(None, "x.y", None, None, &long).text;
+        let reply = Reply::refused(None, "x.y", None, &long).text;
         let kept = reply.matches('\u{e9}').count();
         assert_eq!(kept, MAXIMUM_MESSAGE_BYTES / 2);
         assert!(reply.len() < MAXIMUM_MESSAGE_BYTES + 128, "{}", reply.len());

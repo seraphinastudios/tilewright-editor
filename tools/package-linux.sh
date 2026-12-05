@@ -23,7 +23,7 @@ render_smoke=$(mktemp -d /tmp/tilewright-editor-render.XXXXXX)
 sandbox_smoke=$(mktemp -d "${TILEWRIGHT_CHECKED_TEST_ROOT:-${TMPDIR:-/tmp}}/tilewright-editor-mcp-sandbox.XXXXXX")
 trap 'rm -rf -- "${stage}" "${render_smoke}" "${sandbox_smoke}"' EXIT
 # The packaged binary reports the release version for itself (`version`,
-# the MCP servers, proposals): the build reads it at compile time and
+# the MCP servers, the sandbox's status): the build reads it at compile time and
 # refuses an unusable one.
 TILEWRIGHT_EDITOR_RELEASE_VERSION="${version}" cargo auditable build --locked --release --package tilewright-editor
 target=$(cargo metadata --locked --offline --format-version 1 --no-deps | jq -r .target_directory)
@@ -116,7 +116,7 @@ status = replies[1]["result"]
 assert status["isError"] is False and status["structuredContent"]["actor"] == "agent:package-smoke", status
 assert status["structuredContent"]["editor"] == sys.argv[1], status
 refused = replies[2]["result"]
-assert refused["isError"] is True and refused["structuredContent"]["code"] == "proposal.invalid", refused
+assert refused["isError"] is True and refused["structuredContent"]["code"] == "action.invalid", refused
 ' "${version}"
 test "$(ls -A "${sandbox_smoke}" | wc -l)" -eq 1
 SYFT_CHECK_FOR_APP_UPDATE=false syft \

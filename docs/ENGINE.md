@@ -10,66 +10,76 @@ bypass anything the desktop app enforces. See
 
 ## What the engine owns
 
-- **Preparation.** Every edit is one World transaction, prepared against the
-  revision its author observed, limited by the catalog's grants and active
-  view, and fenced so a pending change cannot be replaced before Accept or
-  Cancel.
-- **Review.** After every dispatch the engine builds the review of the
-  pending change (`Session::review`): notes and deletion warnings first,
-  within their own 16 KiB allowance, then a change-centred excerpt of every
-  changed file, within 64 KiB of escaped excerpt rows and at most 32 changed
-  files. A review that does not fit is incomplete and starts with "Change
-  exceeds the visible review limit. Cancel this edit."
-- **The review gate.** `Action::Accept` through `Session::dispatch` is
-  refused, with the code review.incomplete, while the review is incomplete. The
-  pending change stays for Cancel. The desktop app checks the same flag
-  first to disable its Accept button, but the engine does not rely on it.
+- **Preparation and publication.** Every edit is one World transaction,
+  prepared against the revision its author observed and limited by the
+  catalog's grants and active view. `Session::dispatch` prepares an edit,
+  Undo or Redo and publishes it in the same call, after retaining its
+  inverse in the recovery store; a stroke or a fill is still one
+  transaction and one undo step. A refused action leaves nothing behind.
+  An edit that would change no file is refused with change.none. The
+  catalog and source are checked again right before publication, so one
+  that changed since preparation refuses before anything is retained.
+  Only an uncertain publication leaves anything behind: it blocks the
+  session and keeps the change it tried to publish for inspection
+  ([ADR 0013](../decisions/0013-no-review-step.md)).
+- **Checks and dry runs.** `Session::dispatch_checked(action, recovery,
+  check)` runs `check` on the `Prepared` change (its transaction, notes,
+  catalog and resources) after preparation and before anything is
+  retained; a refusal from `check` refuses the action and publishes
+  nothing. The desktop refuses a change it cannot draw at its view this
+  way; an edit that changes nothing is refused with change.none before
+  `check` runs. `Session::dry_run(action, inspect)` prepares an edit, Undo
+  or Redo exactly as a dispatch would, refuses it as a dispatch would
+  before publication (change.none included), hands the `Prepared` change
+  to `inspect` and drops it: nothing is retained or published, and the
+  World, History, selection, status and notes stay as they were. As in a
+  dispatch, a placement draws its uids and the frame generation moves, so
+  a selection made for an earlier frame is stale. It is for tests and
+  tools.
+- **Notes and warnings.** `Session::notes` gives the notes and warnings of
+  the last change a dispatch published, judged against the World before
+  it: a note for every object it adds, a warning for every object it
+  removes that something still names, and so on. They never refuse
+  anything; Undo reverses the change. They stay until the next published
+  edit, Undo or Redo replaces them: a selection or a refused action
+  leaves them. The desktop shows them in its status panel, and the
+  sandbox runner returns them in its `warnings` member.
+- **No review gate.** The engine builds no review text and refuses
+  nothing for one: the review gate of
+  [ADR 0002](../decisions/0002-one-editing-engine.md) is superseded by
+  ADR 0013, since maps and content live in a versioned copy whose
+  difference a person reviews afterwards.
 - **The actor.** `Session::new` takes an `Actor`, the `actor` of every
   transaction the session prepares: non-empty, at most 256 characters (the
   transaction format's limit) of printable ASCII (U+0020 to U+007E), not
   starting or ending with a space, so no control, invisible, combining or
   right-to-left character can hide in it or change how it reads; for example
   `editor:prototype` (the desktop app), `human:<login>` or `agent:<client>`.
-  A redo replays the accepted edit with its actor. An undo replays World's
+  A redo replays the published edit with its actor. An undo replays World's
   inverse of it, which records no actor. Transaction text alone therefore
   does not attribute every step: the applied steps below record the actor
   of each step themselves.
 - **Applied steps.** `Session::applied_steps` reads History's undo stack,
   oldest first (`History::applied` is the same list without the engine's
-  part): for each accepted edit its sealed forward transaction, exactly as
-  accepted, the revisions before and after it, and, when this session
+  part): for each published edit its sealed forward transaction, exactly as
+  published, the revisions before and after it, and, when this session
   prepared it, its origin: the edit `Action` as dispatched, the actor in
   force and, for `Place`, the uid it assigned (for `PlaceObjects`, the
   uids, `StepOrigin::placed_objects`). An undone step leaves the
   list (it moves to the redo stack with its origin); a redone one returns
-  with its original Action; an edit that changes nothing, a cancelled one
-  and undo and redo transactions themselves are never steps. Steps of a
+  with its original Action; a refused edit, including one that would
+  change nothing, and undo and redo transactions themselves are never steps. Steps of a
   History the session was built with have no origin. Reading them changes
   nothing: what is published, the recovery records and every other
-  behaviour stay as they were. `Session::dispatch_placing` dispatches a
-  `Place` that assigns a given generated uid (refused with the code
-  input.invalid for anything else, and with uid.unavailable when the
-  World already has it), for one dispatch only; the session's own uid
-  source is restored after it. `Session::dispatch_placing_objects` does
-  the same for a `PlaceObjects` with one recorded uid per object, in
-  object order (input.invalid for another action, another count, a uid
-  that is not generated or one given twice; uid.unavailable, after the
-  stamp's grants and view, for one the World already has); it draws
-  nothing from the session's source. [Proposals](PROPOSALS.md) are built on
-  both. The kept origins add memory that History's 64 MiB byte budget
+  behaviour stay as they were. The sandbox runner's `edit` reply reads
+  the uid a placement assigned from them ([docs/SANDBOX.md](SANDBOX.md)).
+  The kept origins add memory that History's 64 MiB byte budget
   does not count: one Action per undo and redo entry, so at most
   `MAX_HISTORY` (1,024, the bound on undo and redo together) times the
   largest Action. That is a stroke of 4,096 cells (about 64 KiB) or a
   field value within the engine's 64 KiB encoded budget (a few times that
   in memory): roughly 64 MiB for maximal strokes and a few hundred MiB at
   worst for maximal field values.
-- **Summaries.** `Session::pending_summary` gives a bounded structured view
-  of the pending change for callers that do not draw it: base and result
-  revisions, at most 32 changed files with their change kind and sizes (and
-  how many more were left out), the review lines, the notes and warnings
-  the review shows (and how many it left out), and whether Accept may
-  publish it. World text in it is unescaped data; a front end that prints
-  or returns it escapes and labels it.
 
 Questions that need no editing session (what a world holds, one tile, the
 catalog, lint findings, a picture of a region) are answered by the read-only
@@ -87,7 +97,7 @@ coordinates, never by the frame selection: `Move`, `SetField`, `Remove`
 and `SetPortal` by uid; `Paint`, `PaintStroke`, `FillTerrain`,
 `ScatterTerrain`, `AdjustHeights`, `FlattenHeights`, `PaintZones`, `Place` and
 `PlaceObjects` (its anchor tile and each object's offset) by plane tile; zone and anchor actions by plane and id. `Select` and
-`ClearSelection` only change what the desktop app highlights; an accepted
+`ClearSelection` only change what the desktop app highlights; a published
 placement selects the new object.
 
 Per-prototype object grants (`editing.objects`: moving, fields, deletion,
@@ -99,7 +109,7 @@ the moving view window, the window of the same size that the camera is over
 prepared only while the active view lies in the catalog's edit area
 (`editing.area`: by default the catalog's `view.bounds`, or `"plane"`, or a
 larger rectangle); otherwise the action is refused with scope.outside_view
-("outside the edit area"), and only selection, Accept, Cancel, Undo, Redo and
+("outside the edit area"), and only selection, Undo, Redo and
 Reopen work. The area decides which views may prepare changes, not which
 targets a change reaches: the grants below that are not bounded by the view
 are unchanged. The sandbox's view is always the catalog's. Zone management and anchor deletion apply to
@@ -133,8 +143,8 @@ compact JSON as serde_json encodes it: object keys in sorted order, each
 integer as an integer, and every other number as a 64-bit float. A number
 draft in the desktop inspector gives a float, so `2` is written `2.0`,
 `2.5` as `2.5` and `1e3` as `1000.0`; an integer draft gives an integer.
-Values from MCP `set_field` and proposal steps are decoded into the same
-form, so `2.50` is written `2.5`, `1e3` as `1000.0` and `{"b": 1, "a": 2}`
+Values from the sandbox runner's and the MCP editing server's `set_field`
+are decoded into the same form, so `2.50` is written `2.5`, `1e3` as `1000.0` and `{"b": 1, "a": 2}`
 as `{"a":2,"b":1}`, while `2` stays `2`.
 
 ## Fill and replace
@@ -179,8 +189,7 @@ can cover other cells, and then it prepares another change.
 
 `Session::fill_changes` answers, for a `FillTerrain`, the cells dispatching
 it would change now, from the same code; it prepares nothing. The desktop's
-hover preview and a proposal step's map highlight use it, or the region
-function it is built on.
+hover preview uses it.
 
 ## Scatter
 
@@ -226,15 +235,13 @@ the text above (`crates/tilewright-editor-ui/src/scatter.rs` and
 `tests/scatter.rs`). For example, seed 0 on layer 0 at cell (0, 0) draws
 `h = 0x2130748aaac80268`.
 
-The palette is named, not copied into the action. A recorded scatter
-prepared again under a catalog whose palette of that name has other values
-or weights may draw other values for its cells; it then prepares another
-transaction, and a proposal step is reported as diverged and not applied
-(see [proposals](PROPOSALS.md)). It may also draw the same values: scaling
-every weight of a palette by the same factor (3 and 1 to 6 and 2) changes
-no draw at all, and a small stroke can draw the same values under other
-weights by chance. Either way the step is applied only when its whole
-transaction is the recorded one, which is what keeps a replay exact.
+The palette is named, not copied into the action. The same scatter
+dispatched under a catalog whose palette of that name has other values or
+weights may draw other values for its cells; it then prepares another
+transaction. It may also draw the same values: scaling every weight of a
+palette by the same factor (3 and 1 to 6 and 2) changes no draw at all,
+and a small stroke can draw the same values under other weights by
+chance.
 
 The desktop draws a fresh seed for each scatter stroke from the session's
 uid source when the stroke begins (`Session::draw_seed`: the operating
@@ -293,13 +300,12 @@ a different rule (a falloff, or a flatten) needs a new kind. With
 result is then [kept walkable](#keep-walkable); without it, it is exactly
 the rule above.
 
-The range is named by the grant, not copied into the action. A recorded
-adjustment prepared again under another range can stop at another end and
-then prepares another transaction; a proposal step is then reported as
-diverged and not applied. When no cell reaches either end the heights, and
-the transaction, are the same. `tilewright_editor_ui::sculpt::plan` answers
-which cells an adjustment would change, from the same code; a proposal
-step's words count them, and the desktop's
+The range is named by the grant, not copied into the action. The same
+adjustment dispatched under another range can stop at another end and
+then prepares another transaction. When no cell reaches either end the
+heights, and the transaction, are the same.
+`tilewright_editor_ui::sculpt::plan` answers which cells an adjustment
+would change, from the same code, and the desktop's
 [Sculpt mode](OFFLINE-PROTOTYPE.md#sculpt-mode) marks them while a stroke is
 dragged (`Session::stroke_changes`) and releases the stroke as one
 `AdjustHeights` by its signed step.
@@ -340,10 +346,9 @@ and the range are bounded, and nothing subtracts heights. No refusal code
 is new. This rule is part of what a recorded `flatten_heights` step means
 and is frozen for that kind ([ADR 0007](../decisions/0007-flatten-heights.md)).
 Under any range that still holds the target, the same world gives the
-same transaction; under one that does not, a proposal step is refused with
-the engine's grant.missing. `flatten_plan` answers which cells a flatten
-would change, from the same code; a proposal step's words count them,
-and the desktop's [Sculpt mode](OFFLINE-PROTOTYPE.md#sculpt-mode) Flatten
+same transaction; under one that does not, it is refused with the
+engine's grant.missing. `flatten_plan` answers which cells a flatten
+would change, from the same code, and the desktop's [Sculpt mode](OFFLINE-PROTOTYPE.md#sculpt-mode) Flatten
 tool marks them while a stroke is dragged and releases the stroke as one
 `FlattenHeights` to the height it read under the press
 (`sculpt::flatten_target`, on the committed World).
@@ -406,7 +411,7 @@ different rule would be a new version
 
 The result is one `terrain.set` on the `height` grid in which each changed
 cell expects its committed height, as for a raise. Cells that are read but
-not written are not in it: Accept refuses with source.changed when
+not written are not in it: publication refuses with source.changed when
 anything in the World on disk differs from the World the change was
 prepared on, which covers them, one tile away or two. The kernel never
 inverts a pattern, and repeated strokes came to rest in every case
@@ -427,12 +432,12 @@ one); a straight step of 2 becomes 0, 1, 1, 2 and a step of 1 is already
 even ([ADR 0008](../decisions/0008-smooth-heights.md)
 has the measurements). Because the view decides which cells are read along
 its edges, a covered cell within two tiles of the view's edge depends on
-where the view ends: a recorded step prepared again under a catalog whose
-view reads other cells prepares another transaction (a proposal step is
-then diverged), as a raise does under another range; under the same view,
-or one that differs only more than two tiles from every covered cell, it
-applies. `smooth_plan` answers which cells a smooth would change, from the
-same code; a proposal step's words count them, and the desktop's
+where the view ends: the same smooth dispatched under a catalog whose
+view reads other cells prepares another transaction, as a raise does under
+another range; under the same view, or one that differs only more than two
+tiles from every covered cell, it prepares the same one. `smooth_plan`
+answers which cells a smooth would change, from the same code, and the
+desktop's
 [Sculpt mode](OFFLINE-PROTOTYPE.md#sculpt-mode) Smooth tool marks them
 while a stroke is dragged and releases the stroke as one
 `SmoothHeights` with kernel 1.
@@ -515,16 +520,15 @@ view, range or `max_step` may prepare another transaction and diverge.
 Whether a chunk holds content decides whether its edges are judged: an
 edit that gives an empty chunk content makes its edges judged, including
 edges between tiles the edit leaves alone (whose heights the clamp did
-not choose), and one that empties a chunk removes them. Review notes how
-keeping walkable changed the rule's result ("Kept walkable (steps of at
-most 2): 5 cells eased, 1 cell held at its height."), and a proposal step's
-words say "kept walkable". `walkable` with a `max_step` of 4,294,967,295
+not choose), and one that empties a chunk removes them. The change's notes
+(`Session::notes`) say how keeping walkable changed the rule's result ("Kept walkable (steps of at
+most 2): 5 cells eased, 1 cell held at its height."). `walkable` with a `max_step` of 4,294,967,295
 changes nothing: every edge is a step.
 
 ## Stamps
 
 `PlaceObjects { plane, layer, x, y, objects, expected }` places a stamp:
-several new objects in one reviewed change
+several new objects in one change
 ([ADR 0009](../decisions/0009-place-objects.md)). `x, y` is the anchor
 tile; each of `objects` is a `StampObject { proto, offset }`, a prototype
 and its offset `[dx, dy]` from the anchor, after any rotation or
@@ -553,19 +557,20 @@ this order:
    order, each exactly the operation `Place` writes for one object on that
    tile: on top of the tile's stack, with its uid, the grant's render
    layer and its defaults. World validates every object; a refusal is
-   world.refused and leaves nothing pending.
+   world.refused and leaves nothing behind.
 
 No refusal code is new. Undo is World's exact inverse of the whole
 transaction: one remove per object, every byte restored, a chunk the
-stamp created removed again. The review shows, before the notes of each
-insertion, one warning when objects land on occupied tiles: "Warning: 2 of
+stamp created removed again. The change's notes give, before the note of
+each insertion, one warning when objects land on occupied tiles: "Warning: 2 of
 the 3 new objects land on tiles that already hold an object or another
 new one; each is added on top." A tile is occupied when the committed World
 holds a top-level object there, on the same plane and spatial layer, or
 an earlier object of the same stamp lands on it. The World format stacks
-objects, so this never refuses anything. The warning is shown when the
-stamp is prepared, not on its Undo or Redo: a Redo lands on the same World
-the original review judged, and shows the insertion notes only. An accepted stamp leaves the
+objects, so this never refuses anything. The warning is given when the
+stamp is placed, not on its Undo or Redo: a Redo lands on the same World
+the original placement was judged against, and gives the insertion notes
+only. A published stamp leaves the
 selection as it was (a selection holds one object); its uids are its
 step's `StepOrigin::placed_objects`.
 
@@ -583,8 +588,6 @@ Messages are for people and may be reworded; codes are stable.
 | Code | Meaning |
 |---|---|
 | `session.blocked` | The session is blocked after an uncertain publication; only Reopen is accepted. |
-| `pending.exists` | A change is pending review: Accept or Cancel it first. |
-| `pending.none` | Accept found no pending change. |
 | `revision.stale` | The action names a source revision other than the open one. |
 | `source.changed` | The source on disk differs from the World the session opened. |
 | `source.invalid` | The source cannot be read, is not UTF-8, does not parse or load, or lacks a document the action needs. |
@@ -602,8 +605,7 @@ Messages are for people and may be reworded; codes are stable.
 | `input.budget` | The action's input exceeds a value, length or count budget. |
 | `change.none` | The action would change nothing. |
 | `actor.invalid` | The actor is empty, too long, has a character outside printable ASCII, or starts or ends with a space. |
-| `world.refused` | World refused the prepared transaction; nothing is pending. |
-| `review.incomplete` | The pending change's review is incomplete, so Accept is refused. |
+| `world.refused` | World refused the prepared transaction; nothing was published. |
 | `history.full` | History has no room for another step. |
 | `history.nothing_to_undo` | There is no step to undo. |
 | `history.nothing_to_redo` | There is no step to redo. |
@@ -612,21 +614,16 @@ Messages are for people and may be reworded; codes are stable.
 | `publish.unverified` | Publication was applied, but the reopened source differs or does not reopen. |
 | `reopen.blocked` | Reopen found differing source or an uncertain publication. |
 | `uid.unavailable` | No unused uid could be drawn for a new object. |
-| `proposal.invalid` | A proposal is malformed, records a non-edit action, or a step disagrees with its action or actor. |
-| `proposal.budget` | A proposal exceeds a step, size or length bound. |
-| `proposal.digest` | A proposal's body digest or a step's transaction digest does not match its bytes. |
-| `proposal.chain` | A proposal's revisions do not link from its base through every step to its result, or to the session it is built from. |
-| `proposal.empty` | A proposal would have no steps. |
-| `proposal.base_stale` | The world is not at the revision the next proposal step starts from. |
-| `proposal.step_diverged` | A proposal step, prepared again, gave another transaction than it recorded; it was cancelled. |
-| `proposal.step_refused` | The engine refused to prepare a proposal step again; its own code is reported beside this one. |
-| `proposal.closed` | The proposal was stopped by a Cancel, or every step is applied. |
-| `proposal.store` | The proposal store could not retain or read a proposal file. |
-| `proposal.resume_ambiguous` | The world is at more than one position of a proposal's chain, so where to resume it is not known. |
+| `action.invalid` | An action is not in the [Action JSON form](SANDBOX.md#the-action-json-form) the sandbox runner and the MCP editing server take. |
+| `action.budget` | An action in the Action JSON form exceeds a string, stroke or value bound. |
 | `internal.unexpected` | An unexpected internal failure: a bug, not a property of the input. |
 
-A test checks that every code is listed here exactly once. The
-`proposal.*` codes are those of the `tilewright-editor-proposal` crate's
-refusals; [docs/PROPOSALS.md](PROPOSALS.md) says when each is given. The
+A test checks that every code is listed here exactly once.
+The codes pending.exists, pending.none and review.incomplete, which nothing
+produced after [ADR 0013](../decisions/0013-no-review-step.md) removed the
+pending change and the review gate, are gone. The two `action.*` codes are
+the sandbox crate's refusals of an action's JSON form; they were called
+proposal.invalid and proposal.budget until the same ADR's third step
+renamed them. The
 sandbox runner returns these codes as they are and adds its own `request.*`
 codes for lines it cannot read as a request ([docs/SANDBOX.md](SANDBOX.md)).

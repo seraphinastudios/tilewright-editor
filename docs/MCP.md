@@ -397,7 +397,7 @@ the CLI's command does; `lint`'s view preparation runs once per load.
 
 ## Not here
 
-Editing tools, change sets and proposals (the MCP editing server's, in
+Editing tools (the MCP editing server's, in
 [docs/MCP-EDITING.md](MCP-EDITING.md)), deeper
 analysis such as reachability, an HTTP transport, resources and prompts,
 and attaching to a running desktop editor.

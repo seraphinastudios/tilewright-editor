@@ -1,0 +1,173 @@
+# ADR 0013: no review step in the editor; agents edit their own copy
+
+Status: accepted, 2026-12-03. Supersedes
+[ADR 0003](0003-change-set-proposals.md).
+
+The editor reviews every change before it is written: each edit is held
+as a pending change with review text until Accept
+([ADR 0002](0002-one-editing-engine.md)'s review gate refuses Accept when
+that text is incomplete), a typed field value is a draft until Review, and
+an agent's steps reach a person's world only as a change-set proposal that
+the person applies step by step, each step through Review and Accept
+([ADR 0003](0003-change-set-proposals.md)).
+
+The owner decided on 2026-12-03 that the review part goes away completely:
+maps and content always live in a git worktree or another versioned copy,
+so there is always a difference to review afterwards.
+
+## Owner decisions, 2026-12-03
+
+1. **Desktop edits save at once.** Every edit publishes immediately as one
+   transaction; Undo and Redo publish too. The review text, Accept,
+   Cancel, the pending state and the review gate are removed from the
+   desktop and the engine. A stroke or a fill is still one transaction and
+   one undo step.
+2. **Field drafts apply on Enter or on leaving the field**; Escape restores
+   the stored value. There is no Review button.
+3. **Agent proposals are dropped.** An agent edits its own git worktree or
+   versioned copy of the content directly, through the same engine and
+   grants, and the person reviews the difference afterwards. The
+   provisioning helper's sandbox becomes that copy; the
+   `tilewright-editor-proposal` crate and the desktop's proposal panel go.
+4. **Deletion warnings and notes** that the review showed appear in the
+   status line after the edit, and Undo reverses it.
+
+What stays regardless: the transaction itself (atomic, recoverable
+publication, and the blocked or uncertain-publication state), undo and
+redo, the grants and profile checks, the refusal codes and the evidence
+records.
+
+## Delivery
+
+Three pull requests, in order, because they share files:
+
+1. **Drop proposals** (this decision's first step). The proposal crate
+   (format, checks, apply, store) goes with everything that writes, opens
+   or applies proposals: the desktop's proposal panel, its G key and map
+   highlight, the prototype helper's `--proposal` option, the proposal
+   evidence records, the runner's and the MCP editing server's `submit`
+   and the sandbox's `proposals/` directory. The sandbox, the headless
+   runner and the MCP editing server keep editing: what an agent accepts
+   stays in the sandbox's `world/` copy. The engine's proposal-only
+   support goes (`Session::dispatch_placing`,
+   `Session::dispatch_placing_objects` and the fixed uid source behind
+   them, and the apply-only `proposal.*` codes).
+2. **Save on each edit**: the engine, the desktop, field drafts and
+   warnings, as decisions 1, 2 and 4 say.
+3. **Remove the review builder**, its limits and the `review.incomplete`
+   and `pending.exists` codes if nothing uses them. ADR 0002's review gate
+   goes with pull requests 2 and 3.
+
+Pointing a sandbox at a git worktree is later work.
+
+## Coordinator decisions for pull request 1, 2026-12-03
+
+These are easy to revisit.
+
+- **The Action JSON form stays, in the sandbox crate.** It was the
+  proposal crate's (`decode_action`, `encode_action` and the action
+  bounds); the runner's `edit` and the MCP editing server's `edit` tool
+  take it. It moves to `tilewright-editor-sandbox` unchanged, and its
+  description moves to [docs/SANDBOX.md](../docs/SANDBOX.md#the-action-json-form).
+- **`proposal.invalid` and `proposal.budget` stay on the wire** for an
+  action that is not in that form or exceeds a bound, so no client sees a
+  new code in this step. Their names are historical; a rename to
+  `action.*` is planned with pull request 3. Every other `proposal.*` code
+  goes with the apply code that gave it.
+- **The runner keeps `--client-label` and `--receipt-sha256`** as fields
+  of its `status` reply only. The receipt digest ties a run to its
+  provisioning record, and the label shows which client the operator
+  named. A refusal's `step` member stays, always `null`, so replies keep
+  their members.
+- **`History::applied` and the step origins stay**: the runner's `accept`
+  reply reads the uid a placement assigned from them.
+
+## Coordinator decisions for pull request 2, 2026-12-05
+
+These are easy to revisit.
+
+- **Agents publish at once.** The sandbox runner's and the MCP editing
+  server's `edit` publishes into the sandbox's `world/` copy in the same
+  call, and its reply carries what `accept` returned (`applied`, with the
+  uid or uids a placement assigned) and the change's notes and warnings
+  (`warnings`, `warnings_omitted`). `undo` and `redo` publish too; `undo`
+  replies `applied: null`. `review`, `accept` and `cancel` are gone from
+  both: calling one gets the runner's `request.unknown` or the server's
+  unknown-tool answer. The replies' `state` loses `pending`, and its
+  phase loses `pending`. After the recovery store refuses once, every
+  later `edit`, `undo` and `redo` is refused with `recovery.failed`.
+- **`undo` and `redo` are not idempotent** in the MCP annotations any
+  more: they name no revision, so a retry takes a further step. `edit`
+  stays idempotent, since a retry is refused as stale.
+- **An edit that changes nothing is refused** with change.none: it would
+  publish nothing and add no step. Before, it was prepared and its
+  Accept published nothing.
+- **A check before publication.** `Session::dispatch_checked` runs a
+  check on the prepared change before anything is retained or
+  published. The desktop uses it to refuse a change it cannot draw at its
+  view, which before was prepared and then cancelled; nothing is saved.
+  `Session::dry_run` prepares an action and drops it; tests use it to
+  look at a transaction without publishing it, so they still run on
+  platforms that refuse publication.
+- **The catalog is checked again right before publication**, as Accept
+  checked it, so a catalog changed by a check refuses before retention.
+- **Notes stay the engine's.** `Session::notes` gives the notes and
+  warnings of the last change a dispatch published, until the next
+  published edit, Undo or Redo; the desktop shows the first warning (else
+  the first note) in the status line, "Changes saved. ... Z undoes it."
+  ("Y redoes it." after an Undo), and all of them in the details below
+  it.
+- **Field drafts** apply on Enter, on the draft's button (now "Apply"),
+  or when the pointer presses anywhere else, and a press that applies a
+  draft does nothing else. A draft that was not edited just closes, by
+  any of them. Escape and Discard restore the stored value. A draft
+  whose action is refused, by the tools or by the engine, stays open
+  with its refusal; one whose change was saved closes.
+- **Demonstration.** The scripted demonstration keeps its frame names;
+  frames that showed a pending change show the saved result, and its
+  Cancel steps became Undo.
+- **Left for pull request 3:** the review builder (`review.rs`: `Review`,
+  `PendingSummary`, its limits), which the engine no longer calls; the
+  codes `pending.exists`, `pending.none` and `review.incomplete`, which
+  nothing produces now; and the rename of `proposal.invalid` and
+  `proposal.budget` to `action.*`.
+
+## Coordinator decisions for pull request 3, 2026-12-05
+
+These are easy to revisit.
+
+- **`proposal.invalid` and `proposal.budget` are renamed `action.invalid`
+  and `action.budget`.** This is a wire change: the sandbox runner's and
+  the MCP editing server's refusals of an action not in the Action JSON
+  form, or over a bound, carry the new codes, and a client that matched
+  the old ones must match the new ones. Nothing else about those
+  refusals changes.
+- **The review builder goes whole.** `review.rs` (`Review`,
+  `PendingSummary`, the review limits and the source excerpt it built)
+  had no user left; nothing of it moves. The status line's notes and
+  warnings are the engine's `Session::notes`, which never used it, and
+  the runner bounds its `warnings` member itself. Tests that tested only
+  the builder go; the engine tests that used it keep what is still real
+  (a large edit publishes; a dry run shows the prepared files, result
+  and notes and publishes nothing).
+- **`pending.exists`, `pending.none` and `review.incomplete` are gone.**
+  History's `NothingPrepared` stays, since History's own prepare and
+  commit can still be called out of order, but the session prepares every
+  step it commits in the same dispatch, so it maps to
+  `internal.unexpected`.
+- **`History::pending()` stays.** Each dispatch reads the prepared change
+  through it between preparation and publication (its notes, the
+  change.none rule and the check), and a blocked session shows the change
+  it kept with it.
+- **The desktop's status panel is named for what it is.** Its internals
+  that were still called "review" (the panel's rectangle, its scroll,
+  its lines) are now "details", and its drawing function is
+  `status_panel`. The second preparation of the shared text field after a
+  layout pass is gone: that pass changes only the toolbar banner and the
+  status words, never the field's row.
+
+## Not decided here
+
+How a sandbox becomes a git worktree, how the difference is shown to a
+person, and anything of the game's or another project's review guidance,
+which is theirs to change.

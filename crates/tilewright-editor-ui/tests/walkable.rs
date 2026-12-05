@@ -17,7 +17,7 @@ use tilewright_editor_preview::{HeightGrant, PreviewCatalog, PreviewLimits, load
 use tilewright_editor_testkit::fixture_world;
 use tilewright_editor_ui::sculpt::{self, HeightChange};
 use tilewright_editor_ui::walkable::{self, Kept};
-use tilewright_editor_ui::{Action, Actor, RefusalCode, Session};
+use tilewright_editor_ui::{Action, Actor, Prepared, RefusalCode, Session};
 use tilewright_source::{Chunk, Grid, Move, Movement, Plane};
 
 const CHUNK: &str = "planes/main/layers/0/0_0.jsonc";
@@ -95,11 +95,10 @@ impl RecoveryStore for Records {
 fn revision(session: &Session) -> [u8; 32] {
     session.history().document().revision()
 }
-/// The cells of the pending `terrain.set` on `height`: `at` to its new
+/// The cells of the prepared `terrain.set` on `height`: `at` to its new
 /// height.
-fn pending(session: &Session) -> BTreeMap<[i64; 2], i64> {
-    let sealed: Value =
-        serde_json::from_str(session.history().pending().unwrap().sealed()).unwrap();
+fn cells_of(prepared: &Prepared<'_>) -> BTreeMap<[i64; 2], i64> {
+    let sealed: Value = serde_json::from_str(prepared.change.sealed()).unwrap();
     sealed["operations"][0]["cells"]
         .as_array()
         .unwrap()
@@ -114,6 +113,14 @@ fn pending(session: &Session) -> BTreeMap<[i64; 2], i64> {
             )
         })
         .collect()
+}
+/// The cells and notes a dry run of `action` prepares.
+fn prepare(session: &mut Session, action: Action) -> (BTreeMap<[i64; 2], i64>, Vec<String>) {
+    session
+        .dry_run(action, |prepared| {
+            (cells_of(prepared), prepared.notes.to_vec())
+        })
+        .unwrap()
 }
 /// The 3 x 3 block centred on (3, 3), in stroke order.
 fn block() -> Vec<[i64; 2]> {
@@ -152,23 +159,17 @@ fn a_raise_becomes_a_ramp_from_the_tiles_around_it() {
         walkable: true,
         expected: revision(&session),
     };
-    session.dispatch(action, &mut Records::default()).unwrap();
+    let (cells, notes) = prepare(&mut session, action);
     // The ring is one step from the ground (2), the centre two (4).
     let mut expected: BTreeMap<[i64; 2], i64> = block().into_iter().map(|at| (at, 2)).collect();
     expected.insert([3, 3], 4);
-    assert_eq!(pending(&session), expected);
-    // Review says so.
+    assert_eq!(cells, expected);
+    // The notes say so.
     assert!(
-        session
-            .pending_warnings()
-            .contains(&"Kept walkable (steps of at most 2): 9 cells eased.".to_owned()),
-        "{:?}",
-        session.pending_warnings()
+        notes.contains(&"Kept walkable (steps of at most 2): 9 cells eased.".to_owned()),
+        "{notes:?}"
     );
     // Without walkable, the rule alone, as before.
-    session
-        .dispatch(Action::Cancel, &mut Records::default())
-        .unwrap();
     let action = Action::AdjustHeights {
         plane: "main".into(),
         layer: 0,
@@ -177,17 +178,9 @@ fn a_raise_becomes_a_ramp_from_the_tiles_around_it() {
         walkable: false,
         expected: revision(&session),
     };
-    session.dispatch(action, &mut Records::default()).unwrap();
-    assert_eq!(
-        pending(&session),
-        block().into_iter().map(|at| (at, 8)).collect()
-    );
-    assert!(
-        !session
-            .pending_warnings()
-            .iter()
-            .any(|note| note.contains("walkable"))
-    );
+    let (cells, notes) = prepare(&mut session, action);
+    assert_eq!(cells, block().into_iter().map(|at| (at, 8)).collect());
+    assert!(!notes.iter().any(|note| note.contains("walkable")));
 }
 
 #[test]
@@ -269,10 +262,9 @@ fn a_flatten_down_is_a_ramp_too() {
         walkable: true,
         expected: revision(&session),
     };
-    session.dispatch(action, &mut Records::default()).unwrap();
     let mut expected: BTreeMap<[i64; 2], i64> = block().into_iter().map(|at| (at, -2)).collect();
     expected.insert([3, 3], -4);
-    assert_eq!(pending(&session), expected);
+    assert_eq!(prepare(&mut session, action).0, expected);
 }
 
 #[test]
@@ -341,17 +333,16 @@ fn smoothing_across_a_cliff_holds_the_cells_at_its_edge() {
         walkable: true,
         expected: revision(&session),
     };
-    session.dispatch(action, &mut Records::default()).unwrap();
+    let (cells, notes) = prepare(&mut session, action);
     assert_eq!(
-        pending(&session),
+        cells,
         (2..5).map(|y| ([2, y], 1)).collect::<BTreeMap<_, _>>()
     );
     assert!(
-        session.pending_warnings().contains(
+        notes.contains(
             &"Kept walkable (steps of at most 2): 6 cells held at their height.".to_owned()
         ),
-        "{:?}",
-        session.pending_warnings()
+        "{notes:?}"
     );
 }
 
@@ -386,16 +377,12 @@ fn a_cell_that_cannot_meet_its_neighbours_is_held() {
         walkable: true,
         expected: revision(&session),
     };
-    session.dispatch(action, &mut Records::default()).unwrap();
     assert_eq!(
-        pending(&session),
+        prepare(&mut session, action).0,
         (0..6)
             .flat_map(|y| [([2, y], 2), ([5, y], 10)])
             .collect::<BTreeMap<_, _>>()
     );
-    session
-        .dispatch(Action::Cancel, &mut Records::default())
-        .unwrap();
     // Six tiles x = 1..=6 between 0 at x = 0 and 12 at x = 7 can: seven
     // steps of 2 climb 14.
     let cells: Vec<[i64; 2]> = (1..7).flat_map(|x| (0..6).map(move |y| [x, y])).collect();
@@ -407,8 +394,11 @@ fn a_cell_that_cannot_meet_its_neighbours_is_held() {
         walkable: true,
         expected: revision(&session),
     };
-    session.dispatch(action, &mut Records::default()).unwrap();
-    let changes = pending(&session);
+    let (changes, after) = session
+        .dry_run(action, |prepared| {
+            (cells_of(prepared), prepared.change.world().clone())
+        })
+        .unwrap();
     // Each cell between its bounds from both sides, nearest the target.
     let row = [2, 4, 6, 6, 8, 10];
     let expected: BTreeMap<[i64; 2], i64> = (1..7)
@@ -417,7 +407,6 @@ fn a_cell_that_cannot_meet_its_neighbours_is_held() {
         .collect();
     assert_eq!(changes, expected);
     // The oracle: every judged edge touching a changed cell is a step.
-    let after = session.history().pending().unwrap().world().clone();
     let plane = &after.planes()["main"];
     let touched: BTreeSet<[i64; 2]> = changes.keys().copied().collect();
     let movement = Movement {

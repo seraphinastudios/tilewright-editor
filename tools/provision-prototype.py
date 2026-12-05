@@ -28,10 +28,6 @@ import sys
 MAX_FILES = 65536
 MAX_BYTES = 160 << 20
 PERSISTENT_LOCAL = {'ext2', 'ext3', 'ext4', 'xfs', 'btrfs', 'f2fs', 'zfs', 'bcachefs'}
-# A proposal file as the proposal store names it, and its size bound
-# (tilewright_editor_proposal::limits::BYTES).
-PROPOSAL_NAME = re.compile(r'proposal-[0-9a-f]{64}\.json')
-MAX_PROPOSAL = 16 << 20
 PERSON_PREFIX = 'human:'
 MAX_ACTOR = 256
 # A person's favourites file (tilewright_editor_ui::favourites): its size
@@ -132,15 +128,6 @@ def read_regular(path, what, maximum, bound, dir_fd=None):
         return b''.join(chunks), value
     finally:
         os.close(fd)
-
-
-def read_proposal(path):
-    """The bytes of the proposal file at `path`, checked and read before
-    anything is created: a regular file, not a link, at most 16 MiB, named
-    as the proposal store names it."""
-    if PROPOSAL_NAME.fullmatch(path.name) is None:
-        raise ValueError('a proposal file is named proposal-<64 lowercase hex digits>.json')
-    return read_regular(path, 'proposal', MAX_PROPOSAL, '16 MiB')[0]
 
 
 def open_palettes(path):
@@ -322,9 +309,9 @@ def run_editor(command, fds, back):
             signal.signal(number, handler)
 
 
-def write_proposal(directory_fd, name, data):
+def write_new_file(directory_fd, name, data):
     """Write bytes as a new private file in one of the session's
-    directories (proposal/, palettes/) and sync it and the directory."""
+    directories (palettes/) and sync it and the directory."""
     fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory_fd)
     try:
         view = memoryview(data)
@@ -400,16 +387,14 @@ def copy_tree(source, destination):
     return {'files': files, 'bytes': total}
 
 
-# What the receipt and the editor's frame records call the shared field,
-# which every text draft uses unless --editor-text-field opts out.
-SHARED_STRING_FIELD = 'tilewright-ui 0.1.4'
-# The note --shared-string-field prints on stderr: stdout carries the
-# helper's JSON lines, and this is about the command line, not the session.
-SHARED_FLAG_NOTE = ('--shared-string-field: the shared text field is now the default, '
-                    'so this flag does nothing extra (--editor-text-field opts out)')
+# The note either retired field flag prints on stderr, once: stdout carries
+# the helper's JSON lines, and this is about the command line, not the
+# session. Both are still accepted so that old scripts keep working.
+FIELD_FLAGS_NOTE = ("--editor-text-field and --shared-string-field do nothing: the editor's own "
+                    'text field has been removed, and every text draft uses the shared one')
 
 
-def editor_command(executable, children, args, proposal_name, actor, palettes=False):
+def editor_command(executable, children, args, actor, palettes=False):
     """The editor's arguments: the retained descriptors and the options given."""
     command = [str(executable), 'prototype',
                '--world-fd', str(children['world']),
@@ -420,12 +405,8 @@ def editor_command(executable, children, args, proposal_name, actor, palettes=Fa
         command.append('--demo-script')
     if args.reference:
         command.append('--reference')
-    if proposal_name:
-        command += ['--proposal-fd', str(children['proposal']), '--proposal-name', proposal_name]
     if actor is not None:
         command += ['--actor', actor]
-    if args.editor_text_field:
-        command.append('--editor-text-field')
     if palettes:
         command += ['--palettes-fd', str(children['palettes'])]
     return command
@@ -439,28 +420,23 @@ def main():
     parser.add_argument('--font-pack', type=Path, help='explicit absolute immutable font pack; required for editor launch')
     parser.add_argument('--demo-script', action='store_true')
     parser.add_argument('--reference', action='store_true', help='headless reference proof, no native acceptance')
-    parser.add_argument('--proposal', type=Path,
-                        help='a proposal file (proposal-<digest>.json) to open; copied into the session')
     parser.add_argument('--actor', help='human:<name>, the actor of the changes this session accepts')
     # Every text draft (the inspector's string, boolean, integer, number and
     # reference fields, zone names, the palette filter, coordinates, anchor
-    # ids and portal locations) uses the shared tilewright-ui field.
-    field = parser.add_mutually_exclusive_group()
-    field.add_argument('--editor-text-field', action='store_true',
-                       help="opt-out: every text draft uses the editor's own text field instead of the shared "
-                            "tilewright-ui field (the default)")
-    field.add_argument('--shared-string-field', action='store_true',
-                       help='still accepted: the shared field is now the default, so it does nothing extra')
+    # ids and portal locations) uses the shared tilewright-ui field, the only
+    # one. The flags that chose between it and the editor's own field are
+    # still accepted, do nothing and are not passed on.
+    parser.add_argument('--editor-text-field', action='store_true',
+                        help="retired: the editor's own text field has been removed, so this does nothing")
+    parser.add_argument('--shared-string-field', action='store_true',
+                        help='retired: the shared text field is the only one, so this does nothing')
     parser.add_argument('--palettes', type=Path,
                         help="a person's favourites file; copied into the session and copied back when the editor ends")
     args = parser.parse_args()
-    if args.shared_string_field:
-        print(SHARED_FLAG_NOTE, file=sys.stderr, flush=True)
-    # Checked, and the proposal read, before anything is created.
+    if args.editor_text_field or args.shared_string_field:
+        print(FIELD_FLAGS_NOTE, file=sys.stderr, flush=True)
+    # Checked before anything is created.
     actor = None if args.actor is None else person_actor(args.actor)
-    proposal = None
-    if args.proposal is not None:
-        proposal = (args.proposal.name, read_proposal(args.proposal))
     palettes = None
     if args.palettes is not None:
         if args.demo_script or args.reference:
@@ -500,8 +476,7 @@ def main():
         held.append(task_fd)
         ids = {'session': identity(task_fd)}
         children = {}
-        for child in (('world', 'recovery', 'evidence') + (('proposal',) if proposal else ())
-                      + (('palettes',) if palettes else ())):
+        for child in ('world', 'recovery', 'evidence') + (('palettes',) if palettes else ()):
             os.mkdir(child, mode=0o700, dir_fd=task_fd)
             fd = os.open(child, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=task_fd)
             held.append(fd)
@@ -510,18 +485,13 @@ def main():
         if len({(v['device'], v['inode']) for v in ids.values()}) != len(ids):
             raise ValueError('provisioned directory identity collision')
         copied = copy_tree(args.world, children['world'])
-        if proposal:
-            write_proposal(children['proposal'], *proposal)
         if palettes:
-            write_proposal(children['palettes'], PALETTES_FILE, palettes['data'])
+            write_new_file(children['palettes'], PALETTES_FILE, palettes['data'])
         os.fsync(task_fd)
         os.fsync(parent_fd)
         receipt = {'format': 'tilewright.prototype-provision/1', 'platform': sys.platform,
                    'roots': ids, 'copy': copied, 'font_pack': font_record, 'scope': 'fresh distinct retained roots; no arbitrary-root guarantee'}
         # Only with the options, so a receipt without them is unchanged.
-        if proposal:
-            receipt['proposal'] = {'name': proposal[0], 'bytes': len(proposal[1]),
-                                   'sha256': hashlib.sha256(proposal[1]).hexdigest()}
         # Only that favourites were given, and their size: never their
         # path, name, contents or a digest (a small file's digest can be
         # inverted by trying the lists a catalog allows).
@@ -529,11 +499,6 @@ def main():
             receipt['palettes'] = {'given': True, 'bytes': len(palettes['data'])}
         if actor is not None:
             receipt['actor'] = actor
-        # The shared field unless the opt-out was given, which is recorded.
-        if args.editor_text_field:
-            receipt['editor_text_field'] = True
-        else:
-            receipt['string_field'] = SHARED_STRING_FIELD
         receipt_fd = os.open('provision.json', os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
                              0o600, dir_fd=task_fd)
         with os.fdopen(receipt_fd, 'w') as stream:
@@ -551,7 +516,7 @@ def main():
             raise ValueError('session identity or mount changed before launch')
         if args.editor:
             command = editor_command(args.editor.resolve(strict=True), children, args,
-                                     proposal and proposal[0], actor, palettes is not None)
+                                     actor, palettes is not None)
             # subprocess closes every other descriptor (close_fds), so only
             # the standard streams and these directories reach the editor.
             if not palettes:

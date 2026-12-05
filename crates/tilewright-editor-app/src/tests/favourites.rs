@@ -96,7 +96,8 @@ fn click_first(app: &mut Application, control: &Control) -> usize {
     at
 }
 
-/// A drag from `from` to `to`, released: the pending change it prepared.
+/// A drag from `from` to `to`, released: the change it saved, then undone
+/// so the next change starts from the same World.
 fn drag(app: &mut Application, from: [i64; 2], to: [i64; 2]) -> String {
     acknowledge_ui(app);
     let start = cell_pixel(app, from[0], from[1]);
@@ -104,13 +105,13 @@ fn drag(app: &mut Application, from: [i64; 2], to: [i64; 2]) -> String {
     crate::prototype::native_pointer(app, start, BRUSH_WINDOW, BRUSH_WINDOW).unwrap();
     crate::prototype::native_stroke_motion(app, end, true, BRUSH_WINDOW, BRUSH_WINDOW).unwrap();
     crate::prototype::native_stroke_release(app, end, BRUSH_WINDOW, BRUSH_WINDOW).unwrap();
-    let sealed = app.session.history().pending().unwrap().sealed().to_owned();
-    app.action(Action::Cancel).unwrap();
+    let sealed = super::fixtures::saved(&app.session).to_owned();
+    app.action(Action::Undo).unwrap();
     sealed
 }
 
 /// Paints with sand, scatters speckle and places a stone, each chosen by
-/// the first row that chooses it, and returns the changes prepared and the
+/// the first row that chooses it, and returns the changes saved and the
 /// rows clicked.
 fn paint_scatter_place(app: &mut Application) -> (Vec<String>, Vec<usize>) {
     let mut sealed = Vec::new();
@@ -131,12 +132,12 @@ fn paint_scatter_place(app: &mut Application) -> (Vec<String>, Vec<usize>) {
     acknowledge_ui(app);
     let tile = cell_pixel(app, 6, 1);
     crate::prototype::native_pointer(app, tile, BRUSH_WINDOW, BRUSH_WINDOW).unwrap();
-    sealed.push(app.session.history().pending().unwrap().sealed().to_owned());
+    sealed.push(super::fixtures::saved(&app.session).to_owned());
     (sealed, clicked)
 }
 
 #[test]
-fn choosing_a_favourite_prepares_byte_for_byte_what_the_catalog_row_prepares() {
+fn choosing_a_favourite_saves_byte_for_byte_what_the_catalog_row_saves() {
     let lists = Favourites {
         terrain: vec![sand()],
         scatter: vec!["speckle".into()],
@@ -156,8 +157,8 @@ fn choosing_a_favourite_prepares_byte_for_byte_what_the_catalog_row_prepares() {
     for sealed in &favourite {
         assert!(!sealed.contains("favourite"), "{sealed}");
     }
-    // The prepared stroke's words are the catalog's too.
-    assert_eq!(app.diff_lines(), plain.diff_lines());
+    // The saved placement's notes are the catalog's too.
+    assert_eq!(app.session.notes(), plain.session.notes());
 }
 
 #[test]
@@ -419,7 +420,7 @@ fn every_change_is_a_new_file_in_the_session_and_nothing_is_replaced() {
         let mode = fs::metadata(saved(index)).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
     }
-    // No edit was prepared by any of it.
+    // No edit was saved by any of it.
     assert!(app.session.history().pending().is_none());
     assert_eq!(app.session.history().depths(), (0, 0));
 }
@@ -518,21 +519,17 @@ fn the_scripted_demonstration_and_a_shared_descriptor_refuse_favourites() {
     };
     let world = std::path::PathBuf::from("/proc/self/fd/3");
     let others = [&world];
-    let error = super::super::palettes_argument(&arguments(&[]), &others, None, true).unwrap_err();
+    let error = super::super::palettes_argument(&arguments(&[]), &others, true).unwrap_err();
     assert!(error.contains("never reach evidence"), "{error}");
     let nine = std::path::PathBuf::from("/proc/self/fd/9");
-    let error =
-        super::super::palettes_argument(&arguments(&[]), &[&nine], None, false).unwrap_err();
-    assert!(error.contains("distinct"), "{error}");
-    let error =
-        super::super::palettes_argument(&arguments(&[]), &others, Some(&nine), false).unwrap_err();
+    let error = super::super::palettes_argument(&arguments(&[]), &[&nine], false).unwrap_err();
     assert!(error.contains("distinct"), "{error}");
     assert_eq!(
-        super::super::palettes_argument(&arguments(&[]), &others, None, false).unwrap(),
+        super::super::palettes_argument(&arguments(&[]), &others, false).unwrap(),
         Some(nine)
     );
     assert_eq!(
-        super::super::palettes_argument(&[], &others, None, true).unwrap(),
+        super::super::palettes_argument(&[], &others, true).unwrap(),
         None
     );
 }
@@ -631,7 +628,7 @@ fn an_ungranted_favourite_is_removed_from_its_own_row_and_nothing_else_is() {
     }
     assert_eq!(app.favourites.as_ref().unwrap().saves(), 1);
     assert_eq!(app.favourites.as_ref().unwrap().lists().unwrap(), &left);
-    assert!(app.session.history().pending().is_none());
+    assert_eq!(app.session.history().depths(), (0, 0));
 }
 
 #[test]

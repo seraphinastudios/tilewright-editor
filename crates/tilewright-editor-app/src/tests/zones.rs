@@ -350,7 +350,7 @@ fn the_legend_and_inspector_name_each_zone_and_tile() {
     route(&mut app, &button(true, at)).unwrap();
     route(&mut app, &button(false, at)).unwrap();
     assert!(app.tools.stroke().is_none());
-    assert!(app.session.history().pending().is_none());
+    assert_eq!(app.session.history().depths(), (0, 0));
     let texts = sidebar_texts(&mut app);
     for line in [
         "Zone: meadow.pond",
@@ -387,7 +387,7 @@ fn a_legend_of_more_zones_than_it_lists_states_the_real_total() {
 }
 
 #[test]
-fn a_zone_drag_through_sdl_events_is_one_reviewed_change() {
+fn a_zone_drag_through_sdl_events_is_one_saved_change() {
     let (temporary, mut app) = zone_application(|_| {});
     let chunk = temporary
         .path()
@@ -451,8 +451,9 @@ fn a_zone_drag_through_sdl_events_is_one_reviewed_change() {
     const { assert!(zones::PREVIEW_ALPHA >= 2.0 * zones::TINT_ALPHA) };
     route(&mut app, &button(false, end)).unwrap();
     assert!(app.tools.stroke().is_none());
+    assert!(app.session.history().pending().is_none());
     let sealed: serde_json::Value =
-        serde_json::from_str(app.session.history().pending().unwrap().sealed()).unwrap();
+        serde_json::from_str(super::fixtures::saved(&app.session)).unwrap();
     assert_eq!(sealed["operations"].as_array().unwrap().len(), 1);
     assert_eq!(sealed["operations"][0]["grid"], "zone");
     let cells: Vec<[i64; 2]> = sealed["operations"][0]["cells"]
@@ -468,15 +469,11 @@ fn a_zone_drag_through_sdl_events_is_one_reviewed_change() {
         .collect();
     assert_eq!(cells, preview);
     assert!(
-        app.review_lines(900)
+        app.details_lines(900)
             .iter()
             .any(|line| line.contains("Zones: 6 tiles move to meadow.pond (Quiet meadow)."))
     );
-    assert_eq!(fs::read(&chunk).unwrap(), original);
-    assert!(app.recovery.records().is_empty());
-    // Enter accepts once the pending diff is displayed: one record.
-    acknowledge_ui(&mut app);
-    route(&mut app, &key(Keycode::Return)).unwrap();
+    // Saved at once: one record.
     assert_eq!(app.recovery.records().len(), 1);
     assert_ne!(fs::read(&chunk).unwrap(), original);
     let plane = &app.session.world().planes()["main"];
@@ -484,8 +481,6 @@ fn a_zone_drag_through_sdl_events_is_one_reviewed_change() {
     // Z undoes it byte for byte.
     acknowledge_ui(&mut app);
     route(&mut app, &key(Keycode::Z)).unwrap();
-    acknowledge_ui(&mut app);
-    route(&mut app, &key(Keycode::Return)).unwrap();
     assert_eq!(fs::read(&chunk).unwrap(), original);
     assert_eq!(app.recovery.records().len(), 2);
 }
@@ -524,7 +519,7 @@ fn without_the_grant_zone_mode_shows_zones_but_paints_nothing() {
     route(&mut app, &drag(end)).unwrap();
     route(&mut app, &button(false, end)).unwrap();
     assert!(app.tools.stroke().is_none());
-    assert!(app.session.history().pending().is_none());
+    assert_eq!(app.session.history().depths(), (0, 0));
     assert!(matches!(
         app.session.selection(),
         Some(SelectionKey::Cell { x: 6, y: 0, .. })
@@ -553,7 +548,7 @@ fn differs_visibly(a: [u8; 4], b: [u8; 4]) -> bool {
 #[test]
 fn a_zone_stroke_previews_its_result_visibly_and_tints_never_move() {
     // A fourth zone that is in no tile: painting it must not recolour any
-    // other zone, pending, accepted, cancelled or undone.
+    // other zone, saved, undone or redone.
     let (_temporary, mut app) = zone_application(|world| {
         let path = world.join("planes/main/zones.jsonc");
         let text = fs::read_to_string(&path).unwrap().replace(
@@ -611,7 +606,7 @@ fn a_zone_stroke_previews_its_result_visibly_and_tints_never_move() {
     );
     assert!(during.iter().all(|(cell, tint)| before[cell] == *tint));
     route(&mut app, &button(false, end)).unwrap();
-    // Pending: forest appears in view; nothing else changes colour.
+    // Saved: forest appears in view; nothing else changes colour.
     let unchanged = |app: &mut Application| {
         let now = tints_of(app);
         now.iter()
@@ -619,23 +614,18 @@ fn a_zone_stroke_previews_its_result_visibly_and_tints_never_move() {
             .all(|(cell, tint)| before[cell] == *tint)
     };
     assert!(unchanged(&mut app));
-    let pending = tints_of(&mut app);
-    assert_ne!(pending[&[6, 0]], before[&[6, 0]]);
-    route(&mut app, &key(Keycode::Escape)).unwrap();
-    assert_eq!(tints_of(&mut app), before, "cancel");
-    acknowledge_ui(&mut app);
-    route(&mut app, &button(true, start)).unwrap();
-    route(&mut app, &drag(end)).unwrap();
-    route(&mut app, &button(false, end)).unwrap();
-    acknowledge_ui(&mut app);
-    route(&mut app, &key(Keycode::Return)).unwrap();
-    assert!(unchanged(&mut app), "accepted");
+    let saved = tints_of(&mut app);
+    assert_ne!(saved[&[6, 0]], before[&[6, 0]]);
     acknowledge_ui(&mut app);
     route(&mut app, &key(Keycode::Z)).unwrap();
-    assert!(unchanged(&mut app), "undo pending");
-    acknowledge_ui(&mut app);
-    route(&mut app, &key(Keycode::Return)).unwrap();
     assert_eq!(tints_of(&mut app), before, "undone");
+    acknowledge_ui(&mut app);
+    route(&mut app, &key(Keycode::Y)).unwrap();
+    assert!(unchanged(&mut app), "redone");
+    assert_eq!(tints_of(&mut app), saved, "redone");
+    acknowledge_ui(&mut app);
+    route(&mut app, &key(Keycode::Z)).unwrap();
+    assert_eq!(tints_of(&mut app), before, "undone again");
     // The legend's swatch is the overlay's colour for every zone.
     let tints = zones::plane_tints(&app.session.history().document().world().planes()["main"])
         .into_iter()
@@ -1138,5 +1128,5 @@ fn unavailable_cell_slots_draw_no_overlay_and_say_so() {
         app.status_label()
     );
     route(&mut app, &button(false, end)).unwrap();
-    assert!(app.session.history().pending().is_some());
+    assert_eq!(app.session.history().depths(), (1, 0));
 }

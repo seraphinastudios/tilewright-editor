@@ -5,7 +5,8 @@
 
 //! The MCP editing server (`docs/MCP-EDITING.md`): the sandbox runner's
 //! requests offered as Model Context Protocol tools over stdio, so an MCP
-//! client can edit inside one provisioned sandbox and submit a proposal.
+//! client can edit inside one provisioned sandbox; what it publishes stays in
+//! the sandbox copy, and a person reviews the difference afterwards.
 //! `tools/provision-sandbox.py --mcp` makes the sandbox and starts
 //! `tilewright-editor sandbox-mcp` in it.
 //!
@@ -30,9 +31,9 @@ pub use tools::{EDITING_TOOLS, INSTRUCTIONS, output_schema};
 
 use std::path::Path;
 use tilewright_editor_commands::RecoveryStore;
+use tilewright_editor_document::revision_hex as hex;
 use tilewright_editor_mcp::{Encode, Endpoint, MAXIMUM_MESSAGE_BYTES, Observer, Tools};
-use tilewright_editor_proposal::{hex, limits};
-use tilewright_editor_sandbox::Sandbox;
+use tilewright_editor_sandbox::{Sandbox, limits};
 use tilewright_jsonc::{Limits, Value};
 
 /// Most bytes of one runner reply taken into a result. A result carries
@@ -48,7 +49,7 @@ const _: () =
     assert!(3 * MAXIMUM_REPLY_BYTES + 1024 <= tilewright_editor_mcp::MAXIMUM_RESULT_BYTES);
 
 /// The parser's limits for one message: the read-only server's, widened
-/// so that every action the proposal format records fits as its tools
+/// so that every action in the Action JSON form fits as its tools
 /// take it (`params.arguments.action`, two levels deeper than the
 /// runner's `action`), within the same 64 KiB line.
 pub const MESSAGE_LIMITS: Limits = Limits {
@@ -106,8 +107,8 @@ impl<R: RecoveryStore> Editing<R> {
     }
 
     /// The observer, loaded again first when the sandbox revision moved
-    /// since it was last loaded: after an accepted step, an accepted undo
-    /// or redo. A pending change is not observed: it is not published.
+    /// since it was last loaded: after every published edit, undo or
+    /// redo.
     fn observer(&mut self) -> &mut Observer {
         let revision = self.sandbox.revision();
         if revision != self.observed {

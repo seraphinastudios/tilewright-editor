@@ -1,29 +1,21 @@
 // Copyright 2026 Seraphina Studios
 // SPDX-License-Identifier: MIT
 
-//! The shared field (the default) on the coordinates, a new anchor's id and a
-//! portal's typed location: differential runs of real SDL events against
-//! the editor's own field, the frames each draws, the frame budget, the
-//! road fence, the pause and the portal pick step.
-use super::shared_string_field::{
-    Edit, Seeded, banner, comparable, field_drawn, operations, preedit, raster_samples, route,
-    same_frames, sidebar_hints, text,
-};
-use super::{acknowledge_ui, input_key, modified_input_key};
+//! The shared field on the coordinates, a new anchor's id and a portal's
+//! typed location: the frame budget, the road fence, the pause, the portal
+//! pick step and the hand test's steps. Then how every text draft, the
+//! inspector's fields included, is applied and saved at once: by Enter, by
+//! a press anywhere else, or restored by Esc, and kept open when refused.
+use super::shared_string_field::{arrows_walk_the_draft, field_drawn, raster_samples, route};
+use super::{acknowledge_ui, input_key};
 use crate::prototype::Application;
 use crate::shared_field::SHARED_FIRST_SEMANTIC;
 use crate::workspace_ui::{Control, WorkspaceUi};
-use sdl3::{
-    event::Event,
-    keyboard::{Keycode, Mod},
-};
+use sdl3::keyboard::Keycode;
 use tilewright_editor_preview::SelectionKey;
 use tilewright_editor_ui::Action;
-use tilewright_editor_ui::field_input::FieldImplementation;
-use tilewright_editor_ui::text_input::{TextCursor, TextInputSnapshot, TextSelection};
-use tilewright_editor_ui::tools::{PortalStep, ToolMode};
 
-/// The drafts typed as text and reviewed as something other than a field
+/// The drafts typed as text and applied as something other than a field
 /// value.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Typed {
@@ -74,22 +66,14 @@ impl Typed {
     /// The hint below the draft's row, where the sidebar is wide enough.
     fn hint(self) -> &'static str {
         match self {
-            Self::Move => "Ctrl+A selects / Enter reviews",
-            Self::Anchor => "New anchor id at (3, 3); Enter reviews",
+            Self::Move => "Ctrl+A selects / Enter applies",
+            Self::Anchor => "New anchor id at (3, 3); Enter applies",
             Self::Location => "Portal of gate_west: [plane] layer x y",
         }
     }
 
-    fn limit(self) -> usize {
-        match self {
-            Self::Move => 4096,
-            Self::Anchor => 128,
-            Self::Location => 128 + 3 * 21,
-        }
-    }
-
-    /// Text a person types into the draft: accepted, refused by each
-    /// review check, and in between.
+    /// Text a person types into the draft: applied, refused by each
+    /// check, and in between.
     fn texts(self) -> &'static [&'static str] {
         match self {
             Self::Move => &[
@@ -131,15 +115,9 @@ fn select(app: &mut Application, typed: Typed) -> Result<(), String> {
     })
 }
 
-/// The sample with the text drafts edited by `implementation`, in a window
-/// of `logical` size at `scale`, with `typed` open.
-fn drafted(
-    implementation: FieldImplementation,
-    logical: (u32, u32),
-    scale: u32,
-    typed: Typed,
-) -> (tempfile::TempDir, Application) {
-    let (temporary, mut app) = super::application_using(implementation);
+/// The sample in a window of `logical` size at `scale`, with `typed` open.
+fn drafted(logical: (u32, u32), scale: u32, typed: Typed) -> (tempfile::TempDir, Application) {
+    let (temporary, mut app) = super::application();
     let physical = (logical.0 * scale, logical.1 * scale);
     app.ui = WorkspaceUi::new(logical, physical);
     app.view.camera.width = physical.0;
@@ -149,10 +127,7 @@ fn drafted(
     select(&mut app, typed).unwrap();
     app.control(typed.control()).unwrap();
     assert_eq!(open(&app), typed.name(), "{typed:?}");
-    assert_eq!(
-        app.tools.shared_draft().is_some(),
-        implementation == FieldImplementation::Shared
-    );
+    assert!(app.tools.shared_draft().is_some());
     acknowledge_ui(&mut app);
     (temporary, app)
 }
@@ -187,467 +162,13 @@ fn open(app: &Application) -> &'static str {
     }
 }
 
-/// Everything these drafts' events can change that a person sees or that
-/// later events depend on.
-#[derive(Debug, PartialEq)]
-struct DraftState {
-    open: &'static str,
-    composing: bool,
-    snapshot: Option<TextInputSnapshot>,
-    /// The pending change's operations, and its review lines.
-    pending: Option<(String, Vec<String>)>,
-    mode: ToolMode,
-    selection: Option<SelectionKey>,
-    portal_step: Option<(String, PortalStep)>,
-    unsupported: usize,
-    banner: Option<String>,
-    status: String,
-    /// The sidebar's texts but the draft row's own: the hint, Review and
-    /// Discard, the inspector rows and the rest.
-    sidebar: Vec<String>,
-}
-
-fn draft_state(app: &mut Application) -> DraftState {
-    let pending = app
-        .session
-        .history()
-        .pending()
-        .map(|pending| operations(pending.sealed()));
-    let pending = pending.map(|operations| (operations, app.review_lines(900)));
-    DraftState {
-        open: open(app),
-        composing: app.tools.is_composing(),
-        snapshot: comparable(app.tools.draft_snapshot()),
-        pending,
-        mode: app.tools.mode(),
-        selection: app.session.selection().cloned(),
-        portal_step: app
-            .tools
-            .portal_step()
-            .map(|(uid, step)| (uid.to_owned(), step)),
-        unsupported: app.unsupported_runs,
-        banner: banner(app),
-        status: app.status_label(),
-        sidebar: sidebar_hints(app),
-    }
-}
-
-/// One step of the randomised run.
-#[derive(Clone, Debug)]
-enum Step {
-    /// A key, text or composition event through the editor's routing.
-    Event(Event),
-    /// Text filling the draft to its byte limit plus `delta` bytes, typed
-    /// or pasted, its last character straddling the limit when it does not
-    /// fit.
-    Fill(isize, bool),
-    /// A Return press after its release, as a person presses Enter.
-    Enter,
-    /// A left press and release on the draft's row, `fraction` of its
-    /// width in (nothing while no draft is open).
-    ClickDraft(f32),
-    /// A left press and release on the map, at `fraction` of its width and
-    /// height.
-    ClickMap(f32, f32),
-    /// The draft's object or tile selected again and its row pressed.
-    Reopen,
-    /// The pending change cancelled, if there is one.
-    Cancel,
-}
-
-fn step(random: &mut Seeded, typed: Typed) -> Step {
-    const PIECES: [&str; 16] = [
-        "a", "é", "青", "e\u{301}", "\u{301}", "😀", "עב", "٣", "0", " ", ",", "\n", "\t",
-        "\u{2028}", "\u{e000}", "x\u{1b}y",
-    ];
-    const COMPOSED: [(&str, i32, i32); 5] = [
-        ("に", 1, 0),
-        ("にほ", 2, 0),
-        ("5", 1, 0),
-        ("\u{2029}", 1, 0),
-        ("", 0, 0),
-    ];
-    const KEYS: [Keycode; 16] = [
-        Keycode::Home,
-        Keycode::End,
-        Keycode::Left,
-        Keycode::Right,
-        Keycode::Backspace,
-        Keycode::Delete,
-        Keycode::Escape,
-        Keycode::N,
-        Keycode::K,
-        Keycode::O,
-        Keycode::M,
-        Keycode::S,
-        Keycode::Slash,
-        Keycode::Up,
-        Keycode::Down,
-        Keycode::Tab,
-    ];
-    const SHIFTED: [Keycode; 4] = [Keycode::Left, Keycode::Right, Keycode::Home, Keycode::End];
-    const COMMANDS: [Keycode; 4] = [Keycode::A, Keycode::C, Keycode::X, Keycode::V];
-    let texts = typed.texts();
-    #[allow(clippy::cast_precision_loss)]
-    match random.below(48) {
-        0..=7 => Step::Event(text(texts[random.below(texts.len())])),
-        8..=12 => Step::Event(text(PIECES[random.below(PIECES.len())])),
-        13 | 14 => Step::Fill(
-            isize::try_from(random.below(7)).unwrap() - 3,
-            random.below(2) == 0,
-        ),
-        15..=17 => {
-            let (value, start, length) = COMPOSED[random.below(COMPOSED.len())];
-            Step::Event(preedit(value, start, length))
-        }
-        18..=25 => Step::Event(input_key(7, KEYS[random.below(KEYS.len())], false)),
-        26 | 27 => Step::Event(modified_input_key(
-            SHIFTED[random.below(SHIFTED.len())],
-            false,
-            Mod::LSHIFTMOD,
-        )),
-        28..=31 => Step::Event(modified_input_key(
-            COMMANDS[random.below(COMMANDS.len())],
-            false,
-            Mod::LCTRLMOD,
-        )),
-        32..=36 => Step::Enter,
-        37..=39 => Step::ClickDraft(random.below(100) as f32 / 100.0),
-        40 => Step::ClickMap(
-            random.below(100) as f32 / 100.0,
-            random.below(100) as f32 / 100.0,
-        ),
-        41..=45 => Step::Reopen,
-        _ => Step::Cancel,
-    }
-}
-
-/// A left press and release at logical `at`, through the native loop's
-/// routing.
-fn click_at(app: &mut Application, at: [f32; 2]) -> Result<(), String> {
-    let logical = app.ui.logical_size();
-    let physical = app.ui.size;
-    let mut result = Ok(());
-    for down in [true, false] {
-        let event = super::zones::button(down, at);
-        if let Some(outcome) =
-            crate::prototype::native_input_event(app, &event, logical, physical, false, false)
-        {
-            if down {
-                result = outcome;
-            } else {
-                outcome?;
-            }
-        }
-    }
-    result
-}
-
-fn run_step(
-    app: &mut Application,
-    input: &mut crate::native_input::NativeInput,
-    clipboard: &mut String,
-    typed: Typed,
-    step: &Step,
-) -> Result<(), String> {
-    match step {
-        Step::Event(event) => route(app, input, event, clipboard),
-        Step::Fill(delta, paste) => {
-            let used = app.tools.draft_text().map_or(0, str::len);
-            let room = typed
-                .limit()
-                .saturating_sub(used)
-                .saturating_add_signed(*delta);
-            // ASCII digits, ending in a two-byte character when it would
-            // straddle the limit.
-            let mut fill = "1".repeat(room.saturating_sub(1));
-            fill.push(if *delta > 0 { 'é' } else { '2' });
-            if *paste {
-                fill.clone_into(clipboard);
-                route(
-                    app,
-                    input,
-                    &modified_input_key(Keycode::V, false, Mod::LCTRLMOD),
-                    clipboard,
-                )
-            } else {
-                route(app, input, &text(&fill), clipboard)
-            }
-        }
-        Step::Enter => {
-            route(app, input, &input_key(7, Keycode::Return, true), clipboard)?;
-            route(app, input, &input_key(7, Keycode::Return, false), clipboard)
-        }
-        Step::ClickDraft(fraction) => {
-            app.refresh_ui();
-            let row = app
-                .ui
-                .widgets
-                .iter()
-                .find(|widget| widget.control == Some(Control::EditDraft))
-                .map(|widget| widget.layout);
-            #[allow(clippy::cast_precision_loss)]
-            row.map_or(Ok(()), |row| {
-                click_at(
-                    app,
-                    [
-                        row.x as f32 + 1.0 + row.width.saturating_sub(2) as f32 * fraction,
-                        row.y as f32 + row.height as f32 / 2.0,
-                    ],
-                )
-            })
-        }
-        Step::ClickMap(across, down) => {
-            let (_, height) = app.ui.logical_size();
-            #[allow(clippy::cast_precision_loss)]
-            let at = [
-                app.ui.sidebar_x() as f32 * across,
-                (height as f32 - 60.0) * down + 50.0,
-            ];
-            click_at(app, at)
-        }
-        Step::Reopen => {
-            app.control(typed.mode())?;
-            select(app, typed)?;
-            app.control(typed.control())
-        }
-        Step::Cancel => {
-            if app.session.history().pending().is_some() {
-                app.action(Action::Cancel)
-            } else {
-                Ok(())
-            }
-        }
-    }
-}
-
-/// The randomised differential through real SDL events for the
-/// coordinates, a new anchor's id and a portal's typed location: from each
-/// draft open in four windows, both fields take the same seeded steps
-/// (text, fills at the byte limit typed or pasted, compositions, keys with
-/// and without Shift and Ctrl, the clipboard, Enter, presses on the draft
-/// row and the map, reopening the draft, cancelling the pending change).
-/// After every step, presented as the native loop presents it, both give
-/// the same result and the same open draft, snapshot, composition, pending
-/// change and review lines, mode, selection, portal step, unsupported-text
-/// count and banner, status line, sidebar texts and clipboard.
-#[test]
-#[allow(clippy::too_many_lines)] // The coverage counts are listed inline.
-fn both_fields_turn_the_same_random_sdl_events_into_the_same_typed_drafts_and_reviews() {
-    let (mut steps, mut refusals, mut open_steps, mut reviews) = (0, 0, 0, 0);
-    let mut outcomes = std::collections::BTreeSet::new();
-    let mut banners = 0;
-    for typed in Typed::ALL {
-        for seed in [0x7e57_ed17_u64, 0x0c0f_fee5, 0x5eed_a11c] {
-            for (logical, scale) in [
-                ((1280, 800), 1),
-                ((720, 480), 1),
-                ((720, 480), 2),
-                ((320, 240), 1),
-            ] {
-                let mut random = Seeded(seed ^ u64::from(logical.1 * scale));
-                let mut runs = FieldImplementation::ALL.map(|implementation| {
-                    let (temporary, app) = drafted(implementation, logical, scale, typed);
-                    let input = crate::native_input::NativeInput::new(7);
-                    (temporary, app, input, String::new())
-                });
-                for _ in 0..150 {
-                    let step = step(&mut random, typed);
-                    let case = format!("{typed:?} {seed:x} {logical:?}x{scale} {step:?}");
-                    let before = draft_state(&mut runs[0].1);
-                    let results = runs.each_mut().map(|(_, app, input, clipboard)| {
-                        run_step(app, input, clipboard, typed, &step)
-                    });
-                    assert_eq!(results[0], results[1], "{case}");
-                    refusals += usize::from(results[0].is_err());
-                    if matches!(step, Step::Enter)
-                        && before.open == typed.name()
-                        && let Err(error) = &results[0]
-                    {
-                        outcomes.insert((typed.name(), error.clone()));
-                    }
-                    // Presented, as the native loop presents after each event.
-                    for run in &mut runs {
-                        acknowledge_ui(&mut run.1);
-                    }
-                    let states = runs.each_mut().map(|run| draft_state(&mut run.1));
-                    assert_eq!(states[0], states[1], "{case}");
-                    assert_eq!(runs[0].3, runs[1].3, "{case}: the clipboard holds the same");
-                    // The shared run really edits every open draft with the
-                    // shared field, the own run never.
-                    assert_eq!(
-                        runs[1].1.tools.shared_draft().is_some(),
-                        states[1].open != "none",
-                        "{case}"
-                    );
-                    assert!(runs[0].1.tools.shared_draft().is_none());
-                    let state = &states[0];
-                    open_steps += usize::from(state.open == typed.name());
-                    if before.pending.is_none() && state.pending.is_some() {
-                        reviews += 1;
-                        outcomes.insert((typed.name(), "reviewed".into()));
-                    }
-                    banners += usize::from(state.banner.is_some() && state.open != "none");
-                    steps += 1;
-                }
-            }
-        }
-    }
-    // Every draft was reviewed, and refused for each kind of reason.
-    for (typed, outcome) in [
-        ("coordinates", "reviewed"),
-        ("coordinates", "Invalid x coordinate"),
-        ("coordinates", "Invalid y coordinate"),
-        ("coordinates", "Enter coordinates as x,y"),
-        ("anchor", "reviewed"),
-        (
-            "anchor",
-            "An anchor id is 1 to 128 lowercase letters, digits, '_', '.' or '-', starting with a letter or digit",
-        ),
-        ("anchor", "This plane already has an anchor with this id"),
-        ("anchor", "Type the new anchor's id first"),
-        ("location", "reviewed"),
-        (
-            "location",
-            "Type three or four values: layer x y, or plane layer x y",
-        ),
-        ("location", "The world has no plane with this id"),
-        ("location", "The portal already leads there"),
-        (
-            "location",
-            "missing font glyphs: review blocked; draft preserved",
-        ),
-    ] {
-        assert!(
-            outcomes.contains(&(typed, outcome.to_owned())),
-            "{typed} {outcome}: {outcomes:#?}"
-        );
-    }
-    assert!(
-        steps >= 5_400 && open_steps > 2_000 && refusals > 300 && reviews > 50 && banners > 0,
-        "{steps} {open_steps} {refusals} {reviews} {banners}"
-    );
-}
-
-/// Each draft's row in both fields, at the three window sizes: the same
-/// row and reserved row, origin, clip, size, quad coverage, toolbar count
-/// and banner, hint and sidebar, and the same pixels but the caret and
-/// underline.
-#[test]
-#[allow(clippy::too_many_lines)] // The cases are listed inline.
-fn the_shared_coordinate_anchor_and_location_fields_cover_and_paint_what_the_editors_own_do() {
-    let cases: [(&str, Typed, Edit); 19] = [
-        ("opened", Typed::Move, |_| {}),
-        ("typed", Typed::Move, |app| {
-            app.tools.select_all().unwrap();
-            app.tools.input("-12, 40").unwrap();
-        }),
-        ("long, scrolled to the end", Typed::Move, |app| {
-            app.tools.input(&format!(",{}", "4".repeat(60))).unwrap();
-        }),
-        ("mixed direction", Typed::Move, |app| {
-            app.tools.input(" עברית ٣,٤").unwrap();
-        }),
-        ("preedit", Typed::Move, |app| {
-            let revision = app.tools.input_revision().unwrap();
-            app.tools
-                .set_selection(TextSelection::caret(TextCursor::new(1)), revision)
-                .unwrap();
-            app.tools.update_preedit("にほん", 2, 0).unwrap();
-        }),
-        ("selection", Typed::Move, |app| {
-            app.tools.select_all().unwrap();
-        }),
-        ("unsupported glyph", Typed::Move, |app| {
-            app.tools.input("\u{e000}").unwrap();
-        }),
-        ("empty", Typed::Anchor, |_| {}),
-        ("typed", Typed::Anchor, |app| {
-            app.tools.input("camp").unwrap();
-        }),
-        ("long, scrolled to the end", Typed::Anchor, |app| {
-            app.tools.input(&"a".repeat(128)).unwrap();
-        }),
-        ("preedit", Typed::Anchor, |app| {
-            app.tools.input("cap").unwrap();
-            let revision = app.tools.input_revision().unwrap();
-            app.tools
-                .set_selection(TextSelection::caret(TextCursor::new(2)), revision)
-                .unwrap();
-            app.tools.update_preedit("にほん", 2, 0).unwrap();
-        }),
-        ("joining marks", Typed::Anchor, |app| {
-            app.tools.input("e\u{301} 👨\u{200d}👩\u{200d}👧").unwrap();
-        }),
-        ("unsupported glyph", Typed::Anchor, |app| {
-            app.tools.input("odd\u{e000}id").unwrap();
-        }),
-        ("empty", Typed::Location, |_| {}),
-        ("typed", Typed::Location, |app| {
-            app.tools.input("main 0, 5, 5").unwrap();
-        }),
-        ("long, scrolled to the end", Typed::Location, |app| {
-            app.tools
-                .input("main 0 9007199254740991 -9007199254740991 0123")
-                .unwrap();
-        }),
-        ("mixed direction", Typed::Location, |app| {
-            app.tools.input("עברית 0 5 5").unwrap();
-        }),
-        ("selection", Typed::Location, |app| {
-            app.tools.input("0 5 5").unwrap();
-            app.tools.select_all().unwrap();
-        }),
-        ("unsupported glyph", Typed::Location, |app| {
-            app.tools.input("0 \u{e000} 5").unwrap();
-        }),
-    ];
-    for (logical, scale) in [((1280, 800), 1), ((720, 480), 1), ((720, 480), 2)] {
-        for (name, typed, edit) in cases {
-            let [(_own, mut own), (_shared, mut shared)] =
-                FieldImplementation::ALL.map(|implementation| {
-                    let (temporary, mut app) = drafted(implementation, logical, scale, typed);
-                    edit(&mut app);
-                    acknowledge_ui(&mut app);
-                    (temporary, app)
-                });
-            let case = format!("{typed:?} {name} at {logical:?}x{scale}");
-            let banner = same_frames(
-                &mut own,
-                &mut shared,
-                &case,
-                name == "long, scrolled to the end",
-            );
-            let hints = [&mut own, &mut shared].map(sidebar_hints);
-            assert_eq!(hints[0], hints[1], "{case}");
-            if logical.0 >= 1280 {
-                let hint = if name == "unsupported glyph" {
-                    "Unsupported text; cannot review"
-                } else {
-                    typed.hint()
-                };
-                assert!(
-                    hints[0].iter().any(|text| text == hint),
-                    "{case}: {hints:?}"
-                );
-                assert_eq!(
-                    banner.as_deref(),
-                    (name == "unsupported glyph")
-                        .then_some("Unsupported text: 1 marks / fields read-only"),
-                    "{case}"
-                );
-            }
-        }
-    }
-}
-
 /// Each draft's field is compiled first and the editor's frame fitted to
 /// leave its quads and raster samples free, as for the other drafts; below
 /// the field alone editing pauses with the draft kept.
 #[test]
 fn a_typed_draft_frame_leaves_room_for_the_shared_field_and_pauses_without_it() {
     for typed in Typed::ALL {
-        let (_temporary, mut app) = drafted(FieldImplementation::Shared, (960, 640), 1, typed);
+        let (_temporary, mut app) = drafted((960, 640), 1, typed);
         let app = &mut app;
         app.tools.input("0 5 5").unwrap();
         let text = app.tools.draft_text().unwrap().to_owned();
@@ -713,13 +234,14 @@ fn a_typed_draft_frame_leaves_room_for_the_shared_field_and_pauses_without_it() 
             "{typed:?}: {error}"
         );
         assert_eq!(app.tools.draft_text(), Some(text.as_str()), "kept");
-        assert!(app.session.history().pending().is_none());
+        assert_eq!(app.session.history().depths(), (0, 0));
         app.blocked = Some(crate::prototype::Blocked::new(
             crate::prototype::BlockCause::Present,
             &error,
         ));
-        // The first Esc discards the draft; the pause stays. A second Esc
-        // ends it, and the field is drawn again.
+        // The first Esc discards the draft; the pause stays, and a second
+        // Esc has nothing to end. A zoom rebuilds the frame, which ends
+        // the pause, and the field is drawn again.
         let mut input = crate::native_input::NativeInput::new(7);
         let mut clipboard = String::new();
         let escape = input_key(7, Keycode::Escape, false);
@@ -727,6 +249,9 @@ fn a_typed_draft_frame_leaves_room_for_the_shared_field_and_pauses_without_it() 
         assert!(app.tools.draft_text().is_none(), "the draft is discarded");
         assert!(app.blocked.is_some());
         let _ = route(app, &mut input, &escape, &mut clipboard);
+        assert!(app.blocked.is_some());
+        let minus = input_key(7, Keycode::Minus, false);
+        let _ = route(app, &mut input, &minus, &mut clipboard);
         assert!(app.blocked.is_none());
         app.frame_limits = tilewright_scene::SceneLimits::default();
         select(app, typed).unwrap();
@@ -737,178 +262,478 @@ fn a_typed_draft_frame_leaves_room_for_the_shared_field_and_pauses_without_it() 
     }
 }
 
-/// The road fence and the pause refuse these drafts the same way with the
-/// switch on: while a road is drawn none opens, with the road's message;
-/// while editing is paused none opens and an open one is not reviewed, and
+/// The road fence and the pause refuse these drafts: while a road is drawn
+/// none opens, with the road's message;
+/// while editing is paused none opens and an open one is not applied, and
 /// its text is kept.
 #[test]
-fn the_road_fence_and_the_pause_refuse_typed_drafts_with_either_field() {
+fn the_road_fence_and_the_pause_refuse_typed_drafts() {
     use crate::prototype::ROAD_IN_PROGRESS;
-    let mut paused = Vec::new();
-    for implementation in FieldImplementation::ALL {
-        for typed in Typed::ALL {
-            let (_temporary, mut app) = super::road::road_application(1, |_| {});
-            if implementation == FieldImplementation::Shared {
-                app.share_string_field().unwrap();
-            }
-            super::road::click(&mut app, [0, 0]).unwrap();
-            assert!(app.tools.road().is_some());
-            assert_eq!(
-                app.control(typed.control()).unwrap_err(),
-                ROAD_IN_PROGRESS,
-                "{typed:?}"
-            );
-            assert!(app.tools.draft_text().is_none(), "{typed:?}");
-            assert_eq!(super::road::points(&app), [[0, 0]]);
-            // Paused: the open draft is not reviewed and keeps its text,
-            // and none opens.
-            let (_temporary, mut app) = drafted(implementation, (960, 640), 1, typed);
-            app.tools.select_all().unwrap();
-            app.tools.input(typed.texts()[0]).unwrap();
-            app.blocked = Some(crate::prototype::Blocked::new(
-                crate::prototype::BlockCause::Present,
-                "test",
-            ));
-            acknowledge_ui(&mut app);
-            let mut input = crate::native_input::NativeInput::new(7);
-            let mut clipboard = String::new();
-            // Review and Enter are refused in the pause's own words: no
-            // edit is pending.
-            let review = app.control(Control::ApplyDraft).unwrap_err();
-            assert_eq!(review, "rendering blocked editing: test", "{typed:?}");
-            acknowledge_ui(&mut app);
-            let enter = route(
-                &mut app,
-                &mut input,
-                &input_key(7, Keycode::Return, false),
-                &mut clipboard,
-            );
-            assert_eq!(enter, Err(review.clone()), "{typed:?}");
-            assert_eq!(app.tools.draft_text(), Some(typed.texts()[0]));
-            assert!(app.session.history().pending().is_none());
-            let reopen = app.control(typed.control()).unwrap_err();
-            assert_eq!(reopen, review, "{typed:?}");
-            assert_eq!(app.tools.draft_text(), Some(typed.texts()[0]), "kept");
-            assert_eq!(
-                app.tools.shared_draft().is_some(),
-                implementation == FieldImplementation::Shared
-            );
-            paused.push((typed, review, reopen));
-        }
+    for typed in Typed::ALL {
+        let (_temporary, mut app) = super::road::road_application(1, |_| {});
+        super::road::click(&mut app, [0, 0]).unwrap();
+        assert!(app.tools.road().is_some());
+        assert_eq!(
+            app.control(typed.control()).unwrap_err(),
+            ROAD_IN_PROGRESS,
+            "{typed:?}"
+        );
+        assert!(app.tools.draft_text().is_none(), "{typed:?}");
+        assert_eq!(super::road::points(&app), [[0, 0]]);
+        // Paused: the open draft is not applied and keeps its text,
+        // and none opens.
+        let (_temporary, mut app) = drafted((960, 640), 1, typed);
+        app.tools.select_all().unwrap();
+        app.tools.input(typed.texts()[0]).unwrap();
+        app.blocked = Some(crate::prototype::Blocked::new(
+            crate::prototype::BlockCause::Present,
+            "test",
+        ));
+        acknowledge_ui(&mut app);
+        let mut input = crate::native_input::NativeInput::new(7);
+        let mut clipboard = String::new();
+        // Apply and Enter are refused in the pause's own words.
+        let refusal = app.control(Control::ApplyDraft).unwrap_err();
+        assert_eq!(refusal, "rendering blocked editing: test", "{typed:?}");
+        acknowledge_ui(&mut app);
+        let enter = route(
+            &mut app,
+            &mut input,
+            &input_key(7, Keycode::Return, false),
+            &mut clipboard,
+        );
+        assert_eq!(enter, Err(refusal.clone()), "{typed:?}");
+        assert_eq!(app.tools.draft_text(), Some(typed.texts()[0]));
+        assert_eq!(app.session.history().depths(), (0, 0));
+        let reopen = app.control(typed.control()).unwrap_err();
+        assert_eq!(reopen, refusal, "{typed:?}");
+        assert_eq!(app.tools.draft_text(), Some(typed.texts()[0]), "kept");
+        assert!(app.tools.shared_draft().is_some());
     }
-    assert_eq!(paused[..3], paused[3..], "{paused:#?}");
 }
 
 /// Typing a location while a portal pick step is open ends the step and
-/// its prompt with either field, as every draft does: the tile click that
+/// its prompt, as every draft does: the tile click that
 /// follows does not set the portal.
 #[test]
-fn opening_a_typed_location_ends_the_pick_step_with_either_field() {
+fn opening_a_typed_location_ends_the_pick_step() {
     use super::anchors::{click_tile, has};
     use super::zone_manage::press;
     use super::zones::{sidebar_texts, zone_application};
-    let mut outcomes = Vec::new();
-    for implementation in FieldImplementation::ALL {
-        let (_temporary, mut app) = zone_application(|_| {});
-        if implementation == FieldImplementation::Shared {
-            app.share_string_field().unwrap();
-        }
-        super::anchors::click_object(&mut app, "gate_west");
-        press(&mut app, &Control::PortalPick);
-        assert!(app.tools.portal_picking());
-        press(&mut app, &Control::PortalLocation);
-        assert_eq!(app.tools.portal_draft(), Some("gate_west"));
-        assert_eq!(
-            app.tools.shared_draft().is_some(),
-            implementation == FieldImplementation::Shared
-        );
-        assert!(!app.tools.portal_picking());
-        assert_eq!(app.tools.portal_step(), None);
-        let texts = sidebar_texts(&mut app);
-        assert!(!has(&texts, "Click a tile in the view (Esc ends)"));
-        assert!(!app.status_label().starts_with("Click a tile in the view"));
-        click_tile(&mut app, 4, 3);
-        assert!(app.tools.portal_draft().is_none(), "a tile click ends it");
-        assert!(app.session.history().pending().is_none());
-        outcomes.push((texts, app.status_label(), app.session.selection().cloned()));
-    }
-    assert_eq!(outcomes[0], outcomes[1]);
+    let (_temporary, mut app) = zone_application(|_| {});
+    super::anchors::click_object(&mut app, "gate_west");
+    press(&mut app, &Control::PortalPick);
+    assert!(app.tools.portal_picking());
+    press(&mut app, &Control::PortalLocation);
+    assert_eq!(app.tools.portal_draft(), Some("gate_west"));
+    assert!(app.tools.shared_draft().is_some());
+    assert!(!app.tools.portal_picking());
+    assert_eq!(app.tools.portal_step(), None);
+    let texts = sidebar_texts(&mut app);
+    assert!(!has(&texts, "Click a tile in the view (Esc ends)"));
+    assert!(!app.status_label().starts_with("Click a tile in the view"));
+    click_tile(&mut app, 4, 3);
+    assert!(app.tools.portal_draft().is_none(), "a tile click ends it");
+    assert_eq!(app.session.history().depths(), (0, 0));
 }
 
-/// The hand test's step 15, through SDL events in both fields: the same
-/// hints, refusals and reviews.
+/// The hand test's step 15, through SDL events: its hints, refusals and
+/// saved changes.
 #[test]
-fn the_hand_test_steps_give_the_same_hints_refusals_and_reviews_with_either_field() {
-    use super::zone_manage::{enter, press, review_has, type_text};
+fn the_hand_test_steps_give_their_hints_refusals_and_saved_changes() {
+    use super::zone_manage::{details_has, press, type_text};
     use super::zones::{key, sidebar_texts, zone_application};
-    let mut transcripts = Vec::new();
-    for implementation in FieldImplementation::ALL {
-        let (_temporary, mut app) = zone_application(|_| {});
-        if implementation == FieldImplementation::Shared {
-            app.share_string_field().unwrap();
-        }
-        let mut transcript = Vec::new();
-        let mut attempt = |app: &mut Application, text: &str| {
-            app.tools.select_all().unwrap();
-            type_text(app, text);
-            acknowledge_ui(app);
-            let result = super::zones::route(app, &key(Keycode::Return));
-            let pending = app.session.history().pending().is_some();
-            transcript.push((text.to_owned(), result.clone(), pending));
-            result
-        };
-        // The coordinates.
-        select(&mut app, Typed::Move).unwrap();
-        press(&mut app, &Control::Coordinates);
-        assert_eq!(app.tools.draft_text(), Some("3,2"));
-        assert!(sidebar_texts(&mut app).contains(&Typed::Move.hint().to_owned()));
-        assert_eq!(
-            attempt(&mut app, "4,x").unwrap_err(),
-            "Invalid y coordinate"
-        );
-        attempt(&mut app, "4,4").unwrap();
-        // The review shows the position's new value.
-        assert!(
-            review_has(&mut app, "4,\\u{a}        4"),
-            "{:?}",
-            app.review_lines(900)
-        );
-        let moved = app.review_lines(900);
-        app.action(Action::Cancel).unwrap();
-        // A new anchor's id.
-        app.control(Control::Anchor).unwrap();
-        select(&mut app, Typed::Anchor).unwrap();
-        press(&mut app, &Control::AnchorCreate);
-        assert!(sidebar_texts(&mut app).contains(&Typed::Anchor.hint().to_owned()));
-        assert!(
-            attempt(&mut app, "Camp")
-                .unwrap_err()
-                .starts_with("An anchor id is")
-        );
-        attempt(&mut app, "camp").unwrap();
-        assert!(review_has(
-            &mut app,
-            "Creates anchor camp on layer 0 at (3, 3)."
-        ));
-        app.action(Action::Cancel).unwrap();
-        // A typed location.
-        app.control(Control::Select).unwrap();
-        select(&mut app, Typed::Location).unwrap();
-        press(&mut app, &Control::PortalLocation);
-        assert!(sidebar_texts(&mut app).contains(&Typed::Location.hint().to_owned()));
-        assert_eq!(
-            attempt(&mut app, "1 1").unwrap_err(),
-            "Type three or four values: layer x y, or plane layer x y"
-        );
-        attempt(&mut app, "main 0, 5, 5").unwrap();
-        assert!(review_has(
-            &mut app,
-            "gate_west now leads to main, layer 0, (5, 5)"
-        ));
-        let lines = app.review_lines(900);
-        enter(&mut app);
-        assert!(app.session.history().pending().is_none(), "accepted");
-        transcripts.push((transcript, moved, lines));
+    let (_temporary, mut app) = zone_application(|_| {});
+    let attempt = |app: &mut Application, text: &str| {
+        app.tools.select_all().unwrap();
+        type_text(app, text);
+        acknowledge_ui(app);
+        super::zones::route(app, &key(Keycode::Return))
+    };
+    // The coordinates.
+    select(&mut app, Typed::Move).unwrap();
+    press(&mut app, &Control::Coordinates);
+    assert_eq!(app.tools.draft_text(), Some("3,2"));
+    assert!(sidebar_texts(&mut app).contains(&Typed::Move.hint().to_owned()));
+    assert_eq!(
+        attempt(&mut app, "4,x").unwrap_err(),
+        "Invalid y coordinate"
+    );
+    attempt(&mut app, "4,4").unwrap();
+    // The move is saved at once.
+    assert_eq!(
+        app.session.world().object("marker_1").unwrap().at,
+        Some([4, 4])
+    );
+    assert_eq!(app.session.history().depths(), (1, 0));
+    // A new anchor's id.
+    app.control(Control::Anchor).unwrap();
+    select(&mut app, Typed::Anchor).unwrap();
+    press(&mut app, &Control::AnchorCreate);
+    assert!(sidebar_texts(&mut app).contains(&Typed::Anchor.hint().to_owned()));
+    assert!(
+        attempt(&mut app, "Camp")
+            .unwrap_err()
+            .starts_with("An anchor id is")
+    );
+    attempt(&mut app, "camp").unwrap();
+    assert!(
+        details_has(&mut app, "Creates anchor camp on layer 0 at (3, 3)."),
+        "{:?}",
+        app.details_lines(900)
+    );
+    assert_eq!(app.session.history().depths(), (2, 0));
+    // A typed location.
+    app.control(Control::Select).unwrap();
+    select(&mut app, Typed::Location).unwrap();
+    press(&mut app, &Control::PortalLocation);
+    assert!(sidebar_texts(&mut app).contains(&Typed::Location.hint().to_owned()));
+    assert_eq!(
+        attempt(&mut app, "1 1").unwrap_err(),
+        "Type three or four values: layer x y, or plane layer x y"
+    );
+    attempt(&mut app, "main 0, 5, 5").unwrap();
+    assert!(
+        details_has(&mut app, "gate_west now leads to main, layer 0, (5, 5)"),
+        "{:?}",
+        app.details_lines(900)
+    );
+    assert!(app.session.history().pending().is_none());
+    assert_eq!(app.session.history().depths(), (3, 0));
+}
+
+/// The coordinates, a new anchor's id and a typed location step their
+/// caret with the arrows, Home and End.
+#[test]
+fn the_typed_drafts_move_on_every_press() {
+    for (typed, text) in [
+        (Typed::Move, "12,34"),
+        (Typed::Anchor, "camp_2"),
+        (Typed::Location, "main 0 5 5"),
+    ] {
+        let (_temporary, mut app) = drafted((960, 640), 1, typed);
+        app.tools.select_all().unwrap();
+        app.tools.input(text).unwrap();
+        arrows_walk_the_draft(&mut app, text, &format!("{typed:?}"));
+        assert_eq!(open(&app), typed.name(), "{typed:?}");
     }
-    assert_eq!(transcripts[0], transcripts[1]);
+}
+
+/// `marker_1`'s label in the committed World.
+fn label(app: &Application) -> Option<tilewright_source::FieldValue> {
+    app.session
+        .history()
+        .document()
+        .world()
+        .object("marker_1")
+        .unwrap()
+        .fields
+        .iter()
+        .find(|(name, _)| name == "label")
+        .map(|(_, value)| value.clone())
+}
+
+/// `marker_1` selected and its label field open on a displayed frame, its
+/// text replaced by `text` when there is one.
+fn label_draft(app: &mut Application, text: Option<&str>) {
+    app.control(Control::Select).unwrap();
+    select(app, Typed::Move).unwrap();
+    app.control(Control::Field("label".into())).unwrap();
+    if let Some(text) = text {
+        app.tools.select_all().unwrap();
+        app.tools.input(text).unwrap();
+    }
+    acknowledge_ui(app);
+}
+
+/// The centre of the laid-out widget for `control`.
+fn centre(app: &mut Application, control: &Control) -> [f32; 2] {
+    app.refresh_ui();
+    let widget = app
+        .ui
+        .widgets
+        .iter()
+        .find(|widget| widget.control.as_ref() == Some(control))
+        .unwrap_or_else(|| panic!("no widget for {control:?}"));
+    #[allow(clippy::cast_precision_loss)]
+    [
+        (widget.bounds.x + widget.bounds.width / 2) as f32,
+        (widget.bounds.y + widget.bounds.height / 2) as f32,
+    ]
+}
+
+/// A real press and release at `at`, on a displayed frame.
+fn click_at(app: &mut Application, at: [f32; 2]) -> Result<(), String> {
+    use super::zones::{button, route};
+    acknowledge_ui(app);
+    let down = route(app, &button(true, at));
+    route(app, &button(false, at)).unwrap();
+    down
+}
+
+/// A field draft applies on Enter, as its row's Apply button does, and is
+/// saved at once: one Undo step, one recovery record, the source written.
+#[test]
+fn a_field_draft_applies_on_enter_and_is_saved_at_once_as_one_undo_step() {
+    use super::zones::{key, route, zone_application};
+    let (temporary, mut app) = zone_application(|_| {});
+    let chunk = temporary
+        .path()
+        .join("world/planes/main/layers/0/0_0.jsonc");
+    let original = std::fs::read(&chunk).unwrap();
+    let stored = label(&app);
+    label_draft(&mut app, Some("Applied by Enter"));
+    app.refresh_ui();
+    assert!(
+        app.ui
+            .widgets
+            .iter()
+            .any(|widget| widget.control == Some(Control::ApplyDraft) && widget.text == "Apply"),
+        "the draft row's button reads Apply"
+    );
+    route(&mut app, &key(Keycode::Return)).unwrap();
+    assert!(app.tools.draft_text().is_none());
+    assert_eq!(
+        label(&app),
+        Some(tilewright_source::FieldValue::String(
+            "Applied by Enter".into()
+        ))
+    );
+    assert!(app.session.history().pending().is_none());
+    assert_eq!(app.session.history().depths(), (1, 0));
+    assert_eq!(app.recovery.records().len(), 1);
+    assert!(
+        std::fs::read_to_string(&chunk)
+            .unwrap()
+            .contains("Applied by Enter")
+    );
+    assert_eq!(app.status_label(), "Changes saved. Ready to edit.");
+    // One Undo step restores the stored value and the source bytes.
+    acknowledge_ui(&mut app);
+    route(&mut app, &key(Keycode::Z)).unwrap();
+    assert_eq!(label(&app), stored);
+    assert_eq!(app.session.history().depths(), (0, 1));
+    assert_eq!(std::fs::read(&chunk).unwrap(), original);
+}
+
+/// A press anywhere but the draft's own field and its Apply and Discard
+/// controls leaves the draft: an edited one is applied and the press ends
+/// there (on the map, on another sidebar control), since the frame was
+/// rebuilt and nobody has seen it yet; an unedited one is only closed,
+/// nothing is saved, and the press goes on.
+#[test]
+fn a_field_draft_applies_when_the_pointer_presses_elsewhere_and_an_unedited_one_closes() {
+    use super::zones::zone_application;
+    use tilewright_editor_ui::tools::ToolMode;
+    let (_temporary, mut app) = zone_application(|_| {});
+    let applied = |text: &str| Some(tilewright_source::FieldValue::String(text.to_owned()));
+    // A press on the map.
+    label_draft(&mut app, Some("Applied by a map press"));
+    let tile = super::cell_pixel(&mut app, 2, 2);
+    click_at(&mut app, tile).unwrap();
+    assert!(app.tools.draft_text().is_none());
+    assert_eq!(label(&app), applied("Applied by a map press"));
+    assert_eq!(app.session.history().depths(), (1, 0));
+    // A press on another sidebar control: applied, and the control does
+    // nothing.
+    label_draft(&mut app, Some("Applied by a sidebar press"));
+    let terrain = centre(&mut app, &Control::Terrain);
+    click_at(&mut app, terrain).unwrap();
+    assert!(app.tools.draft_text().is_none());
+    assert_eq!(label(&app), applied("Applied by a sidebar press"));
+    assert_eq!(app.session.history().depths(), (2, 0));
+    assert_eq!(app.tools.mode(), ToolMode::Select);
+    // Unedited: the press closes it and saves nothing, on the map as on
+    // a control.
+    for target in [None, Some(Control::Terrain)] {
+        label_draft(&mut app, None);
+        assert!(app.tools.draft_text().is_some());
+        assert!(!app.tools.draft_edited());
+        let at = match &target {
+            None => super::cell_pixel(&mut app, 2, 2),
+            Some(control) => centre(&mut app, control),
+        };
+        click_at(&mut app, at).unwrap();
+        assert!(app.tools.draft_text().is_none(), "{target:?}");
+        assert_eq!(app.session.history().depths(), (2, 0), "{target:?}");
+        assert_eq!(label(&app), applied("Applied by a sidebar press"));
+        // The press went on: the control acted.
+        if target.is_some() {
+            assert_eq!(app.tools.mode(), ToolMode::Terrain);
+        }
+    }
+    // Text typed and typed back is not an edit either.
+    label_draft(&mut app, None);
+    let shown = app.tools.draft_text().unwrap().to_owned();
+    app.tools.input("x").unwrap();
+    assert!(app.tools.draft_edited());
+    app.tools.backspace();
+    assert_eq!(app.tools.draft_text(), Some(shown.as_str()));
+    assert!(!app.tools.draft_edited());
+    let tile = super::cell_pixel(&mut app, 2, 2);
+    click_at(&mut app, tile).unwrap();
+    assert!(app.tools.draft_text().is_none());
+    assert_eq!(app.session.history().depths(), (2, 0));
+}
+
+/// Esc, like the row's Discard button, closes the draft and restores the
+/// stored value: nothing is saved.
+#[test]
+fn escape_and_discard_restore_the_stored_value_and_save_nothing() {
+    use super::zone_manage::press;
+    use super::zones::{key, route, zone_application};
+    let (temporary, mut app) = zone_application(|_| {});
+    let chunk = temporary
+        .path()
+        .join("world/planes/main/layers/0/0_0.jsonc");
+    let original = std::fs::read(&chunk).unwrap();
+    let stored = label(&app);
+    label_draft(&mut app, Some("Never saved"));
+    route(&mut app, &key(Keycode::Escape)).unwrap();
+    assert!(app.tools.draft_text().is_none());
+    assert_eq!(label(&app), stored);
+    assert_eq!(app.session.history().depths(), (0, 0));
+    assert!(app.recovery.records().is_empty());
+    assert_eq!(std::fs::read(&chunk).unwrap(), original);
+    // Opened again, it shows the stored value, not the discarded text.
+    label_draft(&mut app, None);
+    let Some(tilewright_source::FieldValue::String(stored_text)) = &stored else {
+        panic!("marker_1 has a stored label");
+    };
+    assert_eq!(app.tools.draft_text(), Some(stored_text.as_str()));
+    app.tools.select_all().unwrap();
+    app.tools.input("Never saved either").unwrap();
+    press(&mut app, &Control::CancelDraft);
+    assert!(app.tools.draft_text().is_none());
+    assert_eq!(label(&app), stored);
+    assert_eq!(app.session.history().depths(), (0, 0));
+    assert_eq!(std::fs::read(&chunk).unwrap(), original);
+}
+
+/// A draft the tools refuse (coordinates that are not two numbers) stays
+/// open with its text and its refusal, by Enter as by a press elsewhere;
+/// that press then does nothing else, and nothing is saved.
+#[test]
+fn a_refused_draft_stays_open_with_its_refusal_also_when_left_by_a_press() {
+    use super::zones::{key, route, zone_application};
+    use tilewright_editor_ui::tools::ToolMode;
+    let (_temporary, mut app) = zone_application(|_| {});
+    app.control(Control::Select).unwrap();
+    select(&mut app, Typed::Move).unwrap();
+    app.control(Control::Coordinates).unwrap();
+    app.tools.select_all().unwrap();
+    app.tools.input("4,x").unwrap();
+    acknowledge_ui(&mut app);
+    let reason = "Invalid y coordinate";
+    // Enter.
+    assert_eq!(route(&mut app, &key(Keycode::Return)).unwrap_err(), reason);
+    assert_eq!(app.tools.draft_text(), Some("4,x"));
+    // A press on another control: the same refusal; the draft stays and
+    // the control does nothing.
+    let terrain = centre(&mut app, &Control::Terrain);
+    assert_eq!(click_at(&mut app, terrain).unwrap_err(), reason);
+    assert_eq!(app.tools.draft_text(), Some("4,x"));
+    assert_eq!(app.tools.mode(), ToolMode::Select);
+    // A press on the map: the same, and it selects nothing.
+    let tile = super::cell_pixel(&mut app, 2, 2);
+    assert_eq!(click_at(&mut app, tile).unwrap_err(), reason);
+    assert_eq!(app.tools.draft_text(), Some("4,x"));
+    assert_eq!(app.session.selection(), Some(&Typed::Move.selection()));
+    assert_eq!(app.session.history().depths(), (0, 0));
+    // The desktop's loop shows a refusal as the notice: the status line
+    // says so and the details give it.
+    app.notice = Some(reason.into());
+    assert_eq!(app.status_label(), "Input not applied. Details below.");
+    assert!(app.details_lines(4000).iter().any(|line| line == reason));
+}
+
+/// A draft the engine refuses (a move off the view) is refused in the
+/// engine's own words, by Enter as by a press elsewhere, and that press
+/// does nothing else; nothing is saved. The draft stays open with its
+/// text.
+#[test]
+fn a_draft_the_engine_refuses_stays_open_with_its_refusal_also_when_left_by_a_press() {
+    use super::zones::{key, route, zone_application};
+    use tilewright_editor_ui::tools::ToolMode;
+    let (_temporary, mut app) = zone_application(|_| {});
+    app.control(Control::Select).unwrap();
+    select(&mut app, Typed::Move).unwrap();
+    app.control(Control::Coordinates).unwrap();
+    app.tools.select_all().unwrap();
+    app.tools.input("40,40").unwrap();
+    acknowledge_ui(&mut app);
+    let expected = app.session.history().document().revision();
+    let engine = app
+        .session
+        .dry_run(
+            Action::Move {
+                uid: "marker_1".into(),
+                x: 40,
+                y: 40,
+                expected,
+            },
+            |_| (),
+        )
+        .unwrap_err()
+        .to_string();
+    let at = app.session.world().object("marker_1").unwrap().at;
+    // Enter.
+    let refused = route(&mut app, &key(Keycode::Return)).unwrap_err();
+    assert_eq!(refused, engine);
+    assert_eq!(app.tools.draft_text(), Some("40,40"));
+    assert_eq!(app.session.history().depths(), (0, 0));
+    // A press on another control: the same refusal; the draft stays and
+    // the control does nothing.
+    let terrain = centre(&mut app, &Control::Terrain);
+    let refused = click_at(&mut app, terrain).unwrap_err();
+    assert_eq!(refused, engine);
+    assert_eq!(app.tools.draft_text(), Some("40,40"));
+    assert_eq!(app.tools.mode(), ToolMode::Select);
+    assert_eq!(app.session.history().depths(), (0, 0));
+    assert_eq!(app.session.world().object("marker_1").unwrap().at, at);
+}
+
+/// Enter, or the row's Apply button, on a draft that was not edited closes
+/// it, as a press elsewhere does: nothing is refused or saved.
+#[test]
+fn enter_or_apply_on_an_unedited_draft_closes_it() {
+    use super::zones::{key, route, zone_application};
+    let (_temporary, mut app) = zone_application(|_| {});
+    let stored = label(&app);
+    label_draft(&mut app, None);
+    assert!(!app.tools.draft_edited());
+    route(&mut app, &key(Keycode::Return)).unwrap();
+    assert!(app.tools.draft_text().is_none());
+    assert!(app.notice.is_none());
+    label_draft(&mut app, None);
+    let apply = centre(&mut app, &Control::ApplyDraft);
+    click_at(&mut app, apply).unwrap();
+    assert!(app.tools.draft_text().is_none());
+    assert_eq!(app.session.history().depths(), (0, 0));
+    assert_eq!(label(&app), stored);
+}
+
+/// In Select mode a coordinates draft applied by a press on another
+/// object's tile is saved, and the press selects nothing: the object the
+/// draft moved stays selected.
+#[test]
+fn a_press_that_applies_a_coordinates_draft_selects_nothing() {
+    use super::zones::zone_application;
+    let (_temporary, mut app) = zone_application(|_| {});
+    app.control(Control::Select).unwrap();
+    select(&mut app, Typed::Move).unwrap();
+    let selected = app.session.selection().cloned();
+    app.control(Control::Coordinates).unwrap();
+    app.tools.select_all().unwrap();
+    app.tools.input("4,3").unwrap();
+    // A press on the map where another object could be picked.
+    let elsewhere = super::cell_pixel(&mut app, 1, 1);
+    click_at(&mut app, elsewhere).unwrap();
+    assert!(app.tools.draft_text().is_none());
+    assert_eq!(app.session.history().depths(), (1, 0));
+    assert_eq!(
+        app.session.world().object("marker_1").unwrap().at,
+        Some([4, 3])
+    );
+    assert_eq!(app.session.selection().cloned(), selected);
 }

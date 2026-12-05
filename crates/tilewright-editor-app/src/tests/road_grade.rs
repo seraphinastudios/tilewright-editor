@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: MIT
 
 //! Grade road through real SDL pointer and key events, on the CPU scene
-//! path: after a road's change is accepted, L or E (or the Terrain
-//! sidebar's rows) prepares the existing `flatten_heights` or
-//! `smooth_heights` over exactly the cells the road's change recorded, for
-//! a second Review and a second Undo step; what drops the remembered road,
+//! path: after a road's change is saved, L or E (or the Terrain
+//! sidebar's rows) saves the existing `flatten_heights` or
+//! `smooth_heights` over exactly the cells the road's change recorded, as
+//! a second Undo step; what drops the remembered road,
 //! why the rows are disabled, and the road fence. Every world is a
 //! temporary copy of the MIT neutral sample with a height grant; the
 //! committed sample has none.
@@ -61,16 +61,16 @@ fn last_step(app: &Application) -> Action {
         .unwrap()
 }
 
-/// Click `points`, Enter to review and Enter to accept: the road's
-/// recorded paint or scatter action.
-fn accept_road(app: &mut Application, points: &[[i64; 2]]) -> Action {
+/// Click `points` and Enter, which saves the road: its recorded paint or
+/// scatter action.
+fn build_road(app: &mut Application, points: &[[i64; 2]]) -> Action {
+    let (undo, _) = app.session.history().depths();
     for &at in points {
         click(app, at).unwrap();
     }
     press(app, Keycode::Return).unwrap();
-    assert!(app.session.history().pending().is_some());
-    press(app, Keycode::Return).unwrap();
     assert!(app.session.history().pending().is_none());
+    assert_eq!(app.session.history().depths(), (undo + 1, 0));
     last_step(app)
 }
 
@@ -120,8 +120,8 @@ const GRADE_KEYS: [(Keycode, RoadGrade); 2] = [
 /// view's edge), painting and scattering, top-down or isometric: the grade
 /// covers exactly the road's recorded cells; it is the very action a
 /// direct `flatten_heights` (to the committed height at the first point)
-/// or `smooth_heights` over those cells is, byte for byte in proposal
-/// form, and writes the same World; two Undo steps put the World back
+/// or `smooth_heights` over those cells is, byte for byte in the Action
+/// JSON form, and writes the same World; two Undo steps put the World back
 /// byte for byte.
 #[allow(clippy::too_many_lines)]
 fn grades_exactly_the_roads_cells(prepare: fn(&Path)) {
@@ -161,7 +161,7 @@ fn grades_exactly_the_roads_cells(prepare: fn(&Path)) {
             }
         }
         let original = world_files(&temporary);
-        // A road that changes nothing is not accepted; draw the next.
+        // A road that changes nothing is not saved; draw the next.
         for &at in &clicked {
             click(&mut app, at).unwrap();
         }
@@ -169,7 +169,6 @@ fn grades_exactly_the_roads_cells(prepare: fn(&Path)) {
             press(&mut app, Keycode::Escape).unwrap();
             continue;
         }
-        press(&mut app, Keycode::Return).unwrap();
         let road = last_step(&app);
         let cells = recorded_cells(&road);
         // Clipped: the brush reaches past the view's edge somewhere.
@@ -223,27 +222,20 @@ fn grades_exactly_the_roads_cells(prepare: fn(&Path)) {
                 refused.contains("changes no cell"),
                 "case {case}: {refused}"
             );
-            assert!(app.session.history().pending().is_none());
+            assert_eq!(world_files(&temporary), built, "case {case}");
             assert_eq!(remembered(&app).as_deref(), Some(cells.as_slice()));
             press(&mut app, Keycode::Z).unwrap();
-            press(&mut app, Keycode::Return).unwrap();
             assert_eq!(world_files(&temporary), original, "case {case}");
             continue;
         }
-        assert!(app.session.history().pending().is_some());
-        assert_eq!(
-            app.roads.pending().map(|road| road.cells().to_vec()),
-            Some(cells.clone())
-        );
-        press(&mut app, Keycode::Return).unwrap();
         *graded.entry(grade).or_insert(0) += 1;
         let step = last_step(&app);
         assert_eq!(step, direct, "case {case}");
         assert_eq!(
-            tilewright_editor_proposal::encode_action(&step)
+            tilewright_editor_sandbox::encode_action(&step)
                 .unwrap()
                 .to_string(),
-            tilewright_editor_proposal::encode_action(&direct)
+            tilewright_editor_sandbox::encode_action(&direct)
                 .unwrap()
                 .to_string()
         );
@@ -253,24 +245,17 @@ fn grades_exactly_the_roads_cells(prepare: fn(&Path)) {
         assert_eq!(remembered(&app).as_deref(), Some(cells.as_slice()));
         // Two Undo steps: the grade, then the road.
         press(&mut app, Keycode::Z).unwrap();
-        press(&mut app, Keycode::Return).unwrap();
         assert_eq!(world_files(&temporary), built, "case {case}");
         assert!(remembered(&app).is_none());
         press(&mut app, Keycode::Z).unwrap();
-        press(&mut app, Keycode::Return).unwrap();
         assert_eq!(world_files(&temporary), original, "case {case}");
         // The same two edits dispatched directly write the same World.
         app.action(road.clone()).unwrap();
-        acknowledge_ui(&mut app);
-        press(&mut app, Keycode::Return).unwrap();
         assert_eq!(world_files(&temporary), built, "case {case}");
         app.action(direct).unwrap();
-        acknowledge_ui(&mut app);
-        press(&mut app, Keycode::Return).unwrap();
         assert_eq!(world_files(&temporary), written, "case {case}");
         for _ in 0..2 {
             press(&mut app, Keycode::Z).unwrap();
-            press(&mut app, Keycode::Return).unwrap();
         }
         assert_eq!(world_files(&temporary), original, "case {case}");
         assert!(app.tools.road().is_none());
@@ -298,10 +283,9 @@ fn the_flatten_target_is_the_first_points_committed_height() {
     app.tools.set_brush(Brush::default());
     // (6, 2), the first point, has height (42 + 6) mod 5 - 2 = 1; the
     // last point (0, 4), first in the cells' order, has 0.
-    let road = accept_road(&mut app, &[[6, 2], [0, 4]]);
+    let road = build_road(&mut app, &[[6, 2], [0, 4]]);
     assert_eq!(height(&app, 6, 2), 1);
     press(&mut app, Keycode::L).unwrap();
-    press(&mut app, Keycode::Return).unwrap();
     let Action::FlattenHeights { target, cells, .. } = last_step(&app) else {
         panic!("a flatten");
     };
@@ -315,22 +299,22 @@ fn the_flatten_target_is_the_first_points_committed_height() {
     let (_temporary, mut app) = road_application(1, |root| {
         heights(root, -8, 8, |x, y| if [x, y] == [1, 1] { 20 } else { 0 });
     });
-    accept_road(&mut app, &[[1, 1], [4, 1]]);
+    build_road(&mut app, &[[1, 1], [4, 1]]);
     let refused = press(&mut app, Keycode::L).unwrap_err();
     assert_eq!(
         refused,
         "Grade road refused: the road's first point (1, 1) has height 20, outside the granted range -8 to 8; a flatten target must lie inside it."
     );
-    assert!(app.session.history().pending().is_none());
+    assert_eq!(app.session.history().depths(), (1, 0));
     press(&mut app, Keycode::E).unwrap();
-    assert!(app.session.history().pending().is_some());
+    assert!(matches!(last_step(&app), Action::SmoothHeights { .. }));
 }
 
 #[test]
 fn the_rows_and_keys_say_why_grading_is_unavailable() {
     // Without the height grant (the sample as committed).
     let (_temporary, mut app) = road_application(1, |_| {});
-    accept_road(&mut app, &[[0, 1], [3, 1]]);
+    build_road(&mut app, &[[0, 1], [3, 1]]);
     assert_eq!(
         grade_rows(&mut app),
         ("Grading needs editing.heights".into(), false, false)
@@ -342,7 +326,7 @@ fn the_rows_and_keys_say_why_grading_is_unavailable() {
             GRADE_UNGRANTED
         );
     }
-    assert!(app.session.history().pending().is_none());
+    assert_eq!(app.session.history().depths(), (1, 0));
     // With it, before any road.
     let (_temporary, mut app) = road_application(1, bumpy);
     assert_eq!(
@@ -350,26 +334,36 @@ fn the_rows_and_keys_say_why_grading_is_unavailable() {
         (GRADE_NO_ROAD_ROW.into(), false, false)
     );
     assert_eq!(press(&mut app, Keycode::L).unwrap_err(), GRADE_NO_ROAD);
-    // A road drawn but pending is not yet a road to grade.
+    // A road built is a road to grade at once.
     click(&mut app, [0, 1]).unwrap();
     click(&mut app, [3, 1]).unwrap();
-    press(&mut app, Keycode::Return).unwrap();
-    assert_eq!(press(&mut app, Keycode::E).unwrap_err(), GRADE_NO_ROAD);
     press(&mut app, Keycode::Return).unwrap();
     assert_eq!(
         grade_rows(&mut app),
         ("Road from (0, 1), 4 cells".into(), true, true)
     );
-    // A pending change (the grade's own here).
+    // Its grade is saved at once and keeps it: the rows stay enabled.
     press(&mut app, Keycode::L).unwrap();
+    assert!(matches!(last_step(&app), Action::FlattenHeights { .. }));
     assert_eq!(
         grade_rows(&mut app),
-        ("Grading: a change is pending".into(), false, false)
+        ("Road from (0, 1), 4 cells".into(), true, true)
     );
-    assert_eq!(
-        press(&mut app, Keycode::E).unwrap_err(),
-        "Accept or cancel the pending edit first"
-    );
+    // A road being drawn: the fence lays them out disabled and refuses
+    // them, keys and controls alike, and the road stays.
+    click(&mut app, [5, 4]).unwrap();
+    click(&mut app, [6, 4]).unwrap();
+    let (_, flatten, smooth) = grade_rows(&mut app);
+    assert!(!flatten && !smooth);
+    for (keycode, grade) in GRADE_KEYS {
+        assert_eq!(press(&mut app, keycode).unwrap_err(), ROAD_IN_PROGRESS);
+        assert_eq!(
+            app.control(Control::GradeRoad(grade)).unwrap_err(),
+            ROAD_IN_PROGRESS
+        );
+    }
+    assert_eq!(points(&app), [[5, 4], [6, 4]]);
+    assert_eq!(app.session.history().depths(), (2, 0));
     // A press on a disabled row does nothing.
     app.sidebar_scroll = usize::MAX;
     app.refresh_ui();
@@ -386,30 +380,11 @@ fn the_rows_and_keys_say_why_grading_is_unavailable() {
         (widget.bounds.y + widget.bounds.height / 2) as f32,
     ];
     acknowledge_ui(&mut app);
-    let pending = app.session.history().pending().map(|p| p.changed().count());
     route(&mut app, &button(true, at)).unwrap();
     route(&mut app, &button(false, at)).unwrap();
-    assert_eq!(
-        app.session.history().pending().map(|p| p.changed().count()),
-        pending
-    );
-    app.sidebar_scroll = 0;
-    press(&mut app, Keycode::Escape).unwrap();
-    // A road being drawn: the fence lays them out disabled and refuses
-    // them, keys and controls alike, and the road stays.
-    click(&mut app, [5, 4]).unwrap();
-    click(&mut app, [6, 4]).unwrap();
-    let (_, flatten, smooth) = grade_rows(&mut app);
-    assert!(!flatten && !smooth);
-    for (keycode, grade) in GRADE_KEYS {
-        assert_eq!(press(&mut app, keycode).unwrap_err(), ROAD_IN_PROGRESS);
-        assert_eq!(
-            app.control(Control::GradeRoad(grade)).unwrap_err(),
-            ROAD_IN_PROGRESS
-        );
-    }
     assert_eq!(points(&app), [[5, 4], [6, 4]]);
-    assert!(app.session.history().pending().is_none());
+    assert_eq!(app.session.history().depths(), (2, 0));
+    app.sidebar_scroll = 0;
     // Dropping that road keeps the remembered one.
     press(&mut app, Keycode::Escape).unwrap();
     assert_eq!(grade_rows(&mut app).0, "Road from (0, 1), 4 cells");
@@ -427,7 +402,7 @@ fn grading_is_refused_in_the_pauses_words() {
     assert_eq!(press(&mut app, Keycode::L).unwrap_err(), GRADE_NO_ROAD);
     app.view.camera.zoom = 1.0;
     app.rebuild().unwrap();
-    accept_road(&mut app, &[[0, 5], [7, 5]]);
+    build_road(&mut app, &[[0, 5], [7, 5]]);
     app.view.camera.zoom = 8.0;
     assert_eq!(app.rebuild().unwrap_err(), "invalid world view");
     acknowledge_ui(&mut app);
@@ -439,12 +414,12 @@ fn grading_is_refused_in_the_pauses_words() {
         press(&mut app, Keycode::L).unwrap_err(),
         "rendering blocked editing: invalid world view"
     );
-    assert!(app.session.history().pending().is_none());
+    assert_eq!(app.session.history().depths(), (1, 0));
     app.view.camera.zoom = 1.0;
     app.rebuild().unwrap();
     acknowledge_ui(&mut app);
     press(&mut app, Keycode::E).unwrap();
-    assert!(app.session.history().pending().is_some());
+    assert!(matches!(last_step(&app), Action::SmoothHeights { .. }));
 }
 
 #[test]
@@ -452,14 +427,14 @@ fn whatever_makes_the_cells_stale_drops_the_road_and_nothing_else_does() {
     let (_temporary, mut app) = road_application(1, bumpy);
     app.tools.set_brush(Brush::default());
     let first = [[0, 1], [3, 1]];
-    let cells = recorded_cells(&accept_road(&mut app, &first));
+    let cells = recorded_cells(&build_road(&mut app, &first));
     // Leaving Terrain mode and coming back keeps it; L and E do nothing
     // outside Terrain mode.
     press(&mut app, Keycode::U).unwrap();
     assert_eq!(app.tools.mode(), ToolMode::Sculpt);
     press(&mut app, Keycode::L).unwrap();
     press(&mut app, Keycode::E).unwrap();
-    assert!(app.session.history().pending().is_none());
+    assert_eq!(app.session.history().depths(), (1, 0));
     press(&mut app, Keycode::T).unwrap();
     assert_eq!(app.tools.terrain_rule(), TerrainRule::Road);
     assert_eq!(remembered(&app), Some(cells.clone()));
@@ -467,37 +442,26 @@ fn whatever_makes_the_cells_stale_drops_the_road_and_nothing_else_does() {
     press(&mut app, Keycode::D).unwrap();
     press(&mut app, Keycode::Minus).unwrap();
     assert_eq!(remembered(&app), Some(cells.clone()));
-    // A grade cancelled, and one accepted, keep it.
+    // A saved grade keeps it.
     press(&mut app, Keycode::E).unwrap();
-    press(&mut app, Keycode::Escape).unwrap();
+    assert_eq!(app.session.history().depths(), (2, 0));
     assert_eq!(remembered(&app), Some(cells.clone()));
-    press(&mut app, Keycode::E).unwrap();
-    press(&mut app, Keycode::Return).unwrap();
-    assert_eq!(remembered(&app), Some(cells.clone()));
-    // An Undo prepared and cancelled keeps it; accepted it drops it, and
-    // a Redo does not bring it back.
+    // An Undo drops it, and a Redo does not bring it back.
     press(&mut app, Keycode::Z).unwrap();
-    press(&mut app, Keycode::Escape).unwrap();
-    assert_eq!(remembered(&app), Some(cells.clone()));
-    press(&mut app, Keycode::Z).unwrap();
-    press(&mut app, Keycode::Return).unwrap();
     assert!(remembered(&app).is_none());
     press(&mut app, Keycode::Y).unwrap();
-    press(&mut app, Keycode::Return).unwrap();
     assert!(remembered(&app).is_none());
     assert_eq!(press(&mut app, Keycode::E).unwrap_err(), GRADE_NO_ROAD);
     // Undo of the road itself.
     press(&mut app, Keycode::Z).unwrap();
-    press(&mut app, Keycode::Return).unwrap();
     press(&mut app, Keycode::Z).unwrap();
-    press(&mut app, Keycode::Return).unwrap();
-    let cells = recorded_cells(&accept_road(&mut app, &first));
+    assert_eq!(app.session.history().depths(), (0, 2));
+    let cells = recorded_cells(&build_road(&mut app, &first));
     assert_eq!(remembered(&app), Some(cells.clone()));
     press(&mut app, Keycode::Z).unwrap();
-    press(&mut app, Keycode::Return).unwrap();
     assert!(remembered(&app).is_none());
-    // Another accepted edit: a brush stroke.
-    accept_road(&mut app, &first);
+    // Another saved edit: a brush stroke.
+    build_road(&mut app, &first);
     press(&mut app, Keycode::F).unwrap();
     assert_eq!(app.tools.terrain_rule(), TerrainRule::Brush);
     app.control(Control::Palette {
@@ -508,12 +472,10 @@ fn whatever_makes_the_cells_stale_drops_the_road_and_nothing_else_does() {
     acknowledge_ui(&mut app);
     let pixel = super::cell_pixel(&mut app, 6, 4);
     route(&mut app, &button(true, pixel)).unwrap();
-    route(&mut app, &button(false, pixel)).unwrap();
-    assert!(app.session.history().pending().is_some());
-    // While it is pending the road is still remembered (Cancel would
-    // keep it); its Accept drops it.
     assert!(remembered(&app).is_some());
-    press(&mut app, Keycode::Return).unwrap();
+    route(&mut app, &button(false, pixel)).unwrap();
+    // Its release saves it, which drops the road.
+    assert!(matches!(last_step(&app), Action::PaintStroke { .. }));
     assert!(remembered(&app).is_none());
     // A Reopen that finds the files unchanged keeps the road.
     for _ in 0..3 {
@@ -525,37 +487,29 @@ fn whatever_makes_the_cells_stale_drops_the_road_and_nothing_else_does() {
         prototype: "sand".into(),
     })
     .unwrap();
-    accept_road(&mut app, &[[0, 3], [4, 3]]);
+    build_road(&mut app, &[[0, 3], [4, 3]]);
     assert!(remembered(&app).is_some());
     let cells = remembered(&app).unwrap();
     press(&mut app, Keycode::R).unwrap();
     assert_eq!(remembered(&app), Some(cells));
     press(&mut app, Keycode::L).unwrap();
-    assert!(app.session.history().pending().is_some());
+    assert!(matches!(last_step(&app), Action::FlattenHeights { .. }));
 }
 
 #[test]
-fn a_reopen_keeps_a_road_under_review_or_remembered_and_never_a_stale_one() {
-    // During the road's own Review: the road accepted after it is
-    // remembered.
+fn a_reopen_keeps_a_remembered_road_and_never_a_stale_one() {
+    // Right after the road is saved: a Reopen keeps it.
     let (temporary, mut app) = road_application(1, bumpy);
     click(&mut app, [0, 1]).unwrap();
     click(&mut app, [3, 1]).unwrap();
     press(&mut app, Keycode::Return).unwrap();
-    let _ = press(&mut app, Keycode::R);
-    assert!(app.session.history().pending().is_some());
-    press(&mut app, Keycode::Return).unwrap();
     let cells = recorded_cells(&last_step(&app));
+    press(&mut app, Keycode::R).unwrap();
     assert_eq!(remembered(&app), Some(cells.clone()));
     assert_eq!(grade_rows(&mut app).0, "Road from (0, 1), 4 cells");
-    // During a grade's Review: the grade accepted after it keeps it.
+    // Right after a grade is saved: a Reopen keeps it too.
     press(&mut app, Keycode::E).unwrap();
-    let _ = press(&mut app, Keycode::R);
-    assert!(app.session.history().pending().is_some());
-    press(&mut app, Keycode::Return).unwrap();
     assert!(matches!(last_step(&app), Action::SmoothHeights { .. }));
-    assert_eq!(remembered(&app), Some(cells.clone()));
-    // With nothing pending and nothing changed.
     press(&mut app, Keycode::R).unwrap();
     assert_eq!(remembered(&app), Some(cells.clone()));
     // A World changed on disk: the Reopen blocks the session, and no
@@ -570,13 +524,13 @@ fn a_reopen_keeps_a_road_under_review_or_remembered_and_never_a_stale_one() {
     let _ = press(&mut app, Keycode::R);
     for keycode in [Keycode::L, Keycode::E] {
         assert!(press(&mut app, keycode).is_err());
-        assert!(app.session.history().pending().is_none());
+        assert_eq!(app.session.history().depths(), (2, 0));
     }
     let (_, flatten, smooth) = grade_rows(&mut app);
     assert!(!flatten && !smooth);
     // While paused: the Reopen is refused and the road kept.
     let (_temporary, mut app) = road_application(1, |root| steep_at(root, [1, 1]));
-    let cells = recorded_cells(&accept_road(&mut app, &[[0, 5], [7, 5]]));
+    let cells = recorded_cells(&build_road(&mut app, &[[0, 5], [7, 5]]));
     app.view.camera.zoom = 8.0;
     assert!(app.rebuild().is_err());
     acknowledge_ui(&mut app);
@@ -586,11 +540,11 @@ fn a_reopen_keeps_a_road_under_review_or_remembered_and_never_a_stale_one() {
     acknowledge_ui(&mut app);
     assert_eq!(remembered(&app), Some(cells));
     press(&mut app, Keycode::E).unwrap();
-    assert!(app.session.history().pending().is_some());
+    assert!(matches!(last_step(&app), Action::SmoothHeights { .. }));
 }
 
 #[test]
-fn an_undrawable_grade_is_cancelled_with_a_grades_advice_and_the_road_kept() {
+fn an_undrawable_grade_is_refused_with_a_grades_advice_and_the_road_kept() {
     // Isometric 32 x 16 (the sample's art is taller than its diamonds),
     // row 1 at -1024 and (0, 3) at 1024: a 3 x 3 road along row 3 from
     // (0, 3) flattened to 1024 puts a band at 1024 beside the band at
@@ -601,7 +555,7 @@ fn an_undrawable_grade_is_cancelled_with_a_grades_advice_and_the_road_kept() {
             [0, 3] => 1024,
             _ => 0,
         });
-        super::proposal::edit_json(root, "profile/profile.jsonc", |profile| {
+        super::fixtures::edit_json(root, "profile/profile.jsonc", |profile| {
             profile["projection"] =
                 serde_json::json!({"kind": "isometric", "tile_width": 32, "tile_height": 16});
         });
@@ -610,7 +564,7 @@ fn an_undrawable_grade_is_cancelled_with_a_grades_advice_and_the_road_kept() {
     app.view.camera.zoom = 0.25;
     app.rebuild().unwrap();
     press(&mut app, Keycode::RightBracket).unwrap();
-    let road = accept_road(&mut app, &[[0, 3], [7, 3]]);
+    let road = build_road(&mut app, &[[0, 3], [7, 3]]);
     app.view.camera.zoom = 8.0;
     app.rebuild().unwrap();
     acknowledge_ui(&mut app);
@@ -623,6 +577,7 @@ fn an_undrawable_grade_is_cancelled_with_a_grades_advice_and_the_road_kept() {
         )
     );
     assert!(app.session.history().pending().is_none());
+    assert_eq!(app.session.history().depths(), (1, 0));
     assert!(app.blocked.is_none());
     assert_eq!(remembered(&app), Some(recorded_cells(&road)));
     assert!(grade_rows(&mut app).1);
@@ -635,7 +590,7 @@ fn an_undrawable_grade_is_cancelled_with_a_grades_advice_and_the_road_kept() {
     app.rebuild().unwrap();
     acknowledge_ui(&mut app);
     press(&mut app, Keycode::L).unwrap();
-    assert!(app.session.history().pending().is_some());
+    assert!(matches!(last_step(&app), Action::FlattenHeights { .. }));
 }
 
 #[test]
@@ -660,7 +615,6 @@ fn the_grade_lines_fit_the_sidebar_row() {
         GRADE_NO_ROAD_ROW,
         "Grading needs editing.heights",
         "Grading: editing is paused",
-        "Grading: a change is pending",
         "Grading: editing unavailable",
     ] {
         assert_eq!(
@@ -685,11 +639,9 @@ fn the_guides_hand_test_reads_as_written() {
         click(&mut app, at).unwrap();
     }
     press(&mut app, Keycode::Return).unwrap();
-    press(&mut app, Keycode::Return).unwrap();
     assert_eq!(grade_rows(&mut app).0, "Road from (0, 1), 21 cells");
     press(&mut app, Keycode::L).unwrap();
-    assert!(app.session.history().pending().is_some());
-    press(&mut app, Keycode::Return).unwrap();
+    assert!(matches!(last_step(&app), Action::FlattenHeights { .. }));
     for x in 0..7 {
         for y in 0..3 {
             assert_eq!(height(&app, x, y), -1, "({x}, {y})");
@@ -699,13 +651,36 @@ fn the_guides_hand_test_reads_as_written() {
     assert_eq!(height(&app, 7, 2), 5);
     // Undo twice: the heights, then the road.
     press(&mut app, Keycode::Z).unwrap();
-    press(&mut app, Keycode::Return).unwrap();
     assert_eq!(height(&app, 2, 1), 1);
     assert_eq!(super::terrain_value(&app, 2, 1).as_deref(), Some("sand"));
     // The Undo forgot the road although it is still on the map.
     assert_eq!(grade_rows(&mut app).0, GRADE_NO_ROAD_ROW);
     press(&mut app, Keycode::Z).unwrap();
-    press(&mut app, Keycode::Return).unwrap();
     assert_eq!(super::terrain_value(&app, 2, 1).as_deref(), Some("grass"));
     assert_eq!(grade_rows(&mut app).0, GRADE_NO_ROAD_ROW);
+}
+
+/// In a blocked session (or one whose History needs a reload) the rows say
+/// editing is unavailable and the keys are refused in the session's words.
+#[test]
+fn a_blocked_session_says_why_grading_is_unavailable() {
+    use super::refusal_reason::{BLOCKED, block, need_reload};
+    for reload in [false, true] {
+        let (temporary, mut app) = road_application(1, bumpy);
+        build_road(&mut app, &[[0, 1], [3, 1]]);
+        let world = temporary.path().join("world");
+        if reload {
+            need_reload(&world, &mut app);
+        } else {
+            block(&world, &mut app);
+        }
+        assert_eq!(
+            grade_rows(&mut app),
+            ("Grading: editing unavailable".into(), false, false),
+            "{reload}"
+        );
+        for (keycode, _) in GRADE_KEYS {
+            assert_eq!(press(&mut app, keycode).unwrap_err(), BLOCKED, "{reload}");
+        }
+    }
 }

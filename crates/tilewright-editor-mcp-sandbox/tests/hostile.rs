@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 //! World text and hostile requests: every string an editing result holds
-//! that the world, the engine's review of it or the client label wrote is
+//! that the world, the engine's notes on it or the client label wrote is
 //! at a position the output schema marks `x-world-text`, and every other
 //! string is in a closed vocabulary of this editor's own; random and
 //! mutated messages each get exactly the replies the protocol's rules give.
@@ -17,9 +17,8 @@ use serde_json::{Value, json};
 
 const MARKER: &str = "QZXW";
 
-/// A string of this editor's own: a code, a request, a phase, a change
-/// kind, a revision, the operator's actor, the editor version, or a
-/// proposal file name.
+/// A string of this editor's own: a code, a request, a phase, a revision,
+/// the operator's actor or the editor version.
 fn own(text: &str) -> bool {
     let hex = |text: &str| {
         text.len() == 64
@@ -36,29 +35,14 @@ fn own(text: &str) -> bool {
                     .all(|b| b.is_ascii_lowercase() || b == b'_' || b == b'.')
         })
     };
-    let requests = [
-        "status", "edit", "review", "accept", "cancel", "undo", "redo", "submit",
-    ];
-    let words = [
-        "ready",
-        "pending",
-        "retaining",
-        "publishing",
-        "blocked",
-        "created",
-        "modified",
-        "removed",
-    ];
+    let requests = ["status", "edit", "undo", "redo"];
+    let words = ["ready", "retaining", "publishing", "blocked"];
     hex(text)
         || code(text)
         || requests.contains(&text)
         || words.contains(&text)
         || text == ACTOR
         || text == EDITOR
-        || text
-            .strip_prefix("proposal-")
-            .and_then(|rest| rest.strip_suffix(".json"))
-            .is_some_and(hex)
 }
 
 fn check_marking(called: &Called) {
@@ -95,11 +79,14 @@ fn world_text_is_only_at_marked_positions() {
     };
     check(client.simple("status"));
     check(client.edit(label(&hostile)));
-    check(client.simple("review"));
-    check(client.simple("accept"));
-    // A removal's review warns about what it deletes.
+    // A new zone's display name, which the edit's notes quote.
+    check(client.edit(
+        json!({"kind": "create_zone", "plane": "main", "zone": "camp", "name": hostile, "parent": null}),
+    ));
+    // A removal's warnings say what it deletes; it is undone so the edits
+    // after it still find marker_1.
     check(client.edit(json!({"kind": "remove", "uid": "marker_1"})));
-    check(client.simple("cancel"));
+    check(client.simple("undo"));
     check(
         client.edit(
             json!({"kind": "set_field", "uid": "marker_1", "field": MARKER, "value": MARKER}),
@@ -110,12 +97,11 @@ fn world_text_is_only_at_marked_positions() {
         json!({"kind": "place", "plane": "main", "layer": 0, "x": 1, "y": 1, "proto": MARKER}),
     ));
     check(client.call("edit", &json!({"action": {"kind": MARKER}})));
-    check(client.simple("submit"));
     check(client.simple("undo"));
-    check(client.simple("accept"));
+    check(client.simple("redo"));
     check(client.simple("status"));
-    // The marker reached the results: in the label, the review, and the
-    // engine's messages where they quote what was asked.
+    // The marker reached the results: in the client label and in the
+    // notes of the zone's edit.
     assert!(seen >= 3, "{seen}");
 }
 
@@ -177,7 +163,7 @@ fn random_and_mutated_messages_get_exactly_one_reply_per_request() {
         common::request(2, "tools/list", json!({})),
         call_line(3, "edit", &json!({ "action": action })),
         call_line(4, "status", &json!({})),
-        call_line(5, "accept", &json!({})),
+        call_line(5, "redo", &json!({})),
         call_line(6, "undo", &json!({})),
         call_line(
             7,
@@ -188,7 +174,8 @@ fn random_and_mutated_messages_get_exactly_one_reply_per_request() {
         json!({"jsonrpc": "2.0", "method": 1}).to_string(),
         json!({"jsonrpc": "2.0", "id": 9, "result": {}}).to_string(),
     ];
-    for tool in ["submit", "cancel", "redo", "review"] {
+    // The retired review, accept and cancel are unknown tools now.
+    for tool in ["cancel", "redo", "review", "accept"] {
         templates.push(call_line(8, tool, &json!({})));
     }
     let alphabet = b"{}[]\":,0123456789.-eE \\nulltruefalseidmethodparams_meta\x00\xff\r";

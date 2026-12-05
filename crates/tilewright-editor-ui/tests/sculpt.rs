@@ -3,7 +3,7 @@
 
 //! Raise and lower (`Action::AdjustHeights`): each covered cell's height
 //! plus a flat amount, kept within the catalog's `editing.heights` range,
-//! as one reviewed `terrain.set` on the `height` grid. The fixture is a
+//! as one `terrain.set` on the `height` grid. The fixture is a
 //! temporary copy of the neutral sample with a grant and generated heights;
 //! the committed sample has neither.
 use serde_json::{Value, json};
@@ -15,7 +15,7 @@ use tilewright_editor_testkit::fixture_world;
 use tilewright_editor_ui::brush::{Brush, BrushShape};
 use tilewright_editor_ui::inspector;
 use tilewright_editor_ui::tools::{SculptTool, ToolMode, ToolState};
-use tilewright_editor_ui::{Action, Actor, RefusalCode, Session, sculpt};
+use tilewright_editor_ui::{Action, Actor, RefusalCode, Session, SessionError, sculpt};
 
 const CHUNK: &str = "planes/main/layers/0/0_0.jsonc";
 const MIN: i32 = -6;
@@ -108,11 +108,22 @@ fn view_cells() -> Vec<[i64; 2]> {
     // The fixture's view is [0, 0, 8, 6]; stroke order is x, then y.
     (0..8).flat_map(|x| (0..6).map(move |y| [x, y])).collect()
 }
-/// The cells of the pending `terrain.set` on `height`: `at` to (value,
+/// The sealed transaction a dry run of `action` prepares.
+fn sealed(session: &mut Session, action: Action) -> Result<String, SessionError> {
+    session.dry_run(action, |prepared| prepared.change.sealed().to_owned())
+}
+/// The cells of the `terrain.set` on `height` a dry run of `action`
+/// prepares: `at` to (value, expect).
+fn prepared_cells(
+    session: &mut Session,
+    action: Action,
+) -> Result<BTreeMap<[i64; 2], (i64, i64)>, SessionError> {
+    sealed(session, action).map(|sealed| cells_of(&sealed))
+}
+/// The cells of the sealed `terrain.set` on `height`: `at` to (value,
 /// expect).
-fn pending_cells(session: &Session) -> BTreeMap<[i64; 2], (i64, i64)> {
-    let sealed: Value =
-        serde_json::from_str(session.history().pending().unwrap().sealed()).unwrap();
+fn cells_of(sealed: &str) -> BTreeMap<[i64; 2], (i64, i64)> {
+    let sealed: Value = serde_json::from_str(sealed).unwrap();
     let operations = sealed["operations"].as_array().unwrap();
     assert_eq!(operations.len(), 1);
     assert_eq!(operations[0]["op"], "terrain.set");
@@ -137,6 +148,7 @@ fn pending_cells(session: &Session) -> BTreeMap<[i64; 2], (i64, i64)> {
         .collect()
 }
 /// The committed height of plane cell `at` of chunk `0_0`.
+#[cfg(target_os = "linux")]
 fn height(session: &Session, [x, y]: [i64; 2]) -> i32 {
     let chunk = &session.world().planes()["main"].chunks[&(0, 0, 0)];
     chunk.heights[usize::try_from(y * 32 + x).unwrap()]
@@ -164,15 +176,16 @@ fn expected_changes(
 #[test]
 fn raising_and_lowering_add_the_amount_once_and_stop_at_the_range_ends() {
     let (_dir, mut session) = fixture_with(|_| {});
-    let mut records = Records::default();
     for amount in [4, -4, 1, -1, 12, -12] {
         let expected = expected_changes(&view_cells(), amount, generated);
         // Some cells are already at the end, so they are left out.
         assert!(expected.len() < view_cells().len(), "{amount}");
-        session
-            .dispatch(adjust(&session, view_cells(), amount), &mut records)
-            .unwrap();
-        assert_eq!(pending_cells(&session), expected, "{amount}");
+        let action = adjust(&session, view_cells(), amount);
+        assert_eq!(
+            prepared_cells(&mut session, action).unwrap(),
+            expected,
+            "{amount}"
+        );
         // The words' count is the engine's own plan.
         let plan = sculpt::plan(
             session.history().document().world(),
@@ -185,51 +198,45 @@ fn raising_and_lowering_add_the_amount_once_and_stop_at_the_range_ends() {
         )
         .unwrap();
         assert_eq!(plan.len(), expected.len());
-        session.dispatch(Action::Cancel, &mut records).unwrap();
     }
-    assert!(records.0.is_empty());
 }
 
 #[test]
 fn the_same_action_prepares_the_same_bytes() {
     let (dir, mut session) = fixture_with(|_| {});
     let mut other = open(dir.path());
-    let mut records = Records::default();
     let action = adjust(&session, view_cells(), 3);
-    session.dispatch(action.clone(), &mut records).unwrap();
-    other.dispatch(action.clone(), &mut records).unwrap();
-    let first = session.history().pending().unwrap().sealed().to_owned();
-    assert_eq!(other.history().pending().unwrap().sealed(), first);
-    session.dispatch(Action::Cancel, &mut records).unwrap();
-    session.dispatch(action, &mut records).unwrap();
-    assert_eq!(session.history().pending().unwrap().sealed(), first);
+    let first = sealed(&mut session, action.clone()).unwrap();
+    assert_eq!(sealed(&mut other, action.clone()).unwrap(), first);
+    assert_eq!(sealed(&mut session, action).unwrap(), first);
 }
 
-// Publication is checked, which only Linux provides (see `session.rs`).
 #[cfg(target_os = "linux")]
 #[test]
-fn an_accepted_adjustment_holds_its_heights_and_undoes_in_one_step() {
+fn a_published_adjustment_holds_its_heights_and_undoes_in_one_step() {
     let (dir, mut session) = fixture_with(|_| {});
     let mut records = Records::default();
     let original = fs::read(dir.path().join(CHUNK)).unwrap();
+    // Publication is checked, which only Linux provides (see `session.rs`).
+    if !cfg!(target_os = "linux") {
+        return;
+    }
     session
         .dispatch(adjust(&session, view_cells(), 5), &mut records)
         .unwrap();
-    session.dispatch(Action::Accept, &mut records).unwrap();
     for at in view_cells() {
         assert_eq!(height(&session, at), (generated(at) + 5).min(MAX), "{at:?}");
     }
     // Cells outside the stroke keep their heights.
     assert_eq!(height(&session, [8, 0]), generated([8, 0]));
-    let accepted = fs::read(dir.path().join(CHUNK)).unwrap();
+    let published = fs::read(dir.path().join(CHUNK)).unwrap();
     let after = revision(&session);
     session.dispatch(Action::Undo, &mut records).unwrap();
-    session.dispatch(Action::Accept, &mut records).unwrap();
     assert_eq!(fs::read(dir.path().join(CHUNK)).unwrap(), original);
     session.dispatch(Action::Redo, &mut records).unwrap();
-    session.dispatch(Action::Accept, &mut records).unwrap();
     assert_eq!(revision(&session), after);
-    assert_eq!(fs::read(dir.path().join(CHUNK)).unwrap(), accepted);
+    assert_eq!(fs::read(dir.path().join(CHUNK)).unwrap(), published);
+    assert_eq!(records.0.len(), 3);
 }
 
 #[cfg(target_os = "linux")]
@@ -242,14 +249,16 @@ fn a_chunk_without_a_height_grid_gets_one_and_loses_it_back_at_zero() {
     let mut session = open(dir.path());
     let mut records = Records::default();
     // No grid: every height is 0, so every cell expects 0.
-    session
-        .dispatch(adjust(&session, vec![[0, 0], [3, 2]], 3), &mut records)
-        .unwrap();
+    let action = adjust(&session, vec![[0, 0], [3, 2]], 3);
     assert_eq!(
-        pending_cells(&session),
+        prepared_cells(&mut session, action.clone()).unwrap(),
         BTreeMap::from([([0, 0], (3, 0)), ([3, 2], (3, 0))])
     );
-    session.dispatch(Action::Accept, &mut records).unwrap();
+    // Publication is checked, which only Linux provides (see `session.rs`).
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    session.dispatch(action, &mut records).unwrap();
     let chunk: Value = serde_json::from_slice(&fs::read(dir.path().join(CHUNK)).unwrap()).unwrap();
     assert!(chunk["terrain"].get("height").is_some());
     assert_eq!(height(&session, [3, 2]), 3);
@@ -257,7 +266,6 @@ fn a_chunk_without_a_height_grid_gets_one_and_loses_it_back_at_zero() {
     session
         .dispatch(adjust(&session, vec![[0, 0], [3, 2]], -3), &mut records)
         .unwrap();
-    session.dispatch(Action::Accept, &mut records).unwrap();
     let chunk: Value = serde_json::from_slice(&fs::read(dir.path().join(CHUNK)).unwrap()).unwrap();
     assert!(chunk["terrain"].get("height").is_none());
     assert_eq!(fs::read(dir.path().join(CHUNK)).unwrap(), original);
@@ -278,22 +286,19 @@ fn cells_of_chunks_that_do_not_exist_are_left_out_and_never_created() {
     let cells: Vec<[i64; 2]> = (-2..6)
         .flat_map(|x| (28..34).map(move |y| [x, y]))
         .collect();
-    session
-        .dispatch(adjust(&session, cells.clone(), 2), &mut records)
-        .unwrap();
-    let pending = pending_cells(&session);
-    assert!(!pending.is_empty());
-    assert!(pending.keys().all(|&[_, y]| y < 32), "{pending:?}");
+    let action = adjust(&session, cells.clone(), 2);
+    let prepared = prepared_cells(&mut session, action).unwrap();
+    assert!(!prepared.is_empty());
+    assert!(prepared.keys().all(|&[_, y]| y < 32), "{prepared:?}");
     // Chunk -1_0 has no height grid: its cells expect 0.
-    assert_eq!(pending[&[-1, 30]], (2, 0));
+    assert_eq!(prepared[&[-1, 30]], (2, 0));
     assert_eq!(
-        pending[&[2, 30]],
+        prepared[&[2, 30]],
         (
             i64::from(generated([2, 30]) + 2).min(6),
             i64::from(generated([2, 30]))
         )
     );
-    session.dispatch(Action::Cancel, &mut records).unwrap();
     // Only cells of chunks that do not exist: nothing to change.
     let missing: Vec<[i64; 2]> = cells.into_iter().filter(|&[_, y]| y >= 32).collect();
     let error = session
@@ -316,14 +321,9 @@ fn cells_outside_the_range_are_left_out_moved_in_by_the_amount_or_refused() {
         _ => generated(at),
     };
     let (_dir, mut session) = fixture_with(|root| set_heights(root, outside));
-    let mut records = Records::default();
     let mut prepared = |cells: Vec<[i64; 2]>, amount: i32| {
-        let result = session.dispatch(adjust(&session, cells, amount), &mut records);
-        let found = result.map(|()| pending_cells(&session));
-        if session.history().pending().is_some() {
-            session.dispatch(Action::Cancel, &mut records).unwrap();
-        }
-        found
+        let action = adjust(&session, cells, amount);
+        prepared_cells(&mut session, action)
     };
     // At or beyond the end the amount moves toward: left out, like a cell
     // at that end.
@@ -392,11 +392,11 @@ fn cells_far_outside_the_range_at_the_integer_extremes() {
     });
     let mut records = Records::default();
     // Left out: beyond the end each amount moves toward.
-    session
-        .dispatch(adjust(&session, vec![[0, 0], [0, 1]], 1024), &mut records)
-        .unwrap();
-    assert_eq!(pending_cells(&session), BTreeMap::from([([0, 1], (6, 0))]));
-    session.dispatch(Action::Cancel, &mut records).unwrap();
+    let action = adjust(&session, vec![[0, 0], [0, 1]], 1024);
+    assert_eq!(
+        prepared_cells(&mut session, action).unwrap(),
+        BTreeMap::from([([0, 1], (6, 0))])
+    );
     // Too far to bring in: refused, with the exact amount needed.
     let error = session
         .dispatch(adjust(&session, vec![[1, 0]], 1024), &mut records)
@@ -435,11 +435,11 @@ fn a_cell_more_than_one_adjustment_from_the_range_cannot_be_brought_in() {
         error.message(),
         "cell (0, 0) has height 1030, above the granted range -6 to 6: lowering it into the range needs an amount of at least 1024"
     );
-    session
-        .dispatch(adjust(&session, vec![[0, 0]], -1024), &mut records)
-        .unwrap();
-    assert_eq!(pending_cells(&session)[&[0, 0]], (6, 1030));
-    session.dispatch(Action::Cancel, &mut records).unwrap();
+    let action = adjust(&session, vec![[0, 0]], -1024);
+    assert_eq!(
+        prepared_cells(&mut session, action).unwrap()[&[0, 0]],
+        (6, 1030)
+    );
     let error = session
         .dispatch(adjust(&session, vec![[1, 0]], -1024), &mut records)
         .unwrap_err();
@@ -461,21 +461,15 @@ fn the_hard_bound_ends_and_the_largest_amounts() {
             _ => 0,
         });
     });
-    let mut records = Records::default();
     let cells = vec![[0, 0], [1, 0], [2, 0]];
-    session
-        .dispatch(adjust(&session, cells.clone(), 1024), &mut records)
-        .unwrap();
+    let action = adjust(&session, cells.clone(), 1024);
     assert_eq!(
-        pending_cells(&session),
+        prepared_cells(&mut session, action).unwrap(),
         BTreeMap::from([([1, 0], (0, -1024)), ([2, 0], (1024, 0))])
     );
-    session.dispatch(Action::Cancel, &mut records).unwrap();
-    session
-        .dispatch(adjust(&session, cells, -1024), &mut records)
-        .unwrap();
+    let action = adjust(&session, cells, -1024);
     assert_eq!(
-        pending_cells(&session),
+        prepared_cells(&mut session, action).unwrap(),
         BTreeMap::from([([0, 0], (0, 1024)), ([2, 0], (-1024, 0))])
     );
 }
@@ -553,8 +547,7 @@ fn far_layer(far: i32, fits: i32, past: i32) {
         walkable: false,
         expected,
     };
-    session.dispatch(to(fits), &mut records).unwrap();
-    session.dispatch(Action::Cancel, &mut records).unwrap();
+    session.dry_run(to(fits), |_| ()).unwrap();
     let error = session.dispatch(to(past), &mut records).unwrap_err();
     assert_eq!(error.code(), RefusalCode::TargetUnsupported);
     assert_eq!(
@@ -568,7 +561,7 @@ fn far_layer(far: i32, fits: i32, past: i32) {
 
 #[test]
 #[allow(clippy::too_many_lines)]
-fn refusals_carry_their_codes_and_leave_nothing_pending() {
+fn refusals_carry_their_codes_and_leave_nothing_prepared() {
     let (_dir, mut session) = fixture_with(|root| {
         // Row y = 0 at the top of the range.
         set_heights(root, |at| if at[1] == 0 { MAX } else { generated(at) });
@@ -662,23 +655,15 @@ fn refusals_carry_their_codes_and_leave_nothing_pending() {
     // The largest amounts are taken.
     for amount in [1024, -1024] {
         session
-            .dispatch(with("main", 0, vec![[0, 1]], amount), &mut records)
+            .dry_run(with("main", 0, vec![[0, 1]], amount), |_| ())
             .unwrap();
-        session.dispatch(Action::Cancel, &mut records).unwrap();
     }
     // The same row lowers.
-    session
-        .dispatch(with("main", 0, vec![[0, 0], [1, 0]], -1), &mut records)
-        .unwrap();
     assert_eq!(
-        pending_cells(&session),
+        prepared_cells(&mut session, with("main", 0, vec![[0, 0], [1, 0]], -1)).unwrap(),
         BTreeMap::from([([0, 0], (5, 6)), ([1, 0], (5, 6))])
     );
-    // A pending change fences an adjustment.
-    let error = session
-        .dispatch(with("main", 0, vec![[0, 1]], 1), &mut records)
-        .unwrap_err();
-    assert_eq!(error.code(), RefusalCode::PendingExists);
+    assert!(records.0.is_empty());
 }
 
 #[test]
@@ -790,13 +775,12 @@ fn a_sculpt_stroke_releases_one_adjustment_by_the_signed_step() {
                 expected: revision(&session),
             }
         );
-        session.dispatch(action, &mut Records::default()).unwrap();
-        // The preview is exactly the set Accept writes, each cell moved by
-        // the amount once.
-        let pending = pending_cells(&session);
-        assert_eq!(pending, expected_changes(&covered, amount, generated));
+        // The preview is exactly the set the release writes, each cell
+        // moved by the amount once.
+        let prepared = prepared_cells(&mut session, action).unwrap();
+        assert_eq!(prepared, expected_changes(&covered, amount, generated));
         assert_eq!(
-            pending
+            prepared
                 .keys()
                 .copied()
                 .collect::<std::collections::BTreeSet<_>>(),
@@ -863,7 +847,7 @@ fn the_sculpt_mode_shows_the_height_tint_and_puts_it_back() {
 }
 
 #[test]
-fn a_sculpt_stroke_needs_the_grant_and_no_pending_change() {
+fn a_sculpt_stroke_needs_the_grant() {
     let (_dir, mut session) = fixture_with(|root| {
         edit_json(root, "preview.jsonc", |catalog| {
             catalog["editing"]
@@ -880,15 +864,12 @@ fn a_sculpt_stroke_needs_the_grant_and_no_pending_change() {
         "The catalog does not allow editing heights (editing.heights)"
     );
     assert!(tools.stroke().is_none());
+    // With the grant, a stroke begins, also right after another
+    // adjustment was prepared.
     let (_dir, mut session) = fixture_with(|_| {});
-    let pending = adjust(&session, vec![[0, 0]], 1);
-    session.dispatch(pending, &mut Records::default()).unwrap();
+    let action = adjust(&session, vec![[0, 0]], 1);
+    session.dry_run(action, |_| ()).unwrap();
     let mut tools = sculpt_tools(SculptTool::Raise, 8, 0);
-    assert_eq!(
-        sculpt_press(&mut session, &mut tools, [1, 1])
-            .unwrap_err()
-            .to_string(),
-        "Accept or cancel the pending edit first"
-    );
-    assert!(tools.stroke().is_none());
+    sculpt_press(&mut session, &mut tools, [1, 1]).unwrap();
+    assert!(tools.stroke().is_some());
 }

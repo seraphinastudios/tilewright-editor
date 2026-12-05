@@ -5,12 +5,24 @@
 //! never changed by being shown.
 use std::collections::BTreeSet;
 
-use tilewright_editor_ui::field_input::{FieldImplementation, FieldInput};
+use tilewright_editor_ui::field_input::{FieldInput, cursor, shared_cursor};
 use tilewright_editor_ui::text_input::{
     CONTROL_MARKER, LINE_BREAK_MARKER, PARAGRAPH_MARKER, TAB_MARKER, TextCursor, TextSelection,
     mark_stored_breaks, stored_break_hint,
 };
 use unicode_segmentation::UnicodeSegmentation;
+
+/// A displayed position mapped back to stored text by the shared field's own
+/// `committed_cursor`, the mapping the editor's caret and pointer paths use.
+fn shared_committed(input: &FieldInput, byte: usize) -> Result<TextCursor, String> {
+    input
+        .shared()
+        .snapshot()
+        .composer
+        .committed_cursor(shared_cursor(TextCursor::new(byte)))
+        .map(cursor)
+        .map_err(|error| format!("{error:?}"))
+}
 
 fn caret(input: &mut FieldInput, byte: usize) {
     input
@@ -44,9 +56,8 @@ const CLASSES: [(&str, char); 12] = [
     ("\u{7f}", CONTROL_MARKER),
 ];
 
-fn each_class_shows_one_marker_at_start_middle_end_and_side_by_side(
-    implementation: FieldImplementation,
-) {
+#[test]
+fn each_class_shows_one_marker_at_start_middle_end_and_side_by_side() {
     for (stored, marker) in CLASSES {
         for (value, shown) in [
             (format!("{stored}A"), format!("{marker}A")),
@@ -55,7 +66,7 @@ fn each_class_shows_one_marker_at_start_middle_end_and_side_by_side(
             (format!("{stored}{stored}"), format!("{marker}{marker}")),
             (stored.to_owned(), marker.to_string()),
         ] {
-            let input = FieldInput::new(value.clone(), implementation).unwrap();
+            let input = FieldInput::new(value.clone()).unwrap();
             let snapshot = input.snapshot();
             assert_eq!(snapshot.display_text, shown, "{value:?}");
             assert_eq!(
@@ -153,8 +164,8 @@ impl Seeded {
 /// Every committed boundary is shown and maps back exactly; the only extra
 /// display positions are inside marker units and map to the stored
 /// character's edge on the glyph's side; each glyph is its own grapheme.
-fn check_round_trip(value: &str, implementation: FieldImplementation) {
-    let input = FieldInput::new(value.into(), implementation).unwrap();
+fn check_round_trip(value: &str) {
+    let input = FieldInput::new(value.into()).unwrap();
     let snapshot = input.snapshot();
     let display = boundaries(&snapshot.display_text);
     let committed = boundaries(value);
@@ -165,10 +176,7 @@ fn check_round_trip(value: &str, implementation: FieldImplementation) {
         let shown = probe.snapshot().display_selection.focus.byte;
         assert!(display.contains(&shown), "{value:?} {byte} -> {shown}");
         assert_eq!(
-            snapshot
-                .committed_cursor(TextCursor::new(shown))
-                .unwrap()
-                .byte,
+            shared_committed(&input, shown).unwrap().byte,
             byte,
             "{value:?}"
         );
@@ -180,10 +188,7 @@ fn check_round_trip(value: &str, implementation: FieldImplementation) {
             .iter()
             .find(|unit| unit.display.start < byte && byte < unit.display.end)
             .unwrap_or_else(|| panic!("{value:?}: stray boundary {byte}"));
-        let back = snapshot
-            .committed_cursor(TextCursor::new(byte))
-            .unwrap()
-            .byte;
+        let back = shared_committed(&input, byte).unwrap().byte;
         let expected = if byte <= unit.glyph.start {
             unit.source.start
         } else {
@@ -197,7 +202,8 @@ fn check_round_trip(value: &str, implementation: FieldImplementation) {
     }
 }
 
-fn display_boundaries_match_committed_boundaries_exactly(implementation: FieldImplementation) {
+#[test]
+fn display_boundaries_match_committed_boundaries_exactly() {
     // Every value of up to three pieces, then a seeded sample of longer ones.
     let mut values = vec![String::new()];
     let mut checked = 0;
@@ -207,7 +213,7 @@ fn display_boundaries_match_committed_boundaries_exactly(implementation: FieldIm
             .flat_map(|value| PARTS.iter().map(move |part| format!("{value}{part}")))
             .collect();
         for value in &values {
-            check_round_trip(value, implementation);
+            check_round_trip(value);
             checked += 1;
         }
     }
@@ -217,7 +223,7 @@ fn display_boundaries_match_committed_boundaries_exactly(implementation: FieldIm
         let value: String = (0..length)
             .map(|_| PARTS[random.below(PARTS.len())])
             .collect();
-        check_round_trip(&value, implementation);
+        check_round_trip(&value);
         checked += 1;
     }
     assert!(checked > 60_000);
@@ -247,11 +253,10 @@ fn expected_committed(
     }
 }
 
-fn positions_around_a_preedit_map_back_exactly_with_markers_on_either_side(
-    implementation: FieldImplementation,
-) {
+#[test]
+fn positions_around_a_preedit_map_back_exactly_with_markers_on_either_side() {
     // The reviewed case: four markers before a preedit at a caret.
-    let mut input = FieldInput::new("\n\n\n\nbc".into(), implementation).unwrap();
+    let mut input = FieldInput::new("\n\n\n\nbc".into()).unwrap();
     caret(&mut input, 4);
     input.update_preedit("a", 1, 0).unwrap();
     let snapshot = input.snapshot();
@@ -261,16 +266,13 @@ fn positions_around_a_preedit_map_back_exactly_with_markers_on_either_side(
     assert_eq!(range, 12..13);
     for (shown, committed) in [(0, 0), (3, 1), (12, 4), (13, 4), (14, 5), (15, 6)] {
         assert_eq!(
-            snapshot
-                .committed_cursor(TextCursor::new(shown))
-                .unwrap()
-                .byte,
+            shared_committed(&input, shown).unwrap().byte,
             committed,
             "display {shown}"
         );
     }
     // A non-empty replaced selection, with markers before and after it.
-    let mut input = FieldInput::new("x\ny\u{2029}z\tw".into(), implementation).unwrap();
+    let mut input = FieldInput::new("x\ny\u{2029}z\tw".into()).unwrap();
     input
         .set_selection(
             TextSelection {
@@ -288,15 +290,12 @@ fn positions_around_a_preedit_map_back_exactly_with_markers_on_either_side(
     );
     for (shown, committed) in [(1, 1), (4, 2), (6, 6), (7, 7), (10, 8), (11, 9)] {
         assert_eq!(
-            snapshot
-                .committed_cursor(TextCursor::new(shown))
-                .unwrap()
-                .byte,
+            shared_committed(&input, shown).unwrap().byte,
             committed,
             "display {shown}"
         );
     }
-    assert!(snapshot.committed_cursor(TextCursor::new(5)).is_err());
+    assert!(shared_committed(&input, 5).is_err());
     // A seeded sample: stored values from the pieces, a selection on
     // committed boundaries and a plain preedit, every display boundary
     // outside the preedit checked against the independent mapping.
@@ -310,7 +309,7 @@ fn positions_around_a_preedit_map_back_exactly_with_markers_on_either_side(
         let committed: Vec<_> = boundaries(&value).into_iter().collect();
         let a = committed[random.below(committed.len())];
         let b = committed[random.below(committed.len())];
-        let mut input = FieldInput::new(value.clone(), implementation).unwrap();
+        let mut input = FieldInput::new(value.clone()).unwrap();
         input
             .set_selection(
                 TextSelection {
@@ -342,9 +341,7 @@ fn positions_around_a_preedit_map_back_exactly_with_markers_on_either_side(
                 expected_committed(&snapshot, shown)
             };
             assert_eq!(
-                snapshot
-                    .committed_cursor(TextCursor::new(shown))
-                    .map(|cursor| cursor.byte),
+                shared_committed(&input, shown).map(|cursor| cursor.byte),
                 Ok(expected),
                 "{value:?} {a}..{b} {preedit:?} display {shown}"
             );
@@ -365,14 +362,15 @@ fn a_guard_appears_only_beside_a_joining_neighbour() {
     assert_eq!(markers[0].glyph, 5..8);
 }
 
-fn backspace_and_delete_remove_exactly_one_stored_character(implementation: FieldImplementation) {
+#[test]
+fn backspace_and_delete_remove_exactly_one_stored_character() {
     for (stored, _) in CLASSES {
         let value = format!("Ab{stored}{stored}c");
         let first = 2;
         let second = first + stored.len();
         let expected = format!("Ab{stored}c");
         // Backspace after the second marker.
-        let mut input = FieldInput::new(value.clone(), implementation).unwrap();
+        let mut input = FieldInput::new(value.clone()).unwrap();
         caret(&mut input, second + stored.len());
         input.backspace().unwrap();
         assert_eq!(input.text().as_bytes(), expected.as_bytes(), "{stored:?}");
@@ -381,7 +379,7 @@ fn backspace_and_delete_remove_exactly_one_stored_character(implementation: Fiel
             TextSelection::caret(TextCursor::new(second))
         );
         // Delete before the first marker.
-        let mut input = FieldInput::new(value.clone(), implementation).unwrap();
+        let mut input = FieldInput::new(value.clone()).unwrap();
         caret(&mut input, first);
         input.delete().unwrap();
         assert_eq!(input.text().as_bytes(), expected.as_bytes(), "{stored:?}");
@@ -391,9 +389,10 @@ fn backspace_and_delete_remove_exactly_one_stored_character(implementation: Fiel
     }
 }
 
-fn a_selection_over_a_marker_covers_the_real_characters(implementation: FieldImplementation) {
+#[test]
+fn a_selection_over_a_marker_covers_the_real_characters() {
     let value = "A\r\nB\u{2028}C";
-    let mut input = FieldInput::new(value.into(), implementation).unwrap();
+    let mut input = FieldInput::new(value.into()).unwrap();
     input
         .set_selection(
             TextSelection {
@@ -422,8 +421,9 @@ fn a_selection_over_a_marker_covers_the_real_characters(implementation: FieldImp
     );
 }
 
-fn composition_beside_a_marker_maps_both_ways(implementation: FieldImplementation) {
-    let mut input = FieldInput::new("A\nB".into(), implementation).unwrap();
+#[test]
+fn composition_beside_a_marker_maps_both_ways() {
+    let mut input = FieldInput::new("A\nB".into()).unwrap();
     caret(&mut input, 2);
     input.update_preedit("\u{301}x", 2, 0).unwrap();
     let snapshot = input.snapshot();
@@ -443,25 +443,20 @@ fn composition_beside_a_marker_maps_both_ways(implementation: FieldImplementatio
     );
     // Before the preedit maps to its committed replacement start.
     assert_eq!(
-        snapshot
-            .committed_cursor(TextCursor::new(composition.display_range.start))
+        shared_committed(&input, composition.display_range.start)
             .unwrap()
             .byte,
         2
     );
-    assert_eq!(
-        snapshot.committed_cursor(TextCursor::new(1)).unwrap().byte,
-        1
-    );
+    assert_eq!(shared_committed(&input, 1).unwrap().byte, 1);
     input.input("\u{301}x").unwrap();
     assert_eq!(input.text(), "A\n\u{301}xB");
     assert!(input.snapshot().markers[0].display.len() > LINE_BREAK_MARKER.len_utf8());
 }
 
-fn typed_pasted_or_composed_breaks_and_controls_are_still_refused(
-    implementation: FieldImplementation,
-) {
-    let mut input = FieldInput::new("A\nB".into(), implementation).unwrap();
+#[test]
+fn typed_pasted_or_composed_breaks_and_controls_are_still_refused() {
+    let mut input = FieldInput::new("A\nB".into()).unwrap();
     caret(&mut input, 1);
     let before = input.clone();
     for refused in [
@@ -496,14 +491,3 @@ fn the_hint_counts_breaks_and_controls_with_a_cr_lf_pair_once() {
         Some("Contains 1 line break and 2 control characters")
     );
 }
-
-// Each case runs against the editor's own field and the shared field.
-tilewright_editor_ui::both_fields!(
-    each_class_shows_one_marker_at_start_middle_end_and_side_by_side,
-    display_boundaries_match_committed_boundaries_exactly,
-    positions_around_a_preedit_map_back_exactly_with_markers_on_either_side,
-    backspace_and_delete_remove_exactly_one_stored_character,
-    a_selection_over_a_marker_covers_the_real_characters,
-    composition_beside_a_marker_maps_both_ways,
-    typed_pasted_or_composed_breaks_and_controls_are_still_refused,
-);

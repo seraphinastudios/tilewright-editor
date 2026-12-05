@@ -80,16 +80,14 @@ pub enum Control {
     Delete,
     Undo,
     Redo,
-    Accept,
-    Cancel,
     Coordinates,
     Nudge([i64; 2]),
     BrushSize(i8),
     BrushShape,
     /// Terrain mode: what a press does, the brush, fill or replace.
     TerrainRule(tilewright_editor_ui::tools::TerrainRule),
-    /// Terrain mode: prepare this existing height edit over the cells of
-    /// the last accepted road, for its own Review.
+    /// Terrain mode: apply this existing height edit over the cells of
+    /// the last road built.
     GradeRoad(tilewright_editor_ui::road::RoadGrade),
     Field(String),
     Palette {
@@ -119,16 +117,11 @@ pub enum Control {
     /// Copy area (C): arm it, so a drag over the map copies the objects in
     /// a rectangle, or disarm it.
     CopyArea,
-    /// Drop the copy captured from the map (Esc when nothing is pending).
+    /// Drop the copy captured from the map (Esc).
     DropCopy,
     EditDraft,
     ApplyDraft,
     CancelDraft,
-    /// Prepare the open proposal's next step for review.
-    ProposalPrepare,
-    /// Continue the open proposal from where the world is (after the
-    /// person's own edits, an undo, or a Cancel).
-    ProposalContinue,
 }
 
 #[derive(Clone, Debug)]
@@ -137,7 +130,6 @@ pub struct Widget {
     /// Logical layout rectangle consumed by the shared UI compiler.
     pub layout: Rect,
     pub text: String,
-    pub editable: Option<tilewright_editor_ui::text_input::TextInputSnapshot>,
     pub control: Option<Control>,
     pub enabled: bool,
     pub active: bool,
@@ -163,10 +155,10 @@ pub struct WorkspaceUi {
     pub size: (u32, u32),
     pub viewport: Rect,
     pub sidebar: Rect,
-    pub review: Rect,
+    pub details: Rect,
     pub logical_viewport: Rect,
     pub logical_sidebar: Rect,
-    pub logical_review: Rect,
+    pub logical_details: Rect,
     pub widgets: Vec<Widget>,
     /// The logical row reserved for the shared text field, when laid out.
     pub shared_field: Option<Rect>,
@@ -186,7 +178,7 @@ impl WorkspaceUi {
     pub fn new(logical: (u32, u32), physical_size: (u32, u32)) -> Self {
         let top = 48.min(logical.1);
         let sidebar_width = 320.min(logical.0 / 2);
-        let review = 180.min(logical.1.saturating_sub(top) / 2);
+        let details = 180.min(logical.1.saturating_sub(top) / 2);
         let mut ui = Self {
             size: physical_size,
             viewport: Rect {
@@ -201,7 +193,7 @@ impl WorkspaceUi {
                 width: 0,
                 height: 0,
             },
-            review: Rect {
+            details: Rect {
                 x: 0,
                 y: 0,
                 width: 0,
@@ -219,7 +211,7 @@ impl WorkspaceUi {
                 width: 0,
                 height: 0,
             },
-            logical_review: Rect {
+            logical_details: Rect {
                 x: 0,
                 y: 0,
                 width: 0,
@@ -233,7 +225,7 @@ impl WorkspaceUi {
             x: 0,
             y: top,
             width: logical.0 - sidebar_width,
-            height: logical.1 - top - review,
+            height: logical.1 - top - details,
         };
         ui.logical_sidebar = Rect {
             x: logical.0 - sidebar_width,
@@ -241,15 +233,15 @@ impl WorkspaceUi {
             width: sidebar_width,
             height: logical.1 - top,
         };
-        ui.logical_review = Rect {
+        ui.logical_details = Rect {
             x: 0,
-            y: logical.1 - review,
+            y: logical.1 - details,
             width: logical.0 - sidebar_width,
-            height: review,
+            height: details,
         };
         ui.viewport = ui.scale(ui.logical_viewport);
         ui.sidebar = ui.scale(ui.logical_sidebar);
-        ui.review = ui.scale(ui.logical_review);
+        ui.details = ui.scale(ui.logical_details);
         ui
     }
 
@@ -295,7 +287,6 @@ impl WorkspaceUi {
                 bounds,
                 layout,
                 text: text.into(),
-                editable: None,
                 control,
                 enabled,
                 active,
@@ -307,33 +298,13 @@ impl WorkspaceUi {
         }
     }
 
-    pub fn editable(
-        &mut self,
-        bounds: Rect,
-        snapshot: tilewright_editor_ui::text_input::TextInputSnapshot,
-    ) {
-        let before = self.widgets.len();
-        self.widget(
-            bounds,
-            snapshot.display_text.clone(),
-            Some(Control::EditDraft),
-            true,
-            true,
-        );
-        // A field outside the window is not laid out: its snapshot (caret,
-        // input-method geometry) must never land on another widget.
-        if self.widgets.len() > before
-            && let Some(widget) = self.widgets.last_mut()
-        {
-            widget.editable = Some(snapshot);
-        }
-    }
-
     /// Reserve `bounds` for the shared text field: a click there edits
-    /// the draft, as on the editor's own field; the shared field draws it.
+    /// the draft; the shared field draws it.
     pub fn shared_editable(&mut self, bounds: Rect) {
         let before = self.widgets.len();
         self.widget(bounds, String::new(), Some(Control::EditDraft), true, false);
+        // A field outside the window is not laid out: its row (caret,
+        // input-method geometry) must never land on another widget.
         if self.widgets.len() > before
             && let Some(widget) = self.widgets.last_mut()
         {
@@ -348,7 +319,7 @@ impl WorkspaceUi {
     pub fn sidebar_width(&self) -> u32 {
         320.min(self.logical.0 / 2).saturating_sub(20)
     }
-    pub fn review_y(&self) -> u32 {
+    pub fn details_y(&self) -> u32 {
         self.logical.1 - 180.min(self.logical.1.saturating_sub(48) / 2)
     }
     pub fn logical_size(&self) -> (u32, u32) {
@@ -383,7 +354,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_field_outside_the_window_attaches_its_snapshot_to_no_widget() {
+    fn a_field_outside_the_window_reserves_no_row() {
         let mut ui = WorkspaceUi::new((720, 480), (720, 480));
         let button = Rect {
             x: 410,
@@ -391,40 +362,28 @@ mod tests {
             width: 300,
             height: 26,
         };
-        ui.widget(
-            button,
-            "Prepare step 2 (G)",
-            Some(Control::ProposalPrepare),
-            true,
-            false,
-        );
-        let snapshot = tilewright_editor_ui::text_input::TextInput::new("draft".into())
-            .unwrap()
-            .snapshot();
-        ui.editable(
-            Rect {
-                x: 410,
-                y: 490,
-                width: 300,
-                height: 30,
-            },
-            snapshot.clone(),
-        );
+        ui.widget(button, "Apply", Some(Control::ApplyDraft), true, false);
+        ui.shared_editable(Rect {
+            x: 410,
+            y: 490,
+            width: 300,
+            height: 30,
+        });
         assert_eq!(ui.widgets.len(), 1);
-        assert!(ui.widgets[0].editable.is_none());
-        assert_eq!(ui.hit(500, 460), Hit::Control(Control::ProposalPrepare));
-        // A field inside the window is laid out with its snapshot, as before.
-        ui.editable(
-            Rect {
-                x: 410,
-                y: 400,
-                width: 300,
-                height: 30,
-            },
-            snapshot.clone(),
-        );
+        assert!(!ui.widgets[0].shared);
+        assert_eq!(ui.shared_field, None);
+        assert_eq!(ui.hit(500, 460), Hit::Control(Control::ApplyDraft));
+        // A field inside the window reserves its row.
+        let inside = Rect {
+            x: 410,
+            y: 400,
+            width: 300,
+            height: 30,
+        };
+        ui.shared_editable(inside);
         assert_eq!(ui.widgets.len(), 2);
-        assert_eq!(ui.widgets[1].editable, Some(snapshot));
+        assert!(ui.widgets[1].shared);
+        assert_eq!(ui.shared_field, Some(inside));
         assert_eq!(ui.widgets[1].control, Some(Control::EditDraft));
     }
 
@@ -457,7 +416,7 @@ mod tests {
                 height: 30,
             },
             "disabled",
-            Some(Control::Accept),
+            Some(Control::Undo),
             false,
             false,
         );

@@ -5,10 +5,9 @@
 //! --mcp` makes a sandbox from a copy of the neutral fixture and starts
 //! `tilewright-editor sandbox-mcp` in it; a client drives it over its
 //! standard input and output with MCP tool calls, edits, undoes and redoes,
-//! observes, and submits a proposal; the client closes the server's input;
-//! a second provisioned copy, the person's world, applies the proposal step
-//! by step under another actor; the two copies end byte-identical and the
-//! source tree is untouched.
+//! and observes; the client closes the server's input; what it accepted
+//! stays in the sandbox's copy, for a person to review as a difference,
+//! and the source tree is untouched.
 //!
 //! The provisioner refuses volatile storage: run with
 //! `TILEWRIGHT_CHECKED_TEST_ROOT` (or `TMPDIR`) on persistent local
@@ -20,17 +19,9 @@ use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use tilewright_editor_commands::History;
-use tilewright_editor_document::WorldDocument;
-use tilewright_editor_preview::{PreviewLimits, loader};
-use tilewright_editor_proposal::{Progress, Settled, read_proposal};
-use tilewright_editor_recovery::{DurableRecovery, RecoveryLimits};
 use tilewright_editor_testkit::fixture_world;
-use tilewright_editor_ui::{Action, Actor, Session};
-use tilewright_source::SourceRoot;
 
 const AGENT: &str = "agent:mcp-e2e";
-const PERSON: &str = "human:mcp-e2e";
 
 fn repository() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -169,18 +160,24 @@ impl Client {
             .to_owned()
     }
 
-    /// An edit, reviewed complete, and accepted.
+    /// An edit, published into the sandbox copy at once.
     fn step(&mut self, mut action: Value) -> Value {
-        action["expected"] = json!(self.revision());
+        let before = self.revision();
+        action["expected"] = json!(before);
         let edit = self.ok("edit", json!({ "action": action }));
-        assert_eq!(edit["pending"]["complete"], true);
-        self.ok("accept", json!({}))
+        assert_eq!(edit["applied"]["before"], before.as_str(), "{edit}");
+        assert_eq!(
+            edit["state"]["revision"], edit["applied"]["after"],
+            "{edit}"
+        );
+        assert_eq!(edit["state"]["phase"], "ready", "{edit}");
+        edit
     }
 }
 
 #[test]
 #[allow(clippy::too_many_lines)]
-fn an_mcp_sandbox_proposal_applies_step_by_step_to_a_persons_copy() {
+fn an_mcp_sandbox_run_edits_only_its_own_copy() {
     let scratch = tempfile::Builder::new()
         .prefix("tilewright-mcp-sandbox-e2e-")
         .tempdir_in(
@@ -193,13 +190,13 @@ fn an_mcp_sandbox_proposal_applies_step_by_step_to_a_persons_copy() {
     let source = root.join("source");
     copy_tree(&fixture_world("prototype-neutral"), &source);
     // A scatter palette in the source catalog, so a scatter step can be
-    // recorded and replayed.
+    // made.
     let catalog_path = source.join("preview.jsonc");
     let mut catalog: Value =
         serde_json::from_slice(&std::fs::read(&catalog_path).unwrap()).unwrap();
     catalog["editing"]["palettes"] = json!([{"name": "speckle", "grid": "floor",
         "entries": [{"value": "grass", "weight": 3}, {"value": "sand", "weight": 1}]}]);
-    // And a height range, so a height step can be recorded and replayed.
+    // And a height range, so a height step can be made.
     catalog["editing"]["heights"] = json!({"min": -16, "max": 16});
     std::fs::write(&catalog_path, serde_json::to_vec_pretty(&catalog).unwrap()).unwrap();
     let original = tree(&source);
@@ -213,7 +210,15 @@ fn an_mcp_sandbox_proposal_applies_step_by_step_to_a_persons_copy() {
         json!(["2026-07-28"])
     );
     let listed = client.send("tools/list", json!({}));
-    assert_eq!(listed["result"]["tools"].as_array().unwrap().len(), 13);
+    let tools = listed["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 9);
+    // No review step: nothing accepts, cancels or reviews.
+    assert!(
+        tools
+            .iter()
+            .all(|tool| !["accept", "cancel", "review"].contains(&tool["name"].as_str().unwrap()))
+    );
+    assert!(tools.iter().all(|tool| tool["name"] != "submit"));
     let status = client.ok("status", json!({}));
     assert_eq!(status["actor"], AGENT);
     assert_eq!(status["client"], "an MCP client");
@@ -251,18 +256,16 @@ fn an_mcp_sandbox_proposal_applies_step_by_step_to_a_persons_copy() {
         json!({"kind": "create_zone", "plane": "main", "zone": "camp", "name": "Camp",
         "parent": null}),
     );
-    // An undo and a redo, each reviewed and accepted.
-    client.ok("undo", json!({}));
-    assert_eq!(client.ok("accept", json!({}))["state"]["undo"], 3);
-    client.ok("redo", json!({}));
-    assert_eq!(client.ok("accept", json!({}))["state"]["undo"], 4);
+    // An undo and a redo, each published at once.
+    assert_eq!(client.ok("undo", json!({}))["state"]["undo"], 3);
+    assert_eq!(client.ok("redo", json!({}))["state"]["undo"], 4);
     // Every grass cell left in the view becomes sand.
     client.step(
         json!({"kind": "fill_terrain", "plane": "main", "layer": 0, "grid": "floor",
         "x": 3, "y": 3, "proto": "sand", "contiguous": false}),
     );
-    // A scatter, recorded with its palette name and seed; the catalog tool
-    // lists the palette.
+    // A scatter with its palette name and seed; the catalog tool lists the
+    // palette.
     assert_eq!(
         client.ok("catalog", json!({}))["palettes"][0]["name"],
         "speckle"
@@ -290,11 +293,7 @@ fn an_mcp_sandbox_proposal_applies_step_by_step_to_a_persons_copy() {
     let image = &reply["result"]["content"][1];
     assert_eq!(image["mimeType"], "image/png");
     assert!(image["data"].as_str().unwrap().starts_with("iVBORw0KGgo"));
-    let submitted = client.ok("submit", json!({}));
-    let proposal = &submitted["proposal"];
-    assert_eq!(proposal["steps"], 7);
-    assert_eq!(proposal["base"], base.as_str());
-    let name = proposal["file"].as_str().unwrap().to_owned();
+    assert_eq!(client.ok("status", json!({}))["state"]["undo"], 7);
     // The client ends the session by closing the server's input.
     drop(client.input.take());
     let status = client.child.wait().unwrap();
@@ -310,58 +309,15 @@ fn an_mcp_sandbox_proposal_applies_step_by_step_to_a_persons_copy() {
         format!("tilewright-editor sandbox-mcp: ready actor={AGENT} revision={base}")
     );
     let sandbox = PathBuf::from(notice["sandbox"].as_str().unwrap());
-    let proposal = read_proposal(&SourceRoot::new(&sandbox.join("proposals")), &name).unwrap();
-    assert_eq!(proposal.actor().as_str(), AGENT);
-    assert_eq!(proposal.client(), Some("an MCP client"));
-    assert_eq!(tree(&source), original);
-
-    // The person's world: a second provisioned copy of the same source.
-    let person = root.join("person");
-    let provisioned = Command::new("python3")
-        .arg("-I")
-        .arg(repository().join("tools/provision-prototype.py"))
-        .arg("--world")
-        .arg(&source)
-        .arg("--destination")
-        .arg(&person)
-        .output()
-        .unwrap();
-    assert!(provisioned.status.success(), "{provisioned:?}");
-    let document = WorldDocument::open_prototype(&person.join("world")).unwrap();
-    let (catalog, resources) = loader::load(
-        document.source(),
-        document.world(),
-        PreviewLimits::default(),
-    )
-    .unwrap();
-    let mut session = Session::new(
-        History::new(document),
-        catalog,
-        resources,
-        Actor::new(PERSON).unwrap(),
-    );
-    let mut recovery = DurableRecovery::from_provisioned_session_root(
-        SourceRoot::new(&person.join("recovery")),
-        RecoveryLimits::default(),
-    )
-    .unwrap();
-    let (mut progress, notices) = Progress::begin(&proposal, &session).unwrap();
-    assert!(notices.is_empty());
-    while !progress.finished(&proposal) {
-        let step = progress
-            .prepare_step(&proposal, &mut session, &mut recovery)
-            .unwrap_or_else(|error| panic!("{} {error}", error.code()));
-        session.dispatch(Action::Accept, &mut recovery).unwrap();
-        assert_eq!(
-            progress.settle(&proposal, &session).unwrap(),
-            Settled::Applied { step }
-        );
-    }
-    assert_eq!(session.history().document().revision(), proposal.result());
-    for applied in session.applied_steps() {
-        assert_eq!(applied.origin.unwrap().actor().as_str(), PERSON);
-    }
-    assert_eq!(tree(&person.join("world")), tree(&sandbox.join("world")));
+    // What the agent edited stays in the sandbox's world copy, for a
+    // person to review as a difference; the sandbox holds its receipt and
+    // its two directories, and nothing else was written.
+    let entries: Vec<String> = tree(&sandbox)
+        .into_keys()
+        .filter(|path| !path.contains('/'))
+        .collect();
+    assert_eq!(entries, ["provision.json", "recovery", "world"]);
+    assert_ne!(tree(&sandbox.join("world")), original);
     assert_eq!(tree(&source), original);
     assert_eq!(tree(&fixture_world("prototype-neutral")), fixture);
 

@@ -4,11 +4,11 @@
 //! Portal editing through real SDL pointer, key and text events, on the CPU
 //! scene path the scripted demonstration captures: the inspector rows of a
 //! selected object, the anchor list, the tile pick step and the typed
-//! location, each reviewed and accepted as one World change; and every open
+//! location, each saved at once as one World change; and every open
 //! step or draft ending when it would go stale.
 use super::acknowledge_ui;
 use super::anchors::{bounds, click_object, click_tile, has};
-use super::zone_manage::{all_texts, enter, press, review_has, row_enabled, type_text};
+use super::zone_manage::{all_texts, details_has, enter, press, row_enabled, type_text};
 use super::zones::{key, route, sidebar_texts, zone_application};
 use crate::prototype::Application;
 use crate::workspace_ui::Control;
@@ -34,7 +34,7 @@ fn selected(app: &Application) -> Option<String> {
 
 #[test]
 #[allow(clippy::too_many_lines)]
-fn retarget_to_an_anchor_from_the_list_through_sdl_events_is_one_reviewed_change() {
+fn retarget_to_an_anchor_from_the_list_through_sdl_events_is_one_saved_change() {
     let (temporary, mut app) = zone_application(|_| {});
     let path = temporary.path().join(CHUNK);
     let original = fs::read(&path).unwrap();
@@ -75,18 +75,16 @@ fn retarget_to_an_anchor_from_the_list_through_sdl_events_is_one_reviewed_change
     // The anchor it names already is marked and cannot be chosen again.
     assert_eq!(row_enabled(&mut app, &anchor_row("arrival")), Some(false));
     press(&mut app, &anchor_row("lookout"));
-    assert!(app.session.history().pending().is_some());
+    assert!(app.session.history().pending().is_none());
+    assert_eq!(app.session.history().depths(), (1, 0));
     assert_eq!(app.tools.portal_step(), None, "a choice ends the list");
-    assert!(review_has(
+    assert!(details_has(
         &mut app,
         "gate_east now leads to anchor lookout (main, layer 0, (-2, 0)); it led to anchor arrival (main, layer 0, (7, 3))."
     ));
-    // The anchors' counts and the badges follow the pending World.
+    // The anchors' counts and the badges follow the saved World.
     assert_eq!(app.anchor_view().count("arrival"), 0);
     assert_eq!(app.anchor_view().count("lookout"), 1);
-    assert_eq!(fs::read(&path).unwrap(), original, "nothing written yet");
-    enter(&mut app);
-    assert!(app.session.history().pending().is_none());
     assert_eq!(app.recovery.records().len(), 1);
     let text = fs::read_to_string(&path).unwrap();
     assert!(
@@ -107,7 +105,6 @@ fn retarget_to_an_anchor_from_the_list_through_sdl_events_is_one_reviewed_change
     // Undo restores the file byte for byte.
     acknowledge_ui(&mut app);
     route(&mut app, &key(Keycode::Z)).unwrap();
-    enter(&mut app);
     assert_eq!(fs::read(&path).unwrap(), original, "undo is byte-exact");
     assert_eq!(app.recovery.records().len(), 2);
 }
@@ -131,45 +128,52 @@ fn a_tile_click_in_the_pick_step_sets_a_location_and_warns_without_blocking() {
     ));
     // The click picks the tile; the object stays selected.
     click_tile(&mut app, 4, 3);
-    assert!(app.session.history().pending().is_some());
+    assert_eq!(app.session.history().depths(), (1, 0));
     assert_eq!(selected(&app).as_deref(), Some("gate_west"));
     assert!(!app.tools.portal_picking());
-    assert!(review_has(
+    assert!(details_has(
         &mut app,
         "gate_west now leads to main, layer 0, (4, 3); it led to main, layer 0, (-2, 2)."
     ));
-    assert!(!review_has(&mut app, "Warning:"));
+    assert!(!details_has(&mut app, "Warning:"));
+    // Z undoes it.
     acknowledge_ui(&mut app);
-    route(&mut app, &key(Keycode::Escape)).unwrap();
-    assert!(app.session.history().pending().is_none());
-    // A tile without ground warns, and Accept still publishes it.
+    route(&mut app, &key(Keycode::Z)).unwrap();
+    assert_eq!(app.session.history().depths(), (0, 1));
+    // A tile without ground warns, in the status line too, and is saved
+    // all the same.
     press(&mut app, &Control::PortalPick);
     click_tile(&mut app, 6, 4);
-    assert!(review_has(
+    assert!(details_has(
         &mut app,
         "Warning: gate_west's portal target has no ground on the floor grid"
     ));
-    enter(&mut app);
+    let status = app.status_label();
+    assert!(
+        status.starts_with("Changes saved. Warning: gate_west's portal target has no ground")
+            && status.ends_with(" Z undoes it."),
+        "{status}"
+    );
     assert!(app.session.history().pending().is_none());
     let text = fs::read_to_string(&path).unwrap();
     assert!(text.contains("{\"layer\": 0, \"at\": [6, 4]}"), "{text}");
     // Clear it: one remove; the portal badge leaves the gate's tile.
     assert!(app.anchor_view().portal_tiles.contains(&[0, 3]));
     press(&mut app, &Control::PortalClear);
-    assert!(review_has(
+    assert!(details_has(
         &mut app,
         "gate_west no longer has a portal; it led to main, layer 0, (6, 4)."
     ));
     assert!(!app.anchor_view().portal_tiles.contains(&[0, 3]));
-    enter(&mut app);
     assert!(!fs::read_to_string(&path).unwrap().contains("[6, 4]"));
     assert!(has(&sidebar_texts(&mut app), "Portal: none"));
     assert_eq!(row_enabled(&mut app, &Control::PortalClear), Some(false));
-    assert_eq!(app.recovery.records().len(), 2);
+    // The first pick, its Undo, the second pick and the clear.
+    assert_eq!(app.recovery.records().len(), 4);
 }
 
 #[test]
-fn a_typed_location_is_checked_in_the_draft_and_reviewed_as_one_change() {
+fn a_typed_location_is_checked_in_the_draft_and_saved_as_one_change() {
     let (_temporary, mut app) = zone_application(|_| {});
     click_object(&mut app, "gate_west");
     press(&mut app, &Control::PortalLocation);
@@ -196,15 +200,16 @@ fn a_typed_location_is_checked_in_the_draft_and_reviewed_as_one_change() {
         let found = route(&mut app, &key(Keycode::Return)).unwrap_err();
         assert!(found.contains(error), "{text}: {found}");
         assert_eq!(app.tools.draft_text(), Some(text));
-        assert!(app.session.history().pending().is_none());
+        assert_eq!(app.session.history().depths(), (0, 0));
     }
     // `layer x y` is the object's own plane; `plane layer x y` names it.
     app.tools.select_all().unwrap();
     type_text(&mut app, "main 0, 5, 5");
     enter(&mut app);
-    assert!(app.session.history().pending().is_some());
+    assert!(app.session.history().pending().is_none());
+    assert_eq!(app.session.history().depths(), (1, 0));
     assert!(app.tools.portal_draft().is_none());
-    assert!(review_has(
+    assert!(details_has(
         &mut app,
         "gate_west now leads to main, layer 0, (5, 5)"
     ));
@@ -230,7 +235,7 @@ fn open_steps_and_drafts_end_before_they_can_go_stale() {
     press(&mut app, &Control::PortalAnchors);
     click_tile(&mut app, 2, 2);
     assert_eq!(app.tools.portal_step(), None);
-    // Esc ends a pick step without cancelling or preparing anything.
+    // Esc ends a pick step without saving anything.
     click_object(&mut app, "gate_east");
     press(&mut app, &Control::PortalPick);
     acknowledge_ui(&mut app);
@@ -259,23 +264,21 @@ fn open_steps_and_drafts_end_before_they_can_go_stale() {
     app.control(Control::Anchor).unwrap();
     assert_eq!(app.tools.portal_step(), None);
     app.control(Control::Select).unwrap();
-    // An accepted change, then Undo while a step is open: the step ends.
+    // A saved change, then Undo while a step is open: the step ends, and
+    // the rows are enabled again at once.
     press(&mut app, &Control::PortalClear);
-    enter(&mut app);
+    assert_eq!(app.session.history().depths(), (1, 0));
     press(&mut app, &Control::PortalAnchors);
     acknowledge_ui(&mut app);
     route(&mut app, &key(Keycode::Z)).unwrap();
     assert_eq!(app.tools.portal_step(), None);
-    assert!(app.session.history().pending().is_some());
-    // While a change is pending the rows are disabled.
-    assert_eq!(row_enabled(&mut app, &Control::PortalAnchors), Some(false));
-    enter(&mut app);
+    assert_eq!(app.session.history().depths(), (0, 1));
+    assert_eq!(row_enabled(&mut app, &Control::PortalAnchors), Some(true));
     // The object ceasing to exist ends a step and the selection with it.
     press(&mut app, &Control::PortalPick);
     acknowledge_ui(&mut app);
     route(&mut app, &key(Keycode::Delete)).unwrap();
     assert_eq!(app.tools.portal_step(), None);
-    enter(&mut app);
     assert!(app.session.world().object("gate_east").is_none());
     assert_eq!(selected(&app), None);
 }
@@ -304,7 +307,7 @@ fn without_the_portal_grant_the_target_shows_and_nothing_edits_it() {
         let error = app.control(control).unwrap_err();
         assert!(error.contains("editing.objects portal"), "{error}");
     }
-    assert!(app.session.history().pending().is_none());
+    assert_eq!(app.session.history().depths(), (0, 0));
 }
 
 /// The neutral sample in an isometric projection.
@@ -470,44 +473,35 @@ fn badge_outlines_stay_one_to_about_two_pixels_wide_on_every_kind_of_cell() {
     }
 }
 
-/// `/` during a pick step ends the step, as any new draft does, with either
-/// field: its prompt goes, and the next tile click releases the filter and
+/// `/` during a pick step ends the step, as any new draft does: its prompt
+/// goes, and the next tile click releases the filter and
 /// places, as the Place prompt then says, instead of setting the portal the
 /// old prompt promised.
 #[test]
-fn focusing_the_filter_ends_the_pick_step_with_either_field() {
-    use tilewright_editor_ui::field_input::FieldImplementation;
-    for implementation in FieldImplementation::ALL {
-        let (_temporary, mut app) = zone_application(|_| {});
-        if implementation == FieldImplementation::Shared {
-            app.share_string_field().unwrap();
-        }
-        click_object(&mut app, "gate_west");
-        press(&mut app, &Control::Place);
-        press(&mut app, &Control::PortalPick);
-        assert!(app.tools.portal_picking(), "{implementation:?}");
-        acknowledge_ui(&mut app);
-        route(&mut app, &key(Keycode::Slash)).unwrap();
-        assert!(app.tools.filter_focused());
-        assert_eq!(
-            app.tools.shared_draft().is_some(),
-            implementation == FieldImplementation::Shared
-        );
-        assert!(!app.tools.portal_picking(), "{implementation:?}");
-        assert_eq!(app.tools.portal_step(), None);
-        assert!(!has(
-            &sidebar_texts(&mut app),
-            "Click a tile in the view (Esc ends)"
-        ));
-        assert!(
-            !app.status_label().starts_with("Click a tile in the view"),
-            "{}",
-            app.status_label()
-        );
-        click_tile(&mut app, 4, 3);
-        assert!(!app.tools.filter_focused());
-        let sealed = app.session.history().pending().unwrap().sealed().to_owned();
-        assert!(sealed.contains("object.insert"), "{sealed}");
-        assert!(!sealed.contains("portal"), "{sealed}");
-    }
+fn focusing_the_filter_ends_the_pick_step() {
+    let (_temporary, mut app) = zone_application(|_| {});
+    click_object(&mut app, "gate_west");
+    press(&mut app, &Control::Place);
+    press(&mut app, &Control::PortalPick);
+    assert!(app.tools.portal_picking());
+    acknowledge_ui(&mut app);
+    route(&mut app, &key(Keycode::Slash)).unwrap();
+    assert!(app.tools.filter_focused());
+    assert!(app.tools.shared_draft().is_some());
+    assert!(!app.tools.portal_picking());
+    assert_eq!(app.tools.portal_step(), None);
+    assert!(!has(
+        &sidebar_texts(&mut app),
+        "Click a tile in the view (Esc ends)"
+    ));
+    assert!(
+        !app.status_label().starts_with("Click a tile in the view"),
+        "{}",
+        app.status_label()
+    );
+    click_tile(&mut app, 4, 3);
+    assert!(!app.tools.filter_focused());
+    let sealed = super::fixtures::saved(&app.session).to_owned();
+    assert!(sealed.contains("object.insert"), "{sealed}");
+    assert!(!sealed.contains("portal"), "{sealed}");
 }

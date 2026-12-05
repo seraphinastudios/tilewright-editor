@@ -3,13 +3,13 @@
 
 //! Place mode's catalog stamps (`editing.stamps`) through real SDL pointer
 //! and key events, on the CPU scene path: the Stamps rows, R and M, the
-//! hover preview, the one `place_objects` change a click prepares, its
+//! hover preview, the one `place_objects` change a click saves, its
 //! refusals and the keys it must not take. Every world is a temporary copy
 //! of the MIT neutral sample (view 8 x 6) with a stamps section; the
 //! committed sample has none.
 // Colours are copied, never computed, so they compare exactly.
 #![allow(clippy::float_cmp)]
-use super::proposal::edit_json;
+use super::fixtures::edit_json;
 use super::zones::{button, key, route, sidebar_texts, zone_application};
 use super::{acknowledge_ui, cell_pixel, input_key};
 use crate::prototype::{Application, ROAD_IN_PROGRESS};
@@ -187,10 +187,23 @@ pub(super) fn tiles(anchor: [i64; 2], objects: &[StampObject]) -> BTreeSet<[i64;
         .collect()
 }
 
-/// The recorded proposal of `app`'s applied steps.
-pub(super) fn proposal(app: &Application) -> tilewright_editor_proposal::Proposal {
-    tilewright_editor_proposal::Proposal::from_session(&app.session, "test-editor", [1; 32], None)
-        .unwrap()
+/// One applied step of a session: the Action that prepared it, the uids it
+/// assigned and its sealed transaction.
+pub(super) type Recorded = (Action, Vec<String>, String);
+
+/// `app`'s applied steps, oldest first, as History records them.
+pub(super) fn recorded(app: &Application) -> Vec<Recorded> {
+    app.session
+        .applied_steps()
+        .map(|step| {
+            let origin = step.origin.unwrap();
+            (
+                origin.action().clone(),
+                origin.placed_objects().to_vec(),
+                step.transaction.to_owned(),
+            )
+        })
+        .collect()
 }
 
 pub(super) fn turn_row(app: &mut Application) -> Vec<(String, bool, bool)> {
@@ -231,7 +244,7 @@ fn scroll_to_stamps(app: &mut Application) {
 
 #[test]
 #[allow(clippy::too_many_lines)]
-fn a_stamp_row_r_m_and_a_click_review_exactly_a_direct_place_objects() {
+fn a_stamp_row_r_m_and_a_click_save_exactly_a_direct_place_objects() {
     let (temporary, mut app) = stamp_application();
     let (twin_temporary, mut twin) = stamp_application();
     let chunk = temporary.path().join(MAIN);
@@ -255,7 +268,7 @@ fn a_stamp_row_r_m_and_a_click_review_exactly_a_direct_place_objects() {
     // A row click chooses the stamp; the pinned rows name it and its turn.
     press_widget(&mut app, &Control::StampPalette("camp".into())).unwrap();
     assert_eq!(app.tools.stamp_choice(), Some("camp"));
-    assert!(app.session.history().pending().is_none());
+    assert_eq!(app.session.history().depths(), (0, 0));
     let texts = sidebar_texts(&mut app);
     assert!(
         texts.contains(&"Stamping 4 objects: camp".to_owned()),
@@ -316,7 +329,7 @@ fn a_stamp_row_r_m_and_a_click_review_exactly_a_direct_place_objects() {
             .collect::<Vec<_>>(),
         [[0, 0], [0, 1], [1, 0], [1, 2]]
     );
-    assert!(app.session.history().pending().is_none());
+    assert_eq!(app.session.history().depths(), (0, 0));
     assert_eq!(fs::read(&chunk).unwrap(), original);
 
     // The hover preview marks exactly the tiles a click records.
@@ -326,60 +339,54 @@ fn a_stamp_row_r_m_and_a_click_review_exactly_a_direct_place_objects() {
     assert_eq!(marked(&mut app), tiles(anchor, &objects));
     assert_eq!(
         app.status_label(),
-        "Stamp camp at (3, 2): 4 objects; click to review."
+        "Stamp camp at (3, 2): 4 objects; click to place."
     );
     click(&mut app, anchor).unwrap();
-    let pending = app.session.history().pending().unwrap();
-    assert_eq!(
-        pending.sealed().matches(r#""op":"object.insert""#).count(),
-        4
-    );
-    let sealed = pending.sealed().to_owned();
-    let review = app.diff_lines();
-    assert_eq!(fs::read(&chunk).unwrap(), original);
-    // While it is pending, nothing previews and no click prepares.
-    assert!(app.stamp_preview().is_none());
+    assert!(app.session.history().pending().is_none());
+    let sealed = super::fixtures::saved(&app.session).to_owned();
+    assert_eq!(sealed.matches(r#""op":"object.insert""#).count(), 4);
+    let notes = app.session.notes().to_vec();
+    assert_ne!(fs::read(&chunk).unwrap(), original);
 
     // The twin dispatches the same stamp directly, with offsets computed
-    // on their own: the same sealed transaction and the same review.
+    // on their own: the same sealed transaction and the same notes.
     let direct = place_objects(&twin, anchor, objects.clone());
     twin.action(direct).unwrap();
-    assert_eq!(twin.session.history().pending().unwrap().sealed(), sealed);
-    assert_eq!(twin.diff_lines(), review);
+    assert_eq!(super::fixtures::saved(&twin.session), sealed);
+    assert_eq!(twin.session.notes(), notes);
     // The engine's own warning: crate lands on marker_1 at (3, 2).
     assert!(
-        review[0].starts_with("Warning: 1 of the 4 new objects lands on a tile"),
-        "{review:?}"
+        notes[0].starts_with("Warning: 1 of the 4 new objects lands on a tile"),
+        "{notes:?}"
     );
-
     for app in [&mut app, &mut twin] {
-        acknowledge_ui(app);
-        route(app, &key(Keycode::Return)).unwrap();
-        assert!(app.session.history().pending().is_none());
+        assert_eq!(
+            app.status_label(),
+            format!("Changes saved. {} Z undoes it.", notes[0])
+        );
         assert_eq!(app.recovery.records().len(), 1);
     }
-    // The same proposal, step for step and byte for byte; its action is
-    // the stamp with the turned and mirrored offsets.
-    let (mine, theirs) = (proposal(&app), proposal(&twin));
-    assert_eq!(mine.bytes(), theirs.bytes());
+    // The same steps, byte for byte; the action is the stamp with the
+    // turned and mirrored offsets.
+    let (mine, theirs) = (recorded(&app), recorded(&twin));
+    assert_eq!(mine, theirs);
     let Action::PlaceObjects {
         x,
         y,
-        objects: recorded,
+        objects: stamped,
         ..
-    } = mine.steps()[0].action()
+    } = &mine[0].0
     else {
         panic!("the step is a stamp");
     };
-    assert_eq!(([*x, *y], recorded), (anchor, &objects));
-    assert_eq!(mine.steps()[0].placed_objects().len(), 4);
+    assert_eq!(([*x, *y], stamped), (anchor, &objects));
+    assert_eq!(mine[0].1.len(), 4);
     assert_eq!(
         fs::read(&chunk).unwrap(),
         fs::read(twin_temporary.path().join(MAIN)).unwrap()
     );
     // Undo restores the source exactly.
     press(&mut app, Keycode::Z).unwrap();
-    press(&mut app, Keycode::Return).unwrap();
     assert_eq!(fs::read(&chunk).unwrap(), original);
 }
 
@@ -653,14 +660,11 @@ fn isometric_m_flips_the_shown_stamp_left_to_right_and_a_click_records_it() {
         assert_eq!(marked(&mut app), tiles(at, &expected), "{keys:?}");
         assert_eq!(preview.action, place_objects(&app, at, expected.clone()));
         click(&mut app, at).unwrap();
-        acknowledge_ui(&mut app);
-        route(&mut app, &key(Keycode::Return)).unwrap();
         assert!(app.session.history().pending().is_none());
         steps += 1;
-        let recorded = proposal(&app);
-        assert_eq!(recorded.steps().len(), steps);
-        let Action::PlaceObjects { x, y, objects, .. } = recorded.steps()[steps - 1].action()
-        else {
+        let applied = recorded(&app);
+        assert_eq!(applied.len(), steps);
+        let Action::PlaceObjects { x, y, objects, .. } = &applied[steps - 1].0 else {
             panic!("the step is a stamp");
         };
         assert_eq!(([*x, *y], objects), (at, &expected), "{keys:?}");
@@ -690,11 +694,9 @@ fn isometric_m_flips_the_shown_stamp_left_to_right_and_a_click_records_it() {
     );
     assert_eq!(marked(&mut app), tiles(anchor, &previewed));
     click(&mut app, anchor).unwrap();
-    acknowledge_ui(&mut app);
-    route(&mut app, &key(Keycode::Return)).unwrap();
     assert!(app.session.history().pending().is_none());
-    let recorded = proposal(&app);
-    let Action::PlaceObjects { x, y, objects, .. } = recorded.steps()[steps].action() else {
+    let applied = recorded(&app);
+    let Action::PlaceObjects { x, y, objects, .. } = &applied[steps].0 else {
         panic!("the step is a stamp");
     };
     assert_eq!(([*x, *y], objects), (anchor, &previewed));
@@ -723,24 +725,24 @@ fn a_stamp_reaching_past_the_view_is_refused_whole_in_the_engines_words() {
         .unwrap_err();
     assert_eq!(refused, direct);
     assert!(refused.contains("outside"), "{refused}");
-    assert!(app.session.history().pending().is_none());
+    assert_eq!(app.session.history().depths(), (0, 0));
     assert_eq!(app.session.status().phase, SessionPhase::Ready);
     assert_eq!(fs::read(&chunk).unwrap(), original);
-    // Turned half way it reaches back into the view and is prepared.
+    // Turned half way it reaches back into the view and is saved.
     press(&mut app, Keycode::R).unwrap();
     press(&mut app, Keycode::R).unwrap();
     acknowledge_ui(&mut app);
     hover(&mut app, corner);
     assert_eq!(marked(&mut app), tiles(corner, &camp(2, false)));
     click(&mut app, corner).unwrap();
-    assert!(app.session.history().pending().is_some());
+    assert_eq!(app.session.history().depths(), (1, 0));
     // Every view edge refuses whatever leaves it.
-    route(&mut app, &key(Keycode::Escape)).unwrap();
-    assert!(app.session.history().pending().is_none());
+    press(&mut app, Keycode::Z).unwrap();
+    assert_eq!(app.session.history().depths(), (0, 1));
     for (anchor, turns) in [([0, 0], 2), ([0, 5], 1), ([7, 0], 3), ([6, 4], 0)] {
         let refused = click_turned(&mut app, anchor, turns).unwrap_err();
         assert!(refused.contains("outside"), "{anchor:?}: {refused}");
-        assert!(app.session.history().pending().is_none());
+        assert_eq!(app.session.history().depths(), (0, 1));
     }
     assert_eq!(fs::read(&chunk).unwrap(), original);
 }
@@ -756,23 +758,20 @@ fn click_turned(app: &mut Application, anchor: [i64; 2], turns: u8) -> Result<()
 }
 
 #[test]
-fn while_a_change_is_pending_or_editing_is_paused_the_place_rules_hold() {
+fn after_a_saved_stamp_and_while_editing_is_paused_the_place_rules_hold() {
     let (temporary, mut app) = stamp_application();
     let chunk = temporary.path().join(MAIN);
     app.control(Control::StampPalette("line".into())).unwrap();
     click(&mut app, [5, 1]).unwrap();
-    let sealed = app.session.history().pending().unwrap().sealed().to_owned();
-    // Pending: no preview, a click prepares nothing, the rows are disabled
-    // and the placing row dimmed, as for a prototype.
+    assert_eq!(app.session.history().depths(), (1, 0));
+    // A saved stamp fences nothing: the next one previews, the rows and the
+    // placing row stay enabled.
     acknowledge_ui(&mut app);
     hover(&mut app, [3, 3]);
-    assert!(app.stamp_preview().is_none());
-    assert!(marked(&mut app).is_empty());
-    let refused = click(&mut app, [3, 3]).unwrap_err();
-    assert!(refused.contains("pending"), "{refused}");
-    assert_eq!(app.session.history().pending().unwrap().sealed(), sealed);
+    assert!(app.stamp_preview().is_some());
+    assert!(!marked(&mut app).is_empty());
     scroll_to_stamps(&mut app);
-    assert!(stamp_rows(&mut app).iter().all(|(_, enabled, _)| !enabled));
+    assert!(stamp_rows(&mut app).iter().all(|(_, enabled, _)| *enabled));
     app.refresh_ui();
     let placing = app
         .ui
@@ -780,16 +779,7 @@ fn while_a_change_is_pending_or_editing_is_paused_the_place_rules_hold() {
         .iter()
         .find(|widget| widget.text.starts_with("Stamping 3 objects: line"))
         .unwrap();
-    assert!(!placing.enabled);
-    // R and M touch no World: they still turn the layout, and the pending
-    // change stays exactly as it was.
-    press(&mut app, Keycode::R).unwrap();
-    press(&mut app, Keycode::M).unwrap();
-    assert_eq!(app.tools.stamp_turn(), StampTurn::NONE.turned().flipped());
-    assert!(turn_row(&mut app).iter().all(|(_, enabled, _)| *enabled));
-    assert_eq!(app.session.history().pending().unwrap().sealed(), sealed);
-    route(&mut app, &key(Keycode::Escape)).unwrap();
-    assert!(app.session.history().pending().is_none());
+    assert!(placing.enabled);
 
     // Paused: no preview, and a click is refused with the pause's words.
     let original = fs::read(&chunk).unwrap();
@@ -802,7 +792,13 @@ fn while_a_change_is_pending_or_editing_is_paused_the_place_rules_hold() {
     assert!(app.stamp_preview().is_none());
     let refused = click(&mut app, [3, 3]).unwrap_err();
     assert_eq!(refused, "rendering blocked editing: test pause");
-    assert!(app.session.history().pending().is_none());
+    assert_eq!(app.session.history().depths(), (1, 0));
+    assert_eq!(fs::read(&chunk).unwrap(), original);
+    // R and M touch no World: they still turn the layout while paused.
+    press(&mut app, Keycode::R).unwrap();
+    press(&mut app, Keycode::M).unwrap();
+    assert_eq!(app.tools.stamp_turn(), StampTurn::NONE.turned().flipped());
+    assert!(turn_row(&mut app).iter().all(|(_, enabled, _)| *enabled));
     assert_eq!(fs::read(&chunk).unwrap(), original);
 }
 
@@ -1144,10 +1140,8 @@ fn an_open_portal_pick_step_shows_no_stamp_preview_and_the_click_picks() {
     );
     // The click picks the portal's target: no object is inserted.
     click(&mut app, [3, 2]).unwrap();
-    let pending = app.session.history().pending().unwrap();
-    assert!(!pending.sealed().contains("object.insert"));
-    route(&mut app, &key(Keycode::Escape)).unwrap();
-    assert!(app.session.history().pending().is_none());
+    assert_eq!(app.session.history().depths(), (1, 0));
+    assert!(!super::fixtures::saved(&app.session).contains("object.insert"));
     // With the step over the stamp previews again.
     assert!(!app.tools.portal_picking());
     acknowledge_ui(&mut app);
@@ -1198,86 +1192,5 @@ fn a_text_draft_takes_r_and_m_as_text_with_a_stamp_chosen() {
     .unwrap();
     assert_eq!(app.tools.draft_text().unwrap(), format!("{before}rm"));
     assert_eq!(app.tools.stamp_turn(), StampTurn::NONE);
-    assert!(app.session.history().pending().is_none());
-}
-
-/// A proposal whose one step paints `[3, 2]`, `[4, 2]` and `[5, 2]`, open in
-/// the person's application; both worlds have the stamps.
-fn stamp_proposal() -> super::proposal::Twin {
-    use super::proposal::{AGENT, RECEIPT, Twin, accept, open, open_session, person_application};
-    let agent_root = tempfile::tempdir_in(super::proposal::scratch()).unwrap();
-    let world = agent_root.path().join("world");
-    super::copy_private(
-        &tilewright_editor_testkit::fixture_world("prototype-neutral"),
-        &world,
-    );
-    with_stamps(&world);
-    let mut session = open_session(&world, AGENT);
-    let expected = session.history().document().revision();
-    accept(
-        &mut session,
-        Action::PaintStroke {
-            plane: "main".into(),
-            layer: 0,
-            grid: "floor".into(),
-            cells: vec![[3, 2], [4, 2], [5, 2]],
-            proto: "sand".into(),
-            expected,
-        },
-    );
-    let proposal = tilewright_editor_proposal::Proposal::from_session(
-        &session,
-        crate::build_version::EDITOR_VERSION,
-        RECEIPT,
-        None,
-    )
-    .unwrap();
-    let (person, app) = person_application(with_stamps);
-    let mut twin = Twin {
-        person,
-        agent: agent_root,
-        app,
-        proposal,
-    };
-    open(&mut twin);
-    twin
-}
-
-/// The tiles the proposal highlight draws now, read back through the
-/// prepared cell picks.
-fn highlighted(app: &Application) -> BTreeSet<[i64; 2]> {
-    crate::prototype::proposal_overlay(app)
-        .iter()
-        .map(
-            |quad| match app.prepared.cell_picks.get(&quad.semantic_id) {
-                Some(SelectionKey::Cell { x, y, .. }) => [*x, *y],
-                _ => panic!("a highlight copy of no cell"),
-            },
-        )
-        .collect()
-}
-
-#[test]
-fn the_stamp_preview_wins_over_the_proposal_highlight_on_a_shared_tile() {
-    let mut twin = stamp_proposal();
-    let app = &mut twin.app;
-    let all = BTreeSet::from([[3, 2], [4, 2], [5, 2]]);
-    assert_eq!(highlighted(app), all);
-    press(app, Keycode::P).unwrap();
-    app.control(Control::StampPalette("post".into())).unwrap();
-    // One lamp on (4, 2): its tile is left to the preview.
-    acknowledge_ui(app);
-    hover(app, [4, 2]);
-    assert_eq!(marked(app), BTreeSet::from([[4, 2]]));
-    assert_eq!(highlighted(app), BTreeSet::from([[3, 2], [5, 2]]));
-    // The line covers all three: the highlight draws none of them.
-    app.control(Control::StampPalette("line".into())).unwrap();
-    acknowledge_ui(app);
-    hover(app, [4, 3]);
-    hover(app, [4, 2]);
-    assert_eq!(marked(app), all);
-    assert!(highlighted(app).is_empty());
-    // Off the map again, the highlight takes its tiles back.
-    app.forget_hover();
-    assert_eq!(highlighted(app), all);
+    assert_eq!(app.session.history().depths(), (0, 0));
 }

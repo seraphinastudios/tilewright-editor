@@ -5,7 +5,7 @@
 //! its value is in, with the value's thumbnail, through the application
 //! object and real SDL pointer events; choosing a row still writes exactly
 //! the granted value, for the brush, Fill and Replace.
-use super::proposal::edit_json;
+use super::fixtures::edit_json;
 use super::zones::{button, key, route};
 use super::{BRUSH_WINDOW, acknowledge_ui, application_with_source, cell_pixel, terrain_value};
 use crate::prototype::Application;
@@ -113,11 +113,11 @@ fn press_row(app: &mut Application, value: &str) {
     );
 }
 
-/// The `cells` of the pending change's one `terrain.set`, each `[x, y]`
+/// The `cells` of the saved change's one `terrain.set`, each `[x, y]`
 /// with the value it writes.
-fn pending_cells(app: &Application) -> Vec<([i64; 2], String)> {
+fn saved_cells(app: &Application) -> Vec<([i64; 2], String)> {
     let sealed: serde_json::Value =
-        serde_json::from_str(app.session.history().pending().unwrap().sealed()).unwrap();
+        serde_json::from_str(super::fixtures::saved(&app.session)).unwrap();
     assert_eq!(sealed["operations"].as_array().unwrap().len(), 1);
     assert_eq!(sealed["operations"][0]["op"], "terrain.set");
     sealed["operations"][0]["cells"]
@@ -242,9 +242,7 @@ fn a_terrain_row_paints_fills_and_replaces_with_its_granted_value() {
     assert_ne!(before.as_deref(), Some("sand"));
     route(&mut app, &button(true, at)).unwrap();
     route(&mut app, &button(false, at)).unwrap();
-    assert_eq!(pending_cells(&app), [([0, 0], "sand".to_owned())]);
-    acknowledge_ui(&mut app);
-    route(&mut app, &key(Keycode::Return)).unwrap();
+    assert_eq!(saved_cells(&app), [([0, 0], "sand".to_owned())]);
     assert_eq!(terrain_value(&app, 0, 0).as_deref(), Some("sand"));
     // Fill: the "lawn" row writes `grass` over the joined sand.
     press_row(&mut app, "grass");
@@ -253,14 +251,12 @@ fn a_terrain_row_paints_fills_and_replaces_with_its_granted_value() {
     let at = cell_pixel(&mut app, 0, 0);
     route(&mut app, &button(true, at)).unwrap();
     route(&mut app, &button(false, at)).unwrap();
-    let filled = pending_cells(&app);
+    let filled = saved_cells(&app);
     assert!(!filled.is_empty());
     assert!(
         filled.iter().all(|(_, value)| value == "grass"),
         "{filled:?}"
     );
-    acknowledge_ui(&mut app);
-    route(&mut app, &key(Keycode::Return)).unwrap();
     let step = app.session.applied_steps().last().unwrap();
     assert!(matches!(
         step.origin.unwrap().action(),
@@ -274,16 +270,15 @@ fn a_terrain_row_paints_fills_and_replaces_with_its_granted_value() {
     let at = cell_pixel(&mut app, 0, 0);
     route(&mut app, &button(true, at)).unwrap();
     route(&mut app, &button(false, at)).unwrap();
-    let replaced = pending_cells(&app);
+    let replaced = saved_cells(&app);
     assert!(
         replaced.iter().all(|(_, value)| value == "grass_edge_15"),
         "{replaced:?}"
     );
-    app.action(Action::Cancel).unwrap();
-    // Two undos restore the bytes the stroke and the fill changed.
-    for _ in 0..2 {
+    // Three undos restore the bytes the replace, the fill and the stroke
+    // changed.
+    for _ in 0..3 {
         app.action(Action::Undo).unwrap();
-        app.action(Action::Accept).unwrap();
     }
     assert_eq!(std::fs::read(&chunk).unwrap(), original);
 }

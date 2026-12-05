@@ -954,9 +954,9 @@ dependencies = [
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.17"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "pkg-config"
@@ -1488,7 +1488,6 @@ dependencies = [
  "tilewright-editor-mcp-sandbox",
  "tilewright-editor-observe",
  "tilewright-editor-preview",
- "tilewright-editor-proposal",
  "tilewright-editor-recovery",
  "tilewright-editor-sandbox",
  "tilewright-editor-testkit",
@@ -1550,7 +1549,6 @@ dependencies = [
  "tilewright-editor-mcp",
  "tilewright-editor-observe",
  "tilewright-editor-preview",
- "tilewright-editor-proposal",
  "tilewright-editor-recovery",
  "tilewright-editor-sandbox",
  "tilewright-editor-testkit",
@@ -1599,22 +1597,6 @@ name = "tilewright-editor-project"
 version = "0.1.0"
 
 [[package]]
-name = "tilewright-editor-proposal"
-version = "0.1.0"
-dependencies = [
- "serde_json",
- "tempfile",
- "tilewright-edit",
- "tilewright-editor-commands",
- "tilewright-editor-document",
- "tilewright-editor-preview",
- "tilewright-editor-testkit",
- "tilewright-editor-ui",
- "tilewright-jsonc",
- "tilewright-source",
-]
-
-[[package]]
 name = "tilewright-editor-recovery"
 version = "0.1.0"
 dependencies = [
@@ -1637,7 +1619,6 @@ dependencies = [
  "tilewright-editor-document",
  "tilewright-editor-observe",
  "tilewright-editor-preview",
- "tilewright-editor-proposal",
  "tilewright-editor-recovery",
  "tilewright-editor-testkit",
  "tilewright-editor-ui",

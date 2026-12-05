@@ -10,7 +10,7 @@
 // Colours are copied, never computed, so they compare exactly.
 #![allow(clippy::float_cmp)]
 use super::acknowledge_ui;
-use super::proposal::edit_json;
+use super::fixtures::edit_json;
 use super::sculpt_mode::{drag, heights, release, sculpt_application, wide_isometric};
 use super::zones::{key, route, sidebar_texts, zone_application};
 use crate::prototype::Application;
@@ -83,9 +83,8 @@ fn one_cell(app: &mut Application) {
     acknowledge_ui(app);
 }
 
-fn accept(app: &mut Application) {
-    acknowledge_ui(app);
-    route(app, &key(Keycode::Return)).unwrap();
+/// The last change was saved at once: nothing is held back.
+fn saved(app: &Application) {
     assert!(app.session.history().pending().is_none());
 }
 
@@ -207,7 +206,7 @@ fn marks_refresh_after_raise_lower_undo_and_redo() {
     one_cell(&mut app);
     assert!(marked(&app).is_empty());
     // Raise (2, 2) by 8: a fall of 2 on each of its sides, each neighbour
-    // blocked toward it, while the change is reviewed and once accepted.
+    // blocked toward it, once the change is saved.
     route(&mut app, &key(Keycode::_8)).unwrap();
     acknowledge_ui(&mut app);
     drag(&mut app, [2, 2], &[]);
@@ -229,7 +228,7 @@ fn marks_refresh_after_raise_lower_undo_and_redo() {
     };
     raised(&app);
     assert_eq!(mark_quads(&mut app).len(), 8);
-    accept(&mut app);
+    saved(&app);
     raised(&app);
     // Lower it back: no mark is left.
     route(&mut app, &key(Keycode::F)).unwrap();
@@ -238,12 +237,12 @@ fn marks_refresh_after_raise_lower_undo_and_redo() {
     drag(&mut app, [2, 2], &[]);
     release(&mut app, [2, 2]).unwrap();
     assert!(marked(&app).is_empty());
-    accept(&mut app);
+    saved(&app);
     assert!(mark_quads(&mut app).is_empty());
     // Undo brings the raise back, redo takes it away.
     route(&mut app, &key(Keycode::Z)).unwrap();
     raised(&app);
-    accept(&mut app);
+    saved(&app);
     route(&mut app, &key(Keycode::Y)).unwrap();
     assert!(marked(&app).is_empty());
 }
@@ -326,12 +325,12 @@ fn edges_vanish_when_a_chunk_becomes_empty_and_return_with_its_content() {
         assert!(marked(app).is_empty());
     };
     emptied(&app);
-    accept(&mut app);
+    saved(&app);
     emptied(&app);
     // Undo: the chunk has content again, and its edges come back.
     route(&mut app, &key(Keycode::Z)).unwrap();
     assert_eq!(sides(&app), before);
-    accept(&mut app);
+    saved(&app);
     assert_eq!(sides(&app), before);
 }
 

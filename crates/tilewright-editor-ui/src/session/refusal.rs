@@ -38,10 +38,6 @@ refusal_codes! {
     /// The session is blocked after an uncertain publication or failed
     /// reopen; only an explicit Reopen inspection is accepted.
     SessionBlocked => "session.blocked",
-    /// A change is pending review: Accept or Cancel it first.
-    PendingExists => "pending.exists",
-    /// Accept found no pending change.
-    PendingNone => "pending.none",
     /// The action names a source revision other than the open one.
     RevisionStale => "revision.stale",
     /// The source on disk differs from the World the session opened.
@@ -80,10 +76,8 @@ refusal_codes! {
     ChangeNone => "change.none",
     /// The actor given to the session is not a valid transaction actor.
     ActorInvalid => "actor.invalid",
-    /// World refused the prepared transaction; nothing is pending.
+    /// World refused the prepared transaction; nothing was published.
     WorldRefused => "world.refused",
-    /// The pending change's review is incomplete, so Accept is refused.
-    ReviewIncomplete => "review.incomplete",
     /// History has no room for another step.
     HistoryFull => "history.full",
     /// Undo found no step to undo.
@@ -95,46 +89,20 @@ refusal_codes! {
     /// Publication failed; the status reports what was applied.
     PublishFailed => "publish.failed",
     /// Publication was applied, but the reopened source differs from the
-    /// reviewed result or does not reopen.
+    /// prepared result or does not reopen.
     PublishUnverified => "publish.unverified",
     /// Reopen inspection found differing source or an uncertain
     /// publication.
     ReopenBlocked => "reopen.blocked",
     /// No unused uid could be drawn for a new object.
     UidUnavailable => "uid.unavailable",
-    /// A proposal document is malformed: wrong format tag, unknown or
-    /// missing member, wrong type, a non-canonical encoding, an action
-    /// that cannot be recorded, or a step whose transaction does not agree
-    /// with its action or actor.
-    ProposalInvalid => "proposal.invalid",
-    /// A proposal exceeds a step, size or length bound.
-    ProposalBudget => "proposal.budget",
-    /// A proposal's body digest or a step's transaction digest does not
-    /// match its bytes.
-    ProposalDigest => "proposal.digest",
-    /// A proposal's revisions do not link: from its base through every
-    /// step to its result, or to the session it is built from.
-    ProposalChain => "proposal.chain",
-    /// A proposal would have no steps.
-    ProposalEmpty => "proposal.empty",
-    /// The world is not at the revision the next proposal step starts
-    /// from: it moved on, the proposal was already applied, or it was made
-    /// from another world.
-    ProposalBaseStale => "proposal.base_stale",
-    /// A proposal step, prepared again, gave a different transaction than
-    /// it recorded; it was cancelled.
-    ProposalStepDiverged => "proposal.step_diverged",
-    /// The engine refused to prepare a proposal step again; the engine's
-    /// own code is reported beside this one.
-    ProposalStepRefused => "proposal.step_refused",
-    /// The proposal was stopped, or every step is applied.
-    ProposalClosed => "proposal.closed",
-    /// The proposal store could not retain or read a proposal file.
-    ProposalStore => "proposal.store",
-    /// The world is at more than one position of a proposal's chain (the
-    /// chain returns to a revision it passed), so where to resume is not
-    /// known.
-    ProposalResumeAmbiguous => "proposal.resume_ambiguous",
+    /// An action is not in the Action JSON form the sandbox runner and
+    /// the MCP editing server take: unknown or missing member, wrong type,
+    /// a non-canonical encoding or an action that is not an edit.
+    ActionInvalid => "action.invalid",
+    /// An action in the Action JSON form exceeds a string, stroke or value
+    /// bound.
+    ActionBudget => "action.budget",
     /// An unexpected internal failure: a bug, not a property of the input.
     Internal => "internal.unexpected",
 }
@@ -151,7 +119,9 @@ impl RefusalCode {
             Error::HistoryFull => Self::HistoryFull,
             Error::NothingToUndo => Self::HistoryNothingToUndo,
             Error::NothingToRedo => Self::HistoryNothingToRedo,
-            Error::NothingPrepared => Self::PendingNone,
+            // The session prepares every step it commits in the same
+            // dispatch, so committing with nothing prepared is a bug.
+            Error::NothingPrepared => Self::Internal,
             Error::NeedsReload => Self::SessionBlocked,
             Error::Recovery(_) => Self::RecoveryFailed,
             Error::Publish(_) => Self::PublishFailed,

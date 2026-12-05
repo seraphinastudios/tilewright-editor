@@ -8,7 +8,6 @@ members = [
   "crates/tilewright-editor-observe",
   "crates/tilewright-editor-preview",
   "crates/tilewright-editor-project",
-  "crates/tilewright-editor-proposal",
   "crates/tilewright-editor-recovery",
   "crates/tilewright-editor-sandbox",
   "crates/tilewright-editor-testkit",
@@ -31,7 +30,6 @@ tilewright-editor-mcp-sandbox = { path = "crates/tilewright-editor-mcp-sandbox",
 tilewright-editor-observe = { path = "crates/tilewright-editor-observe", version = "=0.1.0" }
 tilewright-editor-preview = { path = "crates/tilewright-editor-preview", version = "=0.1.0" }
 tilewright-editor-project = { path = "crates/tilewright-editor-project", version = "=0.1.0" }
-tilewright-editor-proposal = { path = "crates/tilewright-editor-proposal", version = "=0.1.0" }
 tilewright-editor-recovery = { path = "crates/tilewright-editor-recovery", version = "=0.1.0" }
 tilewright-editor-sandbox = { path = "crates/tilewright-editor-sandbox", version = "=0.1.0" }
 tilewright-editor-testkit = { path = "crates/tilewright-editor-testkit", version = "=0.1.0" }

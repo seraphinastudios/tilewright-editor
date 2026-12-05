@@ -9,7 +9,7 @@
 //! the MIT neutral sample (view `[0, 0, 8, 6]`, chunk size 32).
 use serde_json::{Value, json};
 use std::{fs, path::Path};
-use tilewright_editor_commands::{History, RecoveryStore};
+use tilewright_editor_commands::History;
 use tilewright_editor_document::WorldDocument;
 use tilewright_editor_preview::{PreviewLimits, SelectionKey, loader};
 use tilewright_editor_testkit::fixture_world;
@@ -18,7 +18,7 @@ use tilewright_editor_ui::stamp::{MAXIMUM_STAMP_OBJECTS, StampObject};
 use tilewright_editor_ui::stamps::{StampTurn, StampView};
 use tilewright_editor_ui::tools::{ToolMode, ToolState};
 use tilewright_editor_ui::uid::SeededUidSource;
-use tilewright_editor_ui::{Action, Session, SessionPhase};
+use tilewright_editor_ui::{Action, Session};
 
 const CHUNK: &str = "planes/main/layers/0/0_0.jsonc";
 
@@ -63,14 +63,6 @@ fn edit_json(root: &Path, path: &str, change: impl FnOnce(&mut Value)) {
     let mut value: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     change(&mut value);
     fs::write(path, serde_json::to_vec_pretty(&value).unwrap()).unwrap();
-}
-#[derive(Default)]
-struct Records(Vec<String>);
-impl RecoveryStore for Records {
-    fn retain(&mut self, inverse: &str) -> Result<(), String> {
-        self.0.push(inverse.into());
-        Ok(())
-    }
 }
 fn object(proto: &str, dx: i64, dy: i64) -> StampObject {
     StampObject {
@@ -473,7 +465,7 @@ fn a_stamped_copy_is_place_objects_turned_and_mirrored_in_all_eight_states() {
         }
     }
     assert_eq!(seen.len(), 8);
-    // Pending or blocked, nothing is prepared.
+    // Paused, nothing is prepared.
     assert!(
         tools
             .place_action(catalog, &cell(4, 2), [9; 32], true)
@@ -510,11 +502,11 @@ fn copies_get_the_grants_defaults_never_the_originals_fields_or_portals() {
             false,
         )
         .unwrap();
-    let mut records = Records::default();
-    session.dispatch(action, &mut records).unwrap();
-    assert_eq!(session.status().phase, SessionPhase::Pending);
-    let sealed: Value =
-        serde_json::from_str(session.history().pending().unwrap().sealed()).unwrap();
+    let sealed: Value = session
+        .dry_run(action, |prepared| {
+            serde_json::from_str(prepared.change.sealed()).unwrap()
+        })
+        .unwrap();
     let objects: Vec<&Value> = sealed["operations"]
         .as_array()
         .unwrap()

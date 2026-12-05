@@ -7,7 +7,7 @@
 //! [`Action::ScatterTerrain`] (a palette), [`Action::AdjustHeights`],
 //! [`Action::FlattenHeights`] or [`Action::SmoothHeights`] (heights) or
 //! [`Action::PaintZones`] (zones). Session prepares it as one
-//! reviewed World `terrain.set` transaction; nothing is written here.
+//! World `terrain.set` transaction; nothing is written here.
 use crate::{Action, tools::ToolError};
 use std::collections::BTreeSet;
 

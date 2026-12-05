@@ -1,70 +1,13 @@
 // Copyright 2026 Seraphina Studios
 // SPDX-License-Identifier: MIT
 
-//! The proposal bounds as the runner meets them, and random request lines.
+//! Random request lines.
 #![cfg(target_os = "linux")]
 
 mod common;
 
-use common::{ACTOR, Layout, move_marker, ok, refused};
+use common::{Layout, ok};
 use serde_json::Value;
-use tilewright_editor_commands::{History, RecoveryStore};
-use tilewright_editor_document::WorldDocument;
-use tilewright_editor_preview::{PreviewLimits, loader};
-use tilewright_editor_proposal::{ProposalStore, limits};
-use tilewright_editor_sandbox::Sandbox;
-use tilewright_editor_ui::{Actor, Session};
-use tilewright_source::SourceRoot;
-
-/// Inverses kept in memory: the bound test accepts hundreds of steps.
-#[derive(Default)]
-struct Records(usize);
-impl RecoveryStore for Records {
-    fn retain(&mut self, _inverse: &str) -> Result<(), String> {
-        self.0 += 1;
-        Ok(())
-    }
-}
-
-fn in_memory(layout: &Layout) -> common::Driver<Records> {
-    let document = WorldDocument::open_prototype(&layout.path("world")).unwrap();
-    let (catalog, resources) = loader::load(
-        document.source(),
-        document.world(),
-        PreviewLimits::default(),
-    )
-    .unwrap();
-    let session = Session::new(
-        History::new(document),
-        catalog,
-        resources,
-        Actor::new(ACTOR).unwrap(),
-    );
-    let store = ProposalStore::open(SourceRoot::new(&layout.path("proposals"))).unwrap();
-    common::Driver {
-        sandbox: Sandbox::new(session, Records::default(), store, Layout::settings(None)).unwrap(),
-    }
-}
-
-#[test]
-fn a_submit_past_the_step_bound_is_refused_and_the_session_stays_usable() {
-    let layout = Layout::new(|_| {});
-    let mut driver = in_memory(&layout);
-    for step in 0..=limits::STEPS {
-        ok(driver.edit(move_marker(if step % 2 == 0 { 4 } else { 3 }, 2)));
-        ok(driver.simple("accept"));
-    }
-    let refusal = driver.simple("submit");
-    refused(&refusal, "proposal.budget");
-    assert_eq!(refusal["state"]["undo"], limits::STEPS + 1);
-    assert!(layout.files("proposals").is_empty());
-    // The agent undoes one step and submits the rest.
-    ok(driver.simple("undo"));
-    ok(driver.simple("accept"));
-    let submitted = ok(driver.simple("submit"));
-    assert_eq!(submitted["proposal"]["steps"], limits::STEPS);
-    assert_eq!(layout.files("proposals").len(), 1);
-}
 
 /// A small deterministic generator (xorshift64*), so a failure replays.
 struct Random(u64);
@@ -87,12 +30,8 @@ fn random_request_lines_each_get_exactly_one_well_formed_reply() {
     let base = driver.revision();
     let seeds: Vec<String> = [
         r#"{"request":"status"}"#.to_owned(),
-        r#"{"request":"review"}"#.to_owned(),
-        r#"{"request":"accept"}"#.to_owned(),
-        r#"{"request":"cancel"}"#.to_owned(),
         r#"{"request":"undo"}"#.to_owned(),
         r#"{"request":"redo"}"#.to_owned(),
-        r#"{"request":"submit"}"#.to_owned(),
         format!(
             r#"{{"request":"edit","action":{{"kind":"move","uid":"marker_1","x":4,"y":2,"expected":"{base}"}}}}"#
         ),
@@ -163,7 +102,7 @@ fn random_request_lines_each_get_exactly_one_well_formed_reply() {
             succeeded += 1;
         }
     }
-    // The mix is not all refusals: some edits, accepts and undos ran.
+    // The mix is not all refusals: some edits and undos ran.
     assert!(succeeded > 50, "{succeeded}");
     assert!(ok(driver.simple("status"))["state"]["revision"].is_string());
 }

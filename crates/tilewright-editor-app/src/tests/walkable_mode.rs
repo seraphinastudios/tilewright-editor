@@ -5,12 +5,12 @@
 //! path: the toggle in Sculpt mode and in the Grade road rows (and J), on
 //! by default when the profile has movement limits and unavailable,
 //! saying why, without them; a stroke records `walkable`, its preview
-//! marks and counts the clamped plan, and Review says the edit was kept
-//! walkable. Every world is a temporary copy of the MIT neutral sample with
+//! marks and counts the clamped plan, and the saved change's notes say
+//! the edit was kept walkable. Every world is a temporary copy of the MIT neutral sample with
 //! a grant, generated heights and, where named, a profile `movement`; the
 //! committed sample has none of them.
 use super::acknowledge_ui;
-use super::proposal::edit_json;
+use super::fixtures::edit_json;
 use super::road::{click, press, road_application};
 use super::sculpt_mode::{drag, engine, heights, marked, release, sculpt_application};
 use super::zones::{key, route};
@@ -54,10 +54,10 @@ fn row(app: &mut Application, text: &str) -> Option<(bool, bool)> {
     found
 }
 
-/// The pending `terrain.set` on `height`: each cell's new height.
-fn pending(app: &Application) -> BTreeMap<[i64; 2], i64> {
+/// The saved `terrain.set` on `height`: each cell's new height.
+fn saved(app: &Application) -> BTreeMap<[i64; 2], i64> {
     let sealed: serde_json::Value =
-        serde_json::from_str(app.session.history().pending().unwrap().sealed()).unwrap();
+        serde_json::from_str(super::fixtures::saved(&app.session)).unwrap();
     sealed["operations"][0]["cells"]
         .as_array()
         .unwrap()
@@ -74,9 +74,8 @@ fn pending(app: &Application) -> BTreeMap<[i64; 2], i64> {
         .collect()
 }
 
-/// Accept the pending change; the action of the step it became.
-fn accepted(app: &mut Application) -> Action {
-    press(app, Keycode::Return).unwrap();
+/// The action of the step the last change saved became.
+fn accepted(app: &Application) -> Action {
     assert!(app.session.history().pending().is_none());
     app.session
         .applied_steps()
@@ -104,7 +103,7 @@ fn a_stroke_keeps_walkable_by_default_and_j_turns_it_off() {
     assert_eq!(engine(&app), block());
     assert_eq!(
         app.status_label(),
-        "Raising 9 cells by 8 (kept walkable), 9 to change; release to review."
+        "Raising 9 cells by 8 (kept walkable), 9 to change; release to apply."
     );
     let frame = Application::sculpt_frame(&app).unwrap();
     assert_eq!(frame["walkable"], json!(true));
@@ -113,17 +112,17 @@ fn a_stroke_keeps_walkable_by_default_and_j_turns_it_off() {
     // A ramp: the ring one step from the ground, the centre two.
     let mut ramp: BTreeMap<[i64; 2], i64> = block().into_iter().map(|at| (at, 2)).collect();
     ramp.insert([3, 3], 4);
-    assert_eq!(pending(&app), ramp);
-    // Review says so.
+    assert_eq!(saved(&app), ramp);
+    // The saved change's notes say so.
     assert!(
         app.session
-            .pending_warnings()
+            .notes()
             .contains(&"Kept walkable (steps of at most 2): 9 cells eased.".to_owned()),
         "{:?}",
-        app.session.pending_warnings()
+        app.session.notes()
     );
     assert!(matches!(
-        accepted(&mut app),
+        accepted(&app),
         Action::AdjustHeights {
             walkable: true,
             amount: 8,
@@ -138,7 +137,7 @@ fn a_stroke_keeps_walkable_by_default_and_j_turns_it_off() {
     drag(&mut app, [3, 3], &[]);
     assert_eq!(
         app.status_label(),
-        "Raising 9 cells by 8, 9 to change; release to review."
+        "Raising 9 cells by 8, 9 to change; release to apply."
     );
     assert!(
         Application::sculpt_frame(&app)
@@ -147,15 +146,15 @@ fn a_stroke_keeps_walkable_by_default_and_j_turns_it_off() {
             .is_none()
     );
     release(&mut app, [3, 3]).unwrap();
-    assert!(pending(&app).values().all(|height| *height >= 10));
+    assert!(saved(&app).values().all(|height| *height >= 10));
     assert!(
         app.session
-            .pending_warnings()
+            .notes()
             .iter()
             .all(|note| !note.contains("walkable"))
     );
     assert!(matches!(
-        accepted(&mut app),
+        accepted(&app),
         Action::AdjustHeights {
             walkable: false,
             ..
@@ -180,7 +179,7 @@ fn held_cells_are_counted_in_the_preview() {
     drag(&mut app, [2, 3], &[[4, 3]]);
     assert_eq!(
         app.status_label(),
-        "Raising 3 cells by 1 (kept walkable), 2 to change, 1 held to keep it walkable; release to review."
+        "Raising 3 cells by 1 (kept walkable), 2 to change, 1 held to keep it walkable; release to apply."
     );
     assert_eq!(marked(&mut app), BTreeSet::from([[2, 3], [3, 3]]));
     let frame = Application::sculpt_frame(&app).unwrap();
@@ -191,10 +190,11 @@ fn held_cells_are_counted_in_the_preview() {
     );
     release(&mut app, [4, 3]).unwrap();
     assert_eq!(
-        app.session.pending_warnings()[0],
+        app.session.notes()[0],
         "Kept walkable (steps of at most 1): 1 cell held at its height."
     );
-    press(&mut app, Keycode::Escape).unwrap();
+    // Undo puts the ground back.
+    press(&mut app, Keycode::Z).unwrap();
     acknowledge_ui(&mut app);
     // Held entirely: the engine's words.
     drag(&mut app, [4, 3], &[]);
@@ -231,11 +231,11 @@ fn without_movement_limits_the_toggle_is_unavailable_and_says_why() {
     drag(&mut app, [3, 3], &[]);
     assert_eq!(
         app.status_label(),
-        "Raising 9 cells by 8, 9 to change; release to review."
+        "Raising 9 cells by 8, 9 to change; release to apply."
     );
     release(&mut app, [3, 3]).unwrap();
     assert!(matches!(
-        accepted(&mut app),
+        accepted(&app),
         Action::AdjustHeights {
             walkable: false,
             ..
@@ -257,19 +257,19 @@ fn grading_a_road_keeps_it_walkable_with_the_toggle() {
         click(&mut app, at).unwrap();
     }
     press(&mut app, Keycode::Return).unwrap();
-    accepted(&mut app);
+    assert!(matches!(accepted(&app), Action::PaintStroke { .. }));
     // E smooths the road, kept walkable.
     press(&mut app, Keycode::E).unwrap();
     assert!(
         app.session
-            .pending_warnings()
+            .notes()
             .iter()
             .any(|note| note.starts_with("Kept walkable (steps of at most 1)")),
         "{:?}",
-        app.session.pending_warnings()
+        app.session.notes()
     );
     assert!(matches!(
-        accepted(&mut app),
+        accepted(&app),
         Action::SmoothHeights { walkable: true, .. }
     ));
     // J turns it off; L flattens the road with the rule alone.
@@ -277,7 +277,7 @@ fn grading_a_road_keeps_it_walkable_with_the_toggle() {
     assert_eq!(row(&mut app, "Keep walkable: off  J"), Some((true, false)));
     press(&mut app, Keycode::L).unwrap();
     assert!(matches!(
-        accepted(&mut app),
+        accepted(&app),
         Action::FlattenHeights {
             walkable: false,
             ..

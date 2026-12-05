@@ -4,12 +4,12 @@
 //! Sculpt mode's Smooth tool through real SDL pointer and key events, on
 //! the CPU scene path: F reaches it after Flatten and goes back to Raise,
 //! the step keys do nothing for it, the marks are exactly the cells the
-//! release changes, the release is one reviewed `smooth_heights`, and the
+//! release changes, the release is one saved `smooth_heights`, and the
 //! status line and frame evidence count what is left out. Every world is a
 //! temporary copy of the MIT neutral sample with a grant and generated
 //! heights; the committed sample has neither.
 use super::acknowledge_ui;
-use super::proposal::edit_json;
+use super::fixtures::edit_json;
 use super::sculpt_mode::{
     MAIN, drag, engine, height, heights, marked, marks, release, sculpt_application, wide_isometric,
 };
@@ -42,10 +42,10 @@ fn spike(root: &Path) {
     heights(root, -8, 8, |x, y| if [x, y] == [2, 2] { 8 } else { 0 });
 }
 
-/// The pending `terrain.set` on `height`: `at` to (expect, value).
-fn pending(app: &Application) -> BTreeMap<[i64; 2], (i64, i64)> {
+/// The saved `terrain.set` on `height`: `at` to (expect, value).
+fn saved(app: &Application) -> BTreeMap<[i64; 2], (i64, i64)> {
     let sealed: serde_json::Value =
-        serde_json::from_str(app.session.history().pending().unwrap().sealed()).unwrap();
+        serde_json::from_str(super::fixtures::saved(&app.session)).unwrap();
     let operation = &sealed["operations"][0];
     assert_eq!(operation["grid"], "height");
     operation["cells"]
@@ -133,8 +133,8 @@ fn f_reaches_smooth_after_flatten_and_goes_back_to_raise_and_the_steps_do_nothin
 /// (3, 3) stays at 0 ((16 × 8) / 256, an exact half, toward its own
 /// height), while the diagonals nearer the view's edge read less weight
 /// (225 for (1, 1), 240 for (1, 3) and (3, 1)) and go up to 1. The marks
-/// are exactly those, the release prepares exactly those, Accept writes
-/// them, and undo and redo take the whole stroke.
+/// are exactly those, the release saves exactly those at once, and undo and
+/// redo take the whole stroke.
 fn smooth_previews_and_applies(prepare: impl FnOnce(&Path)) {
     let (temporary, mut app) = smooth_application(|root| {
         spike(root);
@@ -159,16 +159,15 @@ fn smooth_previews_and_applies(prepare: impl FnOnce(&Path)) {
     assert_eq!(marks(&mut app).len(), 3 * cells.len());
     assert_eq!(
         app.status_label(),
-        "Smoothing 9 cells, 8 to change, 1 already even; release to review."
+        "Smoothing 9 cells, 8 to change, 1 already even; release to apply."
     );
     assert!(sidebar_texts(&mut app).contains(&"Sculpt: Smooth  F".to_owned()));
     release(&mut app, [2, 2]).unwrap();
-    assert_eq!(fs::read(&chunk).unwrap(), original);
+    assert_ne!(fs::read(&chunk).unwrap(), original);
     assert!(marks(&mut app).is_empty());
-    assert_eq!(pending(&app), changed);
-    acknowledge_ui(&mut app);
-    route(&mut app, &key(Keycode::Return)).unwrap();
+    assert_eq!(saved(&app), changed);
     assert!(app.session.history().pending().is_none());
+    assert_eq!(app.session.history().depths(), (1, 0));
     for (&[x, y], &(_, after)) in &changed {
         assert_eq!(i64::from(height(&app, x, y)), after, "({x}, {y})");
     }
@@ -188,20 +187,18 @@ fn smooth_previews_and_applies(prepare: impl FnOnce(&Path)) {
     assert!(sidebar_texts(&mut app).contains(&"Height: 1".to_owned()));
     for (history, shown) in [(Keycode::Z, 8), (Keycode::Y, 1)] {
         route(&mut app, &key(history)).unwrap();
-        acknowledge_ui(&mut app);
-        route(&mut app, &key(Keycode::Return)).unwrap();
         assert_eq!(height(&app, 2, 2), shown);
         assert_eq!(height(&app, 2, 1), i32::from(shown == 1));
     }
 }
 
 #[test]
-fn a_top_down_smooth_previews_exactly_what_accept_applies() {
+fn a_top_down_smooth_previews_exactly_what_its_release_saves() {
     smooth_previews_and_applies(|_| {});
 }
 
 #[test]
-fn an_isometric_smooth_previews_exactly_what_accept_applies() {
+fn an_isometric_smooth_previews_exactly_what_its_release_saves() {
     smooth_previews_and_applies(wide_isometric);
 }
 
@@ -259,15 +256,13 @@ fn random_strokes_mark_prepare_and_write_the_same_cells() {
         }
         release(&mut app, end).unwrap();
         applied += 1;
-        let prepared = pending(&app);
+        let prepared = saved(&app);
         assert_eq!(
             prepared.keys().copied().collect::<BTreeSet<_>>(),
             preview,
             "round {round}"
         );
-        acknowledge_ui(&mut app);
-        route(&mut app, &key(Keycode::Return)).unwrap();
-        // Accept wrote exactly the prepared cells, and nothing else moved.
+        // The release wrote exactly the saved cells, and nothing else moved.
         for (&[x, y], &old) in &before {
             let now = i64::from(height(&app, x, y));
             match prepared.get(&[x, y]) {
@@ -295,7 +290,7 @@ fn cells_without_a_chunk_and_already_even_are_counted() {
     drag(&mut app, [31, 2], &[]);
     assert_eq!(
         app.status_label(),
-        "Smoothing 9 cells, 4 to change, 2 already even, 3 without a chunk; release to review."
+        "Smoothing 9 cells, 4 to change, 2 already even, 3 without a chunk; release to apply."
     );
     release(&mut app, [31, 2]).unwrap();
     assert_eq!(height(&app, 31, 2), 1);
@@ -312,7 +307,7 @@ fn a_stroke_over_even_ground_says_why_and_prepares_nothing() {
     );
     let error = release(&mut app, [3, 3]).unwrap_err();
     assert!(label.ends_with(&error), "{error}");
-    assert!(app.session.history().pending().is_none());
+    assert_eq!(app.session.history().depths(), (0, 0));
 }
 
 #[test]
@@ -362,7 +357,7 @@ fn changed_cells_this_view_does_not_draw_are_counted_not_marked_and_written() {
     );
     assert_eq!(
         app.status_label(),
-        "Smoothing 12 cells, 8 to change, 2 not drawn at this view, 4 already even; release to review."
+        "Smoothing 12 cells, 8 to change, 2 not drawn at this view, 4 already even; release to apply."
     );
     app.capture("undrawn").unwrap();
     let record: serde_json::Value =
@@ -373,35 +368,9 @@ fn changed_cells_this_view_does_not_draw_are_counted_not_marked_and_written() {
         json!({"count": 2, "first": [[3, 0], [4, 0]]})
     );
     release(&mut app, [3, 1]).unwrap();
-    assert_eq!(pending(&app)[&[3, 0]], (i64::from(i32::MAX), 3));
-    acknowledge_ui(&mut app);
-    route(&mut app, &key(Keycode::Return)).unwrap();
+    assert_eq!(saved(&app)[&[3, 0]], (i64::from(i32::MAX), 3));
     assert_eq!(height(&app, 3, 0), 3);
     assert_eq!(height(&app, 4, 0), 3);
-}
-
-#[test]
-fn the_persons_own_smooth_between_proposal_steps_is_allowed() {
-    use super::proposal::{open, prepare_and_accept, state, twin};
-    use crate::prototype::proposal_view::State;
-    let grant = |root: &Path| heights(root, -64, 64, |x, _| x * 4);
-    let mut twin = twin(2, grant, grant, None);
-    open(&mut twin);
-    prepare_and_accept(&mut twin, 0);
-    let app = &mut twin.app;
-    route(app, &key(Keycode::U)).unwrap();
-    app.tools.set_sculpt_tool(SculptTool::Smooth);
-    app.tools.set_brush(Brush::default());
-    acknowledge_ui(app);
-    // (7, 5) at 28 in the view's corner reads columns 5 to 7 (20, 24,
-    // 28) of rows 3 to 5, weight 121: (-8 × 11 - 4 × 44) / 121 = -2.2
-    // below it, so 26.
-    drag(app, [7, 5], &[]);
-    release(app, [7, 5]).unwrap();
-    assert_eq!(state(app), State::OtherPending);
-    acknowledge_ui(app);
-    route(app, &key(Keycode::Return)).unwrap();
-    assert_eq!(height(app, 7, 5), 26);
 }
 
 #[test]
@@ -424,8 +393,6 @@ fn a_raised_cliff_smooths_over_two_strokes_and_then_rests() {
     acknowledge_ui(&mut app);
     drag(&mut app, [7, 2], &[]);
     release(&mut app, [7, 2]).unwrap();
-    acknowledge_ui(&mut app);
-    route(&mut app, &key(Keycode::Return)).unwrap();
     let rows = |app: &Application| -> Vec<Vec<i32>> {
         (0..6)
             .map(|y| (0..8).map(|x| height(app, x, y)).collect())
@@ -438,11 +405,11 @@ fn a_raised_cliff_smooths_over_two_strokes_and_then_rests() {
     assert_eq!(app.tools.sculpt_tool(), SculptTool::Smooth);
     for (status, after) in [
         (
-            "Smoothing 48 cells, 12 to change, 36 already even; release to review.",
+            "Smoothing 48 cells, 12 to change, 36 already even; release to apply.",
             [0, 0, 0, 2, 6, 8, 8, 8],
         ),
         (
-            "Smoothing 48 cells, 24 to change, 24 already even; release to review.",
+            "Smoothing 48 cells, 24 to change, 24 already even; release to apply.",
             [0, 0, 1, 3, 5, 7, 8, 8],
         ),
     ] {
@@ -450,8 +417,6 @@ fn a_raised_cliff_smooths_over_two_strokes_and_then_rests() {
         drag(&mut app, [3, 2], &[[4, 2]]);
         assert_eq!(app.status_label(), status);
         release(&mut app, [4, 2]).unwrap();
-        acknowledge_ui(&mut app);
-        route(&mut app, &key(Keycode::Return)).unwrap();
         assert_eq!(rows(&app), vec![after.to_vec(); 6]);
     }
     // At rest: a third stroke changes nothing.

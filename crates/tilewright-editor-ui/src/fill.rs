@@ -3,9 +3,8 @@
 
 //! Fill and replace: which cells of the active view an
 //! [`Action::FillTerrain`](crate::Action::FillTerrain) covers. The region is
-//! computed from a World alone, so the engine's dispatch, the desktop's
-//! hover preview and a proposal step's map highlight all read the same
-//! cells from the same committed World.
+//! computed from a World alone, so the engine's dispatch and the desktop's
+//! hover preview read the same cells from the same committed World.
 use std::collections::BTreeSet;
 use tilewright_editor_preview::PreviewCatalog;
 use tilewright_source::World;

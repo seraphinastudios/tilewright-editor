@@ -137,9 +137,9 @@ struct Pending {
     direction: Direction,
 }
 
-/// One opened world, its reviewed pending step, and successful command history.
+/// One opened world, its prepared pending step, and successful command history.
 ///
-/// Each commit publishes one World transaction. Undo and redo are new reviewed
+/// Each commit publishes one World transaction. Undo and redo are new prepared
 /// transactions, with the same recovery, validation and publication contract.
 /// Any publication error requires opening a new session after inspecting the
 /// recovery record: a failed rollback can leave a partially changed tree.
@@ -179,17 +179,6 @@ impl History {
     /// end. Undo and redo transactions themselves are never entries.
     pub fn applied(&self) -> impl ExactSizeIterator<Item = AppliedStep<'_>> + '_ {
         self.undo.iter().map(|entry| AppliedStep {
-            forward: &entry.forward,
-            before: entry.before,
-            after: entry.after,
-        })
-    }
-
-    /// The most recently undone step, the one a Redo would replay: the top
-    /// of the redo stack, read-only. `None` when nothing can be redone.
-    #[must_use]
-    pub fn undone_top(&self) -> Option<AppliedStep<'_>> {
-        self.redo.last().map(|entry| AppliedStep {
             forward: &entry.forward,
             before: entry.before,
             after: entry.after,
@@ -399,7 +388,7 @@ pub enum Error {
     NeedsReload,
     Recovery(String),
     Publish(PublishError),
-    /// Publication succeeded, but the reopened world differs from the reviewed
+    /// Publication succeeded, but the reopened world differs from the prepared
     /// result or no longer validates. Changes were applied; recovery is required.
     PublishedStateChanged {
         published: Published,
@@ -555,16 +544,7 @@ mod tests {
             after: [after; 32],
         };
         history.undo = vec![entry("first", 1, 2), entry("second", 2, 3)];
-        assert_eq!(history.undone_top(), None);
         history.redo = vec![entry("undone first", 4, 5), entry("undone", 3, 4)];
-        assert_eq!(
-            history.undone_top(),
-            Some(super::AppliedStep {
-                forward: "undone",
-                before: [3; 32],
-                after: [4; 32]
-            })
-        );
         let applied: Vec<_> = history.applied().collect();
         assert_eq!(
             applied,

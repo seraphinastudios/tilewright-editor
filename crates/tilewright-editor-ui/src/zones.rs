@@ -188,7 +188,7 @@ pub fn assign_tints<'z>(zones: impl IntoIterator<Item = &'z str>) -> BTreeMap<&'
 /// The tint of every zone the plane defines: [`assign_tints`] over all its
 /// zone definitions, sorted by id. Callers pass the committed World's plane,
 /// so a zone's colour changes only when zone definitions change, never
-/// because of a stroke, a pending diff or what is in view. Two zones share a
+/// because of a stroke, a prepared change or what is in view. Two zones share a
 /// tint only when the plane defines more zones than there are tints.
 pub fn plane_tints(plane: &Plane) -> BTreeMap<&str, usize> {
     assign_tints(plane.zones.keys().map(String::as_str))
@@ -220,10 +220,10 @@ pub fn swatch_color(index: usize) -> [f32; 4] {
 /// At most this many target zones of one transaction are described.
 const MAXIMUM_DESCRIBED: usize = 8;
 
-/// Neutral review notes for every `terrain.set` on the grid `zone` in
+/// Neutral notes for every `terrain.set` on the grid `zone` in
 /// `sealed`: how many tiles move to which zone, or back to the plane's
 /// default zone, judged against the `committed` World. They inform the
-/// author and never refuse or block the reviewed transaction.
+/// author and never refuse or block the transaction.
 pub(crate) fn notes(committed: &World, sealed: &str) -> Vec<String> {
     let limits = tilewright_jsonc::Limits::default();
     let Ok(document) = tilewright_jsonc::Document::parse(sealed.to_owned(), &limits) else {
@@ -563,7 +563,7 @@ pub fn properties(zone: &tilewright_source::Zone) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Neutral review notes for every zone definition the pending World
+/// Neutral notes for every zone definition the prepared World
 /// creates, deletes, renames or moves under another parent, against the
 /// committed World, in plane and zone id order. They describe undo and redo
 /// as well as edits, since they compare definitions, not operations.

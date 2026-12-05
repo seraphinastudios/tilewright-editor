@@ -31,7 +31,7 @@ impl NativeInput {
         }
     }
     /// Inspect the complete SDL drain before dispatch: a Return preceding the
-    /// commit event in this same drain must not review/accept that commit.
+    /// commit event in this same drain must not apply that commit.
     pub fn begin_batch(&mut self, has_text: bool, draft: Option<u64>) {
         self.submit.batch_has_text = has_text;
         self.submit.batch_text_blocked = false;
@@ -70,7 +70,7 @@ impl NativeInput {
     /// The window has keyboard focus again. Text drained for the old IME
     /// session stays fenced by `refocus`. Return stays fenced until a Return
     /// release: a Return held through the focus change arrives without a
-    /// repeat flag and must not review or accept anything.
+    /// repeat flag and must not apply anything.
     pub fn gain_focus(&mut self, timestamp: u64) {
         self.refocus(timestamp);
     }

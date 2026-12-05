@@ -4,19 +4,16 @@
 //! Terrain mode's scatter palettes through real SDL pointer events, on the
 //! CPU scene path: the palette rows (only with `editing.palettes`), a fresh
 //! seed per stroke from the session's random source, a live preview that
-//! is exactly the release's change, and a proposal step's words and map
-//! highlight.
-use super::proposal::{edit_json, person_application};
+//! is exactly the release's change.
+use super::fixtures::edit_json;
 use super::zones::sidebar_texts;
 use super::{BRUSH_WINDOW, acknowledge_ui, application_with_source, cell_pixel, terrain_value};
 use crate::prototype::Application;
-use crate::prototype::proposal_view::{Highlight, action_words};
 use crate::workspace_ui::{Control, WorkspaceUi};
 use serde_json::{Value, json};
 use std::fs;
 use std::path::Path;
 use tilewright_editor_preview::SelectionKey;
-use tilewright_editor_ui::Action;
 use tilewright_editor_ui::brush::{Brush, BrushShape, StrokeTarget};
 use tilewright_editor_ui::uid::{SeededUidSource, UidSource};
 
@@ -132,7 +129,7 @@ fn the_palette_rows_appear_only_with_editing_palettes() {
 }
 
 #[test]
-fn a_scatter_drag_previews_exactly_the_change_its_release_prepares() {
+fn a_scatter_drag_previews_exactly_the_change_its_release_saves() {
     let (temporary, mut app) = scatter_application(21);
     let chunk = temporary
         .path()
@@ -164,7 +161,7 @@ fn a_scatter_drag_previews_exactly_the_change_its_release_prepares() {
     let label = app.status_label();
     assert!(
         label.starts_with(&format!(
-            "Painting 18 cells from palette speckle (seed {seed}), {} to change; release to review.",
+            "Painting 18 cells from palette speckle (seed {seed}), {} to change; release to apply.",
             preview.len()
         )),
         "{label}"
@@ -182,8 +179,10 @@ fn a_scatter_drag_previews_exactly_the_change_its_release_prepares() {
         .map(|&[x, y]| terrain_value(&app, x, y))
         .collect();
     crate::prototype::native_stroke_release(&mut app, end, BRUSH_WINDOW, BRUSH_WINDOW).unwrap();
-    assert!(app.session.history().pending().is_some());
-    assert_eq!(fs::read(&chunk).unwrap(), original);
+    assert!(app.session.history().pending().is_none());
+    assert_eq!(app.session.history().depths(), (1, 0));
+    assert_eq!(app.recovery.records().len(), 1);
+    assert_ne!(fs::read(&chunk).unwrap(), original);
     // Exactly the previewed cells changed, each to its drawn value.
     let palette = &app.session.catalog().editing().palettes["speckle"];
     for (&[x, y], before) in covered.iter().zip(&committed) {
@@ -196,8 +195,6 @@ fn a_scatter_drag_previews_exactly_the_change_its_release_prepares() {
             "({x}, {y})"
         );
     }
-    app.action(Action::Accept).unwrap();
-    assert_eq!(app.recovery.records().len(), 1);
 }
 
 #[test]
@@ -219,7 +216,7 @@ fn every_stroke_draws_a_fresh_seed_and_other_strokes_draw_none() {
     let at = cell_pixel(&mut app, 1, 1);
     crate::prototype::native_pointer(&mut app, at, BRUSH_WINDOW, BRUSH_WINDOW).unwrap();
     crate::prototype::native_stroke_release(&mut app, at, BRUSH_WINDOW, BRUSH_WINDOW).unwrap();
-    app.action(Action::Cancel).unwrap();
+    assert_eq!(app.session.history().depths(), (1, 0));
     app.control(Control::ScatterPalette("speckle".into()))
         .unwrap();
     let mut seeds = Vec::new();
@@ -237,42 +234,6 @@ fn every_stroke_draws_a_fresh_seed_and_other_strokes_draw_none() {
         app.stroke_mask = None;
     }
     assert_eq!(seeds, [next(), next(), next()]);
-}
-
-#[test]
-fn a_scatter_step_is_said_and_highlighted_by_its_cells() {
-    let (_person, app) = person_application(with_speckle);
-    let expected = super::proposal::revision(&app.session);
-    let scatter = |palette: &str, cells: Vec<[i64; 2]>| Action::ScatterTerrain {
-        plane: "main".into(),
-        layer: 0,
-        grid: "floor".into(),
-        cells,
-        palette: palette.into(),
-        seed: 1234,
-        expected,
-    };
-    let words = |action: &Action| action_words(action, app.session.world(), app.session.catalog());
-    assert_eq!(
-        words(&scatter("speckle", vec![[0, 0], [0, 1], [3, 2]])),
-        "Scatter palette speckle over 3 cells, none to change, seed 1234 (floor on main/0)"
-    );
-    // Seed 1234 draws sand at (1, 0) and (1, 3), which hold grass.
-    assert_eq!(
-        words(&scatter("speckle", vec![[0, 0], [1, 0], [1, 3]])),
-        "Scatter palette speckle over 3 cells, 2 to change, seed 1234 (floor on main/0)"
-    );
-    assert_eq!(
-        words(&scatter("dunes", vec![[1, 1], [900, 1]])),
-        "Scatter palette dunes (not in this catalog) over 2 cells, some outside the view, seed 1234 (floor on main/0)"
-    );
-    let highlight = Highlight::of(0, &scatter("speckle", vec![[0, 0], [3, 2]]), &app.session);
-    let tiles: Vec<(&str, [i64; 2])> = highlight
-        .tiles
-        .iter()
-        .map(|tile| (tile.role.key(), tile.at))
-        .collect();
-    assert_eq!(tiles, [("cell", [0, 0]), ("cell", [3, 2])]);
 }
 
 #[test]
@@ -342,7 +303,7 @@ fn the_samples_own_palette_loads_and_its_scripted_scatter_is_fixed() {
         .map(|&(x, y)| terrain_value(&app, x, y))
         .collect();
     app.scatter_demo().unwrap();
-    // One reviewed change, accepted; the brush and terrain choice are back.
+    // One saved change; the brush and terrain choice are back.
     assert_eq!(app.session.history().depths(), (1, 0));
     assert!(app.session.history().pending().is_none());
     assert_eq!(app.tools.terrain_choice().cloned(), choice);
@@ -380,17 +341,18 @@ fn the_samples_own_palette_loads_and_its_scripted_scatter_is_fixed() {
             "gssgssss", "ssggssss", "ssgsssss", "ggsgssss", "gsggss.s", "gssgssss"
         ]
     );
-    for (phase, pending) in [
-        ("scatter-preview", false),
-        ("scatter", true),
-        ("scattered", false),
-    ] {
+    // The preview was captured before the change, the two frames after it
+    // once it was saved; no frame names a pending change.
+    let committed = |phase: &str| {
         let record: Value = serde_json::from_slice(
             &fs::read(temporary.path().join(format!("evidence/{phase}.json"))).unwrap(),
         )
         .unwrap();
-        assert_eq!(record["pending"], pending, "{phase}");
-    }
+        assert!(record.get("pending").is_none(), "{phase}");
+        record["committed_revision"].clone()
+    };
+    assert_ne!(committed("scatter-preview"), committed("scatter"));
+    assert_eq!(committed("scatter"), committed("scattered"));
 }
 
 #[test]

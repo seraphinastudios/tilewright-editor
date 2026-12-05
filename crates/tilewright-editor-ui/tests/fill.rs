@@ -3,7 +3,7 @@
 
 //! Fill and replace (`Action::FillTerrain`): the region the engine works out
 //! from the committed World, checked against an independent reference, and
-//! the single reviewed `terrain.set` it becomes through the brush stroke's
+//! the single `terrain.set` it becomes through the brush stroke's
 //! planner.
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, fs, path::Path};
@@ -11,7 +11,6 @@ use tilewright_editor_commands::{History, RecoveryStore};
 use tilewright_editor_document::WorldDocument;
 use tilewright_editor_preview::{PreviewLimits, loader};
 use tilewright_editor_testkit::fixture_world;
-use tilewright_editor_ui::review::{MAXIMUM_REVIEW_BYTES, MAXIMUM_REVIEW_FILES};
 use tilewright_editor_ui::{Action, Actor, RefusalCode, Session, fill};
 
 const EAST: &str = "planes/main/layers/0/0_0.jsonc";
@@ -138,13 +137,19 @@ fn reference(session: &Session, at: [i64; 2], contiguous: bool) -> BTreeSet<[i64
         }
     }
 }
-/// The prepared transaction, parsed.
-fn sealed(session: &Session) -> Value {
-    serde_json::from_str(session.history().pending().unwrap().sealed()).unwrap()
+/// The sealed transaction a dry run of `action` prepares.
+fn sealed(session: &mut Session, action: Action) -> String {
+    session
+        .dry_run(action, |prepared| prepared.change.sealed().to_owned())
+        .unwrap()
 }
-/// The `at` of every cell of the prepared single `terrain.set`.
-fn prepared_cells(session: &Session) -> Vec<[i64; 2]> {
-    let sealed = sealed(session);
+/// A sealed transaction, parsed.
+fn parsed(sealed: &str) -> Value {
+    serde_json::from_str(sealed).unwrap()
+}
+/// The `at` of every cell of the sealed single `terrain.set`.
+fn prepared_cells(sealed: &str) -> Vec<[i64; 2]> {
+    let sealed = parsed(sealed);
     let operations = sealed["operations"].as_array().unwrap();
     assert_eq!(operations.len(), 1, "{sealed}");
     operations[0]["cells"]
@@ -270,7 +275,6 @@ fn every_start_cell_of_random_worlds_matches_the_reference() {
             let east: Vec<&str> = rows.iter().map(|row| &row[4..]).collect();
             set_rows(root, EAST, &east);
         });
-        let mut records = Records::default();
         for at in view_cells(&session) {
             for contiguous in [true, false] {
                 let expected = reference(&session, at, contiguous);
@@ -295,13 +299,10 @@ fn every_start_cell_of_random_worlds_matches_the_reference() {
                 let action = fill_action(&session, at, proto, contiguous);
                 let changes = session.fill_changes(&action).unwrap();
                 assert_eq!(changes, found.cells);
-                session.dispatch(action, &mut records).unwrap();
-                assert_eq!(prepared_cells(&session), changes);
-                session.dispatch(Action::Cancel, &mut records).unwrap();
+                assert_eq!(prepared_cells(&sealed(&mut session, action)), changes);
                 compared += 1;
             }
         }
-        assert!(records.0.is_empty());
     }
     assert_eq!(compared, 12 * 72 * 2);
 }
@@ -309,7 +310,6 @@ fn every_start_cell_of_random_worlds_matches_the_reference() {
 #[test]
 fn a_fill_is_the_stroke_planners_transaction_for_its_region() {
     let (_dir, mut session) = fixture_with(|_| {});
-    let mut records = Records::default();
     let expected = revision(&session);
     for (at, proto, contiguous) in [
         ([1, 1], "sand", true),
@@ -318,33 +318,25 @@ fn a_fill_is_the_stroke_planners_transaction_for_its_region() {
         ([6, 4], "sand", true),
     ] {
         let region = reference(&session, at, contiguous);
-        session
-            .dispatch(fill_action(&session, at, proto, contiguous), &mut records)
-            .unwrap();
-        let filled = session.history().pending().unwrap().sealed().to_owned();
-        session.dispatch(Action::Cancel, &mut records).unwrap();
-        session
-            .dispatch(
-                Action::PaintStroke {
-                    plane: "main".into(),
-                    layer: 0,
-                    grid: "floor".into(),
-                    cells: region.into_iter().collect(),
-                    proto: proto.into(),
-                    expected,
-                },
-                &mut records,
-            )
-            .unwrap();
-        let stroked = session.history().pending().unwrap().sealed().to_owned();
-        session.dispatch(Action::Cancel, &mut records).unwrap();
+        let action = fill_action(&session, at, proto, contiguous);
+        let filled = sealed(&mut session, action);
+        let stroked = sealed(
+            &mut session,
+            Action::PaintStroke {
+                plane: "main".into(),
+                layer: 0,
+                grid: "floor".into(),
+                cells: region.into_iter().collect(),
+                proto: proto.into(),
+                expected,
+            },
+        );
         assert_eq!(filled, stroked, "{at:?} {contiguous}");
     }
     // Each cell expects its committed value: grass, sand, or empty (null).
-    session
-        .dispatch(fill_action(&session, [6, 4], "sand", true), &mut records)
-        .unwrap();
-    let operation = &sealed(&session)["operations"][0];
+    let action = fill_action(&session, [6, 4], "sand", true);
+    let transaction = parsed(&sealed(&mut session, action));
+    let operation = &transaction["operations"][0];
     assert_eq!(operation["op"], "terrain.set");
     assert_eq!(operation["plane"], "main");
     assert_eq!(operation["layer"], 0);
@@ -360,7 +352,6 @@ fn the_same_world_gives_the_same_bytes_and_another_actor_only_its_name() {
     let (dir, mut first) = fixture_with(|root| set_view(root, [-4, 0, 12, 6]));
     let mut second = open(dir.path(), "editor:prototype");
     let mut agent = open(dir.path(), "agent:fill \"tests\"");
-    let mut records = Records::default();
     for (at, contiguous) in [
         ([0, 0], true),
         ([0, 0], false),
@@ -372,9 +363,7 @@ fn the_same_world_gives_the_same_bytes_and_another_actor_only_its_name() {
             let action = fill_action(session, at, "sand", contiguous);
             // Twice in one session, and in each other session.
             for _ in 0..2 {
-                session.dispatch(action.clone(), &mut records).unwrap();
-                texts.push(session.history().pending().unwrap().sealed().to_owned());
-                session.dispatch(Action::Cancel, &mut records).unwrap();
+                texts.push(sealed(session, action.clone()));
             }
         }
         assert!(texts[..4].iter().all(|text| text == &texts[0]), "{at:?}");
@@ -406,14 +395,19 @@ fn a_fill_across_chunks_is_one_step_with_one_inverse_and_undoes_whole() {
     assert!(changes.iter().any(|&[x, _]| x < 0) && changes.iter().any(|&[x, _]| x >= 0));
     // Nothing is written or prepared by working out the changes.
     assert!(session.history().pending().is_none());
-    session.dispatch(action, &mut records).unwrap();
-    assert_eq!(session.history().pending().unwrap().changed().count(), 2);
-    assert!(session.review().complete);
+    let files = session
+        .dry_run(action.clone(), |prepared| prepared.change.changed().count())
+        .unwrap();
+    assert_eq!(files, 2);
     assert_eq!(
         (fs::read(&east).unwrap(), fs::read(&west).unwrap()),
         original
     );
-    session.dispatch(Action::Accept, &mut records).unwrap();
+    // Publication is checked, which only Linux provides (see `session.rs`).
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    session.dispatch(action, &mut records).unwrap();
     assert_eq!(records.0.len(), 1, "one fill retains one exact inverse");
     assert_eq!(session.history().depths(), (1, 0));
     for &cell in &changes {
@@ -432,15 +426,16 @@ fn a_fill_across_chunks_is_one_step_with_one_inverse_and_undoes_whole() {
     };
     let painted = (fs::read(&east).unwrap(), fs::read(&west).unwrap());
     let edges = edge(&session);
+    let files = session
+        .dry_run(Action::Undo, |prepared| prepared.change.changed().count())
+        .unwrap();
+    assert_eq!(files, 2);
     session.dispatch(Action::Undo, &mut records).unwrap();
-    assert_eq!(session.history().pending().unwrap().changed().count(), 2);
-    session.dispatch(Action::Accept, &mut records).unwrap();
     assert_eq!(
         (fs::read(&east).unwrap(), fs::read(&west).unwrap()),
         original
     );
     session.dispatch(Action::Redo, &mut records).unwrap();
-    session.dispatch(Action::Accept, &mut records).unwrap();
     assert_eq!(
         (fs::read(&east).unwrap(), fs::read(&west).unwrap()),
         painted
@@ -540,45 +535,39 @@ fn fills_are_refused_with_the_codes_of_a_paint() {
         assert!(session.history().pending().is_none(), "{name}");
     }
     assert_eq!(
-        session.fill_changes(&Action::Accept).unwrap_err().code(),
+        session.fill_changes(&Action::Undo).unwrap_err().code(),
         RefusalCode::InputInvalid
     );
     assert!(records.0.is_empty());
 }
 
 #[test]
-fn a_preview_needs_a_ready_session_and_the_fills_own_revision() {
+fn a_preview_needs_the_fills_own_revision() {
     let (_dir, mut session) = fixture_with(|_| {});
     let mut records = Records::default();
     let action = fill_action(&session, [1, 1], "sand", true);
     assert_eq!(session.fill_changes(&action).unwrap().len(), 24);
+    // A dry run changes nothing the preview reads.
+    session.dry_run(action.clone(), |_| ()).unwrap();
+    assert_eq!(session.fill_changes(&action).unwrap().len(), 24);
+    // Publication is checked, which only Linux provides (see `session.rs`):
+    // a published fill makes the action stale.
+    if !cfg!(target_os = "linux") {
+        return;
+    }
     session.dispatch(action.clone(), &mut records).unwrap();
-    // A pending change: no preview, and no second fill.
     assert_eq!(
         session.fill_changes(&action).unwrap_err().code(),
-        RefusalCode::PendingExists
+        RefusalCode::RevisionStale
     );
-    assert_eq!(
-        session
-            .dispatch(action.clone(), &mut records)
-            .unwrap_err()
-            .code(),
-        RefusalCode::PendingExists
-    );
-    session.dispatch(Action::Cancel, &mut records).unwrap();
-    assert_eq!(session.fill_changes(&action).unwrap().len(), 24);
 }
 
 #[cfg(target_os = "linux")]
 #[test]
 fn each_cell_expects_its_committed_value_so_a_changed_cell_refuses_the_fill() {
     let (dir, mut session) = fixture_with(|_| {});
-    let mut records = Records::default();
-    session
-        .dispatch(fill_action(&session, [1, 1], "sand", true), &mut records)
-        .unwrap();
-    let text = session.history().pending().unwrap().sealed().to_owned();
-    session.dispatch(Action::Cancel, &mut records).unwrap();
+    let action = fill_action(&session, [1, 1], "sand", true);
+    let text = sealed(&mut session, action);
     // The same transaction prepares on an identical copy...
     let same = tempfile::tempdir().unwrap();
     copy_tree(dir.path(), same.path());
@@ -623,9 +612,8 @@ fn full_view(root: &Path) {
 }
 
 #[test]
-fn a_full_view_replace_fits_the_stroke_cap_and_the_review() {
+fn a_full_view_replace_fits_the_stroke_cap() {
     let (_dir, mut session) = fixture_with(full_view);
-    let mut records = Records::default();
     for contiguous in [true, false] {
         let action = fill_action(&session, [63, 63], "sand", contiguous);
         let changes = session.fill_changes(&action).unwrap();
@@ -633,17 +621,13 @@ fn a_full_view_replace_fits_the_stroke_cap_and_the_review() {
             changes.len(),
             tilewright_editor_ui::brush::MAXIMUM_STROKE_CELLS
         );
-        session.dispatch(action, &mut records).unwrap();
-        assert_eq!(prepared_cells(&session), changes);
-        let pending = session.history().pending().unwrap();
-        assert_eq!(pending.changed().count(), 4);
-        // Measured: four changed chunk files, each excerpt well inside the
-        // review's budget, so the review is complete and Accept is offered.
-        assert!(pending.changed().count() <= MAXIMUM_REVIEW_FILES);
-        let shown: usize = session.review().lines.iter().map(String::len).sum();
-        assert!(shown < MAXIMUM_REVIEW_BYTES, "{shown}");
-        assert!(session.review().complete);
-        session.dispatch(Action::Cancel, &mut records).unwrap();
+        session
+            .dry_run(action, |prepared| {
+                let change = prepared.change;
+                assert_eq!(prepared_cells(change.sealed()), changes);
+                assert_eq!(change.changed().count(), 4);
+            })
+            .unwrap();
     }
 }
 
@@ -660,25 +644,30 @@ fn a_fill_of_cells_with_no_chunk_creates_the_chunk_as_a_stroke_does() {
     // Every empty cell of the view joins: the empty right half of chunk
     // (0, 0) and all of chunk (1, 0) in view.
     assert_eq!(changes.len(), 12 * 6);
-    session.dispatch(action, &mut records).unwrap();
-    let filled = session.history().pending().unwrap().sealed().to_owned();
-    session.dispatch(Action::Cancel, &mut records).unwrap();
-    session
-        .dispatch(
-            Action::PaintStroke {
-                plane: "main".into(),
-                layer: 0,
-                grid: "floor".into(),
-                cells: changes.clone(),
-                proto: "grass".into(),
-                expected: revision(&session),
-            },
-            &mut records,
-        )
+    let filled = sealed(&mut session, action);
+    let stroke = Action::PaintStroke {
+        plane: "main".into(),
+        layer: 0,
+        grid: "floor".into(),
+        cells: changes.clone(),
+        proto: "grass".into(),
+        expected: revision(&session),
+    };
+    let (stroked, files) = session
+        .dry_run(stroke.clone(), |prepared| {
+            (
+                prepared.change.sealed().to_owned(),
+                prepared.change.changed().count(),
+            )
+        })
         .unwrap();
-    assert_eq!(session.history().pending().unwrap().sealed(), filled);
-    assert_eq!(session.history().pending().unwrap().changed().count(), 2);
-    session.dispatch(Action::Accept, &mut records).unwrap();
+    assert_eq!(stroked, filled);
+    assert_eq!(files, 2);
+    // Publication is checked, which only Linux provides (see `session.rs`).
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    session.dispatch(stroke, &mut records).unwrap();
     assert!(missing.exists());
     assert_eq!(value(&session, [39, 0]).as_deref(), Some("grass"));
 }
@@ -723,7 +712,7 @@ fn the_tool_builds_the_rules_fill_and_never_a_stroke_under_it() {
                 expected,
             })
         );
-        // A pending change, another grid or an object: no fill.
+        // Editing paused, another grid or an object: no fill.
         assert!(
             tools
                 .fill_action(catalog, &cell("floor"), expected, true)
@@ -856,14 +845,13 @@ fn a_fill_on_another_ground_grid_reads_that_grid() {
     assert!(edge.cells.iter().all(|&[x, _]| x < 2));
     let floor = fill::region(world, session.catalog(), "main", 0, "floor", [0, 0], true).unwrap();
     assert_eq!(floor.cells.len(), 24);
-    let mut records = Records::default();
     let mut action = fill_action(&session, [0, 0], "sand", true);
     if let Action::FillTerrain { grid, .. } = &mut action {
         *grid = "edge".into();
     }
     assert_eq!(session.fill_changes(&action).unwrap(), edge.cells);
-    session.dispatch(action, &mut records).unwrap();
-    let operation = &sealed(&session)["operations"][0];
+    let transaction = parsed(&sealed(&mut session, action));
+    let operation = &transaction["operations"][0];
     assert_eq!(operation["grid"], "edge");
     assert_eq!(operation["cells"].as_array().unwrap().len(), 12);
 }

@@ -13,10 +13,9 @@ use tilewright_editor_sandbox::{Sandbox, Settings};
 use tilewright_editor_ui::Actor;
 use tilewright_source::SourceRoot;
 
-const OPTIONS: [&str; 6] = [
+const OPTIONS: [&str; 5] = [
     "--world-fd",
     "--recovery-fd",
-    "--proposals-fd",
     "--actor",
     "--receipt-sha256",
     "--client-label",
@@ -74,16 +73,15 @@ impl Options {
         Ok((value, PathBuf::from(format!("/proc/self/fd/{value}"))))
     }
 
-    /// The world, recovery and proposal directories: three distinct
-    /// provisioned descriptors.
-    fn directories(&self) -> Result<[PathBuf; 3], String> {
+    /// The world and recovery directories: two distinct provisioned
+    /// descriptors.
+    fn directories(&self) -> Result<[PathBuf; 2], String> {
         let (world_fd, world) = self.descriptor("--world-fd")?;
         let (recovery_fd, recovery) = self.descriptor("--recovery-fd")?;
-        let (proposals_fd, proposals) = self.descriptor("--proposals-fd")?;
-        if world_fd == recovery_fd || world_fd == proposals_fd || recovery_fd == proposals_fd {
+        if world_fd == recovery_fd {
             return Err("provisioned descriptor numbers must be distinct".into());
         }
-        Ok([world, recovery, proposals])
+        Ok([world, recovery])
     }
 }
 
@@ -119,7 +117,7 @@ fn open(
         return Err("the sandbox runner requires Linux; other platforms remain read-only".into());
     }
     let options = Options::read(arguments)?;
-    let [world, recovery, proposals] = options.directories()?;
+    let [world, recovery] = options.directories()?;
     let actor = Actor::new(options.required("--actor")?).map_err(|error| error.to_string())?;
     let receipt = digest(options.required("--receipt-sha256")?)
         .ok_or("--receipt-sha256 is 64 lowercase hexadecimal digits")?;
@@ -128,14 +126,8 @@ fn open(
         receipt,
         editor: crate::build_version::EDITOR_VERSION.to_owned(),
     };
-    let sandbox = Sandbox::open(
-        &world,
-        SourceRoot::new(&recovery),
-        SourceRoot::new(&proposals),
-        actor,
-        settings,
-    )
-    .map_err(|error| error.to_string())?;
+    let sandbox = Sandbox::open(&world, SourceRoot::new(&recovery), actor, settings)
+        .map_err(|error| error.to_string())?;
     Ok((sandbox, world))
 }
 
@@ -206,28 +198,26 @@ mod tests {
     }
 
     #[test]
-    fn the_three_descriptors_must_be_distinct() {
-        let given = |world: &str, recovery: &str, proposals: &str| {
+    fn the_two_descriptors_must_be_distinct() {
+        let given = |world: &str, recovery: &str| {
             Options::read(&arguments(&[
                 "--world-fd",
                 world,
                 "--recovery-fd",
                 recovery,
-                "--proposals-fd",
-                proposals,
             ]))
             .unwrap()
             .directories()
         };
-        let paths = given("3", "4", "5").unwrap();
+        let paths = given("3", "4").unwrap();
         assert_eq!(paths[0].to_str(), Some("/proc/self/fd/3"));
-        assert_eq!(paths[2].to_str(), Some("/proc/self/fd/5"));
-        for (world, recovery, proposals) in [("3", "3", "4"), ("3", "4", "3"), ("4", "3", "3")] {
-            assert_eq!(
-                given(world, recovery, proposals).unwrap_err(),
-                "provisioned descriptor numbers must be distinct"
-            );
-        }
+        assert_eq!(paths[1].to_str(), Some("/proc/self/fd/4"));
+        assert_eq!(
+            given("3", "3").unwrap_err(),
+            "provisioned descriptor numbers must be distinct"
+        );
+        // The retired proposal descriptor is an unknown argument.
+        assert!(Options::read(&arguments(&["--proposals-fd", "5"])).is_err());
     }
 
     #[test]
@@ -255,8 +245,6 @@ mod tests {
                 "3",
                 "--recovery-fd",
                 "3",
-                "--proposals-fd",
-                "4",
                 "--actor",
                 "agent:a",
                 "--receipt-sha256",
@@ -267,8 +255,6 @@ mod tests {
                 "3",
                 "--recovery-fd",
                 "4",
-                "--proposals-fd",
-                "5",
                 "--actor",
                 "agent:a",
                 "--receipt-sha256",
@@ -279,8 +265,6 @@ mod tests {
                 "3",
                 "--recovery-fd",
                 "4",
-                "--proposals-fd",
-                "5",
                 "--actor",
                 " agent:a",
                 "--receipt-sha256",
@@ -291,8 +275,6 @@ mod tests {
                 "3",
                 "--recovery-fd",
                 "4",
-                "--proposals-fd",
-                "5",
                 "--receipt-sha256",
                 &digest,
             ],

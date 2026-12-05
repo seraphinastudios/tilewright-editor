@@ -3,7 +3,7 @@
 
 //! Multi-object stamps ([`crate::Action::PlaceObjects`], ADR 0009): several
 //! new objects, each a granted prototype at an offset from one anchor tile,
-//! placed in one reviewed World transaction. The members are copied into
+//! placed in one World transaction. The members are copied into
 //! the action, never named: a catalog stamp and a copy captured from the
 //! map are only two sources of the same list. Any rotation or mirroring is
 //! applied to the offsets before the action is made, so nothing here turns
@@ -102,7 +102,7 @@ pub fn occupied(
     count
 }
 
-/// The review warning for a stamp with members on occupied tiles
+/// The warning for a stamp with members on occupied tiles
 /// ([`occupied`]), or `None` when none is. It never refuses anything: the
 /// World format stacks objects, and each new one goes on top.
 pub fn occupied_warning(

@@ -4,7 +4,7 @@
 //! The `edit` tool's input schema, as `tools/list` sends it, against the
 //! server: for every action kind, at and past each bound, a missing or
 //! extra member and an unknown kind, the schema and the server agree on
-//! whether the action has the proposal format's form. The schema is
+//! whether the action has the Action JSON form. The schema is
 //! evaluated by a small JSON Schema evaluator of the keywords the schema
 //! uses, which refuses any other keyword, so the schema cannot grow a
 //! keyword the test does not check. It knows no `oneOf` and no
@@ -126,7 +126,8 @@ fn has_type(name: &str, value: &Value) -> bool {
 }
 
 /// Whether the server takes `action` as an action (the engine may refuse
-/// it afterwards); a pending change it prepared is cancelled.
+/// it afterwards); a step it published is undone, so the next action's
+/// expected revision still holds.
 fn server_takes(client: &mut Client<DurableRecovery>, action: &Value) -> bool {
     let line = call_line(1, "edit", &json!({ "action": action }));
     let replies = client.session(&[line]);
@@ -140,11 +141,19 @@ fn server_takes(client: &mut Client<DurableRecovery>, action: &Value) -> bool {
     let called = checked_call("edit", line, reply);
     let structured = called.structured();
     if structured["ok"] == true {
-        client.simple("cancel").ok();
+        // An action that changes nothing (a move onto the object's own
+        // tile) adds no step: applied is null and there is nothing to undo.
+        if structured["applied"].is_null() {
+            assert_eq!(structured["state"]["undo"], 0, "{action}");
+            return true;
+        }
+        let undone = client.simple("undo");
+        assert!(!undone.is_error(), "{action}\n{}", undone.line);
+        assert_eq!(undone.ok()["applied"], Value::Null);
         return true;
     }
     let code = structured["code"].as_str().unwrap();
-    !["proposal.invalid", "proposal.budget", "request.invalid"].contains(&code)
+    !["action.invalid", "action.budget", "request.invalid"].contains(&code)
 }
 
 /// One action of each kind, in the decoder's order, every member at a

@@ -7,23 +7,122 @@
 //! only as `true` and left out for `false` (so steps recorded before it
 //! existed keep their form). Revisions are 64 lowercase hexadecimal digits;
 //! coordinates and layers are integers within their types and the World
-//! format's integer range. Selection, review, history and reopen actions
-//! have no form: they never appear in a proposal.
+//! format's integer range. Selection, history and reopen actions
+//! have no form: an agent sends only edits.
+//!
+//! This is the form the runner's `edit` request and the MCP editing
+//! server's `edit` tool take (docs/SANDBOX.md, "The Action JSON form").
+//! An action not in this form is refused with `action.invalid`, and one
+//! over a bound with `action.budget`.
 use serde_json::{Map, Number, Value, json};
-use tilewright_editor_ui::{Action, PortalTarget, stamp::StampObject};
+use std::fmt;
+use tilewright_editor_document::revision_hex as hex;
+use tilewright_editor_ui::{Action, PortalTarget, RefusalCode, stamp::StampObject};
 use tilewright_jsonc as jsonc;
 
-use crate::{ProposalError, budget, hex, invalid, limits, unhex};
+/// A refusal of an action's JSON form: a stable [`RefusalCode`]
+/// (`action.invalid` or `action.budget`) and a message written here. Messages
+/// never quote world or action text.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ActionError {
+    code: RefusalCode,
+    message: String,
+}
+
+impl ActionError {
+    #[must_use]
+    pub const fn code(&self) -> RefusalCode {
+        self.code
+    }
+    #[must_use]
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+}
+
+impl fmt::Display for ActionError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for ActionError {}
+
+fn invalid(message: impl Into<String>) -> ActionError {
+    ActionError {
+        code: RefusalCode::ActionInvalid,
+        message: message.into(),
+    }
+}
+fn budget(message: impl Into<String>) -> ActionError {
+    ActionError {
+        code: RefusalCode::ActionBudget,
+        message: message.into(),
+    }
+}
+
+/// Every bound of an action's JSON form, in one place.
+pub mod limits {
+    /// Most bytes of a string in an action (a uid, plane, grid, prototype,
+    /// field, zone, anchor or display name).
+    pub const TEXT_BYTES: usize = 4096;
+    /// Most cells of a stroke action: the brush's own limit.
+    pub const CELLS: usize = tilewright_editor_ui::brush::MAXIMUM_STROKE_CELLS;
+    /// Most objects of a stamp (`place_objects`): the engine's own bound.
+    pub const STAMP_OBJECTS: usize = tilewright_editor_ui::stamp::MAXIMUM_STAMP_OBJECTS;
+    /// The largest offset of a stamp object from its anchor tile, on
+    /// either axis and either way: the engine's own bound.
+    pub const STAMP_OFFSET: i64 = tilewright_editor_ui::stamp::MAXIMUM_STAMP_OFFSET;
+    /// The largest `amount` of a height adjustment either way: the
+    /// engine's own bound. 0 is not an amount.
+    pub const HEIGHT_AMOUNT: i32 = tilewright_editor_ui::sculpt::MAXIMUM_AMOUNT;
+    /// The largest flatten `target` either way: the engine's own bound.
+    pub const HEIGHT_TARGET: i32 = tilewright_editor_ui::sculpt::MAXIMUM_TARGET;
+    /// The only smooth `kernel` version: the engine's own.
+    pub const SMOOTH_KERNEL: u32 = tilewright_editor_ui::sculpt::SMOOTH_KERNEL;
+    /// Most bytes of a field value, encoded, and its deepest nesting: the
+    /// engine's own field budget.
+    pub const FIELD_VALUE_BYTES: usize = 64 << 10;
+    pub const FIELD_VALUE_DEPTH: usize = 8;
+    /// Most JSON values (each an entry of the engine's own count) in one
+    /// field value, as the engine counts them: the value itself and every
+    /// value nested in it.
+    pub const FIELD_VALUE_ENTRIES: usize = 4096;
+    /// Most members of one object in a field value: what the World format's
+    /// reader allows, so a transaction carrying more could never have been
+    /// accepted.
+    pub const OBJECT_KEYS: usize = 256;
+    /// Largest magnitude of an integer: the World format's.
+    pub const INTEGER: i64 = tilewright_jsonc::MAX_SAFE_INTEGER;
+}
+
+/// The digest written as 64 lowercase hexadecimal digits, or `None`.
+fn unhex(text: &str) -> Option<[u8; 32]> {
+    let bytes = text.as_bytes();
+    if bytes.len() != 64 {
+        return None;
+    }
+    let digit = |byte: u8| match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        _ => None,
+    };
+    let mut digest = [0; 32];
+    for (index, pair) in bytes.chunks_exact(2).enumerate() {
+        digest[index] = digit(pair[0])? << 4 | digit(pair[1])?;
+    }
+    Some(digest)
+}
 
 /// The JSON form of an edit action.
 ///
 /// # Errors
-/// Refuses, with `proposal.invalid`, an action that is not an edit, a
+/// Refuses, with `action.invalid`, an action that is not an edit, a
 /// coordinate outside the World format's integer range or a string with
 /// NUL, which the World format cannot hold, and, with
-/// `proposal.budget`, a string, stroke or field value over its bound.
+/// `action.budget`, a string, stroke or field value over its bound.
 #[allow(clippy::too_many_lines)]
-pub fn encode_action(action: &Action) -> Result<Value, ProposalError> {
+pub fn encode_action(action: &Action) -> Result<Value, ActionError> {
     let value = match action {
         Action::Move {
             uid,
@@ -227,12 +326,10 @@ pub fn encode_action(action: &Action) -> Result<Value, ProposalError> {
         }
         Action::Select { .. }
         | Action::ClearSelection
-        | Action::Accept
-        | Action::Cancel
         | Action::Undo
         | Action::Redo
         | Action::Reopen => {
-            return Err(invalid("only edit actions can be recorded in a proposal"));
+            return Err(invalid("only edit actions have a JSON form"));
         }
     };
     Ok(value)
@@ -242,11 +339,11 @@ pub fn encode_action(action: &Action) -> Result<Value, ProposalError> {
 /// reader `tilewright_jsonc` read it.
 ///
 /// # Errors
-/// Refuses, with `proposal.invalid`, anything but exactly the form
-/// [`encode_action`] writes, and, with `proposal.budget`, a string, stroke
+/// Refuses, with `action.invalid`, anything but exactly the form
+/// [`encode_action`] writes, and, with `action.budget`, a string, stroke
 /// or field value over its bound.
 #[allow(clippy::too_many_lines)]
-pub fn decode_action(value: &jsonc::Value) -> Result<Action, ProposalError> {
+pub fn decode_action(value: &jsonc::Value) -> Result<Action, ActionError> {
     let kind = value
         .get("kind")
         .and_then(jsonc::Value::as_str)
@@ -462,7 +559,7 @@ fn walkable_member(mut value: Value, walkable: bool) -> Value {
     value
 }
 
-fn portal_target(value: &jsonc::Value) -> Result<Option<PortalTarget>, ProposalError> {
+fn portal_target(value: &jsonc::Value) -> Result<Option<PortalTarget>, ActionError> {
     if matches!(value, jsonc::Value::Null { .. }) {
         return Ok(None);
     }
@@ -497,11 +594,7 @@ struct Fields<'v> {
     members: &'v [jsonc::Member],
 }
 impl<'v> Fields<'v> {
-    fn of(
-        value: &'v jsonc::Value,
-        members: &[&str],
-        common: &[&str],
-    ) -> Result<Self, ProposalError> {
+    fn of(value: &'v jsonc::Value, members: &[&str], common: &[&str]) -> Result<Self, ActionError> {
         let found = value
             .as_object()
             .ok_or_else(|| invalid("an action is an object"))?;
@@ -524,40 +617,40 @@ impl<'v> Fields<'v> {
             .expect("members were checked")
             .value
     }
-    fn text(&self, key: &str) -> Result<String, ProposalError> {
+    fn text(&self, key: &str) -> Result<String, ActionError> {
         let value = self
             .get(key)
             .as_str()
             .ok_or_else(|| invalid(format!("action member {key} is a string")))?;
         text(value).map(str::to_owned)
     }
-    fn optional(&self, key: &str) -> Result<Option<String>, ProposalError> {
+    fn optional(&self, key: &str) -> Result<Option<String>, ActionError> {
         match self.get(key) {
             jsonc::Value::Null { .. } => Ok(None),
             _ => self.text(key).map(Some),
         }
     }
-    fn integer(&self, key: &str) -> Result<i64, ProposalError> {
+    fn integer(&self, key: &str) -> Result<i64, ActionError> {
         self.get(key)
             .as_i64()
             .ok_or_else(|| invalid(format!("action member {key} is an integer")))
     }
-    fn boolean(&self, key: &str) -> Result<bool, ProposalError> {
+    fn boolean(&self, key: &str) -> Result<bool, ActionError> {
         match self.get(key) {
             jsonc::Value::Bool { value, .. } => Ok(*value),
             _ => Err(invalid(format!("action member {key} is a boolean"))),
         }
     }
     /// A scatter seed: an integer from 0 to 2^32 - 1.
-    fn seed(&self, key: &str) -> Result<u32, ProposalError> {
+    fn seed(&self, key: &str) -> Result<u32, ActionError> {
         u32::try_from(self.integer(key)?)
             .map_err(|_| invalid(format!("action member {key} is outside the seed range")))
     }
-    fn layer(&self, key: &str) -> Result<i32, ProposalError> {
+    fn layer(&self, key: &str) -> Result<i32, ActionError> {
         i32::try_from(self.integer(key)?)
             .map_err(|_| invalid(format!("action member {key} is outside the layer range")))
     }
-    fn revision(&self, key: &str) -> Result<[u8; 32], ProposalError> {
+    fn revision(&self, key: &str) -> Result<[u8; 32], ActionError> {
         self.get(key)
             .as_str()
             .and_then(unhex)
@@ -566,7 +659,7 @@ impl<'v> Fields<'v> {
     /// A stamp's members: 1 to [`limits::STAMP_OBJECTS`] objects of
     /// exactly `proto` and `offset`, each offset at most
     /// [`limits::STAMP_OFFSET`] either way, the engine's rule.
-    fn objects(&self, key: &str) -> Result<Vec<StampObject>, ProposalError> {
+    fn objects(&self, key: &str) -> Result<Vec<StampObject>, ActionError> {
         let items = self
             .get(key)
             .as_array()
@@ -583,11 +676,11 @@ impl<'v> Fields<'v> {
                     offset: cell(fields.get("offset"))?,
                 })
             })
-            .collect::<Result<Vec<_>, ProposalError>>()?;
+            .collect::<Result<Vec<_>, ActionError>>()?;
         stamp_objects(&objects)?;
         Ok(objects)
     }
-    fn cells(&self, key: &str) -> Result<Vec<[i64; 2]>, ProposalError> {
+    fn cells(&self, key: &str) -> Result<Vec<[i64; 2]>, ActionError> {
         let items = self
             .get(key)
             .as_array()
@@ -598,7 +691,7 @@ impl<'v> Fields<'v> {
     }
 }
 
-fn cell(value: &jsonc::Value) -> Result<[i64; 2], ProposalError> {
+fn cell(value: &jsonc::Value) -> Result<[i64; 2], ActionError> {
     match value.as_array() {
         Some([x, y]) => match (x.as_i64(), y.as_i64()) {
             (Some(x), Some(y)) => Ok([x, y]),
@@ -608,7 +701,7 @@ fn cell(value: &jsonc::Value) -> Result<[i64; 2], ProposalError> {
     }
 }
 
-fn text(value: &str) -> Result<&str, ProposalError> {
+fn text(value: &str) -> Result<&str, ActionError> {
     if value.len() > limits::TEXT_BYTES {
         return Err(budget("an action string is too long"));
     }
@@ -616,19 +709,19 @@ fn text(value: &str) -> Result<&str, ProposalError> {
     Ok(value)
 }
 /// The strict reader refuses NUL in strings, escaped or not, as World does.
-fn no_nul(value: &str) -> Result<(), ProposalError> {
+fn no_nul(value: &str) -> Result<(), ActionError> {
     if value.contains('\0') {
         return Err(invalid("a string holds NUL"));
     }
     Ok(())
 }
-fn optional(value: Option<&str>) -> Result<Value, ProposalError> {
+fn optional(value: Option<&str>) -> Result<Value, ActionError> {
     Ok(value
         .map(text)
         .transpose()?
         .map_or(Value::Null, Value::from))
 }
-fn integer(value: i64) -> Result<i64, ProposalError> {
+fn integer(value: i64) -> Result<i64, ActionError> {
     if value.unsigned_abs() > limits::INTEGER.unsigned_abs() {
         return Err(invalid("a coordinate is outside the World integer range"));
     }
@@ -636,7 +729,7 @@ fn integer(value: i64) -> Result<i64, ProposalError> {
 }
 /// A height adjustment's amount: an integer, not 0, at most
 /// [`limits::HEIGHT_AMOUNT`] either way, the engine's rule.
-fn height_amount(amount: i64) -> Result<i32, ProposalError> {
+fn height_amount(amount: i64) -> Result<i32, ActionError> {
     i32::try_from(amount)
         .ok()
         .filter(|amount| tilewright_editor_ui::sculpt::check_amount(*amount).is_ok())
@@ -646,7 +739,7 @@ fn height_amount(amount: i64) -> Result<i32, ProposalError> {
 /// [`limits::HEIGHT_TARGET`] either way, the engine's rule. Whether the
 /// catalog's range holds it is the engine's question when the step is
 /// prepared, not the reader's.
-fn height_target(target: i64) -> Result<i32, ProposalError> {
+fn height_target(target: i64) -> Result<i32, ActionError> {
     i32::try_from(target)
         .ok()
         .filter(|target| tilewright_editor_ui::sculpt::check_target(*target).is_ok())
@@ -654,9 +747,9 @@ fn height_target(target: i64) -> Result<i32, ProposalError> {
 }
 /// A smooth's kernel version: [`limits::SMOOTH_KERNEL`], the only one this
 /// editor knows. Another version is a rule this editor cannot apply or
-/// show, so a step holding one is refused as a whole proposal, as an
-/// unknown action kind is.
-fn smooth_kernel(kernel: i64) -> Result<u32, ProposalError> {
+/// show, so an action holding one is refused, as an unknown action kind
+/// is.
+fn smooth_kernel(kernel: i64) -> Result<u32, ActionError> {
     u32::try_from(kernel)
         .ok()
         .filter(|kernel| tilewright_editor_ui::sculpt::check_kernel(*kernel).is_ok())
@@ -671,7 +764,7 @@ fn smooth_kernel(kernel: i64) -> Result<u32, ProposalError> {
 /// The engine's rule for a stroke's cells (`stroke_cells` in the ui
 /// crate's session): at least one, at most [`limits::CELLS`], distinct
 /// and in increasing order.
-fn stroke_cells(cells: &[[i64; 2]]) -> Result<(), ProposalError> {
+fn stroke_cells(cells: &[[i64; 2]]) -> Result<(), ActionError> {
     if cells.len() > limits::CELLS {
         return Err(budget("a stroke has too many cells"));
     }
@@ -690,7 +783,7 @@ fn stroke_cells(cells: &[[i64; 2]]) -> Result<(), ProposalError> {
 /// [`limits::STAMP_OBJECTS`], each offset at most [`limits::STAMP_OFFSET`]
 /// either way. Too many is over a bound; none, or an offset past it, is not
 /// a stamp the engine could record.
-fn stamp_objects(objects: &[StampObject]) -> Result<(), ProposalError> {
+fn stamp_objects(objects: &[StampObject]) -> Result<(), ActionError> {
     if objects.len() > limits::STAMP_OBJECTS {
         return Err(budget("a stamp has too many objects"));
     }
@@ -707,7 +800,7 @@ fn stamp_objects(objects: &[StampObject]) -> Result<(), ProposalError> {
     }
     Ok(())
 }
-fn encode_objects(objects: &[StampObject]) -> Result<Value, ProposalError> {
+fn encode_objects(objects: &[StampObject]) -> Result<Value, ActionError> {
     stamp_objects(objects)?;
     objects
         .iter()
@@ -717,7 +810,7 @@ fn encode_objects(objects: &[StampObject]) -> Result<Value, ProposalError> {
         .collect::<Result<Vec<_>, _>>()
         .map(Value::Array)
 }
-fn encode_cells(cells: &[[i64; 2]]) -> Result<Value, ProposalError> {
+fn encode_cells(cells: &[[i64; 2]]) -> Result<Value, ActionError> {
     stroke_cells(cells)?;
     cells
         .iter()
@@ -731,8 +824,8 @@ fn encode_cells(cells: &[[i64; 2]]) -> Result<Value, ProposalError> {
 /// [`limits::FIELD_VALUE_ENTRIES`] values and
 /// [`limits::FIELD_VALUE_BYTES`] encoded, every integer within
 /// [`limits::INTEGER`].
-fn field_value(value: &Value) -> Result<(), ProposalError> {
-    fn walk(value: &Value, depth: usize) -> Result<(), ProposalError> {
+fn field_value(value: &Value) -> Result<(), ActionError> {
+    fn walk(value: &Value, depth: usize) -> Result<(), ActionError> {
         if depth > limits::FIELD_VALUE_DEPTH {
             return Err(budget("a field value is nested too deeply"));
         }
@@ -785,7 +878,7 @@ fn entries(value: &Value) -> usize {
 /// The serde form of a JSON value read by the strict reader. Depth is
 /// bounded by the reader's own limit and checked again by
 /// [`field_value`].
-fn to_serde(value: &jsonc::Value, depth: usize) -> Result<Value, ProposalError> {
+fn to_serde(value: &jsonc::Value, depth: usize) -> Result<Value, ActionError> {
     if depth > limits::FIELD_VALUE_DEPTH {
         return Err(budget("a field value is nested too deeply"));
     }
