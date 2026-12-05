@@ -170,7 +170,7 @@ change behind.
 A refusal (`"ok":false`) has `code`, a stable code; `engine`, the engine's
 own code when the engine decided the refusal (the same as `code` for an
 engine refusal, and `null` for the runner's `request.*` codes and the
-Action JSON form's `proposal.*` codes); `step`, always `null` (it named
+Action JSON form's `action.*` codes); `step`, always `null` (it named
 the proposal step a refusal concerned, and stays so replies keep their
 members); and `message`, for people (at most 4 KiB before escaping; it may
 quote world text, as data).
@@ -229,11 +229,12 @@ change was published whole whatever fitted in the reply.
 The engine's codes ([docs/ENGINE.md](ENGINE.md#refusal-codes)) come back
 as they are, for example `grant.missing`, `revision.stale`,
 `change.none`, `recovery.failed`, `history.nothing_to_undo`. An `action` that is not
-in the Action JSON form is refused with `proposal.invalid` (or
-`proposal.budget` for a string, stroke or value over its bound). These two
-names are historical, from the proposals the form was first written for;
-a rename to `action.invalid` and `action.budget` is planned with the
-removal of the review builder. `submit`, which recorded proposals, is
+in the Action JSON form is refused with `action.invalid` (or
+`action.budget` for a string, stroke or value over its bound). They were
+called `proposal.invalid` and `proposal.budget`, from the proposals the
+form was first written for, until
+[ADR 0013](../decisions/0013-no-review-step.md)'s third step renamed them;
+a client that matched the old names must match the new ones. `submit`, which recorded proposals, is
 gone: it is `request.unknown` now. Every request but `status` and `quit` can be refused
 with `session.blocked`.
 
@@ -275,8 +276,8 @@ The `edit` request's `action`, and the MCP editing server's `edit` tool's
 as the sandbox crate's `decode_action` reads it and `encode_action` writes
 it. Change-set proposals recorded steps in it until
 [ADR 0013](../decisions/0013-no-review-step.md) removed them; the form
-itself is unchanged, and so are the two refusal codes it uses
-(`proposal.invalid` and `proposal.budget`, names kept for now).
+itself is unchanged. Its two refusal codes are `action.invalid` and
+`action.budget` (formerly `proposal.invalid` and `proposal.budget`).
 
 An action is an object with a `kind` and exactly the members of that kind,
 each always present; an absent option is `null`. The one exception is a
@@ -333,7 +334,7 @@ refused (each action has one form). A `place_objects` is a stamp
 ([Stamps](ENGINE.md#stamps)): its objects are written into the action,
 never named, and each object's layer and fields come from the catalog's
 grant of its prototype, as for `place`. An editor older than a kind or
-member refuses the whole action with `proposal.invalid`.
+member refuses the whole action with `action.invalid`.
 
 A reader takes any document the strict reader accepts: whitespace, member
 order and string escapes are free. A number may be re-spelled only within
@@ -391,7 +392,7 @@ before any state, nothing on standard output, the receipt, the
 descriptors and streams the runner gets); the `tilewright-editor-sandbox`
 crate's tests (every request, the Action JSON form's round trips and
 refusals, the engine's refusals, malformed and oversized lines, hostile
-world text, an edit too large for the old review limit, cut replies, the recovery store's refusals,
+world text, an edit of a large file (past the size limit the removed review once had), cut replies, the recovery store's refusals,
 random lines that each get exactly one reply); and
 `crates/tilewright-editor-app/tests/sandbox.rs`, which provisions a
 sandbox, drives the binary over its streams, and checks that what it

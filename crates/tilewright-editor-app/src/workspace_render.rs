@@ -111,7 +111,7 @@ pub const fn thumbnail_indent(row_height: u32) -> u32 {
 /// whole physical pixels. `None` unless the row lies wholly inside the
 /// logical `clip` (the sidebar). Rows are whole, so a thumbnail is drawn
 /// whole or not at all; it never needs partial clipping and can never
-/// reach the toolbar, the review panel or the World view.
+/// reach the toolbar, the status panel or the World view.
 pub fn thumbnail_rect(ui: &WorkspaceUi, row: Rect, clip: Rect, size: (u32, u32)) -> Option<Rect> {
     let end = |start: u32, length: u32| u64::from(start) + u64::from(length);
     if row.x < clip.x
@@ -1194,7 +1194,7 @@ fn display_list(ui: &WorkspaceUi, mut identity: u32) -> Result<Vec<UiPrimitive<'
             height: ui.logical_viewport.y,
         },
         ui.logical_sidebar,
-        ui.logical_review,
+        ui.logical_details,
     ] {
         let bounds = rect(bounds);
         primitives.push(UiPrimitive::Solid {
@@ -1506,7 +1506,7 @@ mod tests {
         assert!(thumbnail_rect(&ui, row(47), clip, (24, 24)).is_none());
         assert!(thumbnail_rect(&ui, row(774), clip, (24, 24)).is_some());
         assert!(thumbnail_rect(&ui, row(775), clip, (24, 24)).is_none());
-        // Left of the sidebar is the World view or the review panel.
+        // Left of the sidebar is the World view or the status panel.
         let left = Rect { x: 950, ..row(100) };
         assert!(thumbnail_rect(&ui, left, clip, (24, 24)).is_none());
         let narrow = Rect {

@@ -293,8 +293,8 @@ fn the_road_fence_and_the_pause_refuse_typed_drafts() {
         let mut input = crate::native_input::NativeInput::new(7);
         let mut clipboard = String::new();
         // Apply and Enter are refused in the pause's own words.
-        let review = app.control(Control::ApplyDraft).unwrap_err();
-        assert_eq!(review, "rendering blocked editing: test", "{typed:?}");
+        let refusal = app.control(Control::ApplyDraft).unwrap_err();
+        assert_eq!(refusal, "rendering blocked editing: test", "{typed:?}");
         acknowledge_ui(&mut app);
         let enter = route(
             &mut app,
@@ -302,11 +302,11 @@ fn the_road_fence_and_the_pause_refuse_typed_drafts() {
             &input_key(7, Keycode::Return, false),
             &mut clipboard,
         );
-        assert_eq!(enter, Err(review.clone()), "{typed:?}");
+        assert_eq!(enter, Err(refusal.clone()), "{typed:?}");
         assert_eq!(app.tools.draft_text(), Some(typed.texts()[0]));
         assert_eq!(app.session.history().depths(), (0, 0));
         let reopen = app.control(typed.control()).unwrap_err();
-        assert_eq!(reopen, review, "{typed:?}");
+        assert_eq!(reopen, refusal, "{typed:?}");
         assert_eq!(app.tools.draft_text(), Some(typed.texts()[0]), "kept");
         assert!(app.tools.shared_draft().is_some());
     }
@@ -341,7 +341,7 @@ fn opening_a_typed_location_ends_the_pick_step() {
 /// saved changes.
 #[test]
 fn the_hand_test_steps_give_their_hints_refusals_and_saved_changes() {
-    use super::zone_manage::{press, review_has, type_text};
+    use super::zone_manage::{details_has, press, type_text};
     use super::zones::{key, sidebar_texts, zone_application};
     let (_temporary, mut app) = zone_application(|_| {});
     let attempt = |app: &mut Application, text: &str| {
@@ -378,9 +378,9 @@ fn the_hand_test_steps_give_their_hints_refusals_and_saved_changes() {
     );
     attempt(&mut app, "camp").unwrap();
     assert!(
-        review_has(&mut app, "Creates anchor camp on layer 0 at (3, 3)."),
+        details_has(&mut app, "Creates anchor camp on layer 0 at (3, 3)."),
         "{:?}",
-        app.review_lines(900)
+        app.details_lines(900)
     );
     assert_eq!(app.session.history().depths(), (2, 0));
     // A typed location.
@@ -394,9 +394,9 @@ fn the_hand_test_steps_give_their_hints_refusals_and_saved_changes() {
     );
     attempt(&mut app, "main 0, 5, 5").unwrap();
     assert!(
-        review_has(&mut app, "gate_west now leads to main, layer 0, (5, 5)"),
+        details_has(&mut app, "gate_west now leads to main, layer 0, (5, 5)"),
         "{:?}",
-        app.review_lines(900)
+        app.details_lines(900)
     );
     assert!(app.session.history().pending().is_none());
     assert_eq!(app.session.history().depths(), (3, 0));
@@ -644,7 +644,7 @@ fn a_refused_draft_stays_open_with_its_refusal_also_when_left_by_a_press() {
     // says so and the details give it.
     app.notice = Some(reason.into());
     assert_eq!(app.status_label(), "Input not applied. Details below.");
-    assert!(app.review_lines(4000).iter().any(|line| line == reason));
+    assert!(app.details_lines(4000).iter().any(|line| line == reason));
 }
 
 /// A draft the engine refuses (a move off the view) is refused in the

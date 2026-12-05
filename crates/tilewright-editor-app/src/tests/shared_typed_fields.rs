@@ -332,8 +332,8 @@ fn the_road_fence_and_the_pause_refuse_typed_fields() {
         let mut input = crate::native_input::NativeInput::new(7);
         let mut clipboard = String::new();
         // Apply and Enter are refused in the pause's own words.
-        let review = app.control(Control::ApplyDraft).unwrap_err();
-        assert_eq!(review, "rendering blocked editing: test", "{scalar:?}");
+        let refusal = app.control(Control::ApplyDraft).unwrap_err();
+        assert_eq!(refusal, "rendering blocked editing: test", "{scalar:?}");
         acknowledge_ui(&mut app);
         let enter = route(
             &mut app,
@@ -341,11 +341,11 @@ fn the_road_fence_and_the_pause_refuse_typed_fields() {
             &input_key(7, Keycode::Return, false),
             &mut clipboard,
         );
-        assert_eq!(enter, Err(review.clone()), "{scalar:?}");
+        assert_eq!(enter, Err(refusal.clone()), "{scalar:?}");
         assert_eq!(app.tools.draft_text(), Some(scalar.texts()[0]));
         assert_eq!(app.session.history().depths(), (0, 0));
         let reopen = app.control(scalar.control()).unwrap_err();
-        assert_eq!(reopen, review, "{scalar:?}");
+        assert_eq!(reopen, refusal, "{scalar:?}");
         assert_eq!(app.tools.draft_text(), Some(scalar.texts()[0]), "kept");
         assert!(app.tools.shared_draft().is_some());
     }

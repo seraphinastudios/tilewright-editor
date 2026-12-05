@@ -8,7 +8,7 @@
 //! step or draft ending when it would go stale.
 use super::acknowledge_ui;
 use super::anchors::{bounds, click_object, click_tile, has};
-use super::zone_manage::{all_texts, enter, press, review_has, row_enabled, type_text};
+use super::zone_manage::{all_texts, details_has, enter, press, row_enabled, type_text};
 use super::zones::{key, route, sidebar_texts, zone_application};
 use crate::prototype::Application;
 use crate::workspace_ui::Control;
@@ -78,7 +78,7 @@ fn retarget_to_an_anchor_from_the_list_through_sdl_events_is_one_saved_change() 
     assert!(app.session.history().pending().is_none());
     assert_eq!(app.session.history().depths(), (1, 0));
     assert_eq!(app.tools.portal_step(), None, "a choice ends the list");
-    assert!(review_has(
+    assert!(details_has(
         &mut app,
         "gate_east now leads to anchor lookout (main, layer 0, (-2, 0)); it led to anchor arrival (main, layer 0, (7, 3))."
     ));
@@ -131,11 +131,11 @@ fn a_tile_click_in_the_pick_step_sets_a_location_and_warns_without_blocking() {
     assert_eq!(app.session.history().depths(), (1, 0));
     assert_eq!(selected(&app).as_deref(), Some("gate_west"));
     assert!(!app.tools.portal_picking());
-    assert!(review_has(
+    assert!(details_has(
         &mut app,
         "gate_west now leads to main, layer 0, (4, 3); it led to main, layer 0, (-2, 2)."
     ));
-    assert!(!review_has(&mut app, "Warning:"));
+    assert!(!details_has(&mut app, "Warning:"));
     // Z undoes it.
     acknowledge_ui(&mut app);
     route(&mut app, &key(Keycode::Z)).unwrap();
@@ -144,7 +144,7 @@ fn a_tile_click_in_the_pick_step_sets_a_location_and_warns_without_blocking() {
     // all the same.
     press(&mut app, &Control::PortalPick);
     click_tile(&mut app, 6, 4);
-    assert!(review_has(
+    assert!(details_has(
         &mut app,
         "Warning: gate_west's portal target has no ground on the floor grid"
     ));
@@ -160,7 +160,7 @@ fn a_tile_click_in_the_pick_step_sets_a_location_and_warns_without_blocking() {
     // Clear it: one remove; the portal badge leaves the gate's tile.
     assert!(app.anchor_view().portal_tiles.contains(&[0, 3]));
     press(&mut app, &Control::PortalClear);
-    assert!(review_has(
+    assert!(details_has(
         &mut app,
         "gate_west no longer has a portal; it led to main, layer 0, (6, 4)."
     ));
@@ -209,7 +209,7 @@ fn a_typed_location_is_checked_in_the_draft_and_saved_as_one_change() {
     assert!(app.session.history().pending().is_none());
     assert_eq!(app.session.history().depths(), (1, 0));
     assert!(app.tools.portal_draft().is_none());
-    assert!(review_has(
+    assert!(details_has(
         &mut app,
         "gate_west now leads to main, layer 0, (5, 5)"
     ));

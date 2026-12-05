@@ -186,7 +186,7 @@ mod tests {
         let with_path = action.replace("\"kind\"", "\"path\":\"/etc/passwd\",\"kind\"");
         let refused =
             read(format!(r#"{{"request":"edit","action":{with_path}}}"#).as_bytes()).unwrap_err();
-        assert_eq!(refused.code, "proposal.invalid");
+        assert_eq!(refused.code, "action.invalid");
     }
 
     #[test]
@@ -227,10 +227,10 @@ mod tests {
                 b"{\"request\":\"edit\",\"action\":{},\"x\":1}",
                 "request.invalid",
             ),
-            (b"{\"request\":\"edit\",\"action\":{}}", "proposal.invalid"),
+            (b"{\"request\":\"edit\",\"action\":{}}", "action.invalid"),
             (
                 b"{\"request\":\"edit\",\"action\":{\"kind\":\"accept\"}}",
-                "proposal.invalid",
+                "action.invalid",
             ),
             (b"{\"request\":\"\xff\"}", "request.not_utf8"),
         ] {

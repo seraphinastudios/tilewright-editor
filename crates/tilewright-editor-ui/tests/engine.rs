@@ -3,17 +3,13 @@
 
 //! The engine boundary that every front end relies on: the actor reaches
 //! every transaction, every edit is addressed without the frame selection
-//! and publishes in its dispatch, every refusal carries its code, and the
-//! summary of a prepared change is bounded.
+//! and publishes in its dispatch, and every refusal carries its code.
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, fs, path::Path};
 use tilewright_editor_commands::{History, RecoveryStore};
 use tilewright_editor_document::WorldDocument;
 use tilewright_editor_preview::{PreviewLimits, SelectionKey, loader};
 use tilewright_editor_testkit::fixture_world;
-use tilewright_editor_ui::review::{
-    ChangeKind, MAXIMUM_REVIEW_FILES, PendingSummary, REVIEW_LIMIT_MESSAGE, Review,
-};
 use tilewright_editor_ui::stamp::StampObject;
 use tilewright_editor_ui::uid::SeededUidSource;
 use tilewright_editor_ui::{Action, Actor, PortalTarget, RefusalCode, Session, SessionPhase};
@@ -491,9 +487,9 @@ fn a_redo_keeps_the_edits_actor_and_an_undo_records_none() {
     assert_eq!(session.history().depths(), (0, 1));
 }
 
-/// A fixture whose `marker_1` label is too large for a complete review,
-/// and the edit of that label.
-fn oversized_review() -> (tempfile::TempDir, Session, Action) {
+/// A fixture whose `marker_1` label is 70,000 bytes long, and the edit of
+/// that label.
+fn oversized_label() -> (tempfile::TempDir, Session, Action) {
     let dir = fixture_with(|root| {
         edit_json(root, "profile/schema/object.jsonc", |schema| {
             schema["fields"]["label"]["max_length"] = Value::from(80_000);
@@ -513,31 +509,14 @@ fn oversized_review() -> (tempfile::TempDir, Session, Action) {
 }
 
 #[test]
-fn an_edit_too_large_for_a_complete_review_is_published() {
-    let (dir, mut session, action) = oversized_review();
+fn an_edit_of_a_large_file_is_published() {
+    let (dir, mut session, action) = oversized_label();
     let original = fs::read(dir.path().join(CHUNK)).unwrap();
-    let base = revision(&session);
-    let (complete, first, summary_complete, files) = session
-        .dry_run(action.clone(), |prepared| {
-            let review = Review::of(Some(prepared.change), prepared.notes);
-            let summary = PendingSummary::of(base, prepared.change, &review, prepared.notes);
-            (
-                review.complete,
-                review.lines[0].clone(),
-                summary.complete,
-                summary.files.len(),
-            )
-        })
-        .unwrap();
-    assert!(!complete);
-    assert_eq!(first, REVIEW_LIMIT_MESSAGE);
-    assert!(!summary_complete);
-    assert_eq!(files, 1);
     // Publishing is checked on Linux only; elsewhere World refuses it.
     if !cfg!(target_os = "linux") {
         return;
     }
-    // There is no review gate: the edit publishes as any other.
+    // There is no size gate: the edit publishes as any other.
     let mut records = Records::default();
     session.dispatch(action, &mut records).unwrap();
     assert_eq!(records.inverses.len(), 1);
@@ -547,9 +526,10 @@ fn an_edit_too_large_for_a_complete_review_is_published() {
 }
 
 #[test]
-fn the_summary_of_a_prepared_change_reports_files_review_warnings_and_revisions() {
+fn a_dry_run_shows_the_prepared_files_result_and_notes_and_publishes_nothing() {
     let dir = fixture_with(|_| {});
     let mut session = open(dir.path(), AGENT_ACTOR);
+    let original = fs::read(dir.path().join(CHUNK)).unwrap();
     let base = revision(&session);
     let action = Action::Remove {
         uid: "marker_2".into(),
@@ -557,25 +537,20 @@ fn the_summary_of_a_prepared_change_reports_files_review_warnings_and_revisions(
     };
     session
         .dry_run(action, |prepared| {
-            let review = Review::of(Some(prepared.change), prepared.notes);
-            let summary = PendingSummary::of(base, prepared.change, &review, prepared.notes);
-            assert_eq!(summary.base, base);
-            assert_eq!(summary.result, prepared.change.world().source_digest());
-            assert_ne!(summary.result, base);
-            assert_eq!(summary.files.len(), 1);
-            assert_eq!(summary.files_omitted, 0);
-            let file = summary.files[0];
-            assert_eq!(file.path, CHUNK);
-            assert_eq!(file.kind, ChangeKind::Modified);
-            assert!(file.after_bytes.unwrap() < file.before_bytes.unwrap());
-            assert!(summary.complete);
-            assert_eq!(summary.review, &review);
-            assert_eq!(summary.warnings, prepared.notes);
-            assert!(!summary.warnings.is_empty());
-            assert_eq!(summary.warnings_omitted, 0);
-            assert!(summary.files.len() <= MAXIMUM_REVIEW_FILES);
+            let result = prepared.change.world().source_digest();
+            assert_ne!(result, base);
+            let files: Vec<_> = prepared.change.changed().collect();
+            assert_eq!(files.len(), 1);
+            assert_eq!(files[0].path, CHUNK);
+            let (before, after) = (files[0].before.as_ref(), files[0].after.as_ref());
+            assert!(after.unwrap().len() < before.unwrap().len());
+            assert!(!prepared.notes.is_empty());
         })
         .unwrap();
+    assert_eq!(revision(&session), base);
+    assert_eq!(fs::read(dir.path().join(CHUNK)).unwrap(), original);
+    assert!(session.notes().is_empty());
+    assert!(session.history().pending().is_none());
 }
 
 /// Dispatch `action` and expect a refusal with `code`.

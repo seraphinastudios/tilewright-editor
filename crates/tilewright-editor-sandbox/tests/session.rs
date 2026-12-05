@@ -271,7 +271,7 @@ fn engine_and_runner_refusals_name_their_source() {
     assert_eq!(runner["engine"], Value::Null);
     assert_eq!(runner["step"], Value::Null);
     let codec = driver.edit(json!({"kind": "move"}));
-    refused(&codec, "proposal.invalid");
+    refused(&codec, "action.invalid");
     assert_eq!(codec["engine"], Value::Null);
     let unknown = driver.simple("accept");
     refused(&unknown, "request.unknown");
@@ -327,7 +327,7 @@ fn malformed_oversized_and_unknown_lines_each_get_one_refusal_and_serving_goes_o
             json!("request.unknown"),
             json!("request.unknown"),
             json!("request.invalid"),
-            json!("proposal.invalid"),
+            json!("action.invalid"),
             json!("request.too_large"),
             Value::Null,
             json!("request.not_utf8"),

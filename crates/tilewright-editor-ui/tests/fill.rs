@@ -11,7 +11,6 @@ use tilewright_editor_commands::{History, RecoveryStore};
 use tilewright_editor_document::WorldDocument;
 use tilewright_editor_preview::{PreviewLimits, loader};
 use tilewright_editor_testkit::fixture_world;
-use tilewright_editor_ui::review::{MAXIMUM_REVIEW_BYTES, MAXIMUM_REVIEW_FILES, Review};
 use tilewright_editor_ui::{Action, Actor, RefusalCode, Session, fill};
 
 const EAST: &str = "planes/main/layers/0/0_0.jsonc";
@@ -396,16 +395,10 @@ fn a_fill_across_chunks_is_one_step_with_one_inverse_and_undoes_whole() {
     assert!(changes.iter().any(|&[x, _]| x < 0) && changes.iter().any(|&[x, _]| x >= 0));
     // Nothing is written or prepared by working out the changes.
     assert!(session.history().pending().is_none());
-    let (files, complete) = session
-        .dry_run(action.clone(), |prepared| {
-            (
-                prepared.change.changed().count(),
-                Review::of(Some(prepared.change), prepared.notes).complete,
-            )
-        })
+    let files = session
+        .dry_run(action.clone(), |prepared| prepared.change.changed().count())
         .unwrap();
     assert_eq!(files, 2);
-    assert!(complete);
     assert_eq!(
         (fs::read(&east).unwrap(), fs::read(&west).unwrap()),
         original
@@ -619,7 +612,7 @@ fn full_view(root: &Path) {
 }
 
 #[test]
-fn a_full_view_replace_fits_the_stroke_cap_and_the_review() {
+fn a_full_view_replace_fits_the_stroke_cap() {
     let (_dir, mut session) = fixture_with(full_view);
     for contiguous in [true, false] {
         let action = fill_action(&session, [63, 63], "sand", contiguous);
@@ -633,13 +626,6 @@ fn a_full_view_replace_fits_the_stroke_cap_and_the_review() {
                 let change = prepared.change;
                 assert_eq!(prepared_cells(change.sealed()), changes);
                 assert_eq!(change.changed().count(), 4);
-                // Measured: four changed chunk files, each excerpt well
-                // inside the review's budget, so the review is complete.
-                assert!(change.changed().count() <= MAXIMUM_REVIEW_FILES);
-                let review = Review::of(Some(change), prepared.notes);
-                let shown: usize = review.lines.iter().map(String::len).sum();
-                assert!(shown < MAXIMUM_REVIEW_BYTES, "{shown}");
-                assert!(review.complete);
             })
             .unwrap();
     }

@@ -979,8 +979,8 @@ fn a_paused_string_field_apply_says_why() {
         "test",
     ));
     acknowledge_ui(&mut app);
-    let review = app.control(Control::ApplyDraft).unwrap_err();
-    assert_eq!(review, "rendering blocked editing: test");
+    let refusal = app.control(Control::ApplyDraft).unwrap_err();
+    assert_eq!(refusal, "rendering blocked editing: test");
     let mut input = crate::native_input::NativeInput::new(7);
     acknowledge_ui(&mut app);
     let enter = route(
@@ -989,7 +989,7 @@ fn a_paused_string_field_apply_says_why() {
         &input_key(7, Keycode::Return, false),
         &mut String::new(),
     );
-    assert_eq!(enter, Err(review.clone()));
+    assert_eq!(enter, Err(refusal.clone()));
     assert_eq!(app.tools.draft_text(), Some("Open trail"));
     assert!(app.tools.shared_draft().is_some());
     assert_eq!(app.session.history().depths(), (0, 0));
@@ -999,7 +999,7 @@ fn a_paused_string_field_apply_says_why() {
 /// text and releases its focus.
 #[test]
 fn a_paused_palette_filter_enter_keeps_its_text() {
-    for review in [true, false] {
+    for by_button in [true, false] {
         let (_temporary, mut app) = filtering((960, 640), 1, |app| {
             app.tools.input("la").unwrap();
         });
@@ -1008,7 +1008,7 @@ fn a_paused_palette_filter_enter_keeps_its_text() {
             "test",
         ));
         acknowledge_ui(&mut app);
-        if review {
+        if by_button {
             app.control(Control::ApplyDraft).unwrap();
         } else {
             let mut input = crate::native_input::NativeInput::new(7);
@@ -1412,8 +1412,8 @@ fn the_road_fence_and_the_pause_refuse_zone_drafts() {
             "test",
         ));
         acknowledge_ui(&mut zoned_app);
-        let review = zoned_app.control(Control::ApplyDraft).unwrap_err();
-        assert_eq!(review, "rendering blocked editing: test", "{draft:?}");
+        let refusal = zoned_app.control(Control::ApplyDraft).unwrap_err();
+        assert_eq!(refusal, "rendering blocked editing: test", "{draft:?}");
         let mut input = crate::native_input::NativeInput::new(7);
         acknowledge_ui(&mut zoned_app);
         let enter = route(
@@ -1422,18 +1422,18 @@ fn the_road_fence_and_the_pause_refuse_zone_drafts() {
             &input_key(7, Keycode::Return, false),
             &mut String::new(),
         );
-        assert_eq!(enter, Err(review.clone()), "{draft:?}");
+        assert_eq!(enter, Err(refusal.clone()), "{draft:?}");
         assert_eq!(zoned_app.tools.zone_draft(), Some(draft));
         assert_eq!(zoned_app.tools.draft_text(), Some("Open meadow"));
         assert_eq!(zoned_app.session.history().depths(), (0, 0));
-        last = Some((temporary, zoned_app, review));
+        last = Some((temporary, zoned_app, refusal));
     }
-    let (_temporary, mut app, review) = last.unwrap();
+    let (_temporary, mut app, refusal) = last.unwrap();
     let refusals: Vec<_> = [ZoneDraft::Name, ZoneDraft::Create]
         .into_iter()
         .map(|draft| open_zone(&mut app, draft).unwrap_err())
         .collect();
-    assert_eq!(refusals, [review.clone(), review.clone()]);
+    assert_eq!(refusals, [refusal.clone(), refusal.clone()]);
     assert_eq!(app.tools.draft_text(), Some("Open meadow"), "kept");
 }
 

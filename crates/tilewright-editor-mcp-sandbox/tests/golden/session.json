@@ -272,7 +272,7 @@
     "structuredContent": {
       "ok": false,
       "request": "edit",
-      "code": "proposal.invalid",
+      "code": "action.invalid",
       "engine": null,
       "step": null,
       "message": "the action is not in the Action JSON form: unknown action kind",

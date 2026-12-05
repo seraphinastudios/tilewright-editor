@@ -469,7 +469,7 @@ fn a_zone_drag_through_sdl_events_is_one_saved_change() {
         .collect();
     assert_eq!(cells, preview);
     assert!(
-        app.review_lines(900)
+        app.details_lines(900)
             .iter()
             .any(|line| line.contains("Zones: 6 tiles move to meadow.pond (Quiet meadow)."))
     );

@@ -77,7 +77,7 @@ fn an_agent_raises_and_lowers_heights_and_tile_shows_them() {
     // 0 is not an amount.
     client
         .edit(json!({"kind": "adjust_heights", "plane": "main", "layer": 0, "cells": cells, "amount": 0}))
-        .refused("proposal.invalid");
+        .refused("action.invalid");
     assert_eq!(client.simple("status").ok()["state"]["undo"], 2);
 }
 
@@ -113,7 +113,7 @@ fn an_agent_flattens_heights_to_a_target_in_the_range() {
         .refused("grant.missing");
     client
         .edit(json!({"kind": "flatten_heights", "plane": "main", "layer": 0, "cells": cells, "target": 1025}))
-        .refused("proposal.invalid");
+        .refused("action.invalid");
     // The range's end, written as a whole number in floating point.
     client
         .edit(json!({"kind": "flatten_heights", "plane": "main", "layer": 0, "cells": [[0, 0], [1, 0]], "target": -4.0}))
@@ -141,7 +141,7 @@ fn an_agent_smooths_heights_toward_their_neighbours() {
     for kernel in [json!(2), json!(0), json!("1"), json!(null)] {
         client
             .edit(json!({"kind": "smooth_heights", "plane": "main", "layer": 0, "cells": cells, "kernel": kernel}))
-            .refused("proposal.invalid");
+            .refused("action.invalid");
     }
     client
         .edit(json!({"kind": "smooth_heights", "plane": "main", "layer": 0, "cells": [[3, 2], [3, 3]], "kernel": 1.0}))
@@ -197,7 +197,7 @@ fn an_agent_keeps_a_raise_walkable_when_it_asks() {
     // Not a member of other kinds.
     client
         .edit(json!({"kind": "paint_stroke", "plane": "main", "layer": 0, "grid": "floor", "cells": [[0, 0]], "proto": "sand", "walkable": false}))
-        .refused("proposal.invalid");
+        .refused("action.invalid");
     assert_eq!(client.simple("status").ok()["state"]["undo"], 1);
 }
 

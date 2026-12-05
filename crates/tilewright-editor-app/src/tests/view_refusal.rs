@@ -70,7 +70,7 @@ fn current(app: &Application) -> bool {
 
 fn details(app: &mut Application) -> String {
     // Lines are wrapped at spaces: joined with one they read whole.
-    app.review_lines(620)
+    app.details_lines(620)
         .join(" ")
         .split_whitespace()
         .collect::<Vec<_>>()

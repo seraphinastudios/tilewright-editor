@@ -92,8 +92,10 @@ fn choose(app: &mut Application, zone: &str) {
         Some(&ZoneChoice::Zone(zone.into()))
     );
 }
-pub(super) fn review_has(app: &mut Application, line: &str) -> bool {
-    app.review_lines(900).iter().any(|text| text.contains(line))
+pub(super) fn details_has(app: &mut Application, line: &str) -> bool {
+    app.details_lines(900)
+        .iter()
+        .any(|text| text.contains(line))
 }
 
 #[test]
@@ -163,7 +165,7 @@ fn a_display_name_edit_through_sdl_events_is_one_saved_change() {
     enter(&mut app);
     assert!(app.tools.draft_text().is_none());
     assert!(app.session.history().pending().is_none());
-    assert!(review_has(
+    assert!(details_has(
         &mut app,
         "Renames zone meadow from 'Quiet meadow' to 'Open meadow'."
     ));
@@ -188,7 +190,7 @@ fn a_display_name_edit_through_sdl_events_is_one_saved_change() {
     route(&mut app, &key(Keycode::Backspace)).unwrap();
     assert_eq!(app.tools.draft_text(), Some(""));
     enter(&mut app);
-    assert!(review_has(
+    assert!(details_has(
         &mut app,
         "Removes the display name 'Open meadow' of zone meadow"
     ));
@@ -241,7 +243,7 @@ fn the_parent_list_leaves_out_the_zone_and_its_descendants() {
     );
     press(&mut app, &Control::ZoneParent(Some("path".into())));
     assert!(!app.tools.parent_choices_open(), "a choice closes the list");
-    assert!(review_has(&mut app, "Moves zone meadow.pond under path."));
+    assert!(details_has(&mut app, "Moves zone meadow.pond under path."));
     let text = fs::read_to_string(&path).unwrap();
     assert!(text.contains("\"parent\": \"path\""), "{text}");
     assert_eq!(
@@ -251,7 +253,7 @@ fn the_parent_list_leaves_out_the_zone_and_its_descendants() {
     // Back to the top level.
     press(&mut app, &Control::ZoneParents);
     press(&mut app, &Control::ZoneParent(None));
-    assert!(review_has(
+    assert!(details_has(
         &mut app,
         "Makes zone meadow.pond a top-level zone."
     ));
@@ -291,7 +293,7 @@ fn a_new_zone_is_typed_saved_painted_and_deleted_once_unused() {
     acknowledge_ui(&mut app);
     type_text(&mut app, "path.bridge Old bridge");
     enter(&mut app);
-    assert!(review_has(
+    assert!(details_has(
         &mut app,
         "Creates zone path.bridge under path, named 'Old bridge'."
     ));
@@ -354,7 +356,7 @@ fn a_new_zone_is_typed_saved_painted_and_deleted_once_unused() {
     route(&mut app, &key(Keycode::Z)).unwrap();
     assert!(all_texts(&mut app).contains(&"Delete zone (unused)".to_owned()));
     press(&mut app, &Control::ZoneDelete);
-    assert!(review_has(&mut app, "Deletes unused zone path.bridge."));
+    assert!(details_has(&mut app, "Deletes unused zone path.bridge."));
     assert_eq!(fs::read(&path).unwrap(), original);
     assert_eq!(app.recovery.records().len(), 6);
     tilewright_source::load(&temporary.path().join("world")).unwrap();
@@ -494,7 +496,7 @@ fn switching_zones_ends_an_open_zone_draft_and_the_next_edit_targets_the_new_zon
     acknowledge_ui(&mut app);
     type_text(&mut app, "Wide path");
     enter(&mut app);
-    assert!(review_has(
+    assert!(details_has(
         &mut app,
         "Renames zone path from 'Stone path' to 'Wide path'."
     ));
