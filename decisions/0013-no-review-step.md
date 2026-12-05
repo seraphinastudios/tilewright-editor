@@ -132,6 +132,40 @@ These are easy to revisit.
   nothing produces now; and the rename of `proposal.invalid` and
   `proposal.budget` to `action.*`.
 
+## Coordinator decisions for pull request 3, 2026-12-05
+
+These are easy to revisit.
+
+- **`proposal.invalid` and `proposal.budget` are renamed `action.invalid`
+  and `action.budget`.** This is a wire change: the sandbox runner's and
+  the MCP editing server's refusals of an action not in the Action JSON
+  form, or over a bound, carry the new codes, and a client that matched
+  the old ones must match the new ones. Nothing else about those
+  refusals changes.
+- **The review builder goes whole.** `review.rs` (`Review`,
+  `PendingSummary`, the review limits and the source excerpt it built)
+  had no user left; nothing of it moves. The status line's notes and
+  warnings are the engine's `Session::notes`, which never used it, and
+  the runner bounds its `warnings` member itself. Tests that tested only
+  the builder go; the engine tests that used it keep what is still real
+  (a large edit publishes; a dry run shows the prepared files, result
+  and notes and publishes nothing).
+- **`pending.exists`, `pending.none` and `review.incomplete` are gone.**
+  History's `NothingPrepared` stays, since History's own prepare and
+  commit can still be called out of order, but the session prepares every
+  step it commits in the same dispatch, so it maps to
+  `internal.unexpected`.
+- **`History::pending()` stays.** Each dispatch reads the prepared change
+  through it between preparation and publication (its notes, the
+  change.none rule and the check), and a blocked session shows the change
+  it kept with it.
+- **The desktop's status panel is named for what it is.** Its internals
+  that were still called "review" (the panel's rectangle, its scroll,
+  its lines) are now "details", and its drawing function is
+  `status_panel`. The second preparation of the shared text field after a
+  layout pass is gone: that pass changes only the toolbar banner and the
+  status words, never the field's row.
+
 ## Not decided here
 
 How a sandbox becomes a git worktree, how the difference is shown to a

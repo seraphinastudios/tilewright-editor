@@ -230,7 +230,7 @@ fn actions_that_are_not_edits_have_no_form() {
         Action::Reopen,
     ] {
         let error = encode_action(&action).unwrap_err();
-        assert_eq!(error.code(), RefusalCode::ProposalInvalid, "{action:?}");
+        assert_eq!(error.code(), RefusalCode::ActionInvalid, "{action:?}");
     }
 }
 
@@ -306,31 +306,31 @@ fn values_outside_the_bounds_are_refused_when_writing() {
         deep = json!([deep]);
     }
     let cases = [
-        (moved(MAX + 1), RefusalCode::ProposalInvalid),
-        (moved(i64::MIN), RefusalCode::ProposalInvalid),
-        (filled(MAX + 1, 0, "t"), RefusalCode::ProposalInvalid),
-        (filled(0, -MAX - 1, "t"), RefusalCode::ProposalInvalid),
-        (filled(0, 0, "nul \u{0}"), RefusalCode::ProposalInvalid),
+        (moved(MAX + 1), RefusalCode::ActionInvalid),
+        (moved(i64::MIN), RefusalCode::ActionInvalid),
+        (filled(MAX + 1, 0, "t"), RefusalCode::ActionInvalid),
+        (filled(0, -MAX - 1, "t"), RefusalCode::ActionInvalid),
+        (filled(0, 0, "nul \u{0}"), RefusalCode::ActionInvalid),
         (
             filled(0, 0, &"t".repeat(limits::TEXT_BYTES + 1)),
-            RefusalCode::ProposalBudget,
+            RefusalCode::ActionBudget,
         ),
         (
             scattered(vec![[MAX + 1, 0]], "s"),
-            RefusalCode::ProposalInvalid,
+            RefusalCode::ActionInvalid,
         ),
-        (scattered(vec![], "s"), RefusalCode::ProposalInvalid),
+        (scattered(vec![], "s"), RefusalCode::ActionInvalid),
         (
             scattered(vec![[1, 0], [0, 0]], "s"),
-            RefusalCode::ProposalInvalid,
+            RefusalCode::ActionInvalid,
         ),
         (
             scattered(vec![[0, 0]], "nul \u{0}"),
-            RefusalCode::ProposalInvalid,
+            RefusalCode::ActionInvalid,
         ),
         (
             scattered(vec![[0, 0]], &"s".repeat(limits::TEXT_BYTES + 1)),
-            RefusalCode::ProposalBudget,
+            RefusalCode::ActionBudget,
         ),
         (
             scattered(
@@ -339,28 +339,28 @@ fn values_outside_the_bounds_are_refused_when_writing() {
                     .collect(),
                 "s",
             ),
-            RefusalCode::ProposalBudget,
+            RefusalCode::ActionBudget,
         ),
-        (raised(0), RefusalCode::ProposalInvalid),
-        (raised(1025), RefusalCode::ProposalInvalid),
-        (raised(-1025), RefusalCode::ProposalInvalid),
-        (raised(i32::MIN), RefusalCode::ProposalInvalid),
-        (flattened(1025), RefusalCode::ProposalInvalid),
-        (flattened(-1025), RefusalCode::ProposalInvalid),
-        (flattened(i32::MAX), RefusalCode::ProposalInvalid),
-        (flattened(i32::MIN), RefusalCode::ProposalInvalid),
-        (smoothed(0), RefusalCode::ProposalInvalid),
-        (smoothed(2), RefusalCode::ProposalInvalid),
-        (smoothed(u32::MAX), RefusalCode::ProposalInvalid),
-        (field(json!(u64::MAX)), RefusalCode::ProposalInvalid),
+        (raised(0), RefusalCode::ActionInvalid),
+        (raised(1025), RefusalCode::ActionInvalid),
+        (raised(-1025), RefusalCode::ActionInvalid),
+        (raised(i32::MIN), RefusalCode::ActionInvalid),
+        (flattened(1025), RefusalCode::ActionInvalid),
+        (flattened(-1025), RefusalCode::ActionInvalid),
+        (flattened(i32::MAX), RefusalCode::ActionInvalid),
+        (flattened(i32::MIN), RefusalCode::ActionInvalid),
+        (smoothed(0), RefusalCode::ActionInvalid),
+        (smoothed(2), RefusalCode::ActionInvalid),
+        (smoothed(u32::MAX), RefusalCode::ActionInvalid),
+        (field(json!(u64::MAX)), RefusalCode::ActionInvalid),
         (
             field(json!({"a": ["nul \u{0}"]})),
-            RefusalCode::ProposalInvalid,
+            RefusalCode::ActionInvalid,
         ),
-        (field(json!({"nul \u{0}": 1})), RefusalCode::ProposalInvalid),
+        (field(json!({"nul \u{0}": 1})), RefusalCode::ActionInvalid),
         (
             field(json!(vec![0; limits::FIELD_VALUE_ENTRIES])),
-            RefusalCode::ProposalBudget,
+            RefusalCode::ActionBudget,
         ),
         (
             field(Value::Object(
@@ -368,9 +368,9 @@ fn values_outside_the_bounds_are_refused_when_writing() {
                     .map(|key| (key.to_string(), json!(0)))
                     .collect(),
             )),
-            RefusalCode::ProposalBudget,
+            RefusalCode::ActionBudget,
         ),
-        (stroke(0), RefusalCode::ProposalInvalid),
+        (stroke(0), RefusalCode::ActionInvalid),
         (
             Action::PaintZones {
                 plane: "p".into(),
@@ -379,7 +379,7 @@ fn values_outside_the_bounds_are_refused_when_writing() {
                 zone: None,
                 expected: revision,
             },
-            RefusalCode::ProposalInvalid,
+            RefusalCode::ActionInvalid,
         ),
         (
             Action::PaintZones {
@@ -389,28 +389,28 @@ fn values_outside_the_bounds_are_refused_when_writing() {
                 zone: None,
                 expected: revision,
             },
-            RefusalCode::ProposalInvalid,
+            RefusalCode::ActionInvalid,
         ),
         (
             Action::Remove {
                 uid: "nul \u{0}".into(),
                 expected: revision,
             },
-            RefusalCode::ProposalInvalid,
+            RefusalCode::ActionInvalid,
         ),
-        (field(json!([MAX + 1])), RefusalCode::ProposalInvalid),
-        (field(deep), RefusalCode::ProposalBudget),
+        (field(json!([MAX + 1])), RefusalCode::ActionInvalid),
+        (field(deep), RefusalCode::ActionBudget),
         (
             field(json!("x".repeat(limits::FIELD_VALUE_BYTES))),
-            RefusalCode::ProposalBudget,
+            RefusalCode::ActionBudget,
         ),
-        (stroke(limits::CELLS + 1), RefusalCode::ProposalBudget),
+        (stroke(limits::CELLS + 1), RefusalCode::ActionBudget),
         (
             Action::Remove {
                 uid: "x".repeat(limits::TEXT_BYTES + 1),
                 expected: revision,
             },
-            RefusalCode::ProposalBudget,
+            RefusalCode::ActionBudget,
         ),
         (
             Action::RenameZone {
@@ -419,7 +419,7 @@ fn values_outside_the_bounds_are_refused_when_writing() {
                 name: Some("x".repeat(limits::TEXT_BYTES + 1)),
                 expected: revision,
             },
-            RefusalCode::ProposalBudget,
+            RefusalCode::ActionBudget,
         ),
     ];
     for (action, code) in cases {
@@ -635,7 +635,7 @@ fn reading_refuses_every_other_form() {
         "\"move\"".into(),
     ];
     for text in &invalid {
-        assert_eq!(read(text), Err(RefusalCode::ProposalInvalid), "{text}");
+        assert_eq!(read(text), Err(RefusalCode::ActionInvalid), "{text}");
     }
     let mut deep = json!(1);
     for _ in 0..=limits::FIELD_VALUE_DEPTH {
@@ -656,7 +656,7 @@ fn reading_refuses_every_other_form() {
     for text in &over {
         assert_eq!(
             read(text),
-            Err(RefusalCode::ProposalBudget),
+            Err(RefusalCode::ActionBudget),
             "{}",
             &text[..80]
         );
@@ -702,30 +702,30 @@ fn a_stamp_round_trips_at_its_bounds_and_refuses_every_other_form() {
     ));
     // The writer refuses what the engine would never record.
     for (action, code) in [
-        (stamped(0, Vec::new()), RefusalCode::ProposalInvalid),
+        (stamped(0, Vec::new()), RefusalCode::ActionInvalid),
         (
             stamped(0, vec![member("m", [0, 0]); limits::STAMP_OBJECTS + 1]),
-            RefusalCode::ProposalBudget,
+            RefusalCode::ActionBudget,
         ),
         (
             stamped(0, vec![member("m", [edge + 1, 0])]),
-            RefusalCode::ProposalInvalid,
+            RefusalCode::ActionInvalid,
         ),
         (
             stamped(0, vec![member("m", [0, i64::MIN])]),
-            RefusalCode::ProposalInvalid,
+            RefusalCode::ActionInvalid,
         ),
         (
             stamped(MAX + 1, vec![member("m", [0, 0])]),
-            RefusalCode::ProposalInvalid,
+            RefusalCode::ActionInvalid,
         ),
         (
             stamped(0, vec![member("nul \u{0}", [0, 0])]),
-            RefusalCode::ProposalInvalid,
+            RefusalCode::ActionInvalid,
         ),
         (
             stamped(0, vec![member(&"x".repeat(limits::TEXT_BYTES + 1), [0, 0])]),
-            RefusalCode::ProposalBudget,
+            RefusalCode::ActionBudget,
         ),
     ] {
         let text = format!("{action:?}");
@@ -793,7 +793,7 @@ fn a_stamp_round_trips_at_its_bounds_and_refuses_every_other_form() {
         with("kind", json!("place")),
     ];
     for text in &invalid {
-        assert_eq!(read(text), Err(RefusalCode::ProposalInvalid), "{text}");
+        assert_eq!(read(text), Err(RefusalCode::ActionInvalid), "{text}");
     }
     let over = [
         with(
@@ -811,7 +811,7 @@ fn a_stamp_round_trips_at_its_bounds_and_refuses_every_other_form() {
     for text in &over {
         assert_eq!(
             read(text),
-            Err(RefusalCode::ProposalBudget),
+            Err(RefusalCode::ActionBudget),
             "{}",
             &text[..80]
         );
@@ -821,7 +821,7 @@ fn a_stamp_round_trips_at_its_bounds_and_refuses_every_other_form() {
     let place = encode_action(&edit(6, [3; 32])).unwrap();
     let mut both = place.clone();
     both["objects"] = good["objects"].clone();
-    assert_eq!(read(&both.to_string()), Err(RefusalCode::ProposalInvalid));
+    assert_eq!(read(&both.to_string()), Err(RefusalCode::ActionInvalid));
 }
 
 #[test]
@@ -1102,7 +1102,7 @@ fn a_revision_is_exactly_64_lowercase_hexadecimal_digits() {
     ] {
         assert_eq!(
             read(&action(&other)),
-            Err(RefusalCode::ProposalInvalid),
+            Err(RefusalCode::ActionInvalid),
             "{other}"
         );
     }

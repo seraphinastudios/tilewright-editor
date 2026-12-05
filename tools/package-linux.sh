@@ -116,7 +116,7 @@ status = replies[1]["result"]
 assert status["isError"] is False and status["structuredContent"]["actor"] == "agent:package-smoke", status
 assert status["structuredContent"]["editor"] == sys.argv[1], status
 refused = replies[2]["result"]
-assert refused["isError"] is True and refused["structuredContent"]["code"] == "proposal.invalid", refused
+assert refused["isError"] is True and refused["structuredContent"]["code"] == "action.invalid", refused
 ' "${version}"
 test "$(ls -A "${sandbox_smoke}" | wc -l)" -eq 1
 SYFT_CHECK_FOR_APP_UPDATE=false syft \

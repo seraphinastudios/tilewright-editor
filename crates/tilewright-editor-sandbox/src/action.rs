@@ -12,8 +12,8 @@
 //!
 //! This is the form the runner's `edit` request and the MCP editing
 //! server's `edit` tool take (docs/SANDBOX.md, "The Action JSON form").
-//! Its refusal codes keep their historical names, `proposal.invalid` and
-//! `proposal.budget`, from when change-set proposals recorded this form.
+//! An action not in this form is refused with `action.invalid`, and one
+//! over a bound with `action.budget`.
 use serde_json::{Map, Number, Value, json};
 use std::fmt;
 use tilewright_editor_document::revision_hex as hex;
@@ -21,8 +21,7 @@ use tilewright_editor_ui::{Action, PortalTarget, RefusalCode, stamp::StampObject
 use tilewright_jsonc as jsonc;
 
 /// A refusal of an action's JSON form: a stable [`RefusalCode`]
-/// (`proposal.invalid` or `proposal.budget`, names kept from when
-/// proposals recorded this form) and a message written here. Messages
+/// (`action.invalid` or `action.budget`) and a message written here. Messages
 /// never quote world or action text.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ActionError {
@@ -51,13 +50,13 @@ impl std::error::Error for ActionError {}
 
 fn invalid(message: impl Into<String>) -> ActionError {
     ActionError {
-        code: RefusalCode::ProposalInvalid,
+        code: RefusalCode::ActionInvalid,
         message: message.into(),
     }
 }
 fn budget(message: impl Into<String>) -> ActionError {
     ActionError {
-        code: RefusalCode::ProposalBudget,
+        code: RefusalCode::ActionBudget,
         message: message.into(),
     }
 }
@@ -118,10 +117,10 @@ fn unhex(text: &str) -> Option<[u8; 32]> {
 /// The JSON form of an edit action.
 ///
 /// # Errors
-/// Refuses, with `proposal.invalid`, an action that is not an edit, a
+/// Refuses, with `action.invalid`, an action that is not an edit, a
 /// coordinate outside the World format's integer range or a string with
 /// NUL, which the World format cannot hold, and, with
-/// `proposal.budget`, a string, stroke or field value over its bound.
+/// `action.budget`, a string, stroke or field value over its bound.
 #[allow(clippy::too_many_lines)]
 pub fn encode_action(action: &Action) -> Result<Value, ActionError> {
     let value = match action {
@@ -340,8 +339,8 @@ pub fn encode_action(action: &Action) -> Result<Value, ActionError> {
 /// reader `tilewright_jsonc` read it.
 ///
 /// # Errors
-/// Refuses, with `proposal.invalid`, anything but exactly the form
-/// [`encode_action`] writes, and, with `proposal.budget`, a string, stroke
+/// Refuses, with `action.invalid`, anything but exactly the form
+/// [`encode_action`] writes, and, with `action.budget`, a string, stroke
 /// or field value over its bound.
 #[allow(clippy::too_many_lines)]
 pub fn decode_action(value: &jsonc::Value) -> Result<Action, ActionError> {

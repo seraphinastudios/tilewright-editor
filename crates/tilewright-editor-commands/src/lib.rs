@@ -137,9 +137,9 @@ struct Pending {
     direction: Direction,
 }
 
-/// One opened world, its reviewed pending step, and successful command history.
+/// One opened world, its prepared pending step, and successful command history.
 ///
-/// Each commit publishes one World transaction. Undo and redo are new reviewed
+/// Each commit publishes one World transaction. Undo and redo are new prepared
 /// transactions, with the same recovery, validation and publication contract.
 /// Any publication error requires opening a new session after inspecting the
 /// recovery record: a failed rollback can leave a partially changed tree.
@@ -388,7 +388,7 @@ pub enum Error {
     NeedsReload,
     Recovery(String),
     Publish(PublishError),
-    /// Publication succeeded, but the reopened world differs from the reviewed
+    /// Publication succeeded, but the reopened world differs from the prepared
     /// result or no longer validates. Changes were applied; recovery is required.
     PublishedStateChanged {
         published: Published,

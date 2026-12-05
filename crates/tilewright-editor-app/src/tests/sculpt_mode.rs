@@ -562,7 +562,7 @@ fn a_cell_the_step_cannot_bring_into_the_range_is_named_before_release() {
     // The details give it whole, however narrow the status line.
     let bare = |text: &str| text.split_whitespace().collect::<String>();
     assert!(
-        bare(&app.review_lines(300).join(" "))
+        bare(&app.details_lines(300).join(" "))
             .contains(&bare(&format!("Release prepares nothing: {reason}")))
     );
     // The frame evidence records the refusal.

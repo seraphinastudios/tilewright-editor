@@ -153,7 +153,7 @@ fn server_takes(client: &mut Client<DurableRecovery>, action: &Value) -> bool {
         return true;
     }
     let code = structured["code"].as_str().unwrap();
-    !["proposal.invalid", "proposal.budget", "request.invalid"].contains(&code)
+    !["action.invalid", "action.budget", "request.invalid"].contains(&code)
 }
 
 /// One action of each kind, in the decoder's order, every member at a

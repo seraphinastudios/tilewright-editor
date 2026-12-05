@@ -88,7 +88,7 @@ fn a_change_that_cannot_be_drawn_at_this_zoom_is_refused_not_blocking() {
     assert_eq!(app.status_label(), "Input not applied. Details below.");
     // Rows may break inside a word: compare without white space.
     let bare = |text: &str| text.split_whitespace().collect::<String>();
-    let details = bare(&app.review_lines(620).join(" "));
+    let details = bare(&app.details_lines(620).join(" "));
     assert!(details.contains(&bare(&notice)), "{details}");
     assert!(!details.contains(&bare("can be drawn again")), "{details}");
     // Nothing was saved: no step, no recovery record.

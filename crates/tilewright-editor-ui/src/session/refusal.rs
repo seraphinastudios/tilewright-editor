@@ -38,12 +38,6 @@ refusal_codes! {
     /// The session is blocked after an uncertain publication or failed
     /// reopen; only an explicit Reopen inspection is accepted.
     SessionBlocked => "session.blocked",
-    /// No longer produced: there is no pending change (ADR 0013). Removed
-    /// with the review builder.
-    PendingExists => "pending.exists",
-    /// No longer produced: publication follows preparation in one
-    /// dispatch. Removed with the review builder.
-    PendingNone => "pending.none",
     /// The action names a source revision other than the open one.
     RevisionStale => "revision.stale",
     /// The source on disk differs from the World the session opened.
@@ -84,9 +78,6 @@ refusal_codes! {
     ActorInvalid => "actor.invalid",
     /// World refused the prepared transaction; nothing was published.
     WorldRefused => "world.refused",
-    /// No longer produced: the review gate is gone (ADR 0013). Removed
-    /// with the review builder.
-    ReviewIncomplete => "review.incomplete",
     /// History has no room for another step.
     HistoryFull => "history.full",
     /// Undo found no step to undo.
@@ -98,7 +89,7 @@ refusal_codes! {
     /// Publication failed; the status reports what was applied.
     PublishFailed => "publish.failed",
     /// Publication was applied, but the reopened source differs from the
-    /// reviewed result or does not reopen.
+    /// prepared result or does not reopen.
     PublishUnverified => "publish.unverified",
     /// Reopen inspection found differing source or an uncertain
     /// publication.
@@ -107,12 +98,11 @@ refusal_codes! {
     UidUnavailable => "uid.unavailable",
     /// An action is not in the Action JSON form the sandbox runner and
     /// the MCP editing server take: unknown or missing member, wrong type,
-    /// a non-canonical encoding or an action that is not an edit. The name
-    /// is historical, from when change-set proposals recorded this form.
-    ProposalInvalid => "proposal.invalid",
+    /// a non-canonical encoding or an action that is not an edit.
+    ActionInvalid => "action.invalid",
     /// An action in the Action JSON form exceeds a string, stroke or value
-    /// bound. The name is historical, as for `proposal.invalid`.
-    ProposalBudget => "proposal.budget",
+    /// bound.
+    ActionBudget => "action.budget",
     /// An unexpected internal failure: a bug, not a property of the input.
     Internal => "internal.unexpected",
 }
@@ -129,7 +119,9 @@ impl RefusalCode {
             Error::HistoryFull => Self::HistoryFull,
             Error::NothingToUndo => Self::HistoryNothingToUndo,
             Error::NothingToRedo => Self::HistoryNothingToRedo,
-            Error::NothingPrepared => Self::PendingNone,
+            // The session prepares every step it commits in the same
+            // dispatch, so committing with nothing prepared is a bug.
+            Error::NothingPrepared => Self::Internal,
             Error::NeedsReload => Self::SessionBlocked,
             Error::Recovery(_) => Self::RecoveryFailed,
             Error::Publish(_) => Self::PublishFailed,

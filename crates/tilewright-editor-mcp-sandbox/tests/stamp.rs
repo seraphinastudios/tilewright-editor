@@ -105,7 +105,7 @@ fn an_agent_places_a_stamp_and_the_edit_lists_its_uids() {
             1,
             json!(vec![json!({"proto": "marker", "offset": [0, 0]}); 65]),
         ))
-        .refused("proposal.budget");
+        .refused("action.budget");
     assert_eq!(client.simple("status").ok()["state"]["undo"], 2);
 }
 

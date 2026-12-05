@@ -8,7 +8,7 @@
 // Colours are copied, never computed, so they compare exactly.
 #![allow(clippy::float_cmp)]
 use super::acknowledge_ui;
-use super::zone_manage::{all_texts, enter, press, review_has, row_enabled, type_text};
+use super::zone_manage::{all_texts, details_has, enter, press, row_enabled, type_text};
 use super::zones::{button, key, route, sidebar_texts, zone_application};
 use crate::prototype::Application;
 use crate::workspace_ui::Control;
@@ -312,7 +312,7 @@ fn create_move_and_delete_through_sdl_events_are_each_one_saved_change() {
     type_text(&mut app, "camp");
     enter(&mut app);
     assert!(app.session.history().pending().is_none());
-    assert!(review_has(
+    assert!(details_has(
         &mut app,
         "Creates anchor camp on layer 0 at (2, 3)."
     ));
@@ -328,12 +328,12 @@ fn create_move_and_delete_through_sdl_events_are_each_one_saved_change() {
     click_tile(&mut app, 3, 4);
     assert_eq!(app.tools.anchor_choice(), Some("camp"), "a click keeps it");
     press(&mut app, &Control::AnchorMove);
-    assert!(review_has(
+    assert!(details_has(
         &mut app,
         "Moves anchor camp from layer 0 (2, 3) to layer 0 (3, 4)."
     ));
-    assert!(review_has(&mut app, "No portal in the world names it."));
-    assert!(review_has(
+    assert!(details_has(&mut app, "No portal in the world names it."));
+    assert!(details_has(
         &mut app,
         "Warning: scripts or saves outside the world may refer to the anchor id camp"
     ));
@@ -348,7 +348,7 @@ fn create_move_and_delete_through_sdl_events_are_each_one_saved_change() {
     // Moving `arrival` lists the gate whose portal now leads elsewhere.
     press(&mut app, &Control::AnchorChoose("arrival".into()));
     press(&mut app, &Control::AnchorMove);
-    assert!(review_has(
+    assert!(details_has(
         &mut app,
         "Portals naming it now lead to the new tile (1 portal: object gate_east on main layer 0 (7, 0))."
     ));
@@ -359,11 +359,11 @@ fn create_move_and_delete_through_sdl_events_are_each_one_saved_change() {
     assert_eq!(row_enabled(&mut app, &Control::AnchorDelete), Some(false));
     press(&mut app, &Control::AnchorChoose("camp".into()));
     press(&mut app, &Control::AnchorDelete);
-    assert!(review_has(
+    assert!(details_has(
         &mut app,
         "Deletes anchor camp (layer 0, (3, 4)); no portal in the world names it."
     ));
-    assert!(review_has(
+    assert!(details_has(
         &mut app,
         "may still use the anchor id camp; they will no longer find it"
     ));

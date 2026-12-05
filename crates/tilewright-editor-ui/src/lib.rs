@@ -137,7 +137,6 @@ mod tests {
 }
 
 mod actor;
-pub mod review;
 mod session;
 pub use actor::Actor;
 pub use session::{

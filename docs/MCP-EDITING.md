@@ -131,14 +131,14 @@ through their `ok` consts.
 An argument a tool does not take (any argument but `action`, and `action`
 missing from `edit`) is refused the runner's way, with `request.invalid`,
 `engine` `null`. An `action` not in the Action JSON form is refused
-with `proposal.invalid` (or `proposal.budget` for a string, stroke or value
+with `action.invalid` (or `action.budget` for a string, stroke or value
 over its bound), as the runner refuses it, within both readers' limits.
 Past them, both front ends refuse, but with different codes, because the
 runner reads a request line under narrower JSON limits (12 levels deep,
 12,352 values) than this server reads a message (32 levels, 22,288
 values): a field `value` nested 9 or 10 levels deep is refused by both
-with `proposal.budget`, one nested 11 to 28 levels deep here with
-`proposal.budget` and by the runner with `request.parse`, and one nested
+with `action.budget`, one nested 11 to 28 levels deep here with
+`action.budget` and by the runner with `request.parse`, and one nested
 29 or more levels deep here by the parser (-32700). A test pins
 these depths. The byte-for-byte comparison with the runner holds for
 requests within both readers' limits.
@@ -221,7 +221,7 @@ Schema cannot say, the server still refuses, and a test holds each:
 - the order of a stroke's cells (increasing, as the engine requires);
 - a string's size in UTF-8 bytes: the bound is 4,096 bytes, and
   `maxLength` counts characters, so a string of 4,096 characters beyond
-  ASCII is refused with `proposal.budget`;
+  ASCII is refused with `action.budget`;
 - a field value's budgets: 8 levels deep, 4,096 values, 256 members in an
   object, 64 KiB encoded, integers within the World range.
 
@@ -319,7 +319,7 @@ them. Tool errors:
 | Code | When |
 | --- | --- |
 | The engine's codes ([docs/ENGINE.md](ENGINE.md#refusal-codes)) | As the runner returns them: `grant.missing`, `revision.stale` (an `expected` that is not the current revision), `change.none` (an edit that would change no file), `history.nothing_to_undo`, and others. |
-| `proposal.invalid`, `proposal.budget` | `edit`: an action not in the Action JSON form, or over a bound. The names are historical; a rename to `action.*` is planned with the removal of the review builder. |
+| `action.invalid`, `action.budget` | `edit`: an action not in the Action JSON form, or over a bound. They were `proposal.invalid` and `proposal.budget` before [ADR 0013](../decisions/0013-no-review-step.md)'s third step. |
 | `request.invalid` | An argument the tool does not take, or `edit` without `action`. |
 | `session.blocked` | A publication failed or could not be verified (`publish.failed`, `publish.unverified`) or World's history needs a reload: every editing tool but `status` is refused from then on; start a new sandbox. The observe tools still answer, from the last snapshot loaded: after a publication that could not be verified, the copy on disk may differ from it. |
 | `recovery.failed` | The recovery store refused a record (at its 1,024 records or 64 MiB too). Nothing was published and the session is not blocked, but the store refuses every later record, so every later `edit`, `undo` and `redo` is refused at once with this code and says so, and `status` reports `recovery_failed: true`. Start a new sandbox; the steps published so far are in this sandbox's world copy. |
@@ -404,8 +404,8 @@ Within the protocol:
 and the tool list against goldens, a session through every editing tool
 and its refusals against a golden, each editing tool's results against the
 line runner's on a twin sandbox, the observe tools after edits and
-undos, cursors going stale, arguments refused, an edit too large for the
-old review limit, the recovery latch and a blocked session against goldens, the readers' depth limits against the runner's, nothing on the
+undos, cursors going stale, arguments refused, an edit of a large file
+(past the size limit the removed review once had), the recovery latch and a blocked session against goldens, the readers' depth limits against the runner's, nothing on the
 process's standard output, the log), `schema.rs` (the `action` schema
 against the server, and what the schema cannot say; its evaluator knows
 no `oneOf` or `prefixItems`), `hostile.rs` (world-text marking, and random

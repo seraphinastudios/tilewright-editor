@@ -530,7 +530,7 @@ struct Application {
     ui: WorkspaceUi,
     notice: Option<String>,
     sidebar_scroll: usize,
-    review_scroll: usize,
+    details_scroll: usize,
     unsupported_runs: usize,
     presented_generation: Option<u64>,
     /// Why editing is blocked by rendering: the frame of the session's World
@@ -649,7 +649,7 @@ pub fn run(arguments: &[String]) -> Result<()> {
         ui: WorkspaceUi::new((1280, 800), (1280, 800)),
         notice: None,
         sidebar_scroll: 0,
-        review_scroll: 0,
+        details_scroll: 0,
         unsupported_runs: 0,
         presented_generation: None,
         blocked: None,
@@ -2177,7 +2177,7 @@ impl Application {
         let mut ui = WorkspaceUi::new(self.ui.logical_size(), self.ui.size);
         self.toolbar(&mut ui);
         self.sidebar(&mut ui);
-        self.review(&mut ui);
+        self.status_panel(&mut ui);
         // While a road is drawn, what it would refuse is laid out disabled.
         if self.tools.road().is_some() {
             for widget in &mut ui.widgets {
@@ -4465,9 +4465,9 @@ impl Application {
     /// The status panel under the World view: the status line, then the
     /// details (refusals, the blocked state, and the notes and warnings of
     /// the change just saved).
-    fn review(&mut self, ui: &mut WorkspaceUi) {
+    fn status_panel(&mut self, ui: &mut WorkspaceUi) {
         let logical = ui.logical_size();
-        let y = ui.review_y();
+        let y = ui.details_y();
         // A persistent, quiet indication while project art is loaded, so a
         // person taking a screenshot knows; evidence frames are also marked.
         if self.session.catalog().contains_project_art() {
@@ -4497,12 +4497,12 @@ impl Application {
             true,
             false,
         );
-        let diff = self.review_lines(logical.0.saturating_sub(320.min(logical.0 / 2) + 20));
+        let details = self.details_lines(logical.0.saturating_sub(320.min(logical.0 / 2) + 20));
         let lines = usize::try_from(logical.1.saturating_sub(y + 64) / 20).unwrap_or(0);
-        self.review_scroll = self.review_scroll.min(diff.len().saturating_sub(lines));
-        for (index, line) in diff
+        self.details_scroll = self.details_scroll.min(details.len().saturating_sub(lines));
+        for (index, line) in details
             .into_iter()
-            .skip(self.review_scroll)
+            .skip(self.details_scroll)
             .take(lines)
             .enumerate()
         {
@@ -4762,7 +4762,7 @@ impl Application {
         .into()
     }
 
-    fn review_lines(&mut self, width: u32) -> Vec<String> {
+    fn details_lines(&mut self, width: u32) -> Vec<String> {
         let mut details = Vec::new();
         if let Some(reason) = &self.blocked {
             details.push(format!("Rendering blocked: {reason}"));
@@ -6329,7 +6329,7 @@ fn native(mut app: Application, demo: bool) -> Result<()> {
             }
             let stroke_before = app.tools.stroke().map(|s| (s.len(), s.capped()));
             let hover_before = app.hover.cell.clone();
-            let scroll_before = (app.sidebar_scroll, app.review_scroll);
+            let scroll_before = (app.sidebar_scroll, app.details_scroll);
             let composing = app.tools.is_composing();
             let draft_before = app.tools.input_revision().map(|revision| revision.draft);
             let refocus = if let Event::MouseButtonDown { x, y, .. } = event {
@@ -6715,7 +6715,7 @@ fn native_text_event(
 /// Local text revisions already fence presented input. Only actual panel
 /// scrolling additionally changes pointer geometry without a model revision.
 fn update_input_presentation(app: &mut Application, scroll_before: (usize, usize)) -> bool {
-    if scroll_before != (app.sidebar_scroll, app.review_scroll) {
+    if scroll_before != (app.sidebar_scroll, app.details_scroll) {
         app.presented_generation = None;
     }
     !app.displayed_input_ready()
@@ -6861,8 +6861,8 @@ fn native_event(
                 .min(32);
             let scroll = if app.ui.sidebar.contains(x, y) {
                 &mut app.sidebar_scroll
-            } else if app.ui.review.contains(x, y) {
-                &mut app.review_scroll
+            } else if app.ui.details.contains(x, y) {
+                &mut app.details_scroll
             } else {
                 return Ok(());
             };
@@ -7944,7 +7944,7 @@ fn workspace_presentation(app: &mut Application) -> Result<crate::workspace_rend
     // budget the preview gives way, as without it, instead of the frame
     // failing. The field is then composed under the editor's
     // whole limits as a backstop (`PreparedField::attach`).
-    let mut field = prepare_shared_field(app)?;
+    let field = prepare_shared_field(app)?;
     let candidates = compose_candidates(&person);
     let compose = |app: &mut Application, (quads, samples): (usize, u64)| {
         let limits = tilewright_scene::SceneLimits {
@@ -7974,10 +7974,9 @@ fn workspace_presentation(app: &mut Application) -> Result<crate::workspace_rend
         app.unsupported_runs = presentation.unsupported_runs;
         app.preview_omitted = omitted;
         app.refresh_ui();
-        // The new layout may move the row, show it or hide it: prepare the
-        // field and its reservation again.
-        field = prepare_shared_field(app)?;
-        let reserved = shared_field_reservation(field.as_ref());
+        // The toolbar's unsupported-text banner and the status line's
+        // preview words change; the sidebar, and the field's row in it, do
+        // not. Compose again with the same field and its reservation.
         (presentation, omitted) = compose(app, reserved)?;
         presentation.unsupported_runs += shared_field_unsupported(app, field.as_ref());
         app.preview_omitted = omitted;

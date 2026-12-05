@@ -163,7 +163,7 @@ fn a_session_through_every_editing_tool_matches_its_golden() {
     stale.refused("revision.stale");
     let invalid = client.call("edit", &json!({"action": {"kind": "teleport"}}));
     keep(&invalid);
-    invalid.refused("proposal.invalid");
+    invalid.refused("action.invalid");
     let extra = client.call("undo", &json!({"path": "/etc"}));
     keep(&extra);
     assert_eq!(extra.refused("request.invalid")["engine"], Value::Null);
@@ -352,7 +352,7 @@ fn every_tool_but_edit_takes_no_argument_and_edit_takes_only_action() {
     action["expected"] = json!(client.revision());
     client
         .call("edit", &json!({ "action": action }))
-        .refused("proposal.invalid");
+        .refused("action.invalid");
     assert_eq!(layout.files("world"), original);
     // No tool named `quit`, `refresh`, the retired `submit`, `review`,
     // `accept` or `cancel`, or anything else.
@@ -509,9 +509,9 @@ fn deeply_nested_values_are_refused_by_both_with_the_codes_documented() {
     };
     for depth in [9, 10, 11, 28] {
         let called = client.call("edit", &json!({ "action": action(depth) }));
-        called.refused("proposal.budget");
+        called.refused("action.budget");
         let expected = if depth <= 10 {
-            "proposal.budget"
+            "action.budget"
         } else {
             "request.parse"
         };

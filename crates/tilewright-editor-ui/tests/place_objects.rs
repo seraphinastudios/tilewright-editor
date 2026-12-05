@@ -14,7 +14,6 @@ use tilewright_editor_preview::{PreviewLimits, loader};
 use tilewright_editor_testkit::fixture_world;
 use tilewright_editor_ui::{
     Action, RefusalCode, Session, SessionPhase,
-    review::Review,
     stamp::{MAXIMUM_STAMP_OBJECTS, MAXIMUM_STAMP_OFFSET, StampObject},
     uid::{SeededUidSource, UidSource, format_uid},
 };
@@ -179,12 +178,11 @@ fn a_stamp_is_one_transaction_of_inserts_in_member_order() {
             object("marker", 0, 0),
         ],
     );
-    let (transaction, notes, complete, changed) = session
+    let (transaction, notes, changed) = session
         .dry_run(action, |prepared| {
             (
                 serde_json::from_str::<Value>(prepared.change.sealed()).unwrap(),
                 prepared.notes.to_vec(),
-                Review::of(Some(prepared.change), prepared.notes).complete,
                 prepared.change.changed().count(),
             )
         })
@@ -211,7 +209,6 @@ fn a_stamp_is_one_transaction_of_inserts_in_member_order() {
             format!("Adds marker at tile (5, 2) of main layer 0, with uid {}.", uids[2]),
         ]
     );
-    assert!(complete);
     assert_eq!(changed, 1);
     // A dry run writes nothing and leaves nothing prepared.
     assert!(session.history().pending().is_none());

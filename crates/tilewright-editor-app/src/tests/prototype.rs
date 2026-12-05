@@ -82,7 +82,7 @@ fn application_with_source(prepare: impl FnOnce(&Path)) -> (tempfile::TempDir, A
         ui: crate::workspace_ui::WorkspaceUi::new((320, 240), (320, 240)),
         notice: None,
         sidebar_scroll: 0,
-        review_scroll: 0,
+        details_scroll: 0,
         unsupported_runs: 0,
         presented_generation: None,
         blocked: None,
@@ -706,7 +706,7 @@ fn long_display_labels_elide_using_shared_measurements_and_keep_full_draft() {
 }
 
 #[test]
-fn blocked_render_reason_precedes_source_excerpt_and_ready_status_is_plain() {
+fn a_blocked_render_pauses_editing_and_its_reason_leads_the_details() {
     let (_temporary, mut app) = application();
     assert!(!app.status_label().contains("applied"));
     app.blocked = Some(super::Blocked::new(
@@ -717,7 +717,7 @@ fn blocked_render_reason_precedes_source_excerpt_and_ready_status_is_plain() {
         app.status_label(),
         "Editing paused: the frame could not be shown."
     );
-    let lines = app.review_lines(620);
+    let lines = app.details_lines(620);
     assert!(lines[0].starts_with("Rendering blocked:"));
     assert!(
         lines
@@ -763,50 +763,6 @@ fn a_compact_chunk_label_edit_is_saved_at_once_and_undo_restores_exact_bytes() {
     assert_eq!(app.status_label(), "Changes saved. Ready to edit.");
     app.action(Action::Undo).unwrap();
     assert_eq!(fs::read(path).unwrap(), original);
-}
-
-/// The engine's source excerpts, which the desktop no longer shows but the
-/// engine still offers.
-#[test]
-fn changed_source_context_handles_utf8_insertions_deletions_and_shared_review_budget() {
-    use tilewright_editor_ui::review::{MAXIMUM_REVIEW_BYTES, append_change_review};
-    for (before, after) in [
-        ("café old fin", "café new fin"),
-        ("préfixe", "préfixe末"),
-        ("préfixe末", "préfixe"),
-        ("", "é"),
-        ("é", ""),
-    ] {
-        let mut rows = Vec::new();
-        let mut remaining = MAXIMUM_REVIEW_BYTES;
-        assert!(append_change_review(
-            &mut rows,
-            before,
-            after,
-            &mut remaining
-        ));
-        assert!(rows.iter().any(|row| row.starts_with("- ")));
-        assert!(rows.iter().any(|row| row.starts_with("+ ")));
-        assert!(rows.iter().all(|row| row.len() < 512));
-    }
-    let mut rows = Vec::new();
-    let mut remaining = MAXIMUM_REVIEW_BYTES;
-    assert!(append_change_review(
-        &mut rows,
-        "old file one",
-        "new file one",
-        &mut remaining
-    ));
-    let after_first = remaining;
-    assert!(append_change_review(
-        &mut rows,
-        "old file two",
-        "new file two",
-        &mut remaining
-    ));
-    assert!(remaining < after_first);
-    let large = "x".repeat(MAXIMUM_REVIEW_BYTES);
-    assert!(!append_change_review(&mut rows, "", &large, &mut remaining));
 }
 
 /// A change whose before-image once exceeded the review budget (and could
@@ -1426,7 +1382,7 @@ fn dispatch_draft_event(
     input: &mut crate::native_input::NativeInput,
     event: &sdl3::event::Event,
 ) -> Result<bool, String> {
-    let scroll = (app.sidebar_scroll, app.review_scroll);
+    let scroll = (app.sidebar_scroll, app.details_scroll);
     super::native_text_event(app, event, input).unwrap_or(Ok(()))?;
     Ok(super::update_input_presentation(app, scroll))
 }
@@ -1913,7 +1869,7 @@ fn the_delete_key_saves_one_deletion_with_its_notes_and_text_focus_keeps_it() {
         app.status_label(),
         format!("Changes saved. {} Z undoes it.", notes[0])
     );
-    let details = app.review_lines(4000).join(" ");
+    let details = app.details_lines(4000).join(" ");
     assert!(details.contains("do not reuse"), "{details}");
     // Nothing is selected to delete again.
     assert!(!toolbar_delete_enabled(&mut app));
@@ -2123,7 +2079,7 @@ fn a_placement_on_an_occupied_tile_warns_in_the_status_line_and_undo_reverses_it
         app.status_label(),
         format!("Changes saved. {warning} Z undoes it.")
     );
-    let details = app.review_lines(4000);
+    let details = app.details_lines(4000);
     assert!(details.iter().any(|line| line == &warning), "{details:?}");
     // Z reverses it: the source bytes are back and nothing warns.
     acknowledge_ui(&mut app);
@@ -2148,12 +2104,12 @@ fn a_placement_on_an_occupied_tile_warns_in_the_status_line_and_undo_reverses_it
         app.status_label(),
         format!("Changes saved. {warning} Z undoes it.")
     );
-    assert!(app.review_lines(4000).iter().any(|line| line == &warning));
+    assert!(app.details_lines(4000).iter().any(|line| line == &warning));
     // A later refused input shows its refusal, not the old warning under
     // it, as the window loop records it.
     let refused = app.nudge([1, 0]).unwrap_err();
     app.notice = Some(refused.clone());
-    let details = app.review_lines(4000);
+    let details = app.details_lines(4000);
     assert!(
         details.iter().any(|line| line.contains(&refused)),
         "{details:?}"

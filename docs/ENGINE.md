@@ -44,13 +44,11 @@ bypass anything the desktop app enforces. See
   edit, Undo or Redo replaces them: a selection or a refused action
   leaves them. The desktop shows them in its status panel, and the
   sandbox runner returns them in its `warnings` member.
-- **No review gate.** The engine no longer builds review text or refuses
-  anything for it: the review gate of
+- **No review gate.** The engine builds no review text and refuses
+  nothing for one: the review gate of
   [ADR 0002](../decisions/0002-one-editing-engine.md) is superseded by
   ADR 0013, since maps and content live in a versioned copy whose
-  difference a person reviews afterwards. The review builder
-  (`tilewright_editor_ui::review`) is still in the crate, unused by the
-  engine, and goes in a later pull request.
+  difference a person reviews afterwards.
 - **The actor.** `Session::new` takes an `Actor`, the `actor` of every
   transaction the session prepares: non-empty, at most 256 characters (the
   transaction format's limit) of printable ASCII (U+0020 to U+007E), not
@@ -590,8 +588,6 @@ Messages are for people and may be reworded; codes are stable.
 | Code | Meaning |
 |---|---|
 | `session.blocked` | The session is blocked after an uncertain publication; only Reopen is accepted. |
-| `pending.exists` | No longer produced: there is no pending change. Removed in the next step. |
-| `pending.none` | No longer produced: there is no Accept. Removed in the next step. |
 | `revision.stale` | The action names a source revision other than the open one. |
 | `source.changed` | The source on disk differs from the World the session opened. |
 | `source.invalid` | The source cannot be read, is not UTF-8, does not parse or load, or lacks a document the action needs. |
@@ -610,7 +606,6 @@ Messages are for people and may be reworded; codes are stable.
 | `change.none` | The action would change nothing. |
 | `actor.invalid` | The actor is empty, too long, has a character outside printable ASCII, or starts or ends with a space. |
 | `world.refused` | World refused the prepared transaction; nothing was published. |
-| `review.incomplete` | No longer produced: the engine has no review gate. Removed in the next step, with the review builder. |
 | `history.full` | History has no room for another step. |
 | `history.nothing_to_undo` | There is no step to undo. |
 | `history.nothing_to_redo` | There is no step to redo. |
@@ -619,18 +614,16 @@ Messages are for people and may be reworded; codes are stable.
 | `publish.unverified` | Publication was applied, but the reopened source differs or does not reopen. |
 | `reopen.blocked` | Reopen found differing source or an uncertain publication. |
 | `uid.unavailable` | No unused uid could be drawn for a new object. |
-| `proposal.invalid` | An action is not in the [Action JSON form](SANDBOX.md#the-action-json-form) the sandbox runner and the MCP editing server take. The name is historical. |
-| `proposal.budget` | An action in the Action JSON form exceeds a string, stroke or value bound. The name is historical. |
+| `action.invalid` | An action is not in the [Action JSON form](SANDBOX.md#the-action-json-form) the sandbox runner and the MCP editing server take. |
+| `action.budget` | An action in the Action JSON form exceeds a string, stroke or value bound. |
 | `internal.unexpected` | An unexpected internal failure: a bug, not a property of the input. |
 
 A test checks that every code is listed here exactly once.
-The codes pending.exists, pending.none and review.incomplete are no longer
-produced since [ADR 0013](../decisions/0013-no-review-step.md) removed the
-pending change and the review gate; they go in the next step, with the
-review builder. The two
-`proposal.*` codes are the sandbox crate's refusals of an action's JSON
-form; their names are historical, from the change-set proposals that
-[ADR 0013](../decisions/0013-no-review-step.md) removed, and a rename to
-`action.*` is planned with the removal of the review builder. The
+The codes pending.exists, pending.none and review.incomplete, which nothing
+produced after [ADR 0013](../decisions/0013-no-review-step.md) removed the
+pending change and the review gate, are gone. The two `action.*` codes are
+the sandbox crate's refusals of an action's JSON form; they were called
+proposal.invalid and proposal.budget until the same ADR's third step
+renamed them. The
 sandbox runner returns these codes as they are and adds its own `request.*`
 codes for lines it cannot read as a request ([docs/SANDBOX.md](SANDBOX.md)).

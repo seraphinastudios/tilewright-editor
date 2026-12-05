@@ -155,10 +155,10 @@ pub struct WorkspaceUi {
     pub size: (u32, u32),
     pub viewport: Rect,
     pub sidebar: Rect,
-    pub review: Rect,
+    pub details: Rect,
     pub logical_viewport: Rect,
     pub logical_sidebar: Rect,
-    pub logical_review: Rect,
+    pub logical_details: Rect,
     pub widgets: Vec<Widget>,
     /// The logical row reserved for the shared text field, when laid out.
     pub shared_field: Option<Rect>,
@@ -178,7 +178,7 @@ impl WorkspaceUi {
     pub fn new(logical: (u32, u32), physical_size: (u32, u32)) -> Self {
         let top = 48.min(logical.1);
         let sidebar_width = 320.min(logical.0 / 2);
-        let review = 180.min(logical.1.saturating_sub(top) / 2);
+        let details = 180.min(logical.1.saturating_sub(top) / 2);
         let mut ui = Self {
             size: physical_size,
             viewport: Rect {
@@ -193,7 +193,7 @@ impl WorkspaceUi {
                 width: 0,
                 height: 0,
             },
-            review: Rect {
+            details: Rect {
                 x: 0,
                 y: 0,
                 width: 0,
@@ -211,7 +211,7 @@ impl WorkspaceUi {
                 width: 0,
                 height: 0,
             },
-            logical_review: Rect {
+            logical_details: Rect {
                 x: 0,
                 y: 0,
                 width: 0,
@@ -225,7 +225,7 @@ impl WorkspaceUi {
             x: 0,
             y: top,
             width: logical.0 - sidebar_width,
-            height: logical.1 - top - review,
+            height: logical.1 - top - details,
         };
         ui.logical_sidebar = Rect {
             x: logical.0 - sidebar_width,
@@ -233,15 +233,15 @@ impl WorkspaceUi {
             width: sidebar_width,
             height: logical.1 - top,
         };
-        ui.logical_review = Rect {
+        ui.logical_details = Rect {
             x: 0,
-            y: logical.1 - review,
+            y: logical.1 - details,
             width: logical.0 - sidebar_width,
-            height: review,
+            height: details,
         };
         ui.viewport = ui.scale(ui.logical_viewport);
         ui.sidebar = ui.scale(ui.logical_sidebar);
-        ui.review = ui.scale(ui.logical_review);
+        ui.details = ui.scale(ui.logical_details);
         ui
     }
 
@@ -319,7 +319,7 @@ impl WorkspaceUi {
     pub fn sidebar_width(&self) -> u32 {
         320.min(self.logical.0 / 2).saturating_sub(20)
     }
-    pub fn review_y(&self) -> u32 {
+    pub fn details_y(&self) -> u32 {
         self.logical.1 - 180.min(self.logical.1.saturating_sub(48) / 2)
     }
     pub fn logical_size(&self) -> (u32, u32) {
