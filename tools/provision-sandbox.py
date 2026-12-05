@@ -298,8 +298,6 @@ def inspect_repository(git, directory, ref, parts):
         raise ValueError('the repository must be the top of its git work tree')
     git_dirs = {Path(git.text(directory, 'rev-parse', '--path-format=absolute', what)).resolve(strict=True)
                 for what in ('--git-dir', '--git-common-dir')}
-    if git.text(directory, 'rev-parse', '--is-shallow-repository') != 'false':
-        raise ValueError('the repository must not be shallow')
     git.switch_off_filters(directory)
     code, output = git.run(directory, 'rev-parse', '--verify', '--quiet', '--end-of-options', f'{ref}^{{commit}}',
                            allowed=(0, 1))
@@ -366,7 +364,9 @@ def private_checkout(checkout_fd, parts):
     descriptors and never following a link; and check the world path as
     the copy checks a world: regular files and directories only, at most
     the copy's entries, files, bytes and depth. Links elsewhere in the
-    checkout are left as git made them; special files are refused."""
+    checkout are left as git made them; special files are refused. The
+    world's files and directories, and those that lead to it, are synced,
+    as the copy syncs what it writes."""
     counts = {'entries': 0, 'files': 0, 'bytes': 0}
 
     def visit(fd, place):
@@ -384,6 +384,8 @@ def private_checkout(checkout_fd, parts):
                 try:
                     os.fchmod(child, 0o700)
                     visit(child, place + (name,))
+                    if inside or place + (name,) == parts[:len(place) + 1]:
+                        os.fsync(child)
                 finally:
                     os.close(child)
             elif stat.S_ISREG(value.st_mode):
@@ -393,6 +395,8 @@ def private_checkout(checkout_fd, parts):
                     if (opened.st_dev, opened.st_ino) != (value.st_dev, value.st_ino) or not stat.S_ISREG(opened.st_mode):
                         raise ValueError('the checkout changed while it was made private')
                     os.fchmod(child, 0o700 if opened.st_mode & stat.S_IXUSR else 0o600)
+                    if inside:
+                        os.fsync(child)
                 finally:
                     os.close(child)
                 if inside:
