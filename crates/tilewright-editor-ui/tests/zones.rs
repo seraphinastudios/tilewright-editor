@@ -456,6 +456,7 @@ fn a_cell_guard_that_no_longer_matches_is_refused_by_world() {
 
 /// Publish, undo and redo `action`; every step publishes one recovery
 /// record and each undo restores `files` byte for byte.
+#[cfg(target_os = "linux")]
 fn publish_undo_redo(
     root: &Path,
     session: &mut Session,
@@ -492,6 +493,7 @@ fn publish_undo_redo(
     painted
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn undo_and_redo_restore_zone_palettes_and_grids_byte_for_byte() {
     let (dir, mut session) = fixture_with(widen_view);

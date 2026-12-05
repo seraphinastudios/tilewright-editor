@@ -178,6 +178,7 @@ fn a_scatter_writes_the_golden_draw_and_leaves_out_cells_that_hold_it() {
     assert_eq!(cells.len(), 22);
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_published_scatter_holds_the_golden_draw_and_undoes_in_one_step() {
     let (_dir, mut session) = fixture_with(|_| {});

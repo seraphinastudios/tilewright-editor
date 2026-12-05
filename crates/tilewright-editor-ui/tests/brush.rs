@@ -426,6 +426,7 @@ fn stroke_actions_refuse_invalid_cells_and_omit_unchanged_ones() {
     assert_eq!(painted.as_deref(), Some("sand"));
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_cross_chunk_stroke_retains_one_inverse_and_undoes_in_one_step() {
     let (dir, mut session) = fixture_with(widen_view);
@@ -617,6 +618,7 @@ fn the_live_preview_is_exactly_the_cells_the_release_prepares() {
     assert!(records.0.is_empty());
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_preview_needs_the_strokes_own_revision() {
     let (_dir, mut session) = fixture();

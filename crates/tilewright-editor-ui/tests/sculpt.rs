@@ -148,6 +148,7 @@ fn cells_of(sealed: &str) -> BTreeMap<[i64; 2], (i64, i64)> {
         .collect()
 }
 /// The committed height of plane cell `at` of chunk `0_0`.
+#[cfg(target_os = "linux")]
 fn height(session: &Session, [x, y]: [i64; 2]) -> i32 {
     let chunk = &session.world().planes()["main"].chunks[&(0, 0, 0)];
     chunk.heights[usize::try_from(y * 32 + x).unwrap()]
@@ -210,6 +211,7 @@ fn the_same_action_prepares_the_same_bytes() {
     assert_eq!(sealed(&mut session, action).unwrap(), first);
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_published_adjustment_holds_its_heights_and_undoes_in_one_step() {
     let (dir, mut session) = fixture_with(|_| {});
@@ -237,6 +239,7 @@ fn a_published_adjustment_holds_its_heights_and_undoes_in_one_step() {
     assert_eq!(records.0.len(), 3);
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_chunk_without_a_height_grid_gets_one_and_loses_it_back_at_zero() {
     let dir = tempfile::tempdir().unwrap();

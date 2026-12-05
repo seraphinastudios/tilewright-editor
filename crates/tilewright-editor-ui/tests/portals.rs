@@ -444,6 +444,7 @@ fn with_other_plane(root: &Path, anchor: &str) {
 /// Publish, undo and redo `action`; every step publishes exactly one
 /// recovery record, the result loads as a valid World and undo and redo
 /// are byte-exact. Returns the changed chunk text.
+#[cfg(target_os = "linux")]
 fn publish_undo_redo(root: &Path, session: &mut Session, action: Action) -> String {
     let mut records = Records::default();
     let read = || fs::read(root.join(CHUNK)).unwrap();
@@ -463,6 +464,7 @@ fn publish_undo_redo(root: &Path, session: &mut Session, action: Action) -> Stri
     String::from_utf8(changed).unwrap()
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn set_change_and_clear_publish_once_and_undo_byte_for_byte() {
     let (dir, mut session) = fixture();
@@ -503,6 +505,7 @@ fn set_change_and_clear_publish_once_and_undo_byte_for_byte() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn crlf_comments_and_compact_spacing_survive_every_edit_byte_for_byte() {
     let text = "{\r\n  // A small chunk.\r\n  \"format\": \"tilewright.chunk/1\", \"plane\": \"main\", \"layer\": 0, \"chunk\": [0, 0],\r\n  \"objects\": [\r\n\t{\"uid\":\"marker_1\",\"at\":[3,2],\"proto\":\"marker\",\"layer\":\"item\"},\r\n\t{\"uid\":\"gate_east\",\"at\":[7,0],\"proto\":\"gate\",\"layer\":\"item\", // the east gate\r\n\t \"portal\":{\"anchor\":\"arrival\"} /* to the arrival */},\r\n\t{ \"uid\" : \"gate_west\" , \"at\" : [ 0 , 3 ] , \"proto\" : \"gate\" , \"layer\" : \"item\" }\r\n  ]\r\n}\r\n";

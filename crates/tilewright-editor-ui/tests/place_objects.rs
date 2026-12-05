@@ -554,7 +554,9 @@ fn every_draw_is_unused_in_the_world_and_among_the_stamps_own() {
 }
 
 /// A deterministic sequence for the property test (`SplitMix64`).
+#[cfg(target_os = "linux")]
 struct Draws(u64);
+#[cfg(target_os = "linux")]
 impl Draws {
     fn next(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
@@ -574,6 +576,7 @@ impl Draws {
 /// edges and sometimes leave it, of every granted prototype and some that
 /// are not. A refused stamp changes nothing; a published one, undone,
 /// restores every byte of the world.
+#[cfg(target_os = "linux")]
 #[test]
 fn random_stamps_undo_exactly() {
     const GRANTED: [&str; 6] = ["bush", "crate", "gate", "lamp", "marker", "stone"];

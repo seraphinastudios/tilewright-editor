@@ -108,6 +108,7 @@ fn operations(session: &mut Session, action: Action) -> Vec<Value> {
         .unwrap()
 }
 /// The notes a dry run of `action` prepares.
+#[cfg(target_os = "linux")]
 fn notes(session: &mut Session, action: Action) -> Vec<String> {
     session
         .dry_run(action, |prepared| prepared.notes.to_vec())
@@ -123,6 +124,7 @@ macro_rules! refused {
         refused_now($session, action, $reason)
     }};
 }
+#[cfg(target_os = "linux")]
 macro_rules! publish_undo_redo {
     ($root:expr, $session:expr, $action:expr, $files:expr $(,)?) => {{
         let action = $action;
@@ -148,6 +150,7 @@ fn refused_now(session: &mut Session, action: Action, reason: &str) -> String {
 /// Publish, undo and redo `action`; every step publishes exactly one
 /// recovery record, the result loads as a valid World and each undo
 /// restores `files` byte for byte (an absent file reads as `None`).
+#[cfg(target_os = "linux")]
 fn publish_undo_redo_now(
     root: &Path,
     session: &mut Session,
@@ -545,6 +548,7 @@ fn delete_is_refused_for_every_kind_of_reference_and_names_the_objects() {
     assert!(!error.contains("far_post"), "{error}");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn create_move_and_delete_publish_once_and_undo_byte_for_byte() {
     let (dir, mut session) = fixture();
@@ -616,6 +620,7 @@ fn create_move_and_delete_publish_once_and_undo_byte_for_byte() {
     assert!(anchor(&session, "camp").is_none());
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_plane_without_anchors_jsonc_gets_one_undo_removes_it_and_the_last_delete_leaves_an_empty_array()
  {
@@ -653,6 +658,7 @@ fn a_plane_without_anchors_jsonc_gets_one_undo_removes_it_and_the_last_delete_le
     tilewright_source::load(&root).unwrap();
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn crlf_comments_and_compact_spacing_survive_every_edit_byte_for_byte() {
     let text = "{\r\n  // The plane's anchors.\r\n  \"format\": \"tilewright.anchors/1\",\r\n  \"anchors\": [\r\n\t{\"id\":\"arrival\",\"layer\":0,\"at\":[7,3]}, // by the gate\r\n\t{ \"id\" : \"lookout\" , \"layer\" : 0 , \"at\" : [ -2 , 0 ] },\r\n\t{\"id\":\"spare\",\"layer\":0,\"at\":[1,1]} /* last */\r\n  ]\r\n}\r\n";

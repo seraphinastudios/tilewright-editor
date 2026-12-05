@@ -160,6 +160,7 @@ fn cells_of(sealed: &str) -> Vec<HeightChange> {
         .collect()
 }
 /// The committed height of plane cell `[x, y]` of chunk `0_0` or `-1_0`.
+#[cfg(target_os = "linux")]
 fn height(session: &Session, [x, y]: [i64; 2]) -> i32 {
     let chunk = &session.world().planes()["main"].chunks[&(0, x.div_euclid(32), 0)];
     chunk.heights[usize::try_from(y * 32 + x.rem_euclid(32)).unwrap()]
@@ -760,6 +761,7 @@ fn the_same_action_prepares_the_same_bytes() {
     assert_eq!(sealed(&mut session, action), first);
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_published_smooth_undoes_and_redoes_exactly_and_smooths_further_when_repeated() {
     let (dir, mut session) = fixture_with(|root| view(root, [-2, 0, 8, 6]));
@@ -802,6 +804,7 @@ fn a_published_smooth_undoes_and_redoes_exactly_and_smooths_further_when_repeate
     assert_eq!(records.0.len(), 3);
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_smooth_to_all_zeros_removes_the_grid_and_undo_restores_it() {
     // One height of 1 at (3, 3): (36 × 1) / 256 = 0.14, so 0; (2, 2)

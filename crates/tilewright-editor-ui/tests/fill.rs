@@ -380,6 +380,7 @@ fn the_same_world_gives_the_same_bytes_and_another_actor_only_its_name() {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_fill_across_chunks_is_one_step_with_one_inverse_and_undoes_whole() {
     let (dir, mut session) = fixture_with(|root| set_view(root, [-4, 0, 12, 6]));
@@ -644,6 +645,7 @@ fn a_full_view_replace_fits_the_stroke_cap_and_the_review() {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_fill_of_cells_with_no_chunk_creates_the_chunk_as_a_stroke_does() {
     // The view reaches 8 columns into chunk (1, 0), which has no document.

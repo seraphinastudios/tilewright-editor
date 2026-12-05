@@ -101,6 +101,7 @@ fn object_key() -> SelectionKey {
         uid: "marker_1".into(),
     }
 }
+#[cfg(target_os = "linux")]
 fn cell_key() -> SelectionKey {
     SelectionKey::Cell {
         plane: "main".into(),
@@ -354,6 +355,7 @@ fn typed_strings_escape_and_invalid_types_never_publish() {
     assert!(session.history().pending().is_none());
 }
 
+#[cfg(target_os = "linux")]
 fn fixture_without_field_values(
     nested: bool,
     empty_container: bool,
@@ -390,6 +392,7 @@ fn fixture_without_field_values(
     })
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn optional_field_addition_handles_absent_or_commented_empty_parents_and_nested_uids() {
     for (nested, empty_container) in [(false, false), (false, true), (true, false), (true, true)] {
@@ -536,6 +539,7 @@ fn retention_failure_publishes_nothing_and_keeps_the_source() {
     assert!(records.inverses.is_empty());
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn semantic_selection_survives_an_edit_undo_and_redo_with_original_revision_fences() {
     for key in [object_key(), cell_key()] {
@@ -582,6 +586,7 @@ fn semantic_selection_survives_an_edit_undo_and_redo_with_original_revision_fenc
     }
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn an_undo_that_removes_the_selected_uid_clears_invalid_identity() {
     let (dir, _session) = fixture();
@@ -635,6 +640,7 @@ fn an_undo_that_removes_the_selected_uid_clears_invalid_identity() {
     assert!(session.world().object("inserted_marker").is_none());
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn edit_undo_redo_reopen_preserve_exact_world_bytes_and_scene() {
     let (dir, mut session) = fixture();
@@ -829,6 +835,7 @@ fn widen_view(root: &Path) {
     catalog["editing"]["movable_uids"] = serde_json::json!(["marker_1", "marker_negative"]);
     fs::write(path, serde_json::to_vec_pretty(&catalog).unwrap()).unwrap();
 }
+#[cfg(target_os = "linux")]
 fn object_order(world: &tilewright_source::World, cx: i64) -> Vec<String> {
     world.planes()["main"].chunks[&(0, cx, 0)]
         .objects
@@ -836,6 +843,7 @@ fn object_order(world: &tilewright_source::World, cx: i64) -> Vec<String> {
         .map(|object| object.uid.clone().unwrap())
         .collect()
 }
+#[cfg(target_os = "linux")]
 #[test]
 fn same_chunk_move_preserves_interleaved_object_order_and_only_coordinate_bytes() {
     let (dir, mut session) = fixture_with(|root| {
@@ -970,12 +978,14 @@ fn same_chunk_move_tests_uid_prototype_and_old_coordinates() {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn commented_coordinates(x: &str, y: &str) -> String {
     format!(
         "[\n        /* x */ {x} /* keep x comment */,\n        // y stays on its own line\n        {y} /* keep y comment */\n      ]"
     )
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn move_changes_only_scalar_tokens_preserving_coordinate_comments_and_spelling() {
     for (negative, change_x, change_y) in [

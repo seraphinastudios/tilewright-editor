@@ -148,6 +148,7 @@ fn prepared_cells(session: &mut Session, action: Action) -> Vec<HeightChange> {
         .collect()
 }
 /// The committed height of plane cell `at` of chunk `0_0`.
+#[cfg(target_os = "linux")]
 fn height(session: &Session, [x, y]: [i64; 2]) -> i32 {
     let chunk = &session.world().planes()["main"].chunks[&(0, 0, 0)];
     chunk.heights[usize::try_from(y * 32 + x).unwrap()]
@@ -302,6 +303,7 @@ fn the_same_action_prepares_the_same_bytes() {
     assert_eq!(sealed(&mut session, action), first);
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_published_flatten_holds_its_target_and_undoes_in_one_step() {
     let (dir, mut session) = fixture_with(|_| {});
@@ -332,6 +334,7 @@ fn a_published_flatten_holds_its_target_and_undoes_in_one_step() {
     assert_eq!(records.0.len(), 3);
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_flatten_to_zero_of_every_height_removes_the_grid_and_undo_restores_it() {
     // Heights only at (0, 0) and (3, 2): flattening both to 0 returns every

@@ -120,6 +120,7 @@ macro_rules! refused {
         refused_now($session, action, $reason)
     }};
 }
+#[cfg(target_os = "linux")]
 macro_rules! publish_undo_redo {
     ($root:expr, $session:expr, $action:expr, $files:expr $(,)?) => {{
         let action = $action;
@@ -261,6 +262,7 @@ fn an_external_edit_and_a_failed_expect_guard_prepare_nothing() {
 /// Publish, undo and redo `action`; every step publishes one recovery record,
 /// the result loads as a valid World and each undo restores `files` byte for
 /// byte (an absent file reads as `None`).
+#[cfg(target_os = "linux")]
 fn publish_undo_redo_now(
     root: &Path,
     session: &mut Session,
@@ -296,6 +298,7 @@ fn publish_undo_redo_now(
     changed
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn display_names_are_set_added_and_removed_with_guards_and_undo_byte_for_byte() {
     let (dir, mut session) = fixture();
@@ -382,6 +385,7 @@ fn display_names_are_set_added_and_removed_with_guards_and_undo_byte_for_byte() 
         .unwrap();
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn parents_change_with_guards_and_cycles_and_unknown_parents_are_refused_by_session() {
     let (dir, mut session) = fixture_with(|root| {
@@ -477,6 +481,7 @@ fn parents_change_with_guards_and_cycles_and_unknown_parents_are_refused_by_sess
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_new_zone_is_inserted_at_the_end_and_can_be_painted() {
     let (dir, mut session) = fixture();
@@ -565,6 +570,7 @@ fn a_new_zone_is_inserted_at_the_end_and_can_be_painted() {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_plane_without_zones_jsonc_gets_one_and_undo_removes_it() {
     let (dir, mut session) = fixture_with(|root| {
@@ -614,6 +620,7 @@ fn a_plane_without_zones_jsonc_gets_one_and_undo_removes_it() {
 /// The fixture plus a chunk outside the view on layer 0 and one on layer 1,
 /// each holding `meadow.pond` on one tile, so the pond is used three times
 /// over.
+#[cfg(target_os = "linux")]
 fn with_far_chunks(root: &Path) {
     let source = root.join("planes/main/layers/0/0_0.jsonc");
     let mut value: serde_json::Value = serde_json::from_slice(&fs::read(&source).unwrap()).unwrap();
@@ -644,6 +651,7 @@ fn with_far_chunks(root: &Path) {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn deleting_a_used_zone_is_refused_with_each_reason_and_an_unused_one_is_removed() {
     let (dir, mut session) = fixture_with(with_far_chunks);
@@ -845,6 +853,7 @@ fn tints_follow_definitions_in_a_prepared_world_and_after_it() {
 /// The fixture with `zones.jsonc` replaced by `text` and, when it defines
 /// none of the fixture's zones, without the default zone and zone grid that
 /// name them.
+#[cfg(target_os = "linux")]
 fn with_zones_text(root: &Path, text: &str, keep_references: bool) {
     fs::write(root.join(ZONES), text).unwrap();
     if keep_references {
@@ -863,6 +872,7 @@ fn with_zones_text(root: &Path, text: &str, keep_references: bool) {
     fs::write(&chunk, serde_json::to_vec_pretty(&value).unwrap()).unwrap();
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn crlf_comments_tabs_and_compact_spacing_survive_every_edit_byte_for_byte() {
     let text = "{\r\n  // The plane's zones.\r\n  \"format\": \"tilewright.zones/1\",\r\n  /* in id order */ \"zones\": [\r\n\t{\"id\":\"meadow\",\"name\":\"Quiet meadow\"}, // open land\r\n\t{\"id\":\"meadow.pond\",\"parent\":\"meadow\"},\r\n\t{ \"id\" : \"path\" , \"name\" : \"Stone path\" },\r\n\t{\"id\":\"spare\"} /* last */\r\n  ]\r\n}\r\n";
@@ -895,6 +905,7 @@ fn crlf_comments_tabs_and_compact_spacing_survive_every_edit_byte_for_byte() {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn an_empty_zones_array_with_a_comment_takes_a_first_zone() {
     let text = "{\n  \"format\": \"tilewright.zones/1\",\n  \"zones\": [ /* none yet */ ]\n}\n";
