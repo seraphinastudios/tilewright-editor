@@ -2148,6 +2148,17 @@ fn a_placement_on_an_occupied_tile_warns_in_the_status_line_and_undo_reverses_it
         app.status_label(),
         format!("Changes saved. {warning} Z undoes it.")
     );
+    assert!(app.review_lines(4000).iter().any(|line| line == &warning));
+    // A later refused input shows its refusal, not the old warning under
+    // it, as the window loop records it.
+    let refused = app.nudge([1, 0]).unwrap_err();
+    app.notice = Some(refused.clone());
+    let details = app.review_lines(4000);
+    assert!(
+        details.iter().any(|line| line.contains(&refused)),
+        "{details:?}"
+    );
+    assert!(!details.iter().any(|line| line == &warning), "{details:?}");
 }
 
 /// After an Undo the status line names Redo as what reverses it.

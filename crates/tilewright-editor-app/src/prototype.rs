@@ -680,7 +680,7 @@ pub fn run(arguments: &[String]) -> Result<()> {
         HELP,
         terminal_field(app.session.catalog().presentation())
     );
-    app.report();
+    app.report(false);
     if reference {
         if !demo {
             return Err(
@@ -1069,6 +1069,7 @@ impl Application {
     /// session's actual World and the report.
     fn funnel(&mut self, dispatch: impl FnOnce(&mut Self) -> Result<()>) -> Result<()> {
         let before = self.session.history().document().revision();
+        let depths = self.session.history().depths();
         let result = dispatch(self);
         if let Some(error) = self.recovery.last_error() {
             self.session.set_recovery_descriptor(error.to_string());
@@ -1088,14 +1089,17 @@ impl Application {
             after: self.session.history().document().revision(),
             view: (plane, layer, bounds),
         });
-        self.report();
+        // Notes are printed once, by the dispatch that saved their change.
+        self.report(self.session.history().depths() != depths);
         match result {
             Err(original) => Err(original),
             Ok(()) => refreshed,
         }
     }
 
-    fn report(&self) {
+    /// Prints the diagnostics and the session state, and, when this
+    /// dispatch saved a change (`saved`), its notes.
+    fn report(&self, saved: bool) {
         for diagnostic in &self.prepared.diagnostics {
             println!(
                 "diagnostic {}: {}",
@@ -1109,7 +1113,7 @@ impl Application {
             self.session.selection(),
             self.session.history().depths()
         );
-        for note in self.session.notes() {
+        for note in self.session.notes().iter().filter(|_| saved) {
             println!("note {}", terminal_field(note));
         }
         // Only a blocked session keeps the change it tried to publish.
@@ -4803,9 +4807,11 @@ impl Application {
             }
             details.push("Keep the recovery record. Inspect source before reopening.".into());
         }
-        // The notes and warnings of the change just saved, whole.
+        // The notes and warnings of the change just saved, whole; a later
+        // refusal's notice replaces them, so they are never read as its.
         if self.session.status().phase == SessionPhase::Ready
             && self.session.status().applied == Some(true)
+            && self.notice.is_none()
         {
             details.extend(self.session.notes().iter().cloned());
         }
