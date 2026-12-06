@@ -64,22 +64,28 @@ pub enum Action {
         value: Value,
         expected: [u8; 32],
     },
+    /// Set ground grid `grid` of plane tile `x, y` to `proto`, or erase
+    /// it (`None`: no terrain) where the catalog grants erasing on `grid`
+    /// (`editing.terrain[].erase`).
     Paint {
         plane: String,
         layer: i32,
         grid: String,
         x: i64,
         y: i64,
-        proto: String,
+        proto: Option<String>,
         expected: [u8; 32],
     },
-    /// One brush gesture: every covered cell in one `terrain.set`.
+    /// One brush gesture: every covered cell in one `terrain.set`. With
+    /// `proto` `None` it erases them, where the catalog grants erasing on
+    /// `grid`; cells already empty, or of chunks that do not exist, are
+    /// left out, so an erase never creates a chunk.
     PaintStroke {
         plane: String,
         layer: i32,
         grid: String,
         cells: Vec<[i64; 2]>,
-        proto: String,
+        proto: Option<String>,
         expected: [u8; 32],
     },
     /// Fill (`contiguous`) or replace terrain from plane tile `x, y` of the
@@ -90,14 +96,14 @@ pub enum Action {
     /// of the view holding that value. Those cells then go through the brush
     /// stroke's planner: one `terrain.set` setting `proto`, each
     /// cell expecting its committed value, cells already holding `proto`
-    /// left out.
+    /// left out. `proto` `None` erases the region, as a stroke does.
     FillTerrain {
         plane: String,
         layer: i32,
         grid: String,
         x: i64,
         y: i64,
-        proto: String,
+        proto: Option<String>,
         contiguous: bool,
         expected: [u8; 32],
     },
@@ -904,17 +910,24 @@ impl Session {
         })
     }
     /// Capability-checked `terrain.set` cells, each expecting its committed
-    /// value. With `skip_unchanged`, cells already holding `proto` are omitted.
+    /// value. With `skip_unchanged`, cells already holding `proto` are
+    /// omitted; an erase (`proto` `None`) always omits them.
     fn terrain_cells(
         &self,
         plane: &str,
         layer: i32,
         grid: &str,
         cells: &[[i64; 2]],
-        proto: &str,
+        proto: Option<&str>,
         skip_unchanged: bool,
     ) -> Result<Vec<Value>, SessionError> {
         let changes = self.terrain_changes(plane, layer, grid, cells, proto, skip_unchanged)?;
+        if changes.is_empty() {
+            return Err(refuse(
+                RefusalCode::ChangeNone,
+                "erase changes no cell: the tile already has no terrain on this grid",
+            ));
+        }
         Ok(cell_operations(changes, proto))
     }
     /// The cells of one brush stroke that its `terrain.set` changes, each
@@ -927,14 +940,18 @@ impl Session {
         layer: i32,
         grid: &str,
         cells: &[[i64; 2]],
-        proto: &str,
+        proto: Option<&str>,
     ) -> Result<Vec<TerrainChange<'w>>, SessionError> {
         stroke_cells(cells)?;
         let changes = self.terrain_changes(plane, layer, grid, cells, proto, true)?;
         if changes.is_empty() {
             return Err(refuse(
                 RefusalCode::ChangeNone,
-                "brush stroke changes no cell: every covered cell already has this terrain",
+                if proto.is_some() {
+                    "brush stroke changes no cell: every covered cell already has this terrain"
+                } else {
+                    "erase changes no cell: every covered cell already has no terrain on this grid"
+                },
             ));
         }
         Ok(changes)
@@ -978,9 +995,13 @@ impl Session {
         self.previewable(stroke.expected())?;
         let cells: Vec<[i64; 2]> = stroke.cells().collect();
         let changes = match stroke.target() {
-            crate::brush::StrokeTarget::Terrain(proto) => {
-                self.stroke_plan(stroke.plane(), stroke.layer(), stroke.grid(), &cells, proto)?
-            }
+            crate::brush::StrokeTarget::Terrain(proto) => self.stroke_plan(
+                stroke.plane(),
+                stroke.layer(),
+                stroke.grid(),
+                &cells,
+                proto.as_deref(),
+            )?,
             crate::brush::StrokeTarget::Zone(zone) => {
                 self.zone_plan(stroke.plane(), stroke.layer(), &cells, zone.as_deref())?
             }
@@ -1096,7 +1117,7 @@ impl Session {
         layer: i32,
         grid: &str,
         at: [i64; 2],
-        proto: &str,
+        proto: Option<&str>,
         contiguous: bool,
     ) -> Result<Vec<TerrainChange<'w>>, SessionError> {
         self.terrain_changes(plane, layer, grid, &[at], proto, false)?;
@@ -1117,7 +1138,11 @@ impl Session {
         if changes.is_empty() {
             return Err(refuse(
                 RefusalCode::ChangeNone,
-                "fill changes no cell: the region already has this terrain",
+                if proto.is_some() {
+                    "fill changes no cell: the region already has this terrain"
+                } else {
+                    "erase changes no cell: the region already has no terrain on this grid"
+                },
             ));
         }
         Ok(changes)
@@ -1145,7 +1170,8 @@ impl Session {
             return Err(refuse(RefusalCode::InputInvalid, "not a fill action"));
         };
         self.previewable(*expected)?;
-        let changes = self.fill_plan(plane, *layer, grid, [*x, *y], proto, *contiguous)?;
+        let changes =
+            self.fill_plan(plane, *layer, grid, [*x, *y], proto.as_deref(), *contiguous)?;
         Ok(changes.into_iter().map(|(at, _)| at).collect())
     }
     /// The cells of one zone stroke whose `zone` cell `zone` changes, each
@@ -1224,17 +1250,27 @@ impl Session {
         layer: i32,
         grid: &str,
         cells: &[[i64; 2]],
-        proto: &str,
+        proto: Option<&str>,
         skip_unchanged: bool,
     ) -> Result<Vec<TerrainChange<'w>>, SessionError> {
         let (p, l, _) = self.catalog.view();
         let in_view = plane == p && layer == l && cells.iter().all(|&[x, y]| self.in_bounds(x, y));
-        let granted = self
-            .catalog
-            .editing()
-            .terrain
-            .get(grid)
-            .is_some_and(|values| values.contains(proto));
+        let editing = self.catalog.editing();
+        // Writing a value needs it in the grid's `values`; writing the empty
+        // value needs the grid's own `erase` flag (ADR 0014).
+        let granted = match proto {
+            Some(proto) => editing
+                .terrain
+                .get(grid)
+                .is_some_and(|values| values.contains(proto)),
+            None => editing.terrain_erase.contains(grid),
+        };
+        if proto.is_none() && !granted {
+            return Err(refuse(
+                RefusalCode::GrantMissing,
+                "erase refused: the catalog does not grant erase on this grid (editing.terrain erase)",
+            ));
+        }
         if !in_view || !granted {
             let code = if granted {
                 RefusalCode::ScopeOutsideView
@@ -1253,7 +1289,9 @@ impl Session {
         let mut changes = Vec::new();
         for &cell in cells {
             let before = crate::fill::ground_value(world, plane, layer, index, cell)?;
-            if skip_unchanged && before == Some(proto) {
+            // An erase always leaves out cells with no terrain, so it
+            // never writes into, and so never creates, a chunk.
+            if (skip_unchanged || proto.is_none()) && before == proto {
                 continue;
             }
             changes.push((cell, before));
@@ -1517,6 +1555,12 @@ impl Session {
                 &self.catalog,
                 origin.action(),
             ));
+            lines.extend(crate::erase::notes(
+                committed,
+                pending.world(),
+                &self.catalog,
+                origin.action(),
+            ));
         }
         lines.extend(crate::insertion::notes(committed, pending.sealed()));
         lines.extend(crate::zones::notes(committed, pending.sealed()));
@@ -1724,7 +1768,8 @@ impl Session {
                 proto,
                 expected,
             } => {
-                let cells = self.terrain_cells(&plane, layer, &grid, &[[x, y]], &proto, false)?;
+                let cells =
+                    self.terrain_cells(&plane, layer, &grid, &[[x, y]], proto.as_deref(), false)?;
                 self.prepare(expected,&json!({"op":"terrain.set","plane":plane,"layer":layer,"grid":grid,"cells":cells}))
             }
             Action::PaintStroke {
@@ -1736,8 +1781,8 @@ impl Session {
                 expected,
             } => {
                 let cells = cell_operations(
-                    self.stroke_plan(&plane, layer, &grid, &cells, &proto)?,
-                    &proto,
+                    self.stroke_plan(&plane, layer, &grid, &cells, proto.as_deref())?,
+                    proto.as_deref(),
                 );
                 // One gesture is one operation, so notes, recovery, undo and
                 // redo each treat the whole stroke as a single World change.
@@ -1754,8 +1799,8 @@ impl Session {
                 expected,
             } => {
                 let cells = cell_operations(
-                    self.fill_plan(&plane, layer, &grid, [x, y], &proto, contiguous)?,
-                    &proto,
+                    self.fill_plan(&plane, layer, &grid, [x, y], proto.as_deref(), contiguous)?,
+                    proto.as_deref(),
                 );
                 // The same single operation as a brush stroke: replay of a
                 // recorded fill on the same World gives the same bytes.
@@ -2252,8 +2297,9 @@ pub(crate) fn stroke_cells(cells: &[[i64; 2]]) -> Result<(), SessionError> {
     Ok(())
 }
 
-/// `terrain.set` cell entries setting `proto`, each expecting its value.
-fn cell_operations(changes: Vec<TerrainChange<'_>>, proto: &str) -> Vec<Value> {
+/// `terrain.set` cell entries setting `proto` (`null` for an erase), each
+/// expecting its value.
+fn cell_operations(changes: Vec<TerrainChange<'_>>, proto: Option<&str>) -> Vec<Value> {
     changes
         .into_iter()
         .map(|(at, before)| json!({"at":at,"value":proto,"expect":before}))

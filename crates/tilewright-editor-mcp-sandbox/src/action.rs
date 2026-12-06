@@ -139,6 +139,10 @@ fn member(kind: &str, name: &str) -> String {
             limits::STAMP_OFFSET,
             limits::STAMP_OBJECTS
         ),
+        "proto" if matches!(kind, "paint" | "paint_stroke" | "fill_terrain") => format!(
+            r#"{{"anyOf":[{},{{"type":"null"}}],"description":"The terrain value to write on grid, one the catalog's editing.terrain grants on it (the catalog tool lists them in terrain_palette), or null to erase: the cells then hold no terrain on grid. Erasing needs the grid's erase grant (the catalog tool lists the grids under erase); cells already without terrain on grid, and cells of map chunks that do not exist, are left out, so an erase never creates a chunk, and a map chunk the erase leaves wholly empty (no terrain on any grid, every height 0, no zones and no objects) is deleted; undo restores it. An erased tile draws no terrain transition edges."}}"#,
+            text()
+        ),
         "name" | "parent" => optional_text(),
         "zone" if kind == "paint_zones" => optional_text(),
         _ => text(),

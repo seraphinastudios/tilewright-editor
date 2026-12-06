@@ -298,7 +298,7 @@ fn coordinates_and_explicit_terrain_palette_produce_only_semantic_actions() {
     assert!(tools.paint_action(&cell_view, &cell, false).is_err());
     tools.set_mode(ToolMode::Terrain);
     assert!(
-        matches!(tools.paint_action(&cell_view,&cell,false).unwrap(),Action::Paint{proto,..} if proto == "sand")
+        matches!(tools.paint_action(&cell_view,&cell,false).unwrap(),Action::Paint{proto,..} if proto.as_deref() == Some("sand"))
     );
     assert!(tools.paint_action(&cell_view, &cell, true).is_err());
 }

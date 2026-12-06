@@ -1993,7 +1993,9 @@ impl Application {
                     record["palette"] = terminal_field(palette).into();
                     record["seed"] = (*seed).into();
                 }
-                StrokeTarget::Terrain(proto) => record["proto"] = terminal_field(proto).into(),
+                StrokeTarget::Terrain(proto) => {
+                    record["proto"] = proto.as_deref().map(terminal_field).into();
+                }
                 _ => {}
             }
             record["cells"] = stroke.len().into();
@@ -2139,9 +2141,10 @@ impl Application {
             return None;
         };
         let rule = if *contiguous { "Fill" } else { "Replace" };
+        let proto = terrain_words(proto.as_deref());
         Some(match self.fill_changes() {
             Some(cells) => format!(
-                "{rule} from ({x}, {y}) with {proto}: {} cells to change; click to apply.{}",
+                "{rule} from ({x}, {y}) {proto}: {} cells to change; click to apply.{}",
                 cells.len(),
                 if self.preview_omitted {
                     " Too many cells to preview."
@@ -2153,7 +2156,7 @@ impl Application {
             ),
             None => match self.hover.preview.as_ref().map(|preview| &preview.changes) {
                 Some(Err(reason)) => format!("{rule} from ({x}, {y}) refused: {reason}"),
-                _ => format!("{rule} from ({x}, {y}) with {proto}"),
+                _ => format!("{rule} from ({x}, {y}) {proto}"),
             },
         })
     }
@@ -4568,7 +4571,7 @@ impl Application {
         if let Some(stroke) = self.tools.stroke() {
             let changes = self.stroke_plan(stroke).map_or(0, |cells| cells.len());
             let target = match stroke.target() {
-                StrokeTarget::Terrain(proto) => format!("with {proto}"),
+                StrokeTarget::Terrain(proto) => terrain_words(proto.as_deref()),
                 StrokeTarget::Zone(Some(zone)) => format!("into zone {zone}"),
                 StrokeTarget::Zone(None) => "back to the default zone".into(),
                 StrokeTarget::Scatter { palette, seed } => {
@@ -5459,7 +5462,7 @@ impl Application {
         let mut record = serde_json::json!({
             "rule": if contiguous { "fill" } else { "replace" },
             "at": [x, y],
-            "proto": terminal_field(&proto),
+            "proto": proto.as_deref().map(terminal_field),
         });
         match (
             self.fill_changes(),
@@ -7562,9 +7565,16 @@ fn native_present(
 fn road_target_words(target: &StrokeTarget) -> String {
     match target {
         StrokeTarget::Scatter { palette, seed } => format!("from palette {palette} (seed {seed})"),
-        StrokeTarget::Terrain(proto) => format!("of {proto}"),
+        StrokeTarget::Terrain(Some(proto)) => format!("of {proto}"),
+        StrokeTarget::Terrain(None) => "erasing".into(),
         _ => String::new(),
     }
+}
+
+/// What a terrain stroke or fill writes, for its status line: `with sand`,
+/// or `erasing` for the empty value.
+fn terrain_words(proto: Option<&str>) -> String {
+    proto.map_or_else(|| "erasing".into(), |proto| format!("with {proto}"))
 }
 
 /// The cells a running stroke's release would change, from the same

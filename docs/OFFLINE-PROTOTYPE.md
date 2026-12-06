@@ -520,6 +520,26 @@ characters to its first 8 and last 6 around "...", and only then cuts the
 value in its middle, keeping its head and tail, as zone rows do. The
 `catalog` report names the same terrains ([CLI.md](CLI.md)).
 
+#### Erasing ground
+
+A grid's `editing.terrain` entry may also grant erasing, writing no terrain
+into its cells, with an optional `erase` flag
+([ADR 0014](../decisions/0014-erase.md)):
+
+```json
+"terrain": [{"grid": "floor", "values": ["grass", "sand"], "erase": true}]
+```
+
+`erase` is `true` or `false`; absent, it is `false` and the catalog loads
+and behaves exactly as before. `values` stays a non-empty list of granted
+values; erasing is not listed there. The member is the same in catalog
+formats 1 and 2, and an editor from before it refuses a catalog that has
+it. With the flag, the engine's brush stroke, fill, replace and road erase
+when their `proto` is `null` ([ENGINE.md, Erase](ENGINE.md#erase)); the
+sandbox runner and the MCP editing server take that form now. Terrain mode
+does not offer erasing yet: an Empty row ("Clear override" on a grid
+transitions draw into) is a later change.
+
 ### Terrain drag brush
 
 In Terrain mode, choose an explicit palette value, then press on a cell and

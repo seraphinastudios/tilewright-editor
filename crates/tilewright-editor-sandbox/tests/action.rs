@@ -55,7 +55,7 @@ fn every_edit_kind_round_trips_exactly_with_edge_values() {
             grid: "g".into(),
             x: 0,
             y: -1,
-            proto: long.clone(),
+            proto: Some(long.clone()),
             expected: revision,
         },
         Action::PaintStroke {
@@ -65,7 +65,7 @@ fn every_edit_kind_round_trips_exactly_with_edge_values() {
             cells: (0..i64::try_from(limits::CELLS).unwrap())
                 .map(|x| [x, -x])
                 .collect(),
-            proto: "t".into(),
+            proto: Some("t".into()),
             expected: revision,
         },
         Action::FillTerrain {
@@ -74,7 +74,7 @@ fn every_edit_kind_round_trips_exactly_with_edge_values() {
             grid: long.clone(),
             x: -MAX,
             y: MAX,
-            proto: String::new(),
+            proto: Some(String::new()),
             contiguous: false,
             expected: [0xff; 32],
         },
@@ -84,7 +84,7 @@ fn every_edit_kind_round_trips_exactly_with_edge_values() {
             grid: "g".into(),
             x: 0,
             y: -0,
-            proto: long.clone(),
+            proto: Some(long.clone()),
             contiguous: true,
             expected: [0; 32],
         },
@@ -255,7 +255,7 @@ fn values_outside_the_bounds_are_refused_when_writing() {
         layer: 0,
         grid: "g".into(),
         cells: (0..i64::try_from(cells).unwrap()).map(|x| [x, 0]).collect(),
-        proto: "t".into(),
+        proto: Some("t".into()),
         expected: revision,
     };
     let filled = |x, y, proto: &str| Action::FillTerrain {
@@ -264,7 +264,7 @@ fn values_outside_the_bounds_are_refused_when_writing() {
         grid: "g".into(),
         x,
         y,
-        proto: proto.into(),
+        proto: Some(proto.into()),
         contiguous: true,
         expected: revision,
     };
@@ -919,7 +919,7 @@ fn edit(kind: usize, expected: [u8; 32]) -> Action {
             grid: "floor".into(),
             x: 0,
             y: 0,
-            proto: "sand".into(),
+            proto: Some("sand".into()),
             expected,
         },
         3 => Action::PaintStroke {
@@ -927,7 +927,7 @@ fn edit(kind: usize, expected: [u8; 32]) -> Action {
             layer: 0,
             grid: "floor".into(),
             cells: vec![[0, 1], [1, 1]],
-            proto: "sand".into(),
+            proto: Some("sand".into()),
             expected,
         },
         4 => Action::PaintZones {
@@ -1007,7 +1007,7 @@ fn edit(kind: usize, expected: [u8; 32]) -> Action {
             grid: "floor".into(),
             x: 5,
             y: 0,
-            proto: "grass".into(),
+            proto: Some("grass".into()),
             contiguous: true,
             expected,
         },
@@ -1018,7 +1018,7 @@ fn edit(kind: usize, expected: [u8; 32]) -> Action {
             grid: "floor".into(),
             x: 1,
             y: 1,
-            proto: "grass".into(),
+            proto: Some("grass".into()),
             contiguous: false,
             expected,
         },
@@ -1106,4 +1106,85 @@ fn a_revision_is_exactly_64_lowercase_hexadecimal_digits() {
             "{other}"
         );
     }
+}
+
+/// An erase is `proto: null` on `paint`, `paint_stroke` and `fill_terrain`
+/// (decisions/0014-erase.md): it round trips as itself, a string `proto`
+/// reads exactly as before, the member stays required, and no other kind
+/// takes a null `proto`.
+#[test]
+fn an_erase_is_a_null_proto_on_the_three_ground_kinds() {
+    let expected = [9; 32];
+    let erases = [
+        Action::Paint {
+            plane: "main".into(),
+            layer: 0,
+            grid: "floor".into(),
+            x: 1,
+            y: 2,
+            proto: None,
+            expected,
+        },
+        Action::PaintStroke {
+            plane: "main".into(),
+            layer: 0,
+            grid: "floor".into(),
+            cells: vec![[0, 0], [0, 1]],
+            proto: None,
+            expected,
+        },
+        Action::FillTerrain {
+            plane: "main".into(),
+            layer: 0,
+            grid: "floor".into(),
+            x: 1,
+            y: 2,
+            proto: None,
+            contiguous: false,
+            expected,
+        },
+    ];
+    let hex = "09".repeat(32);
+    let texts = [
+        format!(
+            r#"{{"expected":"{hex}","grid":"floor","kind":"paint","layer":0,"plane":"main","proto":null,"x":1,"y":2}}"#
+        ),
+        format!(
+            r#"{{"cells":[[0,0],[0,1]],"expected":"{hex}","grid":"floor","kind":"paint_stroke","layer":0,"plane":"main","proto":null}}"#
+        ),
+        format!(
+            r#"{{"contiguous":false,"expected":"{hex}","grid":"floor","kind":"fill_terrain","layer":0,"plane":"main","proto":null,"x":1,"y":2}}"#
+        ),
+    ];
+    for (action, text) in erases.iter().zip(&texts) {
+        round_trip(action);
+        assert_eq!(encode_action(action).unwrap().to_string(), *text);
+        // The same action with a value is the form clients always sent.
+        let painted = text.replace(r#""proto":null"#, r#""proto":"sand""#);
+        let read_back = read(&painted).unwrap();
+        assert!(matches!(
+            read_back,
+            Action::Paint { proto: Some(ref proto), .. }
+                | Action::PaintStroke { proto: Some(ref proto), .. }
+                | Action::FillTerrain { proto: Some(ref proto), .. } if proto == "sand"
+        ));
+        // `proto` is still required, and still a string when not null.
+        let mut missing: Value = serde_json::from_str(text).unwrap();
+        missing.as_object_mut().unwrap().remove("proto");
+        assert_eq!(read(&missing.to_string()), Err(RefusalCode::ActionInvalid));
+        let number = text.replace(r#""proto":null"#, r#""proto":7"#);
+        assert_eq!(read(&number), Err(RefusalCode::ActionInvalid));
+    }
+    // A placement's prototype is not optional.
+    let mut place = encode_action(&Action::Place {
+        plane: "main".into(),
+        layer: 0,
+        x: 1,
+        y: 1,
+        proto: "marker".into(),
+        expected,
+    })
+    .unwrap();
+    place["proto"] = Value::Null;
+    assert_eq!(read(&place.to_string()), Err(RefusalCode::ActionInvalid));
 }

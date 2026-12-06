@@ -1694,3 +1694,84 @@ fn optional_stamps_parse_strictly_in_both_formats_and_their_absence_changes_noth
     };
     assert!(error.contains("not granted by editing.objects"), "{error}");
 }
+
+/// `editing.terrain[].erase` (decisions/0014-erase.md): an optional
+/// boolean per grid in both formats. `true` grants erasing on that grid;
+/// `false` and absence grant nothing, and change nothing else; `values`
+/// stays a non-empty list of granted values.
+#[test]
+fn an_optional_erase_flag_per_terrain_grant_parses_strictly() {
+    let (dir, root, world, original) = fixture(false, false);
+    let (absent, _) = load_catalog(dir.path(), &root, &world, &original).unwrap();
+    assert!(absent.editing().terrain_erase.is_empty());
+    for format in ["tilewright.editor-preview/1", "tilewright.editor-preview/2"] {
+        for (erase, granted) in [(json!(true), true), (json!(false), false)] {
+            let mut c = original.clone();
+            c["format"] = json!(format);
+            c["editing"]["terrain"][0]["erase"] = erase;
+            let (catalog, _) = load_catalog(dir.path(), &root, &world, &c).unwrap();
+            assert_eq!(
+                catalog.editing().terrain_erase.contains("floor"),
+                granted,
+                "{format}"
+            );
+            assert_eq!(catalog.editing().terrain_erase.len(), usize::from(granted));
+            // Every other capability is exactly the catalog's without it.
+            assert_eq!(catalog.editing().terrain, absent.editing().terrain);
+            assert_eq!(catalog.editing().objects, absent.editing().objects);
+        }
+    }
+    for (case, entry, expected) in [
+        (
+            0,
+            json!({"grid": "floor", "values": ["grass"], "erase": 1}),
+            "terrain erase must be true or false",
+        ),
+        (
+            1,
+            json!({"grid": "floor", "values": ["grass"], "erase": "true"}),
+            "terrain erase must be true or false",
+        ),
+        (
+            2,
+            json!({"grid": "floor", "values": ["grass"], "erase": null}),
+            "terrain erase must be true or false",
+        ),
+        // Erase alone is not a grant: `values` stays required and non-empty.
+        (
+            3,
+            json!({"grid": "floor", "erase": true}),
+            "unknown or missing",
+        ),
+        (
+            4,
+            json!({"grid": "floor", "values": [], "erase": true}),
+            "duplicate or empty terrain capability",
+        ),
+        // A null value is not how erasing is granted.
+        (
+            5,
+            json!({"grid": "floor", "values": ["grass", null], "erase": true}),
+            "",
+        ),
+        (
+            6,
+            json!({"grid": "floor", "values": ["grass"], "erase": true, "other": true}),
+            "unknown or missing",
+        ),
+    ] {
+        let mut c = original.clone();
+        c["editing"]["terrain"] = json!([entry]);
+        let Err(error) = load_catalog(dir.path(), &root, &world, &c) else {
+            panic!("case {case} loaded");
+        };
+        assert!(error.contains(expected), "case {case}: {error}");
+    }
+    // Two entries for one grid stay refused, whichever has the flag.
+    let mut c = original;
+    c["editing"]["terrain"] = json!([
+        {"grid": "floor", "values": ["grass"], "erase": true},
+        {"grid": "floor", "values": ["marker"]},
+    ]);
+    assert!(load_catalog(dir.path(), &root, &world, &c).is_err());
+}

@@ -177,7 +177,7 @@ fn another_change_that_cannot_be_drawn_gets_no_height_advice() {
         grid: "floor".into(),
         x: 6,
         y: 4,
-        proto: "grass".into(),
+        proto: Some("grass".into()),
         expected: super::fixtures::revision(&app.session),
     };
     let error = app.action(paint).unwrap_err();

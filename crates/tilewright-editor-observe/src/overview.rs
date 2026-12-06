@@ -229,12 +229,20 @@ fn catalog_members(catalog: Map, world: &World, loaded: &PreviewCatalog, pager: 
             &editing.terrain,
             MAXIMUM_GRANTS,
             |(grid, values)| {
-                Map::new()
-                    .text("grid", grid)
-                    .bounded("values", values, MAXIMUM_GRANTS, |value| {
-                        Node::Text(value.clone())
-                    })
-                    .into()
+                let row = Map::new().text("grid", grid).bounded(
+                    "values",
+                    values,
+                    MAXIMUM_GRANTS,
+                    |value| Node::Text(value.clone()),
+                );
+                // Only a grid that grants erasing has the member, so the
+                // report of every other catalog is unchanged.
+                if editing.terrain_erase.contains(grid) {
+                    row.with("erase", true)
+                } else {
+                    row
+                }
+                .into()
             },
         )
         .paged(
