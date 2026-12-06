@@ -263,6 +263,24 @@ pub enum Action {
         uid: String,
         expected: [u8; 32],
     },
+    /// Remove every granted top-level object on the covered cells of the
+    /// active view, with its inventory, in one transaction of one
+    /// `object.remove` per object ([`crate::remove_objects::plan`]):
+    /// cells in order, and on each tile from the top of its stack down,
+    /// each addressed by tile and stack index and expecting its prototype
+    /// and uid, so objects without a uid are reached too. `protos`
+    /// narrows it to those prototypes (`None`: every granted one); every
+    /// prototype it names must be granted. Objects the catalog does not
+    /// grant stay, and a note counts them. More than
+    /// [`crate::remove_objects::MAXIMUM_REMOVED_OBJECTS`] objects refuse
+    /// the whole action, never cut short.
+    RemoveObjects {
+        plane: String,
+        layer: i32,
+        cells: Vec<[i64; 2]>,
+        protos: Option<Vec<String>>,
+        expected: [u8; 32],
+    },
     /// Place one new object of a granted prototype on plane tile `x, y` of
     /// the active view, as one `object.insert` on top of the tile's
     /// stack, with a new uid and the grant's render layer and defaults.
@@ -1205,6 +1223,36 @@ impl Session {
             cliff,
         )
     }
+    /// The objects an area removal would remove if it were dispatched now,
+    /// in the order of its `object.remove` operations, with the count of
+    /// objects on the covered tiles the catalog does not grant: exactly
+    /// what dispatching its [`Action::RemoveObjects`] would prepare,
+    /// computed by the same code ([`crate::remove_objects::plan`]). It
+    /// reads only the committed World in memory and prepares nothing. An
+    /// error means the dispatch would be refused too, including a removal
+    /// that removes nothing, one over the cap, a stale `expected` and a
+    /// view outside the edit area.
+    ///
+    /// # Errors
+    /// As a dispatch of the removal would refuse it before publication.
+    pub fn remove_objects_changes(
+        &self,
+        plane: &str,
+        layer: i32,
+        cells: &[[i64; 2]],
+        protos: Option<&[String]>,
+        expected: [u8; 32],
+    ) -> Result<crate::remove_objects::RemovalPlan, SessionError> {
+        self.previewable(expected)?;
+        crate::remove_objects::plan(
+            self.history.document().world(),
+            &self.catalog,
+            plane,
+            layer,
+            cells,
+            protos,
+        )
+    }
     /// The cells of one scatter stroke that its `terrain.set` changes, each
     /// with its committed value and the value [`crate::scatter::value`]
     /// draws for it, in stroke order. Dispatch of [`Action::ScatterTerrain`]
@@ -1720,6 +1768,23 @@ impl Session {
                 } => crate::stamp::occupied_warning(committed, plane, *layer, [*x, *y], objects)
                     .into_iter()
                     .collect(),
+                // An area removal's summary first, for the same reason.
+                Action::RemoveObjects {
+                    plane,
+                    layer,
+                    cells,
+                    protos,
+                    ..
+                } => crate::remove_objects::plan(
+                    committed,
+                    &self.catalog,
+                    plane,
+                    *layer,
+                    cells,
+                    protos.as_deref(),
+                )
+                .map(|found| crate::remove_objects::notes(committed, plane, *layer, &found))
+                .unwrap_or_default(),
                 _ => Vec::new(),
             },
             _ => Vec::new(),
@@ -2198,6 +2263,30 @@ impl Session {
                     &json!({"op":"object.remove","uid":uid,"expect":{"proto":object.proto}}),
                 )
             }
+            Action::RemoveObjects {
+                plane,
+                layer,
+                cells,
+                protos,
+                expected,
+            } => {
+                let found = crate::remove_objects::plan(
+                    self.history.document().world(),
+                    &self.catalog,
+                    &plane,
+                    layer,
+                    &cells,
+                    protos.as_deref(),
+                )?;
+                let operations: Vec<Value> = found
+                    .removals
+                    .iter()
+                    .map(|removal| crate::remove_objects::operation(&plane, layer, removal))
+                    .collect();
+                // One transaction: one undo step, and World's exact inverse
+                // reinserts every object, inventory included, byte for byte.
+                self.prepare_operations(expected, &operations)
+            }
             Action::Place {
                 plane,
                 layer,
@@ -2480,6 +2569,7 @@ fn is_edit(action: &Action) -> bool {
         | Action::CliffHeights { .. }
         | Action::PaintZones { .. }
         | Action::Remove { .. }
+        | Action::RemoveObjects { .. }
         | Action::Place { .. }
         | Action::PlaceObjects { .. }
         | Action::RenameZone { .. }

@@ -241,6 +241,7 @@
                     "cliff_heights",
                     "paint_zones",
                     "remove",
+                    "remove_objects",
                     "place",
                     "place_objects",
                     "rename_zone",
@@ -1037,6 +1038,74 @@
                   "required": [
                     "kind",
                     "uid",
+                    "expected"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "const": "remove_objects"
+                    },
+                    "plane": {
+                      "type": "string",
+                      "maxLength": 4096,
+                      "pattern": "^[^\\u0000]*$"
+                    },
+                    "layer": {
+                      "type": "integer",
+                      "minimum": -2147483648,
+                      "maximum": 2147483647
+                    },
+                    "cells": {
+                      "type": "array",
+                      "items": {
+                        "type": "array",
+                        "items": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        },
+                        "minItems": 2,
+                        "maxItems": 2
+                      },
+                      "minItems": 1,
+                      "maxItems": 4096,
+                      "uniqueItems": true,
+                      "description": "Cells [x, y], distinct and in increasing order of x, then y."
+                    },
+                    "protos": {
+                      "anyOf": [
+                        {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "maxLength": 4096,
+                            "pattern": "^[^\\u0000]*$"
+                          },
+                          "minItems": 1,
+                          "maxItems": 64,
+                          "uniqueItems": true
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "Which object prototypes to remove: 1 to 64 prototypes the catalog's editing.objects grants (the catalog tool lists them), distinct and in increasing byte order, or null for every granted prototype. Every top-level object on the tiles in cells (each a tile of the catalog's active view) whose prototype is granted and in protos is removed with its inventory, objects with and without a uid alike, as one change and one undo step: tile by tile in the order of cells, and on each tile from the top of its stack down. Objects whose prototype the catalog does not grant stay, and a note counts them. A prototype in protos the catalog does not grant is refused with grant.missing; more than 1024 objects to remove refuse the whole action with input.budget, naming the count (remove them in smaller areas); no object to remove is change.none. The first note sums up the removal: the objects by prototype, the inventory deleted with them, the uids freed (do not reuse them) and any portal or anchor that targets a cleared tile."
+                    },
+                    "expected": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$",
+                      "description": "The sandbox revision the action was made for: state.revision."
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "plane",
+                    "layer",
+                    "cells",
+                    "protos",
                     "expected"
                   ],
                   "additionalProperties": false

@@ -3,6 +3,8 @@
 
 //! Read-only warnings for the object deletions of a prepared change. They inform the
 //! author and never refuse or block the transaction.
+use std::collections::BTreeMap;
+
 use tilewright_source::{Object, Portal, World};
 
 /// At most this many deletions in one transaction are described.
@@ -12,8 +14,14 @@ const MAXIMUM_NAMES: usize = 3;
 /// Displayed identifiers are cut to this many characters.
 const MAXIMUM_NAME_CHARS: usize = 64;
 
-/// Warnings for each `object.remove` addressed by uid in `sealed`, judged
-/// against the `committed` World that still holds the object.
+/// Warnings for each `object.remove` in `sealed`, judged against the
+/// `committed` World that still holds the object. A removal addressed by
+/// uid is described by its uid; one addressed by tile and stack index by
+/// the object at that index in the committed World, after the removals
+/// before it on the same tile, as World carries them out in order. A
+/// tile+index removal after an `object.insert` or `object.move` in the
+/// same transaction is not described, since its index no longer names a
+/// committed object.
 pub(crate) fn warnings(committed: &World, sealed: &str) -> Vec<String> {
     let limits = tilewright_jsonc::Limits::default();
     let Ok(document) = tilewright_jsonc::Document::parse(sealed.to_owned(), &limits) else {
@@ -26,35 +34,101 @@ pub(crate) fn warnings(committed: &World, sealed: &str) -> Vec<String> {
     else {
         return Vec::new();
     };
-    let uids = operations
-        .iter()
-        .filter(|operation| {
-            operation
-                .get("op")
-                .and_then(tilewright_jsonc::Value::as_str)
-                == Some("object.remove")
-        })
-        .filter_map(|operation| {
-            operation
-                .get("uid")
-                .and_then(tilewright_jsonc::Value::as_str)
-        });
     let mut lines = Vec::new();
-    for (index, uid) in uids.enumerate() {
-        if index == MAXIMUM_DESCRIBED {
+    let mut described = 0usize;
+    // Per tile, the committed stack indices still present.
+    let mut stacks: BTreeMap<(String, i32, [i64; 2]), Vec<usize>> = BTreeMap::new();
+    let mut disturbed = false;
+    for operation in operations {
+        let op = operation
+            .get("op")
+            .and_then(tilewright_jsonc::Value::as_str);
+        if matches!(op, Some("object.insert" | "object.move")) {
+            disturbed = true;
+        }
+        if op != Some("object.remove") {
+            continue;
+        }
+        let target = if let Some(uid) = operation
+            .get("uid")
+            .and_then(tilewright_jsonc::Value::as_str)
+        {
+            world_object(committed, uid)
+        } else if disturbed {
+            None
+        } else {
+            tile_object(committed, operation, &mut stacks)
+        };
+        let Some((object, name, place)) = target else {
+            continue;
+        };
+        if described == MAXIMUM_DESCRIBED {
             lines.push("Further deletions are not described here.".into());
             break;
         }
-        describe(committed, uid, &mut lines);
+        described += 1;
+        describe(committed, object, name, place, &mut lines);
     }
     lines
 }
 
-fn describe(world: &World, uid: &str, lines: &mut Vec<String>) {
-    let name = short(uid);
-    let Some(object) = world.object(uid) else {
-        return;
+/// Where a placed object is: its plane, spatial layer and plane tile.
+type Place = (String, i32, [i64; 2]);
+
+/// The object with `uid`, its name and its place.
+fn world_object<'w>(world: &'w World, uid: &str) -> Option<(&'w Object, String, Option<Place>)> {
+    Some((world.object(uid)?, short(uid), tile(world, uid)))
+}
+
+/// The committed object a tile+index `object.remove` names, after the
+/// removals before it on the same tile; its name (its uid, or its
+/// prototype and tile); and its place.
+fn tile_object<'w>(
+    world: &'w World,
+    operation: &tilewright_jsonc::Value,
+    stacks: &mut BTreeMap<(String, i32, [i64; 2]), Vec<usize>>,
+) -> Option<(&'w Object, String, Option<Place>)> {
+    let plane = operation
+        .get("plane")
+        .and_then(tilewright_jsonc::Value::as_str)?;
+    let layer = i32::try_from(operation.get("layer")?.as_i64()?).ok()?;
+    let at = match operation
+        .get("at")
+        .and_then(tilewright_jsonc::Value::as_array)?
+    {
+        [x, y] => [x.as_i64()?, y.as_i64()?],
+        _ => return None,
     };
+    let index = usize::try_from(operation.get("index")?.as_i64()?).ok()?;
+    let source = world.planes().get(plane)?;
+    let present = stacks
+        .entry((plane.to_owned(), layer, at))
+        .or_insert_with(|| {
+            let mut count = 0;
+            while crate::remove_objects::object_at(source, layer, at, count).is_some() {
+                count += 1;
+            }
+            (0..count).collect()
+        });
+    if index >= present.len() {
+        return None;
+    }
+    let committed = present.remove(index);
+    let object = crate::remove_objects::object_at(source, layer, at, committed)?;
+    let name = object.uid.as_deref().map_or_else(
+        || format!("the {} at ({}, {})", short(&object.proto), at[0], at[1]),
+        short,
+    );
+    Some((object, name, Some((plane.to_owned(), layer, at))))
+}
+
+fn describe(
+    world: &World,
+    object: &Object,
+    name: String,
+    place: Option<Place>,
+    lines: &mut Vec<String>,
+) {
     let (carried, mut uids) = inventory(object);
     if carried > 0 {
         lines.push(format!(
@@ -62,8 +136,8 @@ fn describe(world: &World, uid: &str, lines: &mut Vec<String>) {
             plural(carried)
         ));
     }
-    if let Some((plane, layer, at)) = tile(world, uid) {
-        let dependents = dependents(world, uid, &plane, layer, at);
+    if let Some((plane, layer, at)) = place {
+        let dependents = dependents(world, object, &plane, layer, at);
         if !dependents.is_empty() {
             let listed = list(&dependents);
             let one = dependents.len() == 1;
@@ -76,7 +150,12 @@ fn describe(world: &World, uid: &str, lines: &mut Vec<String>) {
             ));
         }
     }
-    uids.insert(0, name);
+    if object.uid.is_some() {
+        uids.insert(0, name);
+    }
+    if uids.is_empty() {
+        return;
+    }
     let one = uids.len() == 1;
     lines.push(format!(
         "Uid{} {} {} removed with the object; do not reuse {} for other objects.",
@@ -134,10 +213,10 @@ fn tile(world: &World, uid: &str) -> Option<(String, i32, [i64; 2])> {
 
 /// Portals anywhere and anchors of the object's plane whose target is the
 /// object's tile, the object itself excepted.
-fn dependents(world: &World, uid: &str, plane: &str, layer: i32, at: [i64; 2]) -> Vec<String> {
+fn dependents(world: &World, own: &Object, plane: &str, layer: i32, at: [i64; 2]) -> Vec<String> {
     let mut names = Vec::new();
-    if let Some(own) = world.planes().get(plane) {
-        for (id, anchor) in &own.anchors {
+    if let Some(home) = world.planes().get(plane) {
+        for (id, anchor) in &home.anchors {
             if anchor.layer == layer && anchor.at == at {
                 names.push(format!("anchor {}", short(id)));
             }
@@ -149,7 +228,7 @@ fn dependents(world: &World, uid: &str, plane: &str, layer: i32, at: [i64; 2]) -
                 let Some(portal) = &object.portal else {
                     continue;
                 };
-                if object.uid.as_deref() == Some(uid) {
+                if std::ptr::eq(object, own) {
                     continue;
                 }
                 let target = match portal {
@@ -186,7 +265,7 @@ fn plural(count: usize) -> &'static str {
     if count == 1 { "" } else { "s" }
 }
 
-fn short(text: &str) -> String {
+pub(crate) fn short(text: &str) -> String {
     if text.chars().count() <= MAXIMUM_NAME_CHARS {
         return text.into();
     }
@@ -222,6 +301,49 @@ mod tests {
         json!({"format": "tilewright.transaction/1", "title": "t", "actor": "test",
             "operations": operations})
         .to_string()
+    }
+
+    /// Removals by tile and index name the committed object World removes
+    /// when it carries them out in order: index 0 twice on one tile is the
+    /// bottom object, then the one that was above it. After an insertion
+    /// or a move in the same transaction they are not described.
+    #[test]
+    fn tile_and_index_removals_follow_the_order_world_carries_them_out_in() {
+        let dir = tempfile::tempdir().unwrap();
+        copy_tree(
+            &tilewright_editor_testkit::fixture_world("prototype-neutral"),
+            dir.path(),
+        );
+        let path = dir.path().join("planes/main/layers/0/0_0.jsonc");
+        let mut chunk: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let objects = chunk["objects"].as_array_mut().unwrap();
+        objects.push(json!({"uid": "low", "at": [9, 9], "proto": "marker", "layer": "item"}));
+        objects.push(json!({"at": [9, 9], "proto": "bush", "layer": "item",
+            "inventory": [{"uid": "kept", "proto": "marker"}]}));
+        objects.push(json!({"uid": "top", "at": [9, 9], "proto": "marker", "layer": "item"}));
+        fs::write(&path, serde_json::to_vec_pretty(&chunk).unwrap()).unwrap();
+        let world = tilewright_source::load(dir.path()).unwrap();
+        let remove = |index: usize| {
+            json!({"op": "object.remove", "plane": "main", "layer": 0, "at": [9, 9],
+                "index": index, "expect": {"proto": "marker"}})
+        };
+        let transaction = |operations: Vec<Value>| {
+            json!({"format": "tilewright.transaction/1", "operations": operations}).to_string()
+        };
+        assert_eq!(
+            warnings(&world, &transaction(vec![remove(0), remove(0), remove(0)])),
+            [
+                "Uid low is removed with the object; do not reuse it for other objects.",
+                "Warning: the bush at (9, 9) holds 1 inventory object; deleting it deletes them too.",
+                "Uid kept is removed with the object; do not reuse it for other objects.",
+                "Uid top is removed with the object; do not reuse it for other objects.",
+            ]
+        );
+        // Past the tile's stack: nothing to describe.
+        assert!(warnings(&world, &transaction(vec![remove(3)])).is_empty());
+        let insert = json!({"op": "object.insert", "plane": "main", "layer": 0, "at": [9, 9],
+            "index": 0, "object": {"proto": "marker"}});
+        assert!(warnings(&world, &transaction(vec![insert, remove(0)])).is_empty());
     }
 
     #[test]

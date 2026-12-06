@@ -505,6 +505,7 @@ hold no NUL.
 | `cliff_heights` | `plane`, `layer`, `from`, `to` (as for `ramp_heights`), `radius` (an integer from 1 to 8), `drop` (`"left"` or `"right"`), `top`, `bottom` (integers from -1,024 to 1,024, `top` above `bottom`) |
 | `paint_zones` | `plane`, `layer`, `cells` (as for `paint_stroke`), `zone` (string or `null`) |
 | `remove` | `uid` |
+| `remove_objects` | `plane`, `layer`, `cells` (as for `paint_stroke`), `protos` (`null`, or 1 to 64 strings, distinct and in increasing order) |
 | `place` | `plane`, `layer`, `x`, `y`, `proto` |
 | `place_objects` | `plane`, `layer`, `x`, `y` (the anchor tile), `objects`: 1 to 64 objects, each exactly `{"proto", "offset": [dx, dy]}` with `dx` and `dy` integers from -4,095 to 4,095 |
 | `rename_zone` | `plane`, `zone`, `name` (string or `null`) |
@@ -543,7 +544,13 @@ two points, its radius, the side that drops and the heights of its two
 shelves ([Cliff](ENGINE.md#cliff), [ADR 0017](../decisions/0017-cliff.md));
 it has neither `walkable` nor `check_walkable`, either of which is refused
 on it, and a cliff whose points are one tile or whose `top` is not above
-its `bottom` has no form. `"walkable": true` on a height edit applies the
+its `bottom` has no form. A `remove_objects` names its cells and its
+filter, `null` for every granted prototype, never the objects it removes,
+which the engine finds on the cells when the step is prepared
+([Remove objects](ENGINE.md#remove-objects),
+[ADR 0018](../decisions/0018-remove-objects.md)); an empty filter, or one
+out of order, has no form, and more than 64 prototypes is
+`action.budget`. `"walkable": true` on a height edit applies the
 ramp clamp of [Keep walkable](ENGINE.md#keep-walkable) after the edit's
 own rule; `"walkable": false`, or the member on any other kind, is
 refused (each action has one form). `"by_terrain": true` on a
