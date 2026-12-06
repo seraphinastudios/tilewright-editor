@@ -1532,14 +1532,16 @@ Each drag draws one straight
 segment: a longer or turning cliff is several drags
 ([ADR 0017](../decisions/0017-cliff.md), "Continuing a cliff", says where
 the joins are exact). Straight on, continue from the last one's end: the
-tile just across the line there is the first cliff's bottom. At a turn
+tile just across the line there is the first cliff's bottom along x or y,
+and on other lines it can be the ground just beyond the first cliff's
+end, which is lower too once the low side was lowered first. At a turn
 toward the low side the tile just across the line from the corner lies on
 the first cliff's top, so a drag pressed at the corner is refused as not
 lower; draw that segment from its far end back to the corner instead,
 with the other side chosen, so both heights come from ground the first
-cliff did not set (with its low side lowered first, as for any cliff). A tile at the view's edge is sampled even
-when the tile across the line from it lies outside the view and is not
-drawn.
+cliff did not set (with its low side lowered first, as for any cliff).
+Pressed at the view's edge, the tile just across the line is sampled even
+when it lies outside the view and is not drawn.
 
 A Ramp or Cliff drag shows its preview like the other tools (below), and
 its status line says what the release would record: "Ramp from (1, 1) at
@@ -1619,8 +1621,8 @@ also has `walkable` (`true`) and `held`, the cells the clamp holds. A Ramp
 or Cliff drag's member has `tool` (`"ramp"` or `"cliff"`), `from`, `to`
 and `radius`; a ramp's `from_height`, `to_height` (once sampled) and
 `check_walkable` (`true`, only when checked); a cliff's `top`, `bottom`
-(once sampled) and `drop` (`"left"` or `"right"`); then `changes` and the `first` eight
-changed cells (and `undrawn`, their count, when there are any), or
+(once sampled) and `drop` (`"left"` or `"right"`); then `changes` and the
+`first` eight changed cells (and `undrawn`, their count, when there are any), or
 `refused`.
 
 ##### Keep walkable

@@ -339,6 +339,8 @@ fn just_across_the_line_is_one_side_neighbour_for_every_direction() {
     assert_eq!(across([2, 2], [7, 4], Side::Right), Some([2, 3]));
     assert_eq!(across([2, 2], [3, 6], Side::Right), Some([1, 2]));
     assert_eq!(across([2, 2], [2, 2], Side::Left), None);
+    // A neighbour past the i64 range: no tile at all.
+    assert_eq!(across([i64::MAX, 0], [i64::MAX, 5], Side::Left), None);
     // Every direction: a side neighbour, strictly on the chosen side,
     // none farther from the line, and the two sides never the same tile.
     let from = [0_i64, 0];

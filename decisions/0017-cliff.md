@@ -319,7 +319,10 @@ them.
 - **Turns and window borders.** Each drag is one straight cliff; the tool
   does nothing special at a turn or a border. Continued straight on from
   the last end, the tile just across the line is the first cliff's
-  bottom. At a turn toward the low side the tile just across the line
+  bottom for a line along x or y; on other lines the tie-break or the
+  slope can pick the tile just past the first cliff's end, which is
+  ground the first cliff did not set (with the low side lowered first,
+  as for any cliff, it is lower too). At a turn toward the low side the tile just across the line
   from the corner is on the first cliff's line, at its top, so a drag
   pressed at the corner is refused as not lower; the segment is drawn
   from its far end back to the corner with the other side, so that both
