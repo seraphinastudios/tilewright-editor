@@ -536,7 +536,8 @@ another version means. A `ramp_heights` names its two points, its radius
 and the heights at its two ends, never the heights between them
 ([Ramp](ENGINE.md#ramp), [ADR 0015](../decisions/0015-ramp.md));
 `"check_walkable": true` refuses a ramp too steep to walk, or one whose
-tiles touch only at corners (radius 0 off an axis), instead of changing it, and `"check_walkable": false`, or the member on any other
+tiles are not all joined through side neighbours (radius 0 off an axis,
+where a side step cannot cross every hop), instead of changing it, and `"check_walkable": false`, or the member on any other
 kind, is refused, as is `walkable` on a ramp. A `cliff_heights` names its
 two points, its radius, the side that drops and the heights of its two
 shelves ([Cliff](ENGINE.md#cliff), [ADR 0017](../decisions/0017-cliff.md));

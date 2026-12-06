@@ -218,7 +218,8 @@ them.
   `Axis::spans`; the cliff module adds only the rule that turns a side
   into a height. No line, corridor or connectivity code is copied.
 - **No connectivity check.** The ramp refuses `check_walkable` on cells
-  that touch only at corners, because its slope check needs side edges. A
+  that are not all 4-connected, because its slope check needs a side edge
+  across every hop. A
   cliff has no check; its radius of at least 1 always gives 4-connected
   cells (ADR 0015). The drop is exact on every side edge between two of
   its cells; a test checks every radius from 1 to 8.

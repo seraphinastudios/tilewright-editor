@@ -236,9 +236,10 @@ with an exact half upward ([ENGINE.md, Ramp](ENGINE.md#ramp),
 [ADR 0015](../decisions/0015-ramp.md)); its `check_walkable` (optional,
 `false` by default) refuses a ramp with a side edge between two of its
 tiles steeper than `max_step`, naming the steepest edge and how far apart
-the ends would have to be, and a ramp whose tiles touch only at their
-corners (radius 0 on a line not along x or y, which has no side edge to
-check), and never changes a height to pass (it is not
+the ends would have to be, and a ramp whose tiles are not all joined
+through side neighbours (radius 0 on a line not along x or y, which steps
+diagonally at least once, so a side step cannot cross every hop and the
+rise across such a hop cannot be checked), and never changes a height to pass (it is not
 the clamp, and a ramp has no `walkable`); it is refused with
 target.unsupported when the profile has no `movement`; `from` and `to` of
 `cliff_heights` are as for a ramp, `radius` is an integer from 1 to 8 (with

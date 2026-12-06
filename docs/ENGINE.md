@@ -672,9 +672,12 @@ order:
    cells with `0 ≤ t ≤ L²` (the squares past each end are left out, so a
    ramp continued from another's end never rewrites it); with
    `check_walkable`, refuses with target.unsupported cells that are not
-   4-connected (radius 0 on a line that is not along an axis, whose cells
-   touch only at corners and so have no side edge to check; the message
-   asks for a radius of at least 1, which always gives 4-connected cells);
+   4-connected (radius 0 on a line that is not along an axis, which steps
+   diagonally at least once: a side step cannot cross such a hop, so the
+   rise across it has no side edge to check, though other hops may share a
+   side, as (0, 0) and (1, 0) do on the line from (0, 0) to (3, 1); the
+   message asks for a radius of at least 1, which always gives 4-connected
+   cells);
    then leaves out cells of chunks that do not exist;
 7. gives each cell `from_height + ⌊(2 × Δh × t + L²) / (2 × L²)⌋`, `Δh =
    to_height − from_height`: the exact height along the axis rounded to the
