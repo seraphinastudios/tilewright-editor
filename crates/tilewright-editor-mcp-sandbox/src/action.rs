@@ -12,7 +12,7 @@ use tilewright_jsonc::Value;
 
 /// Every action kind and its members besides `kind` and `expected`, in
 /// the decoder's order. Each member's schema is [`member`]'s.
-pub const KINDS: [(&str, &[&str]); 22] = [
+pub const KINDS: [(&str, &[&str]); 23] = [
     ("move", &["uid", "x", "y"]),
     ("set_field", &["uid", "field", "value"]),
     ("paint", &["plane", "layer", "grid", "x", "y", "proto"]),
@@ -41,6 +41,12 @@ pub const KINDS: [(&str, &[&str]); 22] = [
             "radius",
             "from_height",
             "to_height",
+        ],
+    ),
+    (
+        "cliff_heights",
+        &[
+            "plane", "layer", "from", "to", "radius", "drop", "top", "bottom",
         ],
     ),
     ("paint_zones", &["plane", "layer", "cells", "zone"]),
@@ -169,11 +175,22 @@ fn member(kind: &str, name: &str) -> String {
             r#"{{"anyOf":[{},{{"type":"null"}}],"description":"The terrain value to write on grid, one the catalog's editing.terrain grants on it (the catalog tool lists them in terrain_palette), or null to erase: the cells then hold no terrain on grid. Erasing needs the grid's erase grant (the catalog tool lists the grids under erase); cells already without terrain on grid, and cells of map chunks that do not exist, are left out, so an erase never creates a chunk, and a map chunk the erase leaves wholly empty (no terrain on any grid, every height 0, no zones and no objects) is deleted; undo restores it. An erased tile draws no terrain transition edges."}}"#,
             text()
         ),
+        "from" | "to" if kind == "cliff_heights" => format!(
+            r#"{{"type":"array","items":{0},"minItems":2,"maxItems":2,"description":"{1} plane tile [x, y] of the cliff's straight line, in the catalog's active view. from and to are two different tiles at most {2} apart along x and along y. The line runs from from toward to, which decides the sides (see drop)."}}"#,
+            integer(),
+            if name == "from" { "The first" } else { "The last" },
+            limits::RAMP_STEPS
+        ),
         "from" | "to" => format!(
             r#"{{"type":"array","items":{0},"minItems":2,"maxItems":2,"description":"{1} plane tile [x, y] of the ramp, in the catalog's active view. from and to are two different tiles at most {2} apart along x and along y."}}"#,
             integer(),
             if name == "from" { "The first" } else { "The last" },
             limits::RAMP_STEPS
+        ),
+        "radius" if kind == "cliff_heights" => format!(
+            r#"{{"type":"integer","minimum":1,"maximum":{},"description":"The cliff's corridor: the square of 2 * radius + 1 tiles on a side centred on every tile of the straight tile line from from to to, clipped to the catalog's active view: tiles outside it are never written. Only its tiles between the two ends are set: with s the dot product of (tile - from) and (to - from) and L2 the squared distance from from to to, the tiles with 0 <= s <= L2, the same tiles a ramp with these points and radius sets. Corridor tiles past either end are left unchanged, so a cliff continued straight on from another one's end joins it exactly. Tiles of map chunks that do not exist are left out. A corridor of more than {} tiles is refused whole, never cut short. At least 1: with 0 there would be no shelves, only the line's own tiles, which along x, along y or at 45 degrees all lie on the line (top) and on other lines form a one-tile staircase that drops across the line only at scattered side edges."}}"#,
+            limits::RAMP_RADIUS,
+            limits::CELLS
         ),
         "radius" => format!(
             r#"{{"type":"integer","minimum":0,"maximum":{},"description":"The ramp's corridor: the square of 2 * radius + 1 tiles on a side centred on every tile of the straight tile line from from to to (0 is the line alone), clipped to the catalog's active view: tiles outside it are never written. Only its tiles between the two ends are set (see from_height). Tiles of map chunks that do not exist are left out. A corridor of more than {} tiles is refused whole, never cut short."}}"#,
@@ -184,6 +201,12 @@ fn member(kind: &str, name: &str) -> String {
             r#"{{"type":"integer","minimum":-{0},"maximum":{0},"description":"The height at {1}, recorded rather than read from the world (read it with the tile tool; a ramp continued from another starts at the height where that one ended). Needs the catalog's editing.heights range (the catalog tool reports it as heights), and both end heights must lie in it. Only the corridor tiles between the two ends are set: with s the dot product of (tile - from) and (to - from) and L2 the squared distance from from to to, the tiles with 0 <= s <= L2. Each gets from_height + (to_height - from_height) * s / L2, rounded to the nearest whole number with an exact half rounded up, so each row across the ramp is level. Corridor tiles past either end are left unchanged, so a ramp continued straight on from another one's end joins it without a step; where the continued ramp turns, a step can remain at the overlapped corner. Tiles already at their height are left out."}}"#,
             limits::RAMP_HEIGHT,
             if name == "from_height" { "from" } else { "to" }
+        ),
+        "drop" => r#"{"enum":["left","right"],"description":"Which side of the line drops to bottom, seen from from looking toward to on the plane with x growing to the right and y growing downward (as the tile coordinates are). Exactly: with (dx, dy) = to - from, a tile (x, y) lies at c = dx * (y - from_y) - dy * (x - from_x); c < 0 is left and c > 0 is right. So a cliff drawn toward growing x drops to smaller y with left and to larger y with right. Tiles on the drop side become bottom; every other tile, including those exactly on the line (c = 0), becomes top."}"#.to_owned(),
+        "top" | "bottom" => format!(
+            r#"{{"type":"integer","minimum":-{0},"maximum":{0},"description":"The height of the cliff's {1} shelf, recorded rather than read from the world (read it with the tile tool). top must be above bottom. Needs the catalog's editing.heights range (the catalog tool reports it as heights), and both heights must lie in it. Every edge between two set tiles on different sides of the line then drops by exactly top - bottom. A cliff has no walkable or check_walkable: when the World profile has movement (the overview tool reports it), a drop of at most movement.max_step is refused with target.unsupported as a step; use flatten_heights for that. Tiles already at their height are left out."}}"#,
+            limits::CLIFF_HEIGHT,
+            if name == "top" { "high" } else { "low" }
         ),
         "name" | "parent" => optional_text(),
         "zone" if kind == "paint_zones" => optional_text(),
@@ -242,7 +265,8 @@ pub fn action_schema() -> String {
 /// written, takes what the schema takes. Only the members that are
 /// integers in every action are rewritten: `x`, `y`, `layer`, `seed`,
 /// `amount`, `kernel`, a ramp's `radius`, `from_height`, `to_height` and
-/// the two integers of its `from` and `to`, a flatten's `target`, the cells
+/// the two integers of its `from` and `to`, a cliff's `radius`, `top`,
+/// `bottom`, `from` and `to`, a flatten's `target`, the cells
 /// of `cells`, a stamp
 /// object's `offset`, and a portal target's `layer` and `at`; a field `value`
 /// is never touched, so it keeps its kind; the decoder then gives it
@@ -275,7 +299,7 @@ pub fn normalized(action: &Value) -> Value {
         for member in members {
             match member.key.as_str() {
                 "x" | "y" | "layer" | "seed" | "amount" | "kernel" | "radius" | "from_height"
-                | "to_height" => whole(&mut member.value),
+                | "to_height" | "top" | "bottom" => whole(&mut member.value),
                 "from" | "to" => pair(&mut member.value),
                 "cells" => {
                     if let Value::Array { items, .. } = &mut member.value {

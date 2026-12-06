@@ -502,6 +502,7 @@ hold no NUL.
 | `flatten_heights` | `plane`, `layer`, `cells` (as for `paint_stroke`), `target` (an integer from -1,024 to 1,024); optionally `walkable` (`true`) |
 | `smooth_heights` | `plane`, `layer`, `cells` (as for `paint_stroke`), `kernel` (the integer 1); optionally `walkable` (`true`) |
 | `ramp_heights` | `plane`, `layer`, `from`, `to` (`[x, y]` tiles, two different ones at most 4,096 apart along x and along y), `radius` (an integer from 0 to 8), `from_height`, `to_height` (integers from -1,024 to 1,024); optionally `check_walkable` (`true`) |
+| `cliff_heights` | `plane`, `layer`, `from`, `to` (as for `ramp_heights`), `radius` (an integer from 1 to 8), `drop` (`"left"` or `"right"`), `top`, `bottom` (integers from -1,024 to 1,024, `top` above `bottom`) |
 | `paint_zones` | `plane`, `layer`, `cells` (as for `paint_stroke`), `zone` (string or `null`) |
 | `remove` | `uid` |
 | `place` | `plane`, `layer`, `x`, `y`, `proto` |
@@ -536,7 +537,12 @@ and the heights at its two ends, never the heights between them
 ([Ramp](ENGINE.md#ramp), [ADR 0015](../decisions/0015-ramp.md));
 `"check_walkable": true` refuses a ramp too steep to walk, or one whose
 tiles touch only at corners (radius 0 off an axis), instead of changing it, and `"check_walkable": false`, or the member on any other
-kind, is refused, as is `walkable` on a ramp. `"walkable": true` on a height edit applies the
+kind, is refused, as is `walkable` on a ramp. A `cliff_heights` names its
+two points, its radius, the side that drops and the heights of its two
+shelves ([Cliff](ENGINE.md#cliff), [ADR 0017](../decisions/0017-cliff.md));
+it has neither `walkable` nor `check_walkable`, either of which is refused
+on it, and a cliff whose points are one tile or whose `top` is not above
+its `bottom` has no form. `"walkable": true` on a height edit applies the
 ramp clamp of [Keep walkable](ENGINE.md#keep-walkable) after the edit's
 own rule; `"walkable": false`, or the member on any other kind, is
 refused (each action has one form). `"by_terrain": true` on a
