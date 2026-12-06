@@ -1519,7 +1519,10 @@ its status line says what the release would record: "Ramp from (1, 1) at
 from (1, 4) to (6, 4), top 0, bottom -8, low side left of the drag,
 radius 1, 6 to change; release to apply." Before the pointer leaves the
 pressed tile it says what to do next ("Ramp from (1, 1) at 8: drag to
-where it ends, then release."). The marked cells are the engine's own
+where it ends, then release."), and a release there saves nothing ("A
+ramp needs two tiles: press where it starts and release where it ends;
+nothing was prepared.", and likewise "A cliff needs two tiles: ...").
+The marked cells are the engine's own
 answer for the action the release would record now
 (`Session::ramp_changes` or `Session::cliff_changes`, with a ramp's end
 height read under the pointer), so a refusal shows before the release in

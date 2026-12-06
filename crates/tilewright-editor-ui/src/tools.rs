@@ -2006,7 +2006,8 @@ impl ToolState {
         }
     }
     /// Discard local input: the text draft, an open portal step and any
-    /// running brush stroke. The palette filter only loses focus; its
+    /// running brush stroke or Ramp or Cliff gesture. The palette filter
+    /// only loses focus; its
     /// committed text stays.
     pub fn cancel(&mut self) {
         self.retire_draft();
