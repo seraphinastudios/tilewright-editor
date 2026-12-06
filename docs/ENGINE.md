@@ -95,7 +95,8 @@ descriptor it reports back with `Session::set_recovery_descriptor`.
 Every edit action names its target by uid, plane, layer, grid and plane
 coordinates, never by the frame selection: `Move`, `SetField`, `Remove`
 and `SetPortal` by uid; `Paint`, `PaintStroke`, `FillTerrain`,
-`ScatterTerrain`, `AdjustHeights`, `FlattenHeights`, `PaintZones`, `Place` and
+`ScatterTerrain`, `AdjustHeights`, `FlattenHeights`, `RampHeights` (its two
+points), `PaintZones`, `Place` and
 `PlaceObjects` (its anchor tile and each object's offset) by plane tile; zone and anchor actions by plane and id. `Select` and
 `ClearSelection` only change what the desktop app highlights; a published
 placement selects the new object.
@@ -576,6 +577,95 @@ not choose), and one that empties a chunk removes them. The change's notes
 (`Session::notes`) say how keeping walkable changed the rule's result ("Kept walkable (steps of at
 most 2): 5 cells eased, 1 cell held at its height."). `walkable` with a `max_step` of 4,294,967,295
 changes nothing: every edge is a step.
+
+A [ramp](#ramp) has no `walkable`: its shape is its meaning, so it is
+checked and refused instead of clamped (`check_walkable`,
+[ADR 0015](../decisions/0015-ramp.md)).
+
+## Ramp
+
+`RampHeights { plane, layer, from, to, radius, from_height, to_height,
+check_walkable, expected }` records a ramp as it was meant: its two points,
+the corridor radius around the line between them, and the heights at its
+two ends, not the heights it writes
+([ADR 0015](../decisions/0015-ramp.md)). The end heights are recorded,
+never sampled (the desktop will read them from the tiles clicked). It needs
+the catalog's `editing.heights` range, and the range must hold both end
+heights. When it is prepared, the engine (`tilewright_editor_ui::ramp`,
+with the corridor and axis of `tilewright_editor_ui::corridor`), in this
+order:
+
+1. checks the ramp's own input: `from` and `to` two different tiles
+   (input.invalid) at most 4,096 apart along x and along y, `radius` at
+   most 8, each end height at most 1,024 either way (input.budget);
+2. refuses without the range, and for an end height the range does not
+   hold (grant.missing, naming the height and the range; both before the
+   view);
+3. with `check_walkable`, refuses without `movement` in the profile
+   (target.unsupported, as for `walkable`);
+4. refuses a point outside the active view (scope.outside_view);
+5. builds the corridor: the square of `(2 × radius + 1)` cells a side
+   centred on every cell of the line from `from` to `to` (the Bresenham
+   line, both ends included, the line the desktop's strokes draw), clipped
+   to the active view; more than 4,096 cells in the view is refused whole
+   with input.budget, never cut short;
+6. keeps the corridor's cells that lie between the two ends: with `d = to
+   − from`, `L² = d·d` and `t = (c − from)·d` in 128-bit integers, the
+   cells with `0 ≤ t ≤ L²` (the squares past each end are left out, so a
+   ramp continued from another's end never rewrites it); with
+   `check_walkable`, refuses with target.unsupported cells that are not
+   4-connected (radius 0 on a line that is not along an axis, whose cells
+   touch only at corners and so have no side edge to check; the message
+   asks for a radius of at least 1, which always gives 4-connected cells);
+   then leaves out cells of chunks that do not exist;
+7. gives each cell `from_height + ⌊(2 × Δh × t + L²) / (2 × L²)⌋`, `Δh =
+   to_height − from_height`: the exact height along the axis rounded to the
+   nearest integer, an exact half upward, so every row across the ramp is
+   level, and the same ramp drawn from the other end gives the same height
+   at every tile both directions cover (the covered tiles follow the
+   recorded direction, since the line does: (3, 3) to (2, 1) with radius 1
+   covers (1, 3) and not (4, 1), and the reverse covers (4, 1) and not
+   (1, 3));
+   a height that would stack past 32 bits is refused with
+   target.unsupported;
+8. with `check_walkable`, refuses with target.unsupported a ramp with a
+   side edge between two of its cells (step 6's cells, also those already
+   at their height) that rises more than `movement.max_step`, naming the
+   steepest edge, its rise, and how far apart the ends would have to be to
+   pass (`⌈|Δh| / max_step⌉` tiles along x or y, which always passes);
+   edges to tiles outside the ramp, its side walls, are not checked, and a
+   ramp that passes is written exactly as without the check;
+9. leaves out cells already at their height, and refuses with change.none
+   when no cell is left, counting the cells already at their height and
+   those in chunks that do not exist.
+
+| What | Rule (frozen for `ramp_heights`) |
+|---|---|
+| Line | Bresenham from `from` to `to`, both included; at most 4,096 steps |
+| Corridor | square of `2r + 1` around each line cell, clipped to the view, at most 4,096 cells, never truncated |
+| Cells | the corridor's cells with `0 ≤ (c − from)·d ≤ L²`, in chunks that exist |
+| Height | `from_height + ⌊(2·Δh·t + L²) / (2·L²)⌋`: nearest, an exact half upward |
+| Check | with `check_walkable`: the cells 4-connected, and every side edge between two of them at most `max_step`, or refused; side walls exempt; nothing changed to pass |
+| Arithmetic | 128-bit integers; nothing can overflow |
+
+The result is one `terrain.set` on the `height` grid in which each cell
+expects its committed height, as for a raise: one transaction, one undo
+step, undone by World's exact inverse. No refusal code is new. Every
+height lies between the two recorded end heights, so in the range: nothing
+is clamped and nothing outside the view or the corridor is read, and the
+same ramp prepares the same transaction under any range that holds both
+end heights. `Session::ramp_changes` answers which cells a ramp would
+change, from the same code, refused as its dispatch would be.
+
+A ramp continued from another one's end, with `from_height` read at that
+tile, joins without a step: straight on, every row across the join keeps
+its slope. At a turn it is not exact: the corner tiles both ramps cover
+take the second ramp's heights, and the step from such a tile to its
+neighbour covered only by the first can reach about the radius times the
+sum of both slopes, plus one slope step; the second ramp's check does not
+read those edges, which are its side walls. Across a window border the next ramp starts on the tile
+beside the previous end, in the next window, with whatever `from_height`
+is recorded; the edge across the border is not read by any height rule.
 
 ## Stamps
 

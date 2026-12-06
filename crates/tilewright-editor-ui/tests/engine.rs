@@ -127,6 +127,7 @@ fn edit_kind(action: &Action) -> Option<&'static str> {
         Action::AdjustHeights { .. } => Some("AdjustHeights"),
         Action::FlattenHeights { .. } => Some("FlattenHeights"),
         Action::SmoothHeights { .. } => Some("SmoothHeights"),
+        Action::RampHeights { .. } => Some("RampHeights"),
         Action::PaintZones { .. } => Some("PaintZones"),
         Action::Remove { .. } => Some("Remove"),
         Action::Place { .. } => Some("Place"),
@@ -146,7 +147,7 @@ fn edit_kind(action: &Action) -> Option<&'static str> {
         | Action::Reopen => None,
     }
 }
-const EDIT_KINDS: [&str; 21] = [
+const EDIT_KINDS: [&str; 22] = [
     "Move",
     "SetField",
     "Paint",
@@ -156,6 +157,7 @@ const EDIT_KINDS: [&str; 21] = [
     "AdjustHeights",
     "FlattenHeights",
     "SmoothHeights",
+    "RampHeights",
     "PaintZones",
     "Remove",
     "Place",
@@ -246,6 +248,17 @@ fn edits(expected: [u8; 32]) -> Vec<Action> {
             cells: vec![[4, 4], [5, 5]],
             kernel: 1,
             walkable: false,
+            expected,
+        },
+        Action::RampHeights {
+            plane: main(),
+            layer: 0,
+            from: [0, 2],
+            to: [4, 2],
+            radius: 1,
+            from_height: 0,
+            to_height: 8,
+            check_walkable: false,
             expected,
         },
         Action::PaintZones {
@@ -916,6 +929,20 @@ fn granted_refusals(expected: [u8; 32]) -> Vec<(Action, RefusalCode)> {
                 cells: vec![[0, 100]],
                 kernel: 1,
                 walkable: false,
+                expected,
+            },
+            RefusalCode::ScopeOutsideView,
+        ),
+        (
+            Action::RampHeights {
+                plane: main_plane(),
+                layer: 0,
+                from: [0, 0],
+                to: [0, 100],
+                radius: 0,
+                from_height: 0,
+                to_height: 2,
+                check_walkable: false,
                 expected,
             },
             RefusalCode::ScopeOutsideView,

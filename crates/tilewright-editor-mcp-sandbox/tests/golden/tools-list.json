@@ -237,6 +237,7 @@
                     "adjust_heights",
                     "flatten_heights",
                     "smooth_heights",
+                    "ramp_heights",
                     "paint_zones",
                     "remove",
                     "place",
@@ -777,6 +778,86 @@
                     "layer",
                     "cells",
                     "kernel",
+                    "expected"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "const": "ramp_heights"
+                    },
+                    "plane": {
+                      "type": "string",
+                      "maxLength": 4096,
+                      "pattern": "^[^\\u0000]*$"
+                    },
+                    "layer": {
+                      "type": "integer",
+                      "minimum": -2147483648,
+                      "maximum": 2147483647
+                    },
+                    "from": {
+                      "type": "array",
+                      "items": {
+                        "type": "integer",
+                        "minimum": -9007199254740991,
+                        "maximum": 9007199254740991
+                      },
+                      "minItems": 2,
+                      "maxItems": 2,
+                      "description": "The first plane tile [x, y] of the ramp, in the catalog's active view. from and to are two different tiles at most 4096 apart along x and along y."
+                    },
+                    "to": {
+                      "type": "array",
+                      "items": {
+                        "type": "integer",
+                        "minimum": -9007199254740991,
+                        "maximum": 9007199254740991
+                      },
+                      "minItems": 2,
+                      "maxItems": 2,
+                      "description": "The last plane tile [x, y] of the ramp, in the catalog's active view. from and to are two different tiles at most 4096 apart along x and along y."
+                    },
+                    "radius": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 8,
+                      "description": "The ramp's corridor: the square of 2 * radius + 1 tiles on a side centred on every tile of the straight tile line from from to to (0 is the line alone), clipped to the catalog's active view: tiles outside it are never written. Only its tiles between the two ends are set (see from_height). Tiles of map chunks that do not exist are left out. A corridor of more than 4096 tiles is refused whole, never cut short."
+                    },
+                    "from_height": {
+                      "type": "integer",
+                      "minimum": -1024,
+                      "maximum": 1024,
+                      "description": "The height at from, recorded rather than read from the world (read it with the tile tool; a ramp continued from another starts at the height where that one ended). Needs the catalog's editing.heights range (the catalog tool reports it as heights), and both end heights must lie in it. Only the corridor tiles between the two ends are set: with s the dot product of (tile - from) and (to - from) and L2 the squared distance from from to to, the tiles with 0 <= s <= L2. Each gets from_height + (to_height - from_height) * s / L2, rounded to the nearest whole number with an exact half rounded up, so each row across the ramp is level. Corridor tiles past either end are left unchanged, so a ramp continued straight on from another one's end joins it without a step; where the continued ramp turns, a step can remain at the overlapped corner. Tiles already at their height are left out."
+                    },
+                    "to_height": {
+                      "type": "integer",
+                      "minimum": -1024,
+                      "maximum": 1024,
+                      "description": "The height at to, recorded rather than read from the world (read it with the tile tool; a ramp continued from another starts at the height where that one ended). Needs the catalog's editing.heights range (the catalog tool reports it as heights), and both end heights must lie in it. Only the corridor tiles between the two ends are set: with s the dot product of (tile - from) and (to - from) and L2 the squared distance from from to to, the tiles with 0 <= s <= L2. Each gets from_height + (to_height - from_height) * s / L2, rounded to the nearest whole number with an exact half rounded up, so each row across the ramp is level. Corridor tiles past either end are left unchanged, so a ramp continued straight on from another one's end joins it without a step; where the continued ramp turns, a step can remain at the overlapped corner. Tiles already at their height are left out."
+                    },
+                    "check_walkable": {
+                      "type": "boolean",
+                      "default": false,
+                      "description": "Check that the ramp can be walked: every side edge between two of the ramp's cells must rise at most the World profile's movement.max_step (the overview tool reports movement), or the whole ramp is refused with target.unsupported, naming the steepest edge, its rise and how far apart the ends would need to be. The heights are never changed to pass: there is no clamp. Edges from a ramp cell to a tile outside the ramp (its side walls) are not checked. Also refused when the ramp's tiles are not joined through side neighbours, which is the case for radius 0 on a line that is not straight along x or y (its tiles touch only at corners, so there is no side step to check): use a radius of at least 1. Refused when the profile has no movement. Omit it, or false, for the rule alone."
+                    },
+                    "expected": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$",
+                      "description": "The sandbox revision the action was made for: state.revision."
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "plane",
+                    "layer",
+                    "from",
+                    "to",
+                    "radius",
+                    "from_height",
+                    "to_height",
                     "expected"
                   ],
                   "additionalProperties": false
@@ -1367,7 +1448,7 @@
                   "additionalProperties": false
                 }
               ],
-              "description": "One Action in the Action JSON form (docs/SANDBOX.md): kind and exactly that kind's members, every one present (but a height edit's walkable, which may be left out), null for an absent option. Strings count UTF-8 bytes on the server: at most 4096 bytes."
+              "description": "One Action in the Action JSON form (docs/SANDBOX.md): kind and exactly that kind's members, every one present (but a height edit's walkable and a ramp's check_walkable, which may be left out), null for an absent option. Strings count UTF-8 bytes on the server: at most 4096 bytes."
             }
           },
           "required": [

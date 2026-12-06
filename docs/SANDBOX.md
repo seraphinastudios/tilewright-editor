@@ -482,9 +482,9 @@ itself is unchanged. Its two refusal codes are `action.invalid` and
 `action.budget` (formerly `proposal.invalid` and `proposal.budget`).
 
 An action is an object with a `kind` and exactly the members of that kind,
-each always present; an absent option is `null`. The one exception is a
-height edit's `walkable`, which is written only as `true` and left out
-otherwise. `expected` is the revision its author saw, 64 lowercase
+each always present; an absent option is `null`. The exceptions are a
+height edit's `walkable` and a ramp's `check_walkable`, which are written
+only as `true` and left out otherwise. `expected` is the revision its author saw, 64 lowercase
 hexadecimal digits. Coordinates are integers within ±(2^53 − 1), the World
 format's range; layers fit 32 bits; strings are at most 4,096 bytes and
 hold no NUL.
@@ -500,6 +500,7 @@ hold no NUL.
 | `adjust_heights` | `plane`, `layer`, `cells` (as for `paint_stroke`), `amount` (an integer from -1,024 to 1,024, not 0); optionally `walkable` (`true`) |
 | `flatten_heights` | `plane`, `layer`, `cells` (as for `paint_stroke`), `target` (an integer from -1,024 to 1,024); optionally `walkable` (`true`) |
 | `smooth_heights` | `plane`, `layer`, `cells` (as for `paint_stroke`), `kernel` (the integer 1); optionally `walkable` (`true`) |
+| `ramp_heights` | `plane`, `layer`, `from`, `to` (`[x, y]` tiles, two different ones at most 4,096 apart along x and along y), `radius` (an integer from 0 to 8), `from_height`, `to_height` (integers from -1,024 to 1,024); optionally `check_walkable` (`true`) |
 | `paint_zones` | `plane`, `layer`, `cells` (as for `paint_stroke`), `zone` (string or `null`) |
 | `remove` | `uid` |
 | `place` | `plane`, `layer`, `x`, `y`, `proto` |
@@ -529,7 +530,12 @@ the amount, a `flatten_heights` the cells and the target, a
 catalog ([Raise and lower](ENGINE.md#raise-and-lower),
 [Flatten](ENGINE.md#flatten), [Smooth](ENGINE.md#smooth)). A `kernel`
 other than 1 is refused as an unknown kind is: no reader can know what
-another version means. `"walkable": true` on a height edit applies the
+another version means. A `ramp_heights` names its two points, its radius
+and the heights at its two ends, never the heights between them
+([Ramp](ENGINE.md#ramp), [ADR 0015](../decisions/0015-ramp.md));
+`"check_walkable": true` refuses a ramp too steep to walk, or one whose
+tiles touch only at corners (radius 0 off an axis), instead of changing it, and `"check_walkable": false`, or the member on any other
+kind, is refused, as is `walkable` on a ramp. `"walkable": true` on a height edit applies the
 ramp clamp of [Keep walkable](ENGINE.md#keep-walkable) after the edit's
 own rule; `"walkable": false`, or the member on any other kind, is
 refused (each action has one form). A `place_objects` is a stamp

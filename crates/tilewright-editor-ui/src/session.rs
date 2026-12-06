@@ -180,6 +180,33 @@ pub enum Action {
         walkable: bool,
         expected: [u8; 32],
     },
+    /// A ramp: an even slope from `from_height` at plane tile `from` to
+    /// `to_height` at `to`, both tiles of the active view, over the
+    /// corridor of `radius` around the line between them, in one
+    /// `terrain.set` on the grid `height` ([`crate::ramp::plan`]). The
+    /// corridor ([`crate::corridor::corridor`]) is clipped to the view and
+    /// to the cells between the two ends, and leaves out cells of chunks
+    /// that do not exist; each other cell gets the height of its place
+    /// along the axis ([`crate::corridor::Axis`]), and cells already at it
+    /// are left out;
+    /// every other cell expects its committed height. Needs
+    /// `editing.heights` holding both end heights, which are recorded,
+    /// never sampled. With `check_walkable`, a ramp with a side edge
+    /// between two of its cells steeper than the profile's
+    /// `movement.max_step` is refused, never changed, as is a ramp whose
+    /// cells are not 4-connected (radius 0 off an axis), and the action
+    /// is refused without movement limits; `false` is the rule alone.
+    RampHeights {
+        plane: String,
+        layer: i32,
+        from: [i64; 2],
+        to: [i64; 2],
+        radius: u16,
+        from_height: i32,
+        to_height: i32,
+        check_walkable: bool,
+        expected: [u8; 32],
+    },
     /// One zone brush gesture: every covered cell of the active view gets
     /// `zone`, or is emptied (`None`, the plane's default zone), in one
     /// `terrain.set` on the grid `zone`. Needs `editing.zones.paint`.
@@ -1063,6 +1090,35 @@ impl Session {
         };
         Ok(changes.into_iter().map(|(at, _)| at).collect())
     }
+    /// The cells a ramp would change if it were dispatched now, each with
+    /// its height before and after: exactly the cells of the `terrain.set`
+    /// that dispatching its [`Action::RampHeights`] would prepare, in the
+    /// same order, computed by the same code ([`crate::ramp::plan`]). It
+    /// reads only the committed World in memory and prepares nothing. An
+    /// error means the dispatch would be refused too, including a ramp
+    /// that changes no cell, a stale `expected` and a view outside the
+    /// edit area.
+    ///
+    /// # Errors
+    /// As a dispatch of the ramp would refuse it before publication.
+    pub fn ramp_changes(
+        &self,
+        plane: &str,
+        layer: i32,
+        ramp: &crate::ramp::Ramp,
+        check_walkable: bool,
+        expected: [u8; 32],
+    ) -> Result<Vec<crate::sculpt::HeightChange>, SessionError> {
+        self.previewable(expected)?;
+        crate::ramp::plan(
+            self.history.document().world(),
+            &self.catalog,
+            plane,
+            layer,
+            ramp,
+            check_walkable,
+        )
+    }
     /// The cells of one scatter stroke that its `terrain.set` changes, each
     /// with its committed value and the value [`crate::scatter::value`]
     /// draws for it, in stroke order. Dispatch of [`Action::ScatterTerrain`]
@@ -1900,6 +1956,41 @@ impl Session {
                     &json!({"op":"terrain.set","plane":plane,"layer":layer,"grid":"height","cells":cells}),
                 )
             }
+            Action::RampHeights {
+                plane,
+                layer,
+                from,
+                to,
+                radius,
+                from_height,
+                to_height,
+                check_walkable,
+                expected,
+            } => {
+                let ramp = crate::ramp::Ramp {
+                    from,
+                    to,
+                    radius,
+                    from_height,
+                    to_height,
+                };
+                let cells: Vec<Value> = crate::ramp::plan(
+                    self.history.document().world(),
+                    &self.catalog,
+                    &plane,
+                    layer,
+                    &ramp,
+                    check_walkable,
+                )?
+                .into_iter()
+                .map(|(at, before, after)| json!({"at":at,"value":after,"expect":before}))
+                .collect();
+                // One ramp, one operation, as for a stroke.
+                self.prepare(
+                    expected,
+                    &json!({"op":"terrain.set","plane":plane,"layer":layer,"grid":"height","cells":cells}),
+                )
+            }
             Action::PaintZones {
                 plane,
                 layer,
@@ -2221,6 +2312,7 @@ fn is_edit(action: &Action) -> bool {
         | Action::AdjustHeights { .. }
         | Action::FlattenHeights { .. }
         | Action::SmoothHeights { .. }
+        | Action::RampHeights { .. }
         | Action::PaintZones { .. }
         | Action::Remove { .. }
         | Action::Place { .. }

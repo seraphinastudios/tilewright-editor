@@ -1178,6 +1178,18 @@ with its `expected`: (3, 2), at -4 among heights from -4 to
 15, reads 2228 / 256 = 8.7 above itself on average, so `tile` reports
 `height` 5.
 
+A `ramp_heights` action sets an even slope between two recorded tiles and
+the heights recorded at them, over the corridor of a radius around the line
+between them ([docs/ENGINE.md](ENGINE.md#ramp),
+[ADR 0015](../decisions/0015-ramp.md)). The desktop has no Ramp tool yet;
+agents and the sandbox use the action. In the same sandbox, `edit`
+`{"kind": "ramp_heights", "plane": "main", "layer": 0, "from": [0, 4], "to": [7, 4], "radius": 0, "from_height": 0, "to_height": 7}`
+with its `expected`: `tile` reports `height` 0 at (0, 4), 3 at (3, 4) and
+7 at (7, 4). Given the profile `"movement": {"max_step": 1, "fall_unit":
+4}`, the same action with `"check_walkable": true` and `"to_height": 14`
+is refused: each tile would rise 2, and the refusal says the ends must be
+at least 14 tiles apart.
+
 #### Sculpt mode
 
 Under a catalog with a [height range](#height-range), the sidebar has a

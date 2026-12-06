@@ -163,9 +163,11 @@ made from, holds that art, and `render` sends its pixels to the client.
 for edits:
 `kind` and exactly that kind's members, every one present, `null` for an
 absent option, and `expected`, the sandbox revision it was made for
-(`state.revision`); a height edit may also hold `walkable`. The input
-schema says this as an `anyOf` with one choice per kind (21), each listing
-exactly its members as required (a height edit's `walkable` is a property
+(`state.revision`); a height edit may also hold `walkable`, and a ramp
+`check_walkable`. The input
+schema says this as an `anyOf` with one choice per kind (22), each listing
+exactly its members as required (a height edit's `walkable` and a ramp's
+`check_walkable` are properties
 but not required; the `proto` of `paint`, `paint_stroke` and
 `fill_terrain` is required and may be `null`), with `additionalProperties: false`, and at the action's root the list of kinds
 and the two members every kind has. It uses only keywords that draft-07
@@ -206,7 +208,21 @@ clamped so that every side step it makes within the catalog's active view
 is at most `max_step`, and a cell that cannot be is held at its height
 ([ENGINE.md, Keep walkable](ENGINE.md#keep-walkable)); it is refused with
 target.unsupported when the profile has no `movement`, and the edit's
-`warnings` say how the clamp changed the result; `objects` (of `place_objects`, a stamp) is 1 to 64 objects, each
+`warnings` say how the clamp changed the result; `from` and `to` (of
+`ramp_heights`) are tiles `[x, y]` of the active view, `radius` is an
+integer from 0 to 8, and `from_height` and `to_height` are integers from
+-1,024 to 1,024 that the range must hold: the ramp sets the corridor of
+`radius` around the tile line from `from` to `to`, between its ends, to an
+even slope between the two heights, rounded to the nearest whole number
+with an exact half upward ([ENGINE.md, Ramp](ENGINE.md#ramp),
+[ADR 0015](../decisions/0015-ramp.md)); its `check_walkable` (optional,
+`false` by default) refuses a ramp with a side edge between two of its
+tiles steeper than `max_step`, naming the steepest edge and how far apart
+the ends would have to be, and a ramp whose tiles touch only at their
+corners (radius 0 on a line not along x or y, which has no side edge to
+check), and never changes a height to pass (it is not
+the clamp, and a ramp has no `walkable`); it is refused with
+target.unsupported when the profile has no `movement`; `objects` (of `place_objects`, a stamp) is 1 to 64 objects, each
 exactly a `proto` and an `offset` `[dx, dy]` of integers from -4,095 to
 4,095 from the anchor tile `x`, `y`, inserted in that order (64 objects
 with 128-byte prototypes at the widest offsets make a request of under 16
@@ -222,10 +238,12 @@ crate's decoder, as the runner does. A test evaluates the schema sent in
 each member missing, an extra member and an unknown kind, and requires them
 to agree (more than 300 cases). To make them agree, the server rewrites a
 number with no fraction (`3.0`, `1e3`), which JSON Schema's `integer`
-admits, to the integer it is, in `x`, `y`, `layer`, `seed`, `amount`, `kernel`, a flatten's `target`, the cells, a
+admits, to the integer it is, in `x`, `y`, `layer`, `seed`, `amount`, `kernel`, a flatten's `target`, a ramp's
+`radius`, `from_height`, `to_height`, `from` and `to`, the cells, a
 stamp object's `offset` and a location's `layer` and `at`, and drops a
-height edit's `"walkable": false`, which the Action JSON form writes by
-leaving it out, before decoding; a field `value` is never
+height edit's `"walkable": false` and a ramp's `"check_walkable": false`,
+which the Action JSON form writes by
+leaving them out, before decoding; a field `value` is never
 rewritten to an integer: `1.0` stays a number. A `set_field` value's member
 order, number spelling within its kind and string escapes are not kept:
 the new value is written as `serde_json` encodes it, object keys sorted,
@@ -234,6 +252,8 @@ so `{"b": 1, "a": 2.50}` is written `{"a":2.5,"b":1}` and `"é\/"` as
 Schema cannot say, the server still refuses, and a test holds each:
 
 - the order of a stroke's cells (increasing, as the engine requires);
+- a ramp's two points: two different tiles at most 4,096 apart along x and
+  along y;
 - a string's size in UTF-8 bytes: the bound is 4,096 bytes, and
   `maxLength` counts characters, so a string of 4,096 characters beyond
   ASCII is refused with `action.budget`;
