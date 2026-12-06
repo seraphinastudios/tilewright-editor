@@ -1366,7 +1366,8 @@ A `remove_objects` action removes every granted object on a set of tiles,
 objects without a uid included, in one change and one undo step
 ([docs/ENGINE.md](ENGINE.md#remove-objects),
 [ADR 0018](../decisions/0018-remove-objects.md)). The desktop has no area
-eraser yet. In a sandbox of the neutral sample, `edit`
+eraser for objects yet (it is a later change to Place mode; Terrain mode's
+Empty row erases ground). In a sandbox of the neutral sample, `edit`
 `{"kind": "remove_objects", "plane": "main", "layer": 0, "cells": [[0, 3], [1, 4]], "protos": null}`
 with its `expected` removes `gate_west` and `marker_2`; its first warning
 is "Removes 2 objects from 2 tiles: 1 gate, 1 marker. Freed uids
