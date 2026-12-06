@@ -570,3 +570,68 @@ fn escape_abandons_a_ramp_or_cliff_and_nothing_is_saved() {
         assert_eq!(app.session.history().depths(), (0, 0));
     }
 }
+
+#[test]
+fn a_click_or_a_second_press_saves_nothing() {
+    for (tool, words) in [
+        (
+            SculptTool::Ramp,
+            "A ramp needs two tiles: press where it starts and release where it ends; nothing was prepared.",
+        ),
+        (
+            SculptTool::Cliff,
+            "A cliff needs two tiles: press on one end of its top edge and release on the other; nothing was prepared.",
+        ),
+    ] {
+        let (_temporary, mut app) = tool_application(tool, sloped);
+        route(&mut app, &key(Keycode::_8)).unwrap();
+        acknowledge_ui(&mut app);
+        // A click: the release on the pressed tile is refused in words.
+        drag(&mut app, [2, 2], &[]);
+        assert_eq!(
+            Application::sculpt_frame(&app).unwrap()["refused"],
+            json!(words)
+        );
+        assert_eq!(release(&mut app, [2, 2]).unwrap_err(), words);
+        assert!(!app.tools.stroking());
+        // A press while a gesture runs means its release was missed: it
+        // ends that gesture, and nothing is saved.
+        acknowledge_ui(&mut app);
+        drag(&mut app, [1, 1], &[[6, 4]]);
+        let pixel = cell_pixel(&mut app, 3, 3);
+        assert!(
+            crate::prototype::native_pointer(&mut app, pixel, BRUSH_WINDOW, BRUSH_WINDOW).is_err()
+        );
+        assert!(!app.tools.stroking());
+        assert_eq!(app.session.history().depths(), (0, 0));
+    }
+}
+
+#[test]
+fn the_side_and_keep_walkable_outlive_cliff_across_modes() {
+    let (_temporary, mut app) = tool_application(SculptTool::Cliff, |root| {
+        sloped(root);
+        movement(root, 2);
+    });
+    route(&mut app, &key(Keycode::I)).unwrap();
+    assert_eq!(app.tools.cliff_drop(), Side::Right);
+    // In Terrain mode, Cliff still the remembered sculpt tool, J is Grade
+    // road's toggle again.
+    route(&mut app, &key(Keycode::T)).unwrap();
+    route(&mut app, &key(Keycode::J)).unwrap();
+    assert!(!app.tools.keep_walkable());
+    route(&mut app, &key(Keycode::J)).unwrap();
+    assert!(app.tools.keep_walkable());
+    // Back in Sculpt mode: still Cliff, still the right side.
+    route(&mut app, &key(Keycode::U)).unwrap();
+    assert_eq!(app.tools.sculpt_tool(), SculptTool::Cliff);
+    assert_eq!(app.tools.cliff_drop(), Side::Right);
+    assert_eq!(
+        row(&mut app, "Low side: right of the drag  I"),
+        Some((true, true))
+    );
+    assert_eq!(
+        row(&mut app, "Keep walkable: not for Cliff"),
+        Some((false, false))
+    );
+}

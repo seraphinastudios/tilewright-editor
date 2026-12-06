@@ -2281,6 +2281,18 @@ impl Application {
         let line = self.tools.line_stroke()?;
         let world = self.session.history().document().world();
         let catalog = self.session.catalog();
+        if line.is_point() {
+            // The release would be refused in the tool's own words.
+            return Some(LinePreview {
+                from: line.from(),
+                to: line.to(),
+                radius: line.radius(),
+                shape: line.shape(),
+                to_height: None,
+                plan: Err(line.point_refusal().to_owned()),
+                undrawn: 0,
+            });
+        }
         let (to_height, plan) = match line.shape() {
             LineShape::Ramp {
                 from_height,
@@ -8489,16 +8501,18 @@ fn workspace_presentation(app: &mut Application) -> Result<crate::workspace_rend
     stroke.extend(stamp_overlay(app));
     // So is Copy area's rectangle, also only in Place mode.
     stroke.extend(capture_view::capture_overlay(app));
-    if matches!(
-        app.tools
-            .stroke()
-            .map(tilewright_editor_ui::brush::Stroke::target),
-        Some(
-            StrokeTarget::Heights { .. }
-                | StrokeTarget::Flatten { .. }
-                | StrokeTarget::Smooth { .. }
+    if app.tools.line_stroke().is_some()
+        || matches!(
+            app.tools
+                .stroke()
+                .map(tilewright_editor_ui::brush::Stroke::target),
+            Some(
+                StrokeTarget::Heights { .. }
+                    | StrokeTarget::Flatten { .. }
+                    | StrokeTarget::Smooth { .. }
+            )
         )
-    ) {
+    {
         person.append(&mut stroke);
     }
     // Road points, like sculpt marks, take the slot above the World; so do

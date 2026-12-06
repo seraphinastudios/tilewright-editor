@@ -688,8 +688,9 @@ impl ToolState {
         Ok(())
     }
     /// The signed amount a raise or lower stroke records: the step,
-    /// negative to lower (and for flatten and smooth, which record a
-    /// target or a kernel instead, the step).
+    /// negative to lower (and for the other tools, which record a target,
+    /// a kernel or two heights instead, the step; a cliff's drop is the
+    /// step too).
     pub fn sculpt_amount(&self) -> i32 {
         let step = i32::from(self.sculpt_step.0);
         match self.sculpt {
@@ -772,6 +773,7 @@ impl ToolState {
     /// changes.
     pub fn set_terrain_rule(&mut self, rule: TerrainRule) {
         self.stroke = None;
+        self.line = None;
         if rule != self.terrain_rule {
             self.road = None;
         }
@@ -2010,6 +2012,7 @@ impl ToolState {
         self.retire_draft();
         self.portal = None;
         self.stroke = None;
+        self.line = None;
     }
     /// End the current draft. A focused filter keeps its committed text.
     /// A new draft or step also ends an open portal step.
@@ -2565,6 +2568,9 @@ impl ToolState {
             return Err("View changed during the brush stroke; nothing was prepared".into());
         }
         available(paused).map_err(|error| error.to_string())?;
+        if line.is_point() {
+            return Err(line.point_refusal().into());
+        }
         line.action(world, catalog).map(Some)
     }
     /// A sculpt stroke samples the ground cell mask like a terrain stroke;

@@ -118,6 +118,18 @@ impl LineStroke {
     pub fn is_point(&self) -> bool {
         self.from == self.to
     }
+    /// Why a release on the pressed tile records nothing: a ramp and a
+    /// cliff each need two different tiles.
+    pub fn point_refusal(&self) -> &'static str {
+        match self.shape {
+            LineShape::Ramp { .. } => {
+                "A ramp needs two tiles: press where it starts and release where it ends; nothing was prepared."
+            }
+            LineShape::Cliff { .. } => {
+                "A cliff needs two tiles: press on one end of its top edge and release on the other; nothing was prepared."
+            }
+        }
+    }
     /// The action the release records in `world`: the ramp, its end
     /// height sampled now, or the cliff.
     ///

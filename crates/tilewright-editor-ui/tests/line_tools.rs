@@ -507,3 +507,69 @@ fn a_released_gesture_publishes_and_undoes_as_one_step() {
     assert_eq!(session.history().depths(), (0, 1));
     assert_eq!(fs::read(dir.path().join(CHUNK)).unwrap(), original);
 }
+
+#[test]
+fn a_gesture_ends_on_one_tile_a_changed_frame_a_pause_or_a_cancel() {
+    let (_dir, mut session) = fixture_with(|_| {});
+    for (tool, words) in [
+        (
+            SculptTool::Ramp,
+            "A ramp needs two tiles: press where it starts and release where it ends; nothing was prepared.",
+        ),
+        (
+            SculptTool::Cliff,
+            "A cliff needs two tiles: press on one end of its top edge and release on the other; nothing was prepared.",
+        ),
+    ] {
+        let mut tools = line_tools(tool, 8, 1);
+        // Released on the pressed tile: refused in the tool's words.
+        assert_eq!(
+            gesture(&mut session, &mut tools, [2, 2], &[]).unwrap_err(),
+            words
+        );
+        assert!(!tools.stroking());
+        // A sample from another frame ends the gesture.
+        press(&mut session, &mut tools, [2, 2]).unwrap();
+        let generation = session.generation();
+        assert!(
+            tools
+                .extend_stroke(&floor_cell([5, 2]), generation + 1)
+                .is_err()
+        );
+        assert!(!tools.stroking());
+        // A release from another frame, or while paused, prepares nothing.
+        for (frame, paused) in [(generation + 1, false), (generation, true)] {
+            press(&mut session, &mut tools, [2, 2]).unwrap();
+            tools
+                .extend_stroke(&floor_cell([5, 2]), generation)
+                .unwrap();
+            assert!(
+                tools
+                    .finish_line_stroke(
+                        session.history().document().world(),
+                        session.catalog(),
+                        frame,
+                        paused,
+                    )
+                    .is_err()
+            );
+            assert!(!tools.stroking());
+        }
+        // A press while paused begins nothing.
+        let key = session.selection().unwrap().clone();
+        let inspected = inspector::inspect(
+            session.world(),
+            session.catalog(),
+            session.selection(),
+            session.generation(),
+            revision(&session),
+        );
+        assert!(tools.begin_line_stroke(&inspected, &key, true, 0).is_err());
+        assert!(!tools.stroking());
+        // Leaving the mode ends a running gesture.
+        press(&mut session, &mut tools, [2, 2]).unwrap();
+        tools.set_mode(ToolMode::Terrain);
+        assert!(!tools.stroking());
+        tools.set_mode(ToolMode::Sculpt);
+    }
+}
