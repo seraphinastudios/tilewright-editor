@@ -29,7 +29,7 @@
 //! Each removal is addressed by tile and stack index, with an `expect` of
 //! the object's prototype and its uid when it has one, so objects without
 //! a uid are reached too.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write as _;
 
 use tilewright_editor_preview::PreviewCatalog;
@@ -301,6 +301,7 @@ pub(crate) fn notes(
         );
     }
     cleared.sort_unstable();
+    let removed: HashSet<*const Object> = removed.into_iter().map(std::ptr::from_ref).collect();
     let targets = dependents(committed, plane, layer, &cleared, &removed);
     if !targets.is_empty() {
         let one = targets.len() == 1;
@@ -355,7 +356,7 @@ fn dependents(
     plane: &str,
     layer: i32,
     cleared: &[[i64; 2]],
-    removed: &[&Object],
+    removed: &HashSet<*const Object>,
 ) -> Vec<String> {
     let at_cleared = |target: (&str, i32, [i64; 2])| {
         target.0 == plane && target.1 == layer && cleared.binary_search(&target.2).is_ok()
@@ -374,7 +375,7 @@ fn dependents(
                 let Some(portal) = &object.portal else {
                     continue;
                 };
-                if removed.iter().any(|gone| std::ptr::eq(*gone, object)) {
+                if removed.contains(&std::ptr::from_ref(object)) {
                     continue;
                 }
                 let target = match portal {

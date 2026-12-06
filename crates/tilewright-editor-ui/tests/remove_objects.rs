@@ -833,3 +833,59 @@ fn measure_the_cap() {
         );
     }
 }
+
+/// Every note of a mixed removal, pinned: objects with and without a uid,
+/// inventory, a portal removed with the area and one that stays, anchors,
+/// several dependents of one tile, an ungranted object, and a single
+/// `remove` by uid. Pinned from the output before the warnings' one-pass
+/// rewrite, which must not change a byte.
+#[test]
+fn the_notes_of_a_mixed_removal_are_pinned() {
+    let mut objects = stacked();
+    objects.push(
+        json!({"uid": "gate_south", "at": [2, 9], "proto": "gate", "layer": "item",
+        "portal": {"layer": 0, "at": [6, 5]}}),
+    );
+    objects.push(json!({"at": [3, 9], "proto": "gate", "layer": "item",
+        "portal": {"layer": 0, "at": [6, 5]}}));
+    objects.push(
+        json!({"uid": "gate_inner", "at": [6, 5], "proto": "gate", "layer": "item",
+        "portal": {"layer": 0, "at": [5, 5]}}),
+    );
+    let (_dir, mut session) = fixture_with(objects, |_| {});
+    let (_, notes) = {
+        let drawn = action(&session, &[[5, 5], [6, 5], [7, 0], [7, 3]], None);
+        dry(&mut session, drawn)
+    };
+    assert_eq!(
+        notes,
+        [
+            "Removes 7 objects from 4 tiles: 2 bush, 2 gate, 2 marker, 1 stone. 3 inventory objects are deleted with them. Freed uids held_a, held_b, low_marker, 4 more; do not reuse them for other objects. Warning: anchor arrival, portal gate_south, an unnamed portal target a cleared tile; they will still target those tiles after the removal.",
+            "1 object on the covered tiles is not granted by the catalog and stays.",
+            "Warning: the bush at (5, 5) holds 3 inventory objects; deleting it deletes them too.",
+            "Uids held_a, held_b are removed with the object; do not reuse them for other objects.",
+            "Uid low_marker is removed with the object; do not reuse it for other objects.",
+            "Warning: portal gate_south, an unnamed portal target this object's tile (6, 5); they will still target that tile after the deletion.",
+            "Uid gate_inner is removed with the object; do not reuse it for other objects.",
+            "Warning: portal gate_south, an unnamed portal target this object's tile (6, 5); they will still target that tile after the deletion.",
+            "Uid bush_1 is removed with the object; do not reuse it for other objects.",
+            "Uid gate_east is removed with the object; do not reuse it for other objects.",
+            "Warning: anchor arrival targets this object's tile (7, 3); it will still target that tile after the deletion.",
+            "Uid stone_1 is removed with the object; do not reuse it for other objects.",
+        ]
+    );
+    let (_, single) = {
+        let drawn = Action::Remove {
+            uid: "stone_1".into(),
+            expected: revision(&session),
+        };
+        dry(&mut session, drawn)
+    };
+    assert_eq!(
+        single,
+        [
+            "Warning: anchor arrival, portal gate_east target this object's tile (7, 3); they will still target that tile after the deletion.",
+            "Uid stone_1 is removed with the object; do not reuse it for other objects.",
+        ]
+    );
+}

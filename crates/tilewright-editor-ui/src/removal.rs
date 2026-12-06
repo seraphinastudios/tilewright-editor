@@ -3,7 +3,7 @@
 
 //! Read-only warnings for the object deletions of a prepared change. They inform the
 //! author and never refuse or block the transaction.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use tilewright_source::{Object, Portal, World};
 
@@ -67,19 +67,25 @@ pub(crate) fn warnings(committed: &World, sealed: &str) -> Vec<String> {
         }
     }
     // Every object the transaction removes, inventories included.
-    let mut removed: Vec<&Object> = Vec::new();
+    let mut removed: HashSet<*const Object> = HashSet::new();
     for (object, _, _) in &targets {
         let mut pending = vec![*object];
         while let Some(entry) = pending.pop() {
-            removed.push(entry);
+            removed.insert(std::ptr::from_ref(entry));
             pending.extend(entry.inventory.iter());
         }
     }
+    // What targets each removed object's tile, found in one pass.
+    let tiles: BTreeSet<Place> = targets
+        .iter()
+        .filter_map(|(_, _, place)| place.clone())
+        .collect();
+    let dependents = dependents(committed, &removed, &tiles);
     let mut lines = Vec::new();
     let mut described = 0usize;
     for (object, name, place) in targets {
         let mut said = Vec::new();
-        describe(committed, object, name, place, &removed, &mut said);
+        describe(object, name, place.as_ref(), &dependents, &mut said);
         if said.is_empty() {
             continue;
         }
@@ -144,11 +150,10 @@ fn tile_object<'w>(
 }
 
 fn describe(
-    world: &World,
     object: &Object,
     name: String,
-    place: Option<Place>,
-    removed: &[&Object],
+    place: Option<&Place>,
+    dependents: &BTreeMap<Place, Vec<String>>,
     lines: &mut Vec<String>,
 ) {
     let (carried, mut uids) = inventory(object);
@@ -158,10 +163,11 @@ fn describe(
             plural(carried)
         ));
     }
-    if let Some((plane, layer, at)) = place {
-        let dependents = dependents(world, removed, &plane, layer, at);
+    if let Some((place, dependents)) = place.and_then(|place| Some((place, dependents.get(place)?)))
+    {
+        let at = place.2;
         if !dependents.is_empty() {
-            let listed = list(&dependents);
+            let listed = list(dependents);
             let one = dependents.len() == 1;
             lines.push(format!(
                 "Warning: {listed} target{} this object's tile ({}, {}); {} will still target that tile after the deletion.",
@@ -233,23 +239,29 @@ fn tile(world: &World, uid: &str) -> Option<(String, i32, [i64; 2])> {
     ))
 }
 
-/// Portals anywhere and anchors of the object's plane whose target is the
-/// object's tile, the objects the transaction removes (the object itself
-/// among them) excepted.
+/// For each tile of `tiles`, the anchors of its plane on it, then the
+/// portals anywhere that lead to it, other than the objects the
+/// transaction removes (`removed`), as names, in one pass over the World.
 fn dependents(
     world: &World,
-    removed: &[&Object],
-    plane: &str,
-    layer: i32,
-    at: [i64; 2],
-) -> Vec<String> {
-    let mut names = Vec::new();
-    if let Some(home) = world.planes().get(plane) {
-        for (id, anchor) in &home.anchors {
-            if anchor.layer == layer && anchor.at == at {
-                names.push(format!("anchor {}", short(id)));
+    removed: &HashSet<*const Object>,
+    tiles: &BTreeSet<Place>,
+) -> BTreeMap<Place, Vec<String>> {
+    let mut names: BTreeMap<Place, Vec<String>> = BTreeMap::new();
+    if tiles.is_empty() {
+        return names;
+    }
+    for tile in tiles {
+        let (plane, layer, at) = tile;
+        let mut found = Vec::new();
+        if let Some(home) = world.planes().get(plane) {
+            for (id, anchor) in &home.anchors {
+                if anchor.layer == *layer && anchor.at == *at {
+                    found.push(format!("anchor {}", short(id)));
+                }
             }
         }
+        names.insert(tile.clone(), found);
     }
     for (source_plane, source) in world.planes() {
         for chunk in source.chunks.values() {
@@ -257,7 +269,7 @@ fn dependents(
                 let Some(portal) = &object.portal else {
                     continue;
                 };
-                if removed.iter().any(|gone| std::ptr::eq(*gone, object)) {
+                if removed.contains(&std::ptr::from_ref(object)) {
                     continue;
                 }
                 let target = match portal {
@@ -278,8 +290,11 @@ fn dependents(
                             .map(|a| (target, a.layer, a.at))
                     }
                 };
-                if target == Some((plane, layer, at)) {
-                    names.push(object.uid.as_deref().map_or_else(
+                let Some((plane, layer, at)) = target else {
+                    continue;
+                };
+                if let Some(found) = names.get_mut(&(plane.to_owned(), layer, at)) {
+                    found.push(object.uid.as_deref().map_or_else(
                         || "an unnamed portal".to_owned(),
                         |id| format!("portal {}", short(id)),
                     ));
@@ -330,6 +345,65 @@ mod tests {
         json!({"format": "tilewright.transaction/1", "title": "t", "actor": "test",
             "operations": operations})
         .to_string()
+    }
+
+    /// Times `warnings` for 1,024 tile+index removals of plain markers in a
+    /// world of about 100,000 objects (100 more chunks of 1,000, every
+    /// hundredth a portal). Prints the time.
+    #[test]
+    #[ignore = "measurement of the warnings' cost; slow"]
+    fn measure_warnings_in_a_large_world() {
+        let dir = tempfile::tempdir().unwrap();
+        copy_tree(
+            &tilewright_editor_testkit::fixture_world("prototype-neutral"),
+            dir.path(),
+        );
+        let path = dir.path().join("planes/main/layers/0/0_0.jsonc");
+        let mut template: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        for cx in 1..=100i64 {
+            let mut chunk = template.clone();
+            chunk["chunk"] = json!([cx, 3]);
+            let objects: Vec<Value> = (0..1000i64)
+                .map(|index| {
+                    let mut object = json!({"at": [index % 32, (index / 32) % 32],
+                        "proto": "marker", "layer": "item"});
+                    if index % 100 == 0 {
+                        object["uid"] = json!(format!("p_{cx}_{index}"));
+                        object["portal"] = json!({"layer": 0, "at": [index % 16, 15]});
+                    }
+                    object
+                })
+                .collect();
+            chunk["objects"] = json!(objects);
+            fs::write(
+                dir.path()
+                    .join(format!("planes/main/layers/0/{cx}_3.jsonc")),
+                serde_json::to_vec(&chunk).unwrap(),
+            )
+            .unwrap();
+        }
+        let objects = template["objects"].as_array_mut().unwrap();
+        for index in 0..1024i64 {
+            objects.push(json!({"at": [8 + index % 8, 8 + (index / 8) % 8],
+                "proto": "marker", "layer": "item"}));
+        }
+        fs::write(&path, serde_json::to_vec(&template).unwrap()).unwrap();
+        let world = tilewright_source::load(dir.path()).unwrap();
+        let operations: Vec<Value> = (8..16i64)
+            .flat_map(|x| (8..16i64).map(move |y| [x, y]))
+            .flat_map(|at| {
+                (0..16usize).rev().map(move |index| {
+                    json!({"op": "object.remove", "plane": "main", "layer": 0, "at": at,
+                        "index": index, "expect": {"proto": "marker"}})
+                })
+            })
+            .collect();
+        assert_eq!(operations.len(), 1024);
+        let sealed =
+            json!({"format": "tilewright.transaction/1", "operations": operations}).to_string();
+        let started = std::time::Instant::now();
+        let lines = warnings(&world, &sealed);
+        println!("warnings: {} lines, {:?}", lines.len(), started.elapsed());
     }
 
     /// Removals by tile and index name the committed object World removes
