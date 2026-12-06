@@ -260,7 +260,7 @@ fn a_terrain_row_paints_fills_and_replaces_with_its_granted_value() {
     let step = app.session.applied_steps().last().unwrap();
     assert!(matches!(
         step.origin.unwrap().action(),
-        Action::FillTerrain { proto, contiguous: true, .. } if proto == "grass"
+        Action::FillTerrain { proto, contiguous: true, .. } if proto.as_deref() == Some("grass")
     ));
     assert_eq!(terrain_value(&app, 0, 0).as_deref(), Some("grass"));
     // Replace: the variant row writes the variant itself.

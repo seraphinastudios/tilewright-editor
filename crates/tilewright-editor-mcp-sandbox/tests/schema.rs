@@ -170,6 +170,7 @@ fn bases(revision: &str) -> Vec<Value> {
         json!({"kind": "adjust_heights", "plane": "main", "layer": 0, "cells": [[0, 0], [0, 1]], "amount": 8}),
         json!({"kind": "flatten_heights", "plane": "main", "layer": 0, "cells": [[0, 0], [0, 1]], "target": -2}),
         json!({"kind": "smooth_heights", "plane": "main", "layer": 0, "cells": [[0, 0], [0, 1]], "kernel": 1}),
+        json!({"kind": "ramp_heights", "plane": "main", "layer": 0, "from": [0, 0], "to": [5, 1], "radius": 1, "from_height": 0, "to_height": 4}),
         json!({"kind": "paint_zones", "plane": "main", "layer": 0, "cells": [[0, 0]], "zone": null}),
         json!({"kind": "remove", "uid": "marker_1"}),
         json!({"kind": "place", "plane": "main", "layer": 0, "x": 1, "y": 1, "proto": "marker"}),
@@ -308,6 +309,41 @@ fn variations(base: &Value) -> Vec<Value> {
                 found.push(with(name, json!("1")));
                 found.push(with(name, Value::Null));
             }
+            "from" | "to" => {
+                // Integral floats; not a pair of integers. Points too far
+                // apart or equal are the decoder's (see below).
+                for pair in [json!([1.0, 2]), json!([3, 2.0])] {
+                    found.push(with(name, pair));
+                }
+                for other in [
+                    json!([1]),
+                    json!([1, 2, 3]),
+                    json!(["1", 2]),
+                    json!([0.5, 1]),
+                    json!({"x": 1, "y": 2}),
+                    Value::Null,
+                ] {
+                    found.push(with(name, other));
+                }
+            }
+            "radius" => {
+                for number in [0, 8, 9, -1, 65_536] {
+                    found.push(with(name, json!(number)));
+                }
+                found.push(with(name, json!(1.0)));
+                found.push(with(name, json!(1.5)));
+                found.push(with(name, json!("1")));
+                found.push(with(name, Value::Null));
+            }
+            "from_height" | "to_height" => {
+                for number in [0, 1024, -1024, 1025, -1025] {
+                    found.push(with(name, json!(number)));
+                }
+                found.push(with(name, json!(-2.0)));
+                found.push(with(name, json!(7.5)));
+                found.push(with(name, json!("7")));
+                found.push(with(name, Value::Null));
+            }
             "value" => {
                 found.push(with(name, Value::Null));
                 found.push(with(name, json!("text")));
@@ -375,7 +411,11 @@ fn variations(base: &Value) -> Vec<Value> {
         json!(1),
         json!("true"),
     ] {
-        found.push(with("walkable", value));
+        found.push(with("walkable", value.clone()));
+        // `check_walkable`: the same, on a ramp only.
+        found.push(with("check_walkable", value.clone()));
+        // `by_terrain`: the same, on a stroke or a fill only.
+        found.push(with("by_terrain", value));
     }
     found.push(json!([base]));
     found
@@ -443,6 +483,13 @@ fn what_the_schema_cannot_express_the_server_still_refuses() {
         base(json!({"kind": "remove", "uid": "\u{e9}".repeat(4096)})),
         // A field value past the engine's budget.
         base(json!({"kind": "set_field", "uid": "marker_1", "field": "label", "value": deep})),
+        // A ramp whose two points are one tile, or more than 4,096 apart.
+        base(
+            json!({"kind": "ramp_heights", "plane": "main", "layer": 0, "from": [2, 2], "to": [2, 2], "radius": 0, "from_height": 0, "to_height": 1}),
+        ),
+        base(
+            json!({"kind": "ramp_heights", "plane": "main", "layer": 0, "from": [0, 0], "to": [0, 4097], "radius": 0, "from_height": 0, "to_height": 1}),
+        ),
         // A stamp's prototype of 4,096 characters but more bytes.
         base(
             json!({"kind": "place_objects", "plane": "main", "layer": 0, "x": 1, "y": 1,
@@ -451,5 +498,71 @@ fn what_the_schema_cannot_express_the_server_still_refuses() {
     ] {
         assert!(matches(&schema, &action), "{action}");
         assert!(!server_takes(&mut client, &action), "{action}");
+    }
+}
+
+/// An erase (decisions/0014-erase.md): the schema takes `proto: null` on
+/// `paint`, `paint_stroke` and `fill_terrain` and on no other kind, still
+/// requires the member, and the server agrees on each.
+#[test]
+fn the_schema_takes_a_null_proto_only_on_the_ground_kinds() {
+    let layout = Layout::new(|_| {});
+    let mut client = layout.open(None);
+    let replies = client.session(&[request(1, "tools/list", json!({}))]);
+    let tools = replies[0].1["result"]["tools"].as_array().unwrap();
+    let edit = tools.iter().find(|tool| tool["name"] == "edit").unwrap();
+    let schema = &edit["inputSchema"]["properties"]["action"];
+    let revision = client.revision();
+    for base in bases(&revision) {
+        let kind = base["kind"].as_str().unwrap().to_owned();
+        if base.get("proto").is_none() {
+            continue;
+        }
+        let mut erase = base.clone();
+        erase["proto"] = Value::Null;
+        let ground = ["paint", "paint_stroke", "fill_terrain"].contains(&kind.as_str());
+        assert_eq!(matches(schema, &erase), ground, "{kind}");
+        assert_eq!(server_takes(&mut client, &erase), ground, "{kind}");
+        let mut missing = base.clone();
+        missing.as_object_mut().unwrap().remove("proto");
+        assert!(!matches(schema, &missing), "{kind}");
+    }
+}
+
+/// `by_terrain` (decisions/0016-by-terrain.md): an optional boolean on
+/// `paint_stroke` and `fill_terrain` only, never required; the kinds stay
+/// 22, and the server takes `false` as the action without it.
+#[test]
+fn the_schema_offers_by_terrain_on_the_stroke_and_the_fill_only() {
+    let layout = Layout::new(|_| {});
+    let mut client = layout.open(None);
+    let replies = client.session(&[request(1, "tools/list", json!({}))]);
+    let tools = replies[0].1["result"]["tools"].as_array().unwrap();
+    let edit = tools.iter().find(|tool| tool["name"] == "edit").unwrap();
+    let schema = &edit["inputSchema"]["properties"]["action"];
+    let choices = schema["anyOf"].as_array().unwrap();
+    assert_eq!(choices.len(), 22);
+    for choice in choices {
+        let kind = choice["properties"]["kind"]["const"].as_str().unwrap();
+        let offered = ["paint_stroke", "fill_terrain"].contains(&kind);
+        let member = &choice["properties"]["by_terrain"];
+        assert_eq!(!member.is_null(), offered, "{kind}");
+        if offered {
+            assert_eq!(member["type"], "boolean");
+            assert_eq!(member["default"], false);
+        }
+        let required = choice["required"].as_array().unwrap();
+        assert!(!required.contains(&json!("by_terrain")), "{kind}");
+    }
+    let revision = client.revision();
+    for base in bases(&revision) {
+        let kind = base["kind"].as_str().unwrap().to_owned();
+        let offered = ["paint_stroke", "fill_terrain"].contains(&kind.as_str());
+        for value in [json!(true), json!(false)] {
+            let mut action = base.clone();
+            action["by_terrain"] = value;
+            assert_eq!(matches(schema, &action), offered, "{kind}");
+            assert_eq!(server_takes(&mut client, &action), offered, "{kind}");
+        }
     }
 }

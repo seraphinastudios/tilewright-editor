@@ -64,22 +64,34 @@ pub enum Action {
         value: Value,
         expected: [u8; 32],
     },
+    /// Set ground grid `grid` of plane tile `x, y` to `proto`, or erase
+    /// it (`None`: no terrain) where the catalog grants erasing on `grid`
+    /// (`editing.terrain[].erase`).
     Paint {
         plane: String,
         layer: i32,
         grid: String,
         x: i64,
         y: i64,
-        proto: String,
+        proto: Option<String>,
         expected: [u8; 32],
     },
-    /// One brush gesture: every covered cell in one `terrain.set`.
+    /// One brush gesture: every covered cell in one `terrain.set`. With
+    /// `proto` `None` it erases them, where the catalog grants erasing on
+    /// `grid`; cells already empty, or of chunks that do not exist, are
+    /// left out, so an erase never creates a chunk. With `by_terrain`,
+    /// on the terrain layer of the profile's transitions, a stroke that
+    /// writes a terrain's first prototype also leaves out the cells whose
+    /// value is already of that terrain, so their variants survive
+    /// ([`crate::by_terrain`]); for a variant, a value in no terrain or an
+    /// erase it changes nothing.
     PaintStroke {
         plane: String,
         layer: i32,
         grid: String,
         cells: Vec<[i64; 2]>,
-        proto: String,
+        proto: Option<String>,
+        by_terrain: bool,
         expected: [u8; 32],
     },
     /// Fill (`contiguous`) or replace terrain from plane tile `x, y` of the
@@ -90,15 +102,22 @@ pub enum Action {
     /// of the view holding that value. Those cells then go through the brush
     /// stroke's planner: one `terrain.set` setting `proto`, each
     /// cell expecting its committed value, cells already holding `proto`
-    /// left out.
+    /// left out. `proto` `None` erases the region, as a stroke does. With
+    /// `by_terrain`, on the terrain layer of the profile's transitions, a
+    /// start cell whose value belongs to a terrain matches every cell whose
+    /// value belongs to that terrain, variants included
+    /// ([`crate::by_terrain`]); any other start cell matches its raw value.
+    /// A fill writing a terrain's first prototype then leaves out the cells
+    /// already of that terrain, as a brush stroke does.
     FillTerrain {
         plane: String,
         layer: i32,
         grid: String,
         x: i64,
         y: i64,
-        proto: String,
+        proto: Option<String>,
         contiguous: bool,
+        by_terrain: bool,
         expected: [u8; 32],
     },
     /// One scatter brush gesture: each covered cell of the active view on
@@ -172,6 +191,33 @@ pub enum Action {
         cells: Vec<[i64; 2]>,
         kernel: u32,
         walkable: bool,
+        expected: [u8; 32],
+    },
+    /// A ramp: an even slope from `from_height` at plane tile `from` to
+    /// `to_height` at `to`, both tiles of the active view, over the
+    /// corridor of `radius` around the line between them, in one
+    /// `terrain.set` on the grid `height` ([`crate::ramp::plan`]). The
+    /// corridor ([`crate::corridor::corridor`]) is clipped to the view and
+    /// to the cells between the two ends, and leaves out cells of chunks
+    /// that do not exist; each other cell gets the height of its place
+    /// along the axis ([`crate::corridor::Axis`]), and cells already at it
+    /// are left out;
+    /// every other cell expects its committed height. Needs
+    /// `editing.heights` holding both end heights, which are recorded,
+    /// never sampled. With `check_walkable`, a ramp with a side edge
+    /// between two of its cells steeper than the profile's
+    /// `movement.max_step` is refused, never changed, as is a ramp whose
+    /// cells are not 4-connected (radius 0 off an axis), and the action
+    /// is refused without movement limits; `false` is the rule alone.
+    RampHeights {
+        plane: String,
+        layer: i32,
+        from: [i64; 2],
+        to: [i64; 2],
+        radius: u16,
+        from_height: i32,
+        to_height: i32,
+        check_walkable: bool,
         expected: [u8; 32],
     },
     /// One zone brush gesture: every covered cell of the active view gets
@@ -904,37 +950,66 @@ impl Session {
         })
     }
     /// Capability-checked `terrain.set` cells, each expecting its committed
-    /// value. With `skip_unchanged`, cells already holding `proto` are omitted.
+    /// value. With `skip_unchanged`, cells already holding `proto` are
+    /// omitted; an erase (`proto` `None`) always omits them.
     fn terrain_cells(
         &self,
         plane: &str,
         layer: i32,
         grid: &str,
         cells: &[[i64; 2]],
-        proto: &str,
+        proto: Option<&str>,
         skip_unchanged: bool,
     ) -> Result<Vec<Value>, SessionError> {
         let changes = self.terrain_changes(plane, layer, grid, cells, proto, skip_unchanged)?;
+        if changes.is_empty() {
+            return Err(refuse(
+                RefusalCode::ChangeNone,
+                "erase changes no cell: the tile already has no terrain on this grid",
+            ));
+        }
         Ok(cell_operations(changes, proto))
     }
     /// The cells of one brush stroke that its `terrain.set` changes, each
     /// with its committed value, in stroke order. Dispatch of
     /// [`Action::PaintStroke`] and [`Session::stroke_changes`] both use this,
     /// so the live preview and the prepared transaction cannot differ.
+    /// With `by_terrain` the profile's transitions must govern `grid`
+    /// (refused with [`RefusalCode::InputInvalid`], after the stroke rule
+    /// and before the grant), and a stroke writing a terrain's first
+    /// prototype leaves out the cells already of that terrain.
     fn stroke_plan<'w>(
         &'w self,
         plane: &str,
         layer: i32,
         grid: &str,
         cells: &[[i64; 2]],
-        proto: &str,
+        proto: Option<&str>,
+        by_terrain: bool,
     ) -> Result<Vec<TerrainChange<'w>>, SessionError> {
         stroke_cells(cells)?;
-        let changes = self.terrain_changes(plane, layer, grid, cells, proto, true)?;
+        let kept = if by_terrain {
+            let transitions =
+                crate::by_terrain::transitions(self.history.document().world(), grid)?;
+            crate::by_terrain::kept_terrain(transitions, proto)
+                .map(|terrain| (transitions, terrain))
+        } else {
+            None
+        };
+        let mut changes = self.terrain_changes(plane, layer, grid, cells, proto, true)?;
+        if let Some((transitions, terrain)) = kept {
+            changes.retain(|&(_, before)| {
+                crate::by_terrain::terrain_of(transitions, before) != Some(terrain)
+            });
+        }
         if changes.is_empty() {
             return Err(refuse(
                 RefusalCode::ChangeNone,
-                "brush stroke changes no cell: every covered cell already has this terrain",
+                if proto.is_some() {
+                    "brush stroke changes no cell: every covered cell already has this terrain"
+                } else {
+                    "erase changes no cell: every covered cell already has no terrain on this grid"
+                },
             ));
         }
         Ok(changes)
@@ -978,9 +1053,14 @@ impl Session {
         self.previewable(stroke.expected())?;
         let cells: Vec<[i64; 2]> = stroke.cells().collect();
         let changes = match stroke.target() {
-            crate::brush::StrokeTarget::Terrain(proto) => {
-                self.stroke_plan(stroke.plane(), stroke.layer(), stroke.grid(), &cells, proto)?
-            }
+            crate::brush::StrokeTarget::Terrain(proto) => self.stroke_plan(
+                stroke.plane(),
+                stroke.layer(),
+                stroke.grid(),
+                &cells,
+                proto.as_deref(),
+                stroke.by_terrain(),
+            )?,
             crate::brush::StrokeTarget::Zone(zone) => {
                 self.zone_plan(stroke.plane(), stroke.layer(), &cells, zone.as_deref())?
             }
@@ -1042,6 +1122,35 @@ impl Session {
         };
         Ok(changes.into_iter().map(|(at, _)| at).collect())
     }
+    /// The cells a ramp would change if it were dispatched now, each with
+    /// its height before and after: exactly the cells of the `terrain.set`
+    /// that dispatching its [`Action::RampHeights`] would prepare, in the
+    /// same order, computed by the same code ([`crate::ramp::plan`]). It
+    /// reads only the committed World in memory and prepares nothing. An
+    /// error means the dispatch would be refused too, including a ramp
+    /// that changes no cell, a stale `expected` and a view outside the
+    /// edit area.
+    ///
+    /// # Errors
+    /// As a dispatch of the ramp would refuse it before publication.
+    pub fn ramp_changes(
+        &self,
+        plane: &str,
+        layer: i32,
+        ramp: &crate::ramp::Ramp,
+        check_walkable: bool,
+        expected: [u8; 32],
+    ) -> Result<Vec<crate::sculpt::HeightChange>, SessionError> {
+        self.previewable(expected)?;
+        crate::ramp::plan(
+            self.history.document().world(),
+            &self.catalog,
+            plane,
+            layer,
+            ramp,
+            check_walkable,
+        )
+    }
     /// The cells of one scatter stroke that its `terrain.set` changes, each
     /// with its committed value and the value [`crate::scatter::value`]
     /// draws for it, in stroke order. Dispatch of [`Action::ScatterTerrain`]
@@ -1089,35 +1198,64 @@ impl Session {
     /// The start cell is checked first exactly as a one-cell paint is
     /// (grant, then view), so a fill is refused with the same codes; then
     /// the region ([`crate::fill::region`], from the committed World) goes
-    /// through the stroke rule and the stroke planner.
+    /// through the stroke rule and the stroke planner. With `by_terrain`
+    /// the profile's transitions must govern `grid` (refused with
+    /// [`RefusalCode::InputInvalid`] before the start cell is checked), the
+    /// region matches by terrain ([`crate::fill::matched_region`]), and a
+    /// fill writing a terrain's first prototype leaves out the cells
+    /// already of that terrain, as a brush stroke does.
+    #[allow(clippy::too_many_arguments)]
     fn fill_plan<'w>(
         &'w self,
         plane: &str,
         layer: i32,
         grid: &str,
         at: [i64; 2],
-        proto: &str,
+        proto: Option<&str>,
         contiguous: bool,
+        by_terrain: bool,
     ) -> Result<Vec<TerrainChange<'w>>, SessionError> {
+        let world = self.history.document().world();
+        let transitions = if by_terrain {
+            Some(crate::by_terrain::transitions(world, grid)?)
+        } else {
+            None
+        };
         self.terrain_changes(plane, layer, grid, &[at], proto, false)?;
-        let region = crate::fill::region(
-            self.history.document().world(),
+        let region = crate::fill::matched_region(
+            world,
             &self.catalog,
             plane,
             layer,
             grid,
             at,
             contiguous,
+            transitions,
         )?;
         // A view holds at most the stroke cap's cells, so this cannot
         // refuse a region of a view the catalog loaded; it is checked, not
         // assumed.
         stroke_cells(&region.cells)?;
-        let changes = self.terrain_changes(plane, layer, grid, &region.cells, proto, true)?;
+        let kept = transitions.and_then(|transitions| {
+            crate::by_terrain::kept_terrain(transitions, proto)
+                .map(|terrain| (transitions, terrain))
+        });
+        let mut changes = self.terrain_changes(plane, layer, grid, &region.cells, proto, true)?;
+        if let Some((transitions, terrain)) = kept {
+            changes.retain(|&(_, before)| {
+                crate::by_terrain::terrain_of(transitions, before) != Some(terrain)
+            });
+        }
         if changes.is_empty() {
             return Err(refuse(
                 RefusalCode::ChangeNone,
-                "fill changes no cell: the region already has this terrain",
+                if kept.is_some() {
+                    "fill changes no cell: matching by terrain, every cell of the region already holds this terrain (its first prototype or a variant)"
+                } else if proto.is_some() {
+                    "fill changes no cell: the region already has this terrain"
+                } else {
+                    "erase changes no cell: the region already has no terrain on this grid"
+                },
             ));
         }
         Ok(changes)
@@ -1139,13 +1277,22 @@ impl Session {
             y,
             proto,
             contiguous,
+            by_terrain,
             expected,
         } = fill
         else {
             return Err(refuse(RefusalCode::InputInvalid, "not a fill action"));
         };
         self.previewable(*expected)?;
-        let changes = self.fill_plan(plane, *layer, grid, [*x, *y], proto, *contiguous)?;
+        let changes = self.fill_plan(
+            plane,
+            *layer,
+            grid,
+            [*x, *y],
+            proto.as_deref(),
+            *contiguous,
+            *by_terrain,
+        )?;
         Ok(changes.into_iter().map(|(at, _)| at).collect())
     }
     /// The cells of one zone stroke whose `zone` cell `zone` changes, each
@@ -1224,17 +1371,27 @@ impl Session {
         layer: i32,
         grid: &str,
         cells: &[[i64; 2]],
-        proto: &str,
+        proto: Option<&str>,
         skip_unchanged: bool,
     ) -> Result<Vec<TerrainChange<'w>>, SessionError> {
         let (p, l, _) = self.catalog.view();
         let in_view = plane == p && layer == l && cells.iter().all(|&[x, y]| self.in_bounds(x, y));
-        let granted = self
-            .catalog
-            .editing()
-            .terrain
-            .get(grid)
-            .is_some_and(|values| values.contains(proto));
+        let editing = self.catalog.editing();
+        // Writing a value needs it in the grid's `values`; writing the empty
+        // value needs the grid's own `erase` flag (ADR 0014).
+        let granted = match proto {
+            Some(proto) => editing
+                .terrain
+                .get(grid)
+                .is_some_and(|values| values.contains(proto)),
+            None => editing.terrain_erase.contains(grid),
+        };
+        if proto.is_none() && !granted {
+            return Err(refuse(
+                RefusalCode::GrantMissing,
+                "erase refused: the catalog does not grant erase on this grid (editing.terrain erase)",
+            ));
+        }
         if !in_view || !granted {
             let code = if granted {
                 RefusalCode::ScopeOutsideView
@@ -1253,7 +1410,9 @@ impl Session {
         let mut changes = Vec::new();
         for &cell in cells {
             let before = crate::fill::ground_value(world, plane, layer, index, cell)?;
-            if skip_unchanged && before == Some(proto) {
+            // An erase always leaves out cells with no terrain, so it
+            // never writes into, and so never creates, a chunk.
+            if (skip_unchanged || proto.is_none()) && before == proto {
                 continue;
             }
             changes.push((cell, before));
@@ -1517,6 +1676,12 @@ impl Session {
                 &self.catalog,
                 origin.action(),
             ));
+            lines.extend(crate::erase::notes(
+                committed,
+                pending.world(),
+                &self.catalog,
+                origin.action(),
+            ));
         }
         lines.extend(crate::insertion::notes(committed, pending.sealed()));
         lines.extend(crate::zones::notes(committed, pending.sealed()));
@@ -1724,7 +1889,8 @@ impl Session {
                 proto,
                 expected,
             } => {
-                let cells = self.terrain_cells(&plane, layer, &grid, &[[x, y]], &proto, false)?;
+                let cells =
+                    self.terrain_cells(&plane, layer, &grid, &[[x, y]], proto.as_deref(), false)?;
                 self.prepare(expected,&json!({"op":"terrain.set","plane":plane,"layer":layer,"grid":grid,"cells":cells}))
             }
             Action::PaintStroke {
@@ -1733,11 +1899,12 @@ impl Session {
                 grid,
                 cells,
                 proto,
+                by_terrain,
                 expected,
             } => {
                 let cells = cell_operations(
-                    self.stroke_plan(&plane, layer, &grid, &cells, &proto)?,
-                    &proto,
+                    self.stroke_plan(&plane, layer, &grid, &cells, proto.as_deref(), by_terrain)?,
+                    proto.as_deref(),
                 );
                 // One gesture is one operation, so notes, recovery, undo and
                 // redo each treat the whole stroke as a single World change.
@@ -1751,11 +1918,20 @@ impl Session {
                 y,
                 proto,
                 contiguous,
+                by_terrain,
                 expected,
             } => {
                 let cells = cell_operations(
-                    self.fill_plan(&plane, layer, &grid, [x, y], &proto, contiguous)?,
-                    &proto,
+                    self.fill_plan(
+                        &plane,
+                        layer,
+                        &grid,
+                        [x, y],
+                        proto.as_deref(),
+                        contiguous,
+                        by_terrain,
+                    )?,
+                    proto.as_deref(),
                 );
                 // The same single operation as a brush stroke: replay of a
                 // recorded fill on the same World gives the same bytes.
@@ -1850,6 +2026,41 @@ impl Session {
                 .into_iter()
                 .map(|(at, before, after)| json!({"at":at,"value":after,"expect":before}))
                 .collect();
+                self.prepare(
+                    expected,
+                    &json!({"op":"terrain.set","plane":plane,"layer":layer,"grid":"height","cells":cells}),
+                )
+            }
+            Action::RampHeights {
+                plane,
+                layer,
+                from,
+                to,
+                radius,
+                from_height,
+                to_height,
+                check_walkable,
+                expected,
+            } => {
+                let ramp = crate::ramp::Ramp {
+                    from,
+                    to,
+                    radius,
+                    from_height,
+                    to_height,
+                };
+                let cells: Vec<Value> = crate::ramp::plan(
+                    self.history.document().world(),
+                    &self.catalog,
+                    &plane,
+                    layer,
+                    &ramp,
+                    check_walkable,
+                )?
+                .into_iter()
+                .map(|(at, before, after)| json!({"at":at,"value":after,"expect":before}))
+                .collect();
+                // One ramp, one operation, as for a stroke.
                 self.prepare(
                     expected,
                     &json!({"op":"terrain.set","plane":plane,"layer":layer,"grid":"height","cells":cells}),
@@ -2176,6 +2387,7 @@ fn is_edit(action: &Action) -> bool {
         | Action::AdjustHeights { .. }
         | Action::FlattenHeights { .. }
         | Action::SmoothHeights { .. }
+        | Action::RampHeights { .. }
         | Action::PaintZones { .. }
         | Action::Remove { .. }
         | Action::Place { .. }
@@ -2252,8 +2464,9 @@ pub(crate) fn stroke_cells(cells: &[[i64; 2]]) -> Result<(), SessionError> {
     Ok(())
 }
 
-/// `terrain.set` cell entries setting `proto`, each expecting its value.
-fn cell_operations(changes: Vec<TerrainChange<'_>>, proto: &str) -> Vec<Value> {
+/// `terrain.set` cell entries setting `proto` (`null` for an erase), each
+/// expecting its value.
+fn cell_operations(changes: Vec<TerrainChange<'_>>, proto: Option<&str>) -> Vec<Value> {
     changes
         .into_iter()
         .map(|(at, before)| json!({"at":at,"value":proto,"expect":before}))

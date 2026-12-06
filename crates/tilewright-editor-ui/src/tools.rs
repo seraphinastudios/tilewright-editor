@@ -2048,7 +2048,7 @@ impl ToolState {
             grid: grid.clone(),
             x: *x,
             y: *y,
-            proto: choice.prototype.clone(),
+            proto: Some(choice.prototype.clone()),
             expected: stamp.revision,
         })
     }
@@ -2096,8 +2096,11 @@ impl ToolState {
             grid: grid.clone(),
             x: *x,
             y: *y,
-            proto: choice.prototype.clone(),
+            proto: Some(choice.prototype.clone()),
             contiguous: self.terrain_rule == TerrainRule::Fill,
+            // The desktop's by-terrain toggle is terrain tools pull
+            // request 5 (decisions/0016-by-terrain.md).
+            by_terrain: false,
             expected,
         })
     }
@@ -2519,12 +2522,12 @@ impl ToolState {
                             .seed()
                             .ok_or(ToolError("The road's scatter seed could not be drawn"))?,
                     }),
-                    None => Ok(StrokeTarget::Terrain(
+                    None => Ok(StrokeTarget::Terrain(Some(
                         self.terrain
                             .as_ref()
                             .map(|choice| choice.prototype.clone())
                             .unwrap_or_default(),
-                    )),
+                    ))),
                 });
         let (_, _, bounds) = catalog.view();
         Some(target.map(|target| road.stroke(target, self.brush, expected, generation, bounds)))

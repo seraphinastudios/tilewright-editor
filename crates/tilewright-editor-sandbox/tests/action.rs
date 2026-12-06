@@ -55,7 +55,7 @@ fn every_edit_kind_round_trips_exactly_with_edge_values() {
             grid: "g".into(),
             x: 0,
             y: -1,
-            proto: long.clone(),
+            proto: Some(long.clone()),
             expected: revision,
         },
         Action::PaintStroke {
@@ -65,7 +65,8 @@ fn every_edit_kind_round_trips_exactly_with_edge_values() {
             cells: (0..i64::try_from(limits::CELLS).unwrap())
                 .map(|x| [x, -x])
                 .collect(),
-            proto: "t".into(),
+            proto: Some("t".into()),
+            by_terrain: true,
             expected: revision,
         },
         Action::FillTerrain {
@@ -74,8 +75,9 @@ fn every_edit_kind_round_trips_exactly_with_edge_values() {
             grid: long.clone(),
             x: -MAX,
             y: MAX,
-            proto: String::new(),
+            proto: Some(String::new()),
             contiguous: false,
+            by_terrain: false,
             expected: [0xff; 32],
         },
         Action::FillTerrain {
@@ -84,8 +86,9 @@ fn every_edit_kind_round_trips_exactly_with_edge_values() {
             grid: "g".into(),
             x: 0,
             y: -0,
-            proto: long.clone(),
+            proto: Some(long.clone()),
             contiguous: true,
+            by_terrain: true,
             expected: [0; 32],
         },
         Action::ScatterTerrain {
@@ -168,6 +171,28 @@ fn every_edit_kind_round_trips_exactly_with_edge_values() {
                 .collect(),
             kernel: 1,
             walkable: true,
+            expected: [0; 32],
+        },
+        Action::RampHeights {
+            plane: odd.clone(),
+            layer: i32::MIN,
+            from: [MAX, -MAX],
+            to: [MAX - 4096, -MAX + 4096],
+            radius: limits::RAMP_RADIUS,
+            from_height: -limits::RAMP_HEIGHT,
+            to_height: limits::RAMP_HEIGHT,
+            check_walkable: true,
+            expected: [0xff; 32],
+        },
+        Action::RampHeights {
+            plane: "p".into(),
+            layer: i32::MAX,
+            from: [0, 0],
+            to: [0, -1],
+            radius: 0,
+            from_height: 0,
+            to_height: 0,
+            check_walkable: false,
             expected: [0; 32],
         },
         Action::PaintZones {
@@ -255,7 +280,8 @@ fn values_outside_the_bounds_are_refused_when_writing() {
         layer: 0,
         grid: "g".into(),
         cells: (0..i64::try_from(cells).unwrap()).map(|x| [x, 0]).collect(),
-        proto: "t".into(),
+        proto: Some("t".into()),
+        by_terrain: false,
         expected: revision,
     };
     let filled = |x, y, proto: &str| Action::FillTerrain {
@@ -264,8 +290,9 @@ fn values_outside_the_bounds_are_refused_when_writing() {
         grid: "g".into(),
         x,
         y,
-        proto: proto.into(),
+        proto: Some(proto.into()),
         contiguous: true,
+        by_terrain: false,
         expected: revision,
     };
     let scattered = |cells: Vec<[i64; 2]>, palette: &str| Action::ScatterTerrain {
@@ -490,6 +517,8 @@ fn reading_refuses_every_other_form() {
     assert_eq!(flatten["kind"], "flatten_heights");
     let smooth = encode_action(&edit(19, [3; 32])).unwrap();
     assert_eq!(smooth["kind"], "smooth_heights");
+    let ramp = encode_action(&edit(22, [3; 32])).unwrap();
+    assert_eq!(ramp["kind"], "ramp_heights");
     assert_eq!(smooth["kernel"], 1);
     let with = |base: &Value, key: &str, value: Value| {
         let mut changed = base.clone();
@@ -620,6 +649,44 @@ fn reading_refuses_every_other_form() {
         with(&smooth, "cells", json!([])),
         with(&smooth, "cells", json!([[1, 0], [0, 0]])),
         with(&smooth, "kind", json!("smooth")),
+        with(&ramp, "from", json!([0, 2, 1])),
+        with(&ramp, "from", json!([0])),
+        with(&ramp, "from", json!([0.0, 2])),
+        with(&ramp, "from", json!([0, 2.5])),
+        with(&ramp, "from", json!({"x": 0, "y": 2})),
+        with(&ramp, "from", json!(null)),
+        with(&ramp, "to", json!([0, 2])),
+        with(&ramp, "to", json!([4097, 2])),
+        with(&ramp, "to", json!([0, -4095])),
+        without(&ramp, "to"),
+        with(&ramp, "radius", json!(9)),
+        with(&ramp, "radius", json!(-1)),
+        with(&ramp, "radius", json!(65_536)),
+        with(&ramp, "radius", json!(1.0)),
+        with(&ramp, "radius", json!("1")),
+        with(&ramp, "radius", json!(null)),
+        without(&ramp, "radius"),
+        with(&ramp, "from_height", json!(1025)),
+        with(&ramp, "from_height", json!(-1025)),
+        with(&ramp, "to_height", json!(4_294_967_302_i64)),
+        with(&ramp, "to_height", json!(6.0)),
+        with(&ramp, "to_height", json!("6")),
+        with(&ramp, "to_height", json!(null)),
+        without(&ramp, "from_height"),
+        with(&ramp, "cells", json!([[0, 0]])),
+        with(&ramp, "grid", json!("height")),
+        with(&ramp, "kind", json!("ramp")),
+        // `check_walkable` is written only as true, and only on a ramp;
+        // a ramp has no `walkable`.
+        with(&ramp, "check_walkable", json!(false)),
+        with(&ramp, "check_walkable", json!(null)),
+        with(&ramp, "check_walkable", json!(1)),
+        with(&ramp, "check_walkable", json!("true")),
+        with(&ramp, "walkable", json!(true)),
+        with(&heights, "check_walkable", json!(true)),
+        with(&flatten, "check_walkable", json!(true)),
+        with(&good, "check_walkable", json!(true)),
+        without(&with_value(&ramp, "check_walkable", json!(true)), "radius"),
         // `walkable` is written only as true, and only on a height edit.
         with(&heights, "walkable", json!(false)),
         with(&flatten, "walkable", json!(false)),
@@ -631,6 +698,25 @@ fn reading_refuses_every_other_form() {
         with(&scatter, "walkable", json!(true)),
         with(&good, "walkable", json!(true)),
         without(&with_value(&heights, "walkable", json!(true)), "amount"),
+        // `by_terrain` is written only as true, and only on a stroke or a
+        // fill (decisions/0016-by-terrain.md).
+        with(&paint, "by_terrain", json!(false)),
+        with(&fill, "by_terrain", json!(false)),
+        with(&paint, "by_terrain", json!(null)),
+        with(&fill, "by_terrain", json!(1)),
+        with(&paint, "by_terrain", json!("true")),
+        with(&scatter, "by_terrain", json!(true)),
+        with(&heights, "by_terrain", json!(true)),
+        with(&ramp, "by_terrain", json!(true)),
+        with(&good, "by_terrain", json!(true)),
+        with(
+            &with_value(&heights, "walkable", json!(true)),
+            "by_terrain",
+            json!(true),
+        ),
+        with(&paint, "walkable", json!(true)),
+        with(&fill, "check_walkable", json!(true)),
+        without(&with_value(&fill, "by_terrain", json!(true)), "contiguous"),
         "[]".into(),
         "\"move\"".into(),
     ];
@@ -893,10 +979,167 @@ fn walkable_is_written_only_when_true_and_old_steps_read_as_before() {
     }
 }
 
+/// `by_terrain` (decisions/0016-by-terrain.md) is written only as `true`,
+/// on a stroke or a fill, erase included: the form without it is the form
+/// before the member existed, byte for byte.
+#[test]
+fn by_terrain_is_written_only_when_true() {
+    for kind in [3, 15, 16] {
+        let plain = edit(kind, [7; 32]);
+        let text = encode_action(&plain).unwrap().to_string();
+        assert!(!text.contains("by_terrain"), "{text}");
+        assert_eq!(read(&text).unwrap(), plain);
+        for proto in [Some("grass".to_owned()), None] {
+            let matched = match plain.clone() {
+                Action::PaintStroke {
+                    plane,
+                    layer,
+                    grid,
+                    cells,
+                    expected,
+                    ..
+                } => Action::PaintStroke {
+                    plane,
+                    layer,
+                    grid,
+                    cells,
+                    proto,
+                    by_terrain: true,
+                    expected,
+                },
+                Action::FillTerrain {
+                    plane,
+                    layer,
+                    grid,
+                    x,
+                    y,
+                    contiguous,
+                    expected,
+                    ..
+                } => Action::FillTerrain {
+                    plane,
+                    layer,
+                    grid,
+                    x,
+                    y,
+                    proto,
+                    contiguous,
+                    by_terrain: true,
+                    expected,
+                },
+                other => panic!("not a stroke or a fill: {other:?}"),
+            };
+            let encoded = encode_action(&matched).unwrap();
+            assert_eq!(encoded["by_terrain"], json!(true));
+            round_trip(&matched);
+        }
+    }
+}
+
+#[test]
+fn check_walkable_is_written_only_when_true() {
+    let plain = edit(22, [7; 32]);
+    let text = encode_action(&plain).unwrap().to_string();
+    assert!(!text.contains("walkable"), "{text}");
+    assert_eq!(read(&text).unwrap(), plain);
+    let Action::RampHeights {
+        plane,
+        layer,
+        from,
+        to,
+        radius,
+        from_height,
+        to_height,
+        expected,
+        ..
+    } = plain
+    else {
+        panic!("not a ramp");
+    };
+    let checked = Action::RampHeights {
+        plane,
+        layer,
+        from,
+        to,
+        radius,
+        from_height,
+        to_height,
+        check_walkable: true,
+        expected,
+    };
+    let encoded = encode_action(&checked).unwrap();
+    assert_eq!(encoded["check_walkable"], json!(true));
+    let mut without: Value = encoded.clone();
+    without.as_object_mut().unwrap().remove("check_walkable");
+    assert_eq!(without.to_string(), text);
+    round_trip(&checked);
+    // A ramp the engine could never record has no form; each fault is
+    // named for itself, the radius and heights before the points.
+    for (from, to, radius, height, message) in [
+        (
+            [1, 1],
+            [1, 1],
+            0,
+            1,
+            "a ramp's from and to are two different cells",
+        ),
+        (
+            [0, 0],
+            [4097, 0],
+            0,
+            1,
+            "a ramp's from and to are at most 4096 cells apart along x and along y",
+        ),
+        (
+            [0, 0],
+            [4097, 0],
+            9,
+            1,
+            "a ramp radius is an integer from 0 to 8",
+        ),
+        (
+            [0, 0],
+            [4, 0],
+            9,
+            1,
+            "a ramp radius is an integer from 0 to 8",
+        ),
+        (
+            [1, 1],
+            [1, 1],
+            0,
+            1025,
+            "a ramp end height is an integer from -1024 to 1024",
+        ),
+        (
+            [0, 0],
+            [4, 0],
+            0,
+            -1025,
+            "a ramp end height is an integer from -1024 to 1024",
+        ),
+    ] {
+        let bad = Action::RampHeights {
+            plane: "p".into(),
+            layer: 0,
+            from,
+            to,
+            radius,
+            from_height: 0,
+            to_height: height,
+            check_walkable: false,
+            expected: [0; 32],
+        };
+        let error = encode_action(&bad).unwrap_err();
+        assert_eq!(error.code(), RefusalCode::ActionInvalid);
+        assert_eq!(error.message(), message, "{bad:?}");
+    }
+}
+
 /// The edit actions of every kind, in an order in which each applies
 /// after the ones before it on the neutral fixture; the fill twice, once
 /// as a fill and once as a replace.
-const KINDS: usize = 22;
+const KINDS: usize = 23;
 #[allow(clippy::too_many_lines)]
 fn edit(kind: usize, expected: [u8; 32]) -> Action {
     let main = || String::from("main");
@@ -919,7 +1162,7 @@ fn edit(kind: usize, expected: [u8; 32]) -> Action {
             grid: "floor".into(),
             x: 0,
             y: 0,
-            proto: "sand".into(),
+            proto: Some("sand".into()),
             expected,
         },
         3 => Action::PaintStroke {
@@ -927,7 +1170,8 @@ fn edit(kind: usize, expected: [u8; 32]) -> Action {
             layer: 0,
             grid: "floor".into(),
             cells: vec![[0, 1], [1, 1]],
-            proto: "sand".into(),
+            proto: Some("sand".into()),
+            by_terrain: false,
             expected,
         },
         4 => Action::PaintZones {
@@ -1007,8 +1251,9 @@ fn edit(kind: usize, expected: [u8; 32]) -> Action {
             grid: "floor".into(),
             x: 5,
             y: 0,
-            proto: "grass".into(),
+            proto: Some("grass".into()),
             contiguous: true,
+            by_terrain: false,
             expected,
         },
         // Every sand cell left in the view.
@@ -1018,8 +1263,9 @@ fn edit(kind: usize, expected: [u8; 32]) -> Action {
             grid: "floor".into(),
             x: 1,
             y: 1,
-            proto: "grass".into(),
+            proto: Some("grass".into()),
             contiguous: false,
+            by_terrain: false,
             expected,
         },
         // Speckle over the now all-grass west half of the view.
@@ -1057,6 +1303,18 @@ fn edit(kind: usize, expected: [u8; 32]) -> Action {
             x: 5,
             y: 3,
             objects: stamp_objects(),
+            expected,
+        },
+        // A ramp across the view, from 0 to 6.
+        22 => Action::RampHeights {
+            plane: main(),
+            layer: 0,
+            from: [0, 2],
+            to: [7, 3],
+            radius: 1,
+            from_height: 0,
+            to_height: 6,
+            check_walkable: false,
             expected,
         },
         // Flatten the view's top three rows to -2.
@@ -1106,4 +1364,87 @@ fn a_revision_is_exactly_64_lowercase_hexadecimal_digits() {
             "{other}"
         );
     }
+}
+
+/// An erase is `proto: null` on `paint`, `paint_stroke` and `fill_terrain`
+/// (decisions/0014-erase.md): it round trips as itself, a string `proto`
+/// reads exactly as before, the member stays required, and no other kind
+/// takes a null `proto`.
+#[test]
+fn an_erase_is_a_null_proto_on_the_three_ground_kinds() {
+    let expected = [9; 32];
+    let erases = [
+        Action::Paint {
+            plane: "main".into(),
+            layer: 0,
+            grid: "floor".into(),
+            x: 1,
+            y: 2,
+            proto: None,
+            expected,
+        },
+        Action::PaintStroke {
+            plane: "main".into(),
+            layer: 0,
+            grid: "floor".into(),
+            cells: vec![[0, 0], [0, 1]],
+            proto: None,
+            by_terrain: false,
+            expected,
+        },
+        Action::FillTerrain {
+            plane: "main".into(),
+            layer: 0,
+            grid: "floor".into(),
+            x: 1,
+            y: 2,
+            proto: None,
+            contiguous: false,
+            by_terrain: false,
+            expected,
+        },
+    ];
+    let hex = "09".repeat(32);
+    let texts = [
+        format!(
+            r#"{{"expected":"{hex}","grid":"floor","kind":"paint","layer":0,"plane":"main","proto":null,"x":1,"y":2}}"#
+        ),
+        format!(
+            r#"{{"cells":[[0,0],[0,1]],"expected":"{hex}","grid":"floor","kind":"paint_stroke","layer":0,"plane":"main","proto":null}}"#
+        ),
+        format!(
+            r#"{{"contiguous":false,"expected":"{hex}","grid":"floor","kind":"fill_terrain","layer":0,"plane":"main","proto":null,"x":1,"y":2}}"#
+        ),
+    ];
+    for (action, text) in erases.iter().zip(&texts) {
+        round_trip(action);
+        assert_eq!(encode_action(action).unwrap().to_string(), *text);
+        // The same action with a value is the form clients always sent.
+        let painted = text.replace(r#""proto":null"#, r#""proto":"sand""#);
+        let read_back = read(&painted).unwrap();
+        assert!(matches!(
+            read_back,
+            Action::Paint { proto: Some(ref proto), .. }
+                | Action::PaintStroke { proto: Some(ref proto), .. }
+                | Action::FillTerrain { proto: Some(ref proto), .. } if proto == "sand"
+        ));
+        // `proto` is still required, and still a string when not null.
+        let mut missing: Value = serde_json::from_str(text).unwrap();
+        missing.as_object_mut().unwrap().remove("proto");
+        assert_eq!(read(&missing.to_string()), Err(RefusalCode::ActionInvalid));
+        let number = text.replace(r#""proto":null"#, r#""proto":7"#);
+        assert_eq!(read(&number), Err(RefusalCode::ActionInvalid));
+    }
+    // A placement's prototype is not optional.
+    let mut place = encode_action(&Action::Place {
+        plane: "main".into(),
+        layer: 0,
+        x: 1,
+        y: 1,
+        proto: "marker".into(),
+        expected,
+    })
+    .unwrap();
+    place["proto"] = Value::Null;
+    assert_eq!(read(&place.to_string()), Err(RefusalCode::ActionInvalid));
 }

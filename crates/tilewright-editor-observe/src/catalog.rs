@@ -4,7 +4,9 @@
 //! `catalog`: the editor catalog's prototypes and the terrain and zone
 //! palettes, optionally filtered as the desktop Place palette filters, and
 //! the scatter palettes (`editing.palettes`) when the catalog has any, and
-//! the granted height range (`editing.heights`) when it has one.
+//! the granted height range (`editing.heights`) when it has one, and the
+//! grids it grants erasing on (`editing.terrain[].erase`) when there are
+//! any.
 use crate::limits::{MAXIMUM_FIELDS, MAXIMUM_PROTOTYPES, MAXIMUM_TERRAIN_CHOICES, MAXIMUM_ZONES};
 use crate::node::{Bounded, Map, Node, Pager};
 use crate::world::Observed;
@@ -119,7 +121,7 @@ pub fn report_paged(observed: &Observed, filter: Option<&str>, pager: &dyn Pager
     let report = palettes(report, editing, &keep, pager);
     // Only a catalog with the grant has the member, so every report of
     // another catalog is unchanged.
-    match editing.heights {
+    let report = match editing.heights {
         Some(grant) => report.with(
             "heights",
             Map::new()
@@ -127,6 +129,16 @@ pub fn report_paged(observed: &Observed, filter: Option<&str>, pager: &dyn Pager
                 .with("max", Node::Integer(i64::from(grant.max))),
         ),
         None => report,
+    };
+    // The grids whose `editing.terrain` entry grants erasing (`erase:
+    // true`), where an edit may write no terrain. Only a catalog that
+    // grants it on some grid has the member, so every report of another
+    // catalog is unchanged. A grid is a profile ground grid, so the list
+    // is as short as the profile's.
+    if editing.terrain_erase.is_empty() {
+        report
+    } else {
+        report.ids("erase", editing.terrain_erase.iter().map(String::as_str))
     }
 }
 

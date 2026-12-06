@@ -147,7 +147,10 @@ pub use tilewright_editor_preview::SelectionKey;
 
 pub mod anchors;
 pub mod brush;
+mod by_terrain;
 pub mod capture;
+pub mod corridor;
+mod erase;
 pub mod favourites;
 pub mod field_input;
 pub mod fill;
@@ -157,6 +160,7 @@ mod insertion;
 pub mod inspector;
 pub mod movement;
 pub mod portals;
+pub mod ramp;
 mod removal;
 pub mod road;
 pub mod scatter;

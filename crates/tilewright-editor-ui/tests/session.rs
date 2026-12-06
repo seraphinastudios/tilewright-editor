@@ -65,7 +65,7 @@ fn paint(session: &Session, x: i64, y: i64) -> Action {
         grid: "floor".into(),
         x,
         y,
-        proto: "sand".into(),
+        proto: Some("sand".into()),
         expected: session.history().document().revision(),
     }
 }

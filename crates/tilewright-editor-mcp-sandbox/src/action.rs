@@ -12,7 +12,7 @@ use tilewright_jsonc::Value;
 
 /// Every action kind and its members besides `kind` and `expected`, in
 /// the decoder's order. Each member's schema is [`member`]'s.
-pub const KINDS: [(&str, &[&str]); 21] = [
+pub const KINDS: [(&str, &[&str]); 22] = [
     ("move", &["uid", "x", "y"]),
     ("set_field", &["uid", "field", "value"]),
     ("paint", &["plane", "layer", "grid", "x", "y", "proto"]),
@@ -31,6 +31,18 @@ pub const KINDS: [(&str, &[&str]); 21] = [
     ("adjust_heights", &["plane", "layer", "cells", "amount"]),
     ("flatten_heights", &["plane", "layer", "cells", "target"]),
     ("smooth_heights", &["plane", "layer", "cells", "kernel"]),
+    (
+        "ramp_heights",
+        &[
+            "plane",
+            "layer",
+            "from",
+            "to",
+            "radius",
+            "from_height",
+            "to_height",
+        ],
+    ),
     ("paint_zones", &["plane", "layer", "cells", "zone"]),
     ("remove", &["uid"]),
     ("place", &["plane", "layer", "x", "y", "proto"]),
@@ -51,6 +63,20 @@ pub const WALKABLE_KINDS: [&str; 3] = ["adjust_heights", "flatten_heights", "smo
 
 /// The schema of a height edit's optional `walkable`.
 const WALKABLE: &str = r#"{"type":"boolean","default":false,"description":"Keep the edit walkable: after the action's own rule, each changed cell is clamped so that every side step it makes with the tiles around it, within the catalog's active view, is at most the World profile's movement.max_step either way (the overview tool reports movement). A cell is clamped into [h(u) - max_step * d, h(u) + max_step * d] for every tile u the edit leaves at its height, d the number of side steps from it to u through cells the edit changes, kept in the granted range, and kept between its height before and the action's new height (an edit is reduced, never reversed); a cell that cannot meet every bound (first those at a cliff's edge), or still steps more than max_step to a changed neighbour, is held at its height, and the bounds are worked out again. Cells the clamp leaves at their height are left out. Refused when the profile has no movement. Omit it, or false, for the rule alone."}"#;
+
+/// The action kinds that may also hold `check_walkable`, which is
+/// optional: the ramp.
+pub const CHECK_WALKABLE_KINDS: [&str; 1] = ["ramp_heights"];
+
+/// The schema of a ramp's optional `check_walkable`.
+const CHECK_WALKABLE: &str = r#"{"type":"boolean","default":false,"description":"Check that the ramp can be walked: every side edge between two of the ramp's cells must rise at most the World profile's movement.max_step (the overview tool reports movement), or the whole ramp is refused with target.unsupported, naming the steepest edge, its rise and how far apart the ends would need to be. The heights are never changed to pass: there is no clamp. Edges from a ramp cell to a tile outside the ramp (its side walls) are not checked. Also refused when the ramp's tiles are not joined through side neighbours, which is the case for radius 0 on a line that is not straight along x or y (its tiles touch only at corners, so there is no side step to check): use a radius of at least 1. Refused when the profile has no movement. Omit it, or false, for the rule alone."}"#;
+
+/// The action kinds that may also hold `by_terrain`, which is optional:
+/// the brush stroke and the fill.
+pub const BY_TERRAIN_KINDS: [&str; 2] = ["paint_stroke", "fill_terrain"];
+
+/// The schema of a stroke's or fill's optional `by_terrain`.
+const BY_TERRAIN: &str = r#"{"type":"boolean","default":false,"description":"Match by terrain rather than by raw value, on the terrain layer of the World profile's terrain transitions (a value's terrain is the terrain whose protos hold it; the catalog tool's terrain_palette names each value's terrain and marks variants). paint_stroke: when proto is a terrain's first proto, cells whose value is already of that terrain are left out, so their variants survive; when proto is a variant, a value in no terrain, or null, it changes nothing, so a variant is still placed and an erase erases every covered cell. fill_terrain: when the start cell's value belongs to a terrain, the region is the cells whose value belongs to that terrain, variants included; when it belongs to none (no terrain, or a value in no terrain), the start cell's raw value is matched as without the member. Then, as for paint_stroke, when proto is a terrain's first proto the region's cells already of that terrain are left out, so filling a terrain's region with its own first proto changes nothing (change.none); with a variant, a value in no terrain, or null nothing more is left out than without the member, so null erases the whole region, variants included. Refused with input.invalid when the profile has no transitions or grid is not their terrain layer. Omit it, or false, to match raw values."}"#;
 
 /// A string of an action: at most [`limits::TEXT_BYTES`] bytes (the
 /// schema can only count characters) and no NUL.
@@ -114,7 +140,7 @@ fn member(kind: &str, name: &str) -> String {
             layer(),
             cell()
         ),
-        "contiguous" => r#"{"type":"boolean","description":"The fill rule. true: set proto on the cells joined to the start cell (x, y) through edge neighbours (not diagonals) that hold the same terrain as the start cell (an empty start cell matches empty cells), within the catalog's active view. false: set proto on every cell of the active view that holds the same terrain as the start cell (an empty start cell matches empty cells). The start cell must be in the active view; cells already holding proto are left out."}"#.to_owned(),
+        "contiguous" => r#"{"type":"boolean","description":"The fill rule. true: set proto on the cells joined to the start cell (x, y) through edge neighbours (not diagonals) that hold the same value as the start cell (an empty start cell matches empty cells), within the catalog's active view. false: set proto on every cell of the active view that holds the same value as the start cell (an empty start cell matches empty cells). With by_terrain, cells match by terrain instead of by value (see by_terrain). The start cell must be in the active view; cells already holding proto are left out."}"#.to_owned(),
         "palette" => format!(
             r#"{{"type":"string","maxLength":{},"pattern":"^[^\\u0000]*$","description":"The name of a palette in the catalog's editing.palettes (the catalog tool lists them) for this grid. The palette is read from the catalog when the step is prepared: each cell gets one of its values, drawn by weight from the seed and the cell alone. Cells already holding their drawn value are left out."}}"#,
             limits::TEXT_BYTES
@@ -139,6 +165,26 @@ fn member(kind: &str, name: &str) -> String {
             limits::STAMP_OFFSET,
             limits::STAMP_OBJECTS
         ),
+        "proto" if matches!(kind, "paint" | "paint_stroke" | "fill_terrain") => format!(
+            r#"{{"anyOf":[{},{{"type":"null"}}],"description":"The terrain value to write on grid, one the catalog's editing.terrain grants on it (the catalog tool lists them in terrain_palette), or null to erase: the cells then hold no terrain on grid. Erasing needs the grid's erase grant (the catalog tool lists the grids under erase); cells already without terrain on grid, and cells of map chunks that do not exist, are left out, so an erase never creates a chunk, and a map chunk the erase leaves wholly empty (no terrain on any grid, every height 0, no zones and no objects) is deleted; undo restores it. An erased tile draws no terrain transition edges."}}"#,
+            text()
+        ),
+        "from" | "to" => format!(
+            r#"{{"type":"array","items":{0},"minItems":2,"maxItems":2,"description":"{1} plane tile [x, y] of the ramp, in the catalog's active view. from and to are two different tiles at most {2} apart along x and along y."}}"#,
+            integer(),
+            if name == "from" { "The first" } else { "The last" },
+            limits::RAMP_STEPS
+        ),
+        "radius" => format!(
+            r#"{{"type":"integer","minimum":0,"maximum":{},"description":"The ramp's corridor: the square of 2 * radius + 1 tiles on a side centred on every tile of the straight tile line from from to to (0 is the line alone), clipped to the catalog's active view: tiles outside it are never written. Only its tiles between the two ends are set (see from_height). Tiles of map chunks that do not exist are left out. A corridor of more than {} tiles is refused whole, never cut short."}}"#,
+            limits::RAMP_RADIUS,
+            limits::CELLS
+        ),
+        "from_height" | "to_height" => format!(
+            r#"{{"type":"integer","minimum":-{0},"maximum":{0},"description":"The height at {1}, recorded rather than read from the world (read it with the tile tool; a ramp continued from another starts at the height where that one ended). Needs the catalog's editing.heights range (the catalog tool reports it as heights), and both end heights must lie in it. Only the corridor tiles between the two ends are set: with s the dot product of (tile - from) and (to - from) and L2 the squared distance from from to to, the tiles with 0 <= s <= L2. Each gets from_height + (to_height - from_height) * s / L2, rounded to the nearest whole number with an exact half rounded up, so each row across the ramp is level. Corridor tiles past either end are left unchanged, so a ramp continued straight on from another one's end joins it without a step; where the continued ramp turns, a step can remain at the overlapped corner. Tiles already at their height are left out."}}"#,
+            limits::RAMP_HEIGHT,
+            if name == "from_height" { "from" } else { "to" }
+        ),
         "name" | "parent" => optional_text(),
         "zone" if kind == "paint_zones" => optional_text(),
         _ => text(),
@@ -147,7 +193,8 @@ fn member(kind: &str, name: &str) -> String {
 
 /// The schema of the `action` argument: one choice per kind, each with
 /// exactly its members, all required (`null` for an absent option) but a
-/// height edit's optional `walkable`. The
+/// height edit's optional `walkable`, a ramp's optional `check_walkable`
+/// and a stroke's or fill's optional `by_terrain`. The
 /// choices are an `anyOf`, which more hosts take than `oneOf`; their `kind`
 /// consts already exclude each other. Fixed-length arrays are `items` with
 /// `minItems` and `maxItems`, which draft-07 and 2020-12 read alike.
@@ -170,6 +217,12 @@ pub fn action_schema() -> String {
         if WALKABLE_KINDS.contains(kind) {
             let _ = write!(properties, r#","walkable":{WALKABLE}"#);
         }
+        if CHECK_WALKABLE_KINDS.contains(kind) {
+            let _ = write!(properties, r#","check_walkable":{CHECK_WALKABLE}"#);
+        }
+        if BY_TERRAIN_KINDS.contains(kind) {
+            let _ = write!(properties, r#","by_terrain":{BY_TERRAIN}"#);
+        }
         let _ = write!(properties, r#","expected":{revision}"#);
         required.push_str(r#","expected""#);
         let _ = write!(
@@ -178,7 +231,7 @@ pub fn action_schema() -> String {
         );
     }
     format!(
-        r#"{{"type":"object","properties":{{"kind":{{"enum":[{kinds}]}}}},"required":["kind","expected"],"anyOf":[{choices}],"description":"One Action in the Action JSON form (docs/SANDBOX.md): kind and exactly that kind's members, every one present (but a height edit's walkable, which may be left out), null for an absent option. Strings count UTF-8 bytes on the server: at most {} bytes."}}"#,
+        r#"{{"type":"object","properties":{{"kind":{{"enum":[{kinds}]}}}},"required":["kind","expected"],"anyOf":[{choices}],"description":"One Action in the Action JSON form (docs/SANDBOX.md): kind and exactly that kind's members, every one present (but a height edit's walkable, a ramp's check_walkable and a stroke's or fill's by_terrain, which may be left out), null for an absent option. Strings count UTF-8 bytes on the server: at most {} bytes."}}"#,
         limits::TEXT_BYTES
     )
 }
@@ -188,30 +241,42 @@ pub fn action_schema() -> String {
 /// `integer` admits them, so that the decoder, which reads integers as
 /// written, takes what the schema takes. Only the members that are
 /// integers in every action are rewritten: `x`, `y`, `layer`, `seed`,
-/// `amount`, `kernel`, a flatten's `target`, the cells of `cells`, a stamp
+/// `amount`, `kernel`, a ramp's `radius`, `from_height`, `to_height` and
+/// the two integers of its `from` and `to`, a flatten's `target`, the cells
+/// of `cells`, a stamp
 /// object's `offset`, and a portal target's `layer` and `at`; a field `value`
 /// is never touched, so it keeps its kind; the decoder then gives it
 /// `serde_json`'s form (docs/ENGINE.md, Field values). A height edit's
-/// `walkable` of `false` is dropped: the Action JSON form writes it only
-/// as `true`.
+/// `walkable` of `false`, a ramp's `check_walkable` of `false` and a
+/// stroke's or fill's `by_terrain` of `false` are dropped: the Action JSON
+/// form writes each only as `true`.
 pub fn normalized(action: &Value) -> Value {
-    let height_edit = action
-        .get("kind")
-        .and_then(Value::as_str)
-        .is_some_and(|kind| WALKABLE_KINDS.contains(&kind));
+    let kind = action.get("kind").and_then(Value::as_str);
+    let height_edit = kind.is_some_and(|kind| WALKABLE_KINDS.contains(&kind));
+    let ramp = kind.is_some_and(|kind| CHECK_WALKABLE_KINDS.contains(&kind));
+    let terrain = kind.is_some_and(|kind| BY_TERRAIN_KINDS.contains(&kind));
     let mut action = action.clone();
     if let Value::Object { members, .. } = &mut action {
         // A height edit's `walkable` of false is the action without it,
         // the Action JSON form's one form.
-        if height_edit {
-            members.retain(|member| {
-                member.key != "walkable"
-                    || !matches!(member.value, Value::Bool { value: false, .. })
-            });
+        // So are a ramp's `check_walkable` and a stroke's or fill's
+        // `by_terrain` of false.
+        for (applies, name) in [
+            (height_edit, "walkable"),
+            (ramp, "check_walkable"),
+            (terrain, "by_terrain"),
+        ] {
+            if applies {
+                members.retain(|member| {
+                    member.key != name || !matches!(member.value, Value::Bool { value: false, .. })
+                });
+            }
         }
         for member in members {
             match member.key.as_str() {
-                "x" | "y" | "layer" | "seed" | "amount" | "kernel" => whole(&mut member.value),
+                "x" | "y" | "layer" | "seed" | "amount" | "kernel" | "radius" | "from_height"
+                | "to_height" => whole(&mut member.value),
+                "from" | "to" => pair(&mut member.value),
                 "cells" => {
                     if let Value::Array { items, .. } = &mut member.value {
                         items.iter_mut().for_each(pair);

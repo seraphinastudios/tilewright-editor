@@ -520,6 +520,47 @@ characters to its first 8 and last 6 around "...", and only then cuts the
 value in its middle, keeping its head and tail, as zone rows do. The
 `catalog` report names the same terrains ([CLI.md](CLI.md)).
 
+#### Erasing ground
+
+A grid's `editing.terrain` entry may also grant erasing, writing no terrain
+into its cells, with an optional `erase` flag
+([ADR 0014](../decisions/0014-erase.md)):
+
+```json
+"terrain": [{"grid": "floor", "values": ["grass", "sand"], "erase": true}]
+```
+
+`erase` is `true` or `false`; absent, it is `false` and the catalog loads
+and behaves exactly as before. `values` stays a non-empty list of granted
+values; erasing is not listed there. The member is the same in catalog
+formats 1 and 2, and an editor from before it refuses a catalog that has
+it. With the flag, the engine's brush stroke, fill, replace and road erase
+when their `proto` is `null` ([ENGINE.md, Erase](ENGINE.md#erase)); the
+sandbox runner and the MCP editing server take that form now. Terrain mode
+does not offer erasing yet: an Empty row ("Clear override" on a grid
+transitions draw into) is a later change.
+
+#### Matching by terrain
+
+A brush stroke, Fill or Replace matches raw values: repainting grass over
+a hand-placed `grass_tall` variant overwrites it, and a Fill of a grass
+field stops at its variants. The engine's `by_terrain` member matches the
+terrain instead ([ENGINE.md, By terrain](ENGINE.md#by-terrain),
+[ADR 0016](../decisions/0016-by-terrain.md)), on the profile's terrain
+layer only: a stroke of a terrain's first prototype leaves out the cells
+already of that terrain, so their variants survive, while a variant row
+still places its variant; a Fill or Replace from a cell of a terrain
+covers every cell of that terrain, variants included, and keeps the
+variants of the terrain it paints, so filling grass over grass changes
+nothing. Cells and start cells
+whose value is in no terrain are matched by their raw value, as before.
+The sandbox runner and the MCP editing server take the member now, for
+example `{"kind": "fill_terrain", "plane": "main", "layer": 0, "grid":
+"floor", "x": 0, "y": 0, "proto": "sand", "contiguous": true,
+"by_terrain": true}` with its `expected`. Terrain mode does not set it
+yet: a by-terrain toggle, on by default on the terrain layer, is a later
+change.
+
 ### Terrain drag brush
 
 In Terrain mode, choose an explicit palette value, then press on a cell and
@@ -1157,6 +1198,18 @@ In the same sandbox, `edit`
 with its `expected`: (3, 2), at -4 among heights from -4 to
 15, reads 2228 / 256 = 8.7 above itself on average, so `tile` reports
 `height` 5.
+
+A `ramp_heights` action sets an even slope between two recorded tiles and
+the heights recorded at them, over the corridor of a radius around the line
+between them ([docs/ENGINE.md](ENGINE.md#ramp),
+[ADR 0015](../decisions/0015-ramp.md)). The desktop has no Ramp tool yet;
+agents and the sandbox use the action. In the same sandbox, `edit`
+`{"kind": "ramp_heights", "plane": "main", "layer": 0, "from": [0, 4], "to": [7, 4], "radius": 0, "from_height": 0, "to_height": 7}`
+with its `expected`: `tile` reports `height` 0 at (0, 4), 3 at (3, 4) and
+7 at (7, 4). Given the profile `"movement": {"max_step": 1, "fall_unit":
+4}`, the same action with `"check_walkable": true` and `"to_height": 14`
+is refused: each tile would rise 2, and the refusal says the ends must be
+at least 14 tiles apart.
 
 #### Sculpt mode
 

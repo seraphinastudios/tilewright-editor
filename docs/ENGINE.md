@@ -95,7 +95,8 @@ descriptor it reports back with `Session::set_recovery_descriptor`.
 Every edit action names its target by uid, plane, layer, grid and plane
 coordinates, never by the frame selection: `Move`, `SetField`, `Remove`
 and `SetPortal` by uid; `Paint`, `PaintStroke`, `FillTerrain`,
-`ScatterTerrain`, `AdjustHeights`, `FlattenHeights`, `PaintZones`, `Place` and
+`ScatterTerrain`, `AdjustHeights`, `FlattenHeights`, `RampHeights` (its two
+points), `PaintZones`, `Place` and
 `PlaceObjects` (its anchor tile and each object's offset) by plane tile; zone and anchor actions by plane and id. `Select` and
 `ClearSelection` only change what the desktop app highlights; a published
 placement selects the new object.
@@ -149,8 +150,8 @@ as `{"a":2,"b":1}`, while `2` stays `2`.
 
 ## Fill and replace
 
-`FillTerrain { plane, layer, grid, x, y, proto, contiguous, expected }`
-records a fill as it was meant, not its cells. When it is prepared, the
+`FillTerrain { plane, layer, grid, x, y, proto, contiguous, by_terrain,
+expected }` records a fill as it was meant, not its cells. When it is prepared, the
 engine works the cells out from the committed World
 (`tilewright_editor_ui::fill::region`):
 
@@ -190,6 +191,108 @@ can cover other cells, and then it prepares another change.
 `Session::fill_changes` answers, for a `FillTerrain`, the cells dispatching
 it would change now, from the same code; it prepares nothing. The desktop's
 hover preview uses it.
+
+With `by_terrain`, the region matches the start cell's terrain rather
+than its raw value ([By terrain](#by-terrain)).
+
+A fill or replace whose `proto` is `None` erases its region
+([Erase](#erase)). The region is worked out exactly as above, from the
+start cell's value, so an erase from an empty start cell covers only empty
+cells and changes nothing.
+
+## Erase
+
+`Paint`, `PaintStroke` and `FillTerrain` take `proto: Option<String>`.
+`None` writes the empty value, no terrain, into ground grid `grid`
+([ADR 0014](../decisions/0014-erase.md)). A road finishes as a
+`PaintStroke`, so with no terrain it erases along its corridor. Nothing
+else about the kinds changes: a `Some` value is planned and refused
+exactly as before.
+
+- **The grant.** Erasing needs the grid's own flag in the catalog,
+  `editing.terrain[].erase: true` (`EditingCapabilities::terrain_erase`);
+  `false` or absent grants nothing, and a value in `values` never grants
+  erasing. An erase without the flag is refused with grant.missing,
+  checked before the view as for a value; outside the view with
+  scope.outside_view; a stale revision with revision.stale. No refusal
+  code is new.
+- **The plan.** The same planner as a value: one `terrain.set` in which
+  each cell is `"value": null` and expects its committed value. Cells that
+  already hold no terrain on the grid, and cells of chunks that do not
+  exist, are always left out, for a one-cell `Paint` too, so an erase
+  never writes into, and so never creates, a chunk. An erase that changes
+  no cell is refused with change.none. `Session::stroke_changes` and
+  `Session::fill_changes` answer for an erase from the same code, so the
+  preview and the prepared transaction cannot differ, and a recorded erase
+  prepared again on the same World gives the same transaction byte for
+  byte.
+- **One grid.** An erase changes only its own grid. On the terrain layer of
+  the profile's transitions it removes the painted terrain; on a grid
+  transitions draw into it removes the hand-placed tile there ("Clear
+  override"), so the transition's tile shows again. An erased terrain tile
+  draws no edges: World's resolver skips a tile with no terrain for both
+  inside and outside transitions.
+- **Chunks.** World deletes a chunk a change leaves wholly empty: no terrain
+  on any grid, every height 0, no zones and no objects. An erase usually
+  leaves its chunk, since heights, zones or objects remain. Undo restores a
+  deleted chunk exactly, as it restores every erased value.
+- **Notes** (`Session::notes`, never refusals), read over the active view
+  of the committed and the prepared World: after an erase on the
+  transitions' terrain layer, one per grid transitions draw into, counting
+  the erased tiles that still hold a hand-placed tile there, which stays
+  drawn ("Erase: 2 erased tiles of terrain layer floor still hold
+  hand-placed tiles on grid edge, which stay drawn; erase them on edge to
+  clear them."; when the catalog does not grant erase on that grid, the
+  note says instead that clearing them needs that grant); and after any erase that deletes chunks, how many
+  ("Deletes 1 map chunk the erase leaves wholly empty (no terrain, every
+  height 0, no zones and no objects); Undo restores it.").
+
+## By terrain
+
+`PaintStroke` and `FillTerrain` take `by_terrain: bool`: match a terrain
+rather than a raw value ([ADR 0016](../decisions/0016-by-terrain.md)).
+`false` is the kind as it always was. A value's terrain is the terrain of
+the profile's transitions whose `protos` hold it (World FORMAT.md, section
+13); the empty value and a stray prototype, one no terrain holds, have
+none. The rules are part of what a recorded step with the member means:
+
+- **Brush.** When `proto` is a terrain's first prototype, covered cells
+  whose value is already of that terrain are left out, so their variants
+  survive; every other cell is planned as without the member. When `proto`
+  is a variant, a value in no terrain or `None` (an erase), the member
+  changes nothing for the stroke: a variant row still places its variant,
+  and a brush erase erases variants too.
+- **Fill and replace.** When the start cell's value has terrain `T`, the
+  region ([Fill and replace](#fill-and-replace)) matches every cell whose
+  value has terrain `T`, variants included, so a fill closes the holes
+  variants left and a replace reaches them. A start cell with no terrain,
+  or with a stray prototype, matches its raw value as without the member.
+  The region then goes through the stroke planner, which leaves out cells
+  already holding `proto`, and the brush's rule: when `proto` is a
+  terrain's first prototype, the region's cells already of that terrain
+  are left out, so their variants survive. Filling `T`'s own region with
+  `T`'s first prototype therefore changes nothing and is refused with
+  change.none ("every cell of the region already holds this terrain").
+  With a variant, a value in no terrain or `None` nothing more is left
+  out, so a fill or replace erase erases the whole terrain region,
+  variants included.
+- **Refusals.** The member is refused with input.invalid when the profile
+  has no transitions or `grid` is not their terrain layer: for a stroke
+  after the stroke rule and before the grant and the view, for a fill
+  before its start cell. No refusal code is new.
+- **The same code.** `Session::stroke_changes` (with
+  `Stroke::set_by_terrain`, fixed at the press) and `Session::fill_changes`
+  plan with the dispatch's code, so the preview and the prepared
+  transaction cannot differ. A recorded step prepared again on the same
+  World gives the same transaction byte for byte. The transitions document
+  is part of the World: a step prepared after it changed may match other
+  cells, and is then reported as diverged or refused by its per-cell
+  `expect`.
+
+`ScatterTerrain`, and so a road painted with a scatter palette, does not
+take the member. The desktop does not set it yet; its toggle, on by default
+on the terrain layer, is terrain tools pull request 5. Over the Action JSON
+form and MCP it is opt-in ([docs/SANDBOX.md](SANDBOX.md)).
 
 ## Scatter
 
@@ -525,6 +628,95 @@ not choose), and one that empties a chunk removes them. The change's notes
 most 2): 5 cells eased, 1 cell held at its height."). `walkable` with a `max_step` of 4,294,967,295
 changes nothing: every edge is a step.
 
+A [ramp](#ramp) has no `walkable`: its shape is its meaning, so it is
+checked and refused instead of clamped (`check_walkable`,
+[ADR 0015](../decisions/0015-ramp.md)).
+
+## Ramp
+
+`RampHeights { plane, layer, from, to, radius, from_height, to_height,
+check_walkable, expected }` records a ramp as it was meant: its two points,
+the corridor radius around the line between them, and the heights at its
+two ends, not the heights it writes
+([ADR 0015](../decisions/0015-ramp.md)). The end heights are recorded,
+never sampled (the desktop will read them from the tiles clicked). It needs
+the catalog's `editing.heights` range, and the range must hold both end
+heights. When it is prepared, the engine (`tilewright_editor_ui::ramp`,
+with the corridor and axis of `tilewright_editor_ui::corridor`), in this
+order:
+
+1. checks the ramp's own input: `from` and `to` two different tiles
+   (input.invalid) at most 4,096 apart along x and along y, `radius` at
+   most 8, each end height at most 1,024 either way (input.budget);
+2. refuses without the range, and for an end height the range does not
+   hold (grant.missing, naming the height and the range; both before the
+   view);
+3. with `check_walkable`, refuses without `movement` in the profile
+   (target.unsupported, as for `walkable`);
+4. refuses a point outside the active view (scope.outside_view);
+5. builds the corridor: the square of `(2 × radius + 1)` cells a side
+   centred on every cell of the line from `from` to `to` (the Bresenham
+   line, both ends included, the line the desktop's strokes draw), clipped
+   to the active view; more than 4,096 cells in the view is refused whole
+   with input.budget, never cut short;
+6. keeps the corridor's cells that lie between the two ends: with `d = to
+   − from`, `L² = d·d` and `t = (c − from)·d` in 128-bit integers, the
+   cells with `0 ≤ t ≤ L²` (the squares past each end are left out, so a
+   ramp continued from another's end never rewrites it); with
+   `check_walkable`, refuses with target.unsupported cells that are not
+   4-connected (radius 0 on a line that is not along an axis, whose cells
+   touch only at corners and so have no side edge to check; the message
+   asks for a radius of at least 1, which always gives 4-connected cells);
+   then leaves out cells of chunks that do not exist;
+7. gives each cell `from_height + ⌊(2 × Δh × t + L²) / (2 × L²)⌋`, `Δh =
+   to_height − from_height`: the exact height along the axis rounded to the
+   nearest integer, an exact half upward, so every row across the ramp is
+   level, and the same ramp drawn from the other end gives the same height
+   at every tile both directions cover (the covered tiles follow the
+   recorded direction, since the line does: (3, 3) to (2, 1) with radius 1
+   covers (1, 3) and not (4, 1), and the reverse covers (4, 1) and not
+   (1, 3));
+   a height that would stack past 32 bits is refused with
+   target.unsupported;
+8. with `check_walkable`, refuses with target.unsupported a ramp with a
+   side edge between two of its cells (step 6's cells, also those already
+   at their height) that rises more than `movement.max_step`, naming the
+   steepest edge, its rise, and how far apart the ends would have to be to
+   pass (`⌈|Δh| / max_step⌉` tiles along x or y, which always passes);
+   edges to tiles outside the ramp, its side walls, are not checked, and a
+   ramp that passes is written exactly as without the check;
+9. leaves out cells already at their height, and refuses with change.none
+   when no cell is left, counting the cells already at their height and
+   those in chunks that do not exist.
+
+| What | Rule (frozen for `ramp_heights`) |
+|---|---|
+| Line | Bresenham from `from` to `to`, both included; at most 4,096 steps |
+| Corridor | square of `2r + 1` around each line cell, clipped to the view, at most 4,096 cells, never truncated |
+| Cells | the corridor's cells with `0 ≤ (c − from)·d ≤ L²`, in chunks that exist |
+| Height | `from_height + ⌊(2·Δh·t + L²) / (2·L²)⌋`: nearest, an exact half upward |
+| Check | with `check_walkable`: the cells 4-connected, and every side edge between two of them at most `max_step`, or refused; side walls exempt; nothing changed to pass |
+| Arithmetic | 128-bit integers; nothing can overflow |
+
+The result is one `terrain.set` on the `height` grid in which each cell
+expects its committed height, as for a raise: one transaction, one undo
+step, undone by World's exact inverse. No refusal code is new. Every
+height lies between the two recorded end heights, so in the range: nothing
+is clamped and nothing outside the view or the corridor is read, and the
+same ramp prepares the same transaction under any range that holds both
+end heights. `Session::ramp_changes` answers which cells a ramp would
+change, from the same code, refused as its dispatch would be.
+
+A ramp continued from another one's end, with `from_height` read at that
+tile, joins without a step: straight on, every row across the join keeps
+its slope. At a turn it is not exact: the corner tiles both ramps cover
+take the second ramp's heights, and the step from such a tile to its
+neighbour covered only by the first can reach about the radius times the
+sum of both slopes, plus one slope step; the second ramp's check does not
+read those edges, which are its side walls. Across a window border the next ramp starts on the tile
+beside the previous end, in the next window, with whatever `from_height`
+is recorded; the edge across the border is not read by any height rule.
+
 ## Stamps
 
 `PlaceObjects { plane, layer, x, y, objects, expected }` places a stamp:
@@ -593,7 +785,7 @@ Messages are for people and may be reworded; codes are stable.
 | `source.invalid` | The source cannot be read, is not UTF-8, does not parse or load, or lacks a document the action needs. |
 | `catalog.refused` | The editor catalog or its resources no longer verify. |
 | `selection.stale` | A selection names a stale frame or an unknown semantic key. |
-| `grant.missing` | The catalog does not grant this edit. |
+| `grant.missing` | The catalog does not grant this edit, for example an erase on a grid without `erase: true`. |
 | `scope.outside_view` | The target is outside the active view, or for zone management and anchor deletion outside the view's plane. |
 | `target.unknown` | The named object, plane, zone, anchor, grid or field does not exist. |
 | `target.exists` | A new id is already used. |

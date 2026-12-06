@@ -664,7 +664,7 @@ fn zone_mode_needs_a_choice_and_the_overlay_toggle_is_per_mode() {
     press(&mut session, &mut tools, &mut records, [1, 1]).unwrap();
     assert_eq!(
         tools.stroke().unwrap().target(),
-        &StrokeTarget::Terrain("sand".into())
+        &StrokeTarget::Terrain(Some("sand".into()))
     );
 }
 
