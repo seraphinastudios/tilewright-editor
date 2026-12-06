@@ -66,6 +66,7 @@ fn every_edit_kind_round_trips_exactly_with_edge_values() {
                 .map(|x| [x, -x])
                 .collect(),
             proto: Some("t".into()),
+            by_terrain: true,
             expected: revision,
         },
         Action::FillTerrain {
@@ -76,6 +77,7 @@ fn every_edit_kind_round_trips_exactly_with_edge_values() {
             y: MAX,
             proto: Some(String::new()),
             contiguous: false,
+            by_terrain: false,
             expected: [0xff; 32],
         },
         Action::FillTerrain {
@@ -86,6 +88,7 @@ fn every_edit_kind_round_trips_exactly_with_edge_values() {
             y: -0,
             proto: Some(long.clone()),
             contiguous: true,
+            by_terrain: true,
             expected: [0; 32],
         },
         Action::ScatterTerrain {
@@ -278,6 +281,7 @@ fn values_outside_the_bounds_are_refused_when_writing() {
         grid: "g".into(),
         cells: (0..i64::try_from(cells).unwrap()).map(|x| [x, 0]).collect(),
         proto: Some("t".into()),
+        by_terrain: false,
         expected: revision,
     };
     let filled = |x, y, proto: &str| Action::FillTerrain {
@@ -288,6 +292,7 @@ fn values_outside_the_bounds_are_refused_when_writing() {
         y,
         proto: Some(proto.into()),
         contiguous: true,
+        by_terrain: false,
         expected: revision,
     };
     let scattered = |cells: Vec<[i64; 2]>, palette: &str| Action::ScatterTerrain {
@@ -693,6 +698,25 @@ fn reading_refuses_every_other_form() {
         with(&scatter, "walkable", json!(true)),
         with(&good, "walkable", json!(true)),
         without(&with_value(&heights, "walkable", json!(true)), "amount"),
+        // `by_terrain` is written only as true, and only on a stroke or a
+        // fill (decisions/0016-by-terrain.md).
+        with(&paint, "by_terrain", json!(false)),
+        with(&fill, "by_terrain", json!(false)),
+        with(&paint, "by_terrain", json!(null)),
+        with(&fill, "by_terrain", json!(1)),
+        with(&paint, "by_terrain", json!("true")),
+        with(&scatter, "by_terrain", json!(true)),
+        with(&heights, "by_terrain", json!(true)),
+        with(&ramp, "by_terrain", json!(true)),
+        with(&good, "by_terrain", json!(true)),
+        with(
+            &with_value(&heights, "walkable", json!(true)),
+            "by_terrain",
+            json!(true),
+        ),
+        with(&paint, "walkable", json!(true)),
+        with(&fill, "check_walkable", json!(true)),
+        without(&with_value(&fill, "by_terrain", json!(true)), "contiguous"),
         "[]".into(),
         "\"move\"".into(),
     ];
@@ -955,6 +979,63 @@ fn walkable_is_written_only_when_true_and_old_steps_read_as_before() {
     }
 }
 
+/// `by_terrain` (decisions/0016-by-terrain.md) is written only as `true`,
+/// on a stroke or a fill, erase included: the form without it is the form
+/// before the member existed, byte for byte.
+#[test]
+fn by_terrain_is_written_only_when_true() {
+    for kind in [3, 15, 16] {
+        let plain = edit(kind, [7; 32]);
+        let text = encode_action(&plain).unwrap().to_string();
+        assert!(!text.contains("by_terrain"), "{text}");
+        assert_eq!(read(&text).unwrap(), plain);
+        for proto in [Some("grass".to_owned()), None] {
+            let matched = match plain.clone() {
+                Action::PaintStroke {
+                    plane,
+                    layer,
+                    grid,
+                    cells,
+                    expected,
+                    ..
+                } => Action::PaintStroke {
+                    plane,
+                    layer,
+                    grid,
+                    cells,
+                    proto,
+                    by_terrain: true,
+                    expected,
+                },
+                Action::FillTerrain {
+                    plane,
+                    layer,
+                    grid,
+                    x,
+                    y,
+                    contiguous,
+                    expected,
+                    ..
+                } => Action::FillTerrain {
+                    plane,
+                    layer,
+                    grid,
+                    x,
+                    y,
+                    proto,
+                    contiguous,
+                    by_terrain: true,
+                    expected,
+                },
+                other => panic!("not a stroke or a fill: {other:?}"),
+            };
+            let encoded = encode_action(&matched).unwrap();
+            assert_eq!(encoded["by_terrain"], json!(true));
+            round_trip(&matched);
+        }
+    }
+}
+
 #[test]
 fn check_walkable_is_written_only_when_true() {
     let plain = edit(22, [7; 32]);
@@ -1090,6 +1171,7 @@ fn edit(kind: usize, expected: [u8; 32]) -> Action {
             grid: "floor".into(),
             cells: vec![[0, 1], [1, 1]],
             proto: Some("sand".into()),
+            by_terrain: false,
             expected,
         },
         4 => Action::PaintZones {
@@ -1171,6 +1253,7 @@ fn edit(kind: usize, expected: [u8; 32]) -> Action {
             y: 0,
             proto: Some("grass".into()),
             contiguous: true,
+            by_terrain: false,
             expected,
         },
         // Every sand cell left in the view.
@@ -1182,6 +1265,7 @@ fn edit(kind: usize, expected: [u8; 32]) -> Action {
             y: 1,
             proto: Some("grass".into()),
             contiguous: false,
+            by_terrain: false,
             expected,
         },
         // Speckle over the now all-grass west half of the view.
@@ -1305,6 +1389,7 @@ fn an_erase_is_a_null_proto_on_the_three_ground_kinds() {
             grid: "floor".into(),
             cells: vec![[0, 0], [0, 1]],
             proto: None,
+            by_terrain: false,
             expected,
         },
         Action::FillTerrain {
@@ -1315,6 +1400,7 @@ fn an_erase_is_a_null_proto_on_the_three_ground_kinds() {
             y: 2,
             proto: None,
             contiguous: false,
+            by_terrain: false,
             expected,
         },
     ];

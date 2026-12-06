@@ -503,6 +503,7 @@ mod tests {
             grid,
             cells,
             proto,
+            by_terrain,
             expected,
         } = action
         else {
@@ -514,6 +515,7 @@ mod tests {
             grid,
             cells,
             proto,
+            by_terrain,
             expected,
         };
         assert!(BuiltRoad::of(&road, &other).is_none());

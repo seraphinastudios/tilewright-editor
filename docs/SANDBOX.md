@@ -483,8 +483,9 @@ itself is unchanged. Its two refusal codes are `action.invalid` and
 
 An action is an object with a `kind` and exactly the members of that kind,
 each always present; an absent option is `null`. The exceptions are a
-height edit's `walkable` and a ramp's `check_walkable`, which are written
-only as `true` and left out otherwise. `expected` is the revision its author saw, 64 lowercase
+height edit's `walkable`, a ramp's `check_walkable` and a stroke's or a
+fill's `by_terrain`, which are written only as `true` and left out
+otherwise. `expected` is the revision its author saw, 64 lowercase
 hexadecimal digits. Coordinates are integers within ±(2^53 − 1), the World
 format's range; layers fit 32 bits; strings are at most 4,096 bytes and
 hold no NUL.
@@ -494,8 +495,8 @@ hold no NUL.
 | `move` | `uid`, `x`, `y` |
 | `set_field` | `uid`, `field`, `value` (any JSON value, nested at most 8 deep and 64 KiB encoded, as the engine allows) |
 | `paint` | `plane`, `layer`, `grid`, `x`, `y`, `proto` (string, or `null` to erase where the catalog grants it, [ADR 0014](../decisions/0014-erase.md)) |
-| `paint_stroke` | `plane`, `layer`, `grid`, `cells` (1 to 4,096 `[x, y]` pairs, distinct and in increasing order, the engine's own rule for a stroke), `proto` (string or `null`, as for `paint`) |
-| `fill_terrain` | `plane`, `layer`, `grid`, `x`, `y`, `proto` (string or `null`, as for `paint`), `contiguous` (`true` or `false`) |
+| `paint_stroke` | `plane`, `layer`, `grid`, `cells` (1 to 4,096 `[x, y]` pairs, distinct and in increasing order, the engine's own rule for a stroke), `proto` (string or `null`, as for `paint`); optionally `by_terrain` (`true`) |
+| `fill_terrain` | `plane`, `layer`, `grid`, `x`, `y`, `proto` (string or `null`, as for `paint`), `contiguous` (`true` or `false`); optionally `by_terrain` (`true`) |
 | `scatter_terrain` | `plane`, `layer`, `grid`, `cells` (as for `paint_stroke`), `palette` (a catalog palette's name), `seed` (an integer from 0 to 4,294,967,295) |
 | `adjust_heights` | `plane`, `layer`, `cells` (as for `paint_stroke`), `amount` (an integer from -1,024 to 1,024, not 0); optionally `walkable` (`true`) |
 | `flatten_heights` | `plane`, `layer`, `cells` (as for `paint_stroke`), `target` (an integer from -1,024 to 1,024); optionally `walkable` (`true`) |
@@ -538,7 +539,14 @@ tiles touch only at corners (radius 0 off an axis), instead of changing it, and 
 kind, is refused, as is `walkable` on a ramp. `"walkable": true` on a height edit applies the
 ramp clamp of [Keep walkable](ENGINE.md#keep-walkable) after the edit's
 own rule; `"walkable": false`, or the member on any other kind, is
-refused (each action has one form). A `place_objects` is a stamp
+refused (each action has one form). `"by_terrain": true` on a
+`paint_stroke` or `fill_terrain` matches the terrain of the profile's
+transitions rather than the raw value ([By terrain](ENGINE.md#by-terrain),
+[ADR 0016](../decisions/0016-by-terrain.md)): a stroke of a terrain's
+first prototype keeps the variants of that terrain, and a fill or replace
+from a cell of a terrain covers every value of that terrain; the engine
+refuses it with input.invalid off the transitions' terrain layer.
+`"by_terrain": false`, or the member on any other kind, is refused. A `place_objects` is a stamp
 ([Stamps](ENGINE.md#stamps)): its objects are written into the action,
 never named, and each object's layer and fields come from the catalog's
 grant of its prototype, as for `place`. A `proto` of `null` on `paint`,

@@ -150,8 +150,8 @@ as `{"a":2,"b":1}`, while `2` stays `2`.
 
 ## Fill and replace
 
-`FillTerrain { plane, layer, grid, x, y, proto, contiguous, expected }`
-records a fill as it was meant, not its cells. When it is prepared, the
+`FillTerrain { plane, layer, grid, x, y, proto, contiguous, by_terrain,
+expected }` records a fill as it was meant, not its cells. When it is prepared, the
 engine works the cells out from the committed World
 (`tilewright_editor_ui::fill::region`):
 
@@ -191,6 +191,9 @@ can cover other cells, and then it prepares another change.
 `Session::fill_changes` answers, for a `FillTerrain`, the cells dispatching
 it would change now, from the same code; it prepares nothing. The desktop's
 hover preview uses it.
+
+With `by_terrain`, the region matches the start cell's terrain rather
+than its raw value ([By terrain](#by-terrain)).
 
 A fill or replace whose `proto` is `None` erases its region
 ([Erase](#erase)). The region is worked out exactly as above, from the
@@ -243,6 +246,48 @@ exactly as before.
   note says instead that clearing them needs that grant); and after any erase that deletes chunks, how many
   ("Deletes 1 map chunk the erase leaves wholly empty (no terrain, every
   height 0, no zones and no objects); Undo restores it.").
+
+## By terrain
+
+`PaintStroke` and `FillTerrain` take `by_terrain: bool`: match a terrain
+rather than a raw value ([ADR 0016](../decisions/0016-by-terrain.md)).
+`false` is the kind as it always was. A value's terrain is the terrain of
+the profile's transitions whose `protos` hold it (World FORMAT.md, section
+13); the empty value and a stray prototype, one no terrain holds, have
+none. The rules are part of what a recorded step with the member means:
+
+- **Brush.** When `proto` is a terrain's first prototype, covered cells
+  whose value is already of that terrain are left out, so their variants
+  survive; every other cell is planned as without the member. When `proto`
+  is a variant, a value in no terrain or `None` (an erase), the member
+  changes nothing for the stroke: a variant row still places its variant,
+  and a brush erase erases variants too.
+- **Fill and replace.** When the start cell's value has terrain `T`, the
+  region ([Fill and replace](#fill-and-replace)) matches every cell whose
+  value has terrain `T`, variants included, so a fill closes the holes
+  variants left and a replace reaches them. A start cell with no terrain,
+  or with a stray prototype, matches its raw value as without the member.
+  The region then goes through the stroke planner unchanged, which leaves
+  out only cells already holding `proto`: filling `T`'s region with `T`'s
+  first prototype rewrites its variants, and a fill or replace erase
+  erases the whole terrain region, variants included.
+- **Refusals.** The member is refused with input.invalid when the profile
+  has no transitions or `grid` is not their terrain layer: for a stroke
+  after the stroke rule and before the grant and the view, for a fill
+  before its start cell. No refusal code is new.
+- **The same code.** `Session::stroke_changes` (with
+  `Stroke::set_by_terrain`, fixed at the press) and `Session::fill_changes`
+  plan with the dispatch's code, so the preview and the prepared
+  transaction cannot differ. A recorded step prepared again on the same
+  World gives the same transaction byte for byte. The transitions document
+  is part of the World: a step prepared after it changed may match other
+  cells, and is then reported as diverged or refused by its per-cell
+  `expect`.
+
+`ScatterTerrain`, and so a road painted with a scatter palette, does not
+take the member. The desktop does not set it yet; its toggle, on by default
+on the terrain layer, is terrain tools pull request 5. Over the Action JSON
+form and MCP it is opt-in ([docs/SANDBOX.md](SANDBOX.md)).
 
 ## Scatter
 

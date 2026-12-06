@@ -8,6 +8,7 @@
 use std::collections::BTreeSet;
 use tilewright_editor_preview::PreviewCatalog;
 use tilewright_source::World;
+use tilewright_source::transitions::Transitions;
 
 use crate::brush::MAXIMUM_STROKE_CELLS;
 use crate::session::refusal::refuse;
@@ -72,6 +73,27 @@ pub fn region<'w>(
     at: [i64; 2],
     contiguous: bool,
 ) -> Result<Region<'w>, SessionError> {
+    matched_region(world, catalog, plane, layer, grid, at, contiguous, None)
+}
+
+/// [`region`], matching by terrain when `transitions` are given (the
+/// `by_terrain` member, `decisions/0016-by-terrain.md`): when the start
+/// cell's value belongs to a terrain of `transitions`, the cells whose
+/// value belongs to that terrain match, variants included; when it belongs
+/// to none (no terrain, or a value in no terrain), the start cell's raw
+/// value matches, exactly as in [`region`]. The caller has checked that
+/// `grid` is the transitions' terrain layer.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn matched_region<'w>(
+    world: &'w World,
+    catalog: &PreviewCatalog,
+    plane: &str,
+    layer: i32,
+    grid: &str,
+    at: [i64; 2],
+    contiguous: bool,
+    transitions: Option<&Transitions>,
+) -> Result<Region<'w>, SessionError> {
     if !catalog.tile_in_active_view(plane, layer, at[0], at[1]) {
         return Err(refuse(
             RefusalCode::ScopeOutsideView,
@@ -94,9 +116,20 @@ pub fn region<'w>(
         .position(|g| g == grid)
         .ok_or_else(|| refuse(RefusalCode::TargetUnknown, "unknown ground grid"))?;
     let value = ground_value(world, plane, layer, index, at)?;
+    let terrain = transitions.and_then(|transitions| {
+        crate::by_terrain::terrain_of(transitions, value).map(|terrain| (transitions, terrain))
+    });
     let matches = |cell: [i64; 2]| -> Result<bool, SessionError> {
-        Ok(catalog.tile_in_active_view(plane, layer, cell[0], cell[1])
-            && ground_value(world, plane, layer, index, cell)? == value)
+        if !catalog.tile_in_active_view(plane, layer, cell[0], cell[1]) {
+            return Ok(false);
+        }
+        let other = ground_value(world, plane, layer, index, cell)?;
+        Ok(match terrain {
+            Some((transitions, terrain)) => {
+                crate::by_terrain::terrain_of(transitions, other) == Some(terrain)
+            }
+            None => other == value,
+        })
     };
     let cells = if contiguous {
         flood(at, MAXIMUM_STROKE_CELLS, matches)?
