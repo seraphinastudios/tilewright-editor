@@ -722,6 +722,7 @@ fn a_release_that_cannot_be_drawn_is_refused_and_the_next_stroke_works() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn the_guides_hand_test_reads_as_written() {
     // docs/OFFLINE-PROTOTYPE.md, "Sculpt mode": the sample with only the
     // range added, so every height is 0.

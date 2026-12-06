@@ -389,6 +389,7 @@ fn keep_walkable_checks_a_ramp_and_refuses_one_too_steep_in_the_engines_words() 
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn a_cliff_drops_the_step_on_the_chosen_side_and_keep_walkable_is_not_for_it() {
     let (temporary, mut app) = tool_application(SculptTool::Cliff, |root| {
         sloped(root);
