@@ -253,6 +253,7 @@ fn hovering_previews_the_engines_cells_once_and_prepares_nothing() {
     let action = app
         .tools
         .fill_action(
+            app.session.history().document().world(),
             app.session.catalog(),
             &app.hover.cell.as_ref().unwrap().1,
             app.session.history().document().revision(),
@@ -264,7 +265,7 @@ fn hovering_previews_the_engines_cells_once_and_prepares_nothing() {
     assert_eq!(marked(&mut app), expected);
     assert_eq!(
         app.status_label(),
-        "Fill from (1, 1) with sand: 24 cells to change; click to apply."
+        "Fill from (1, 1) with sand by terrain: 24 cells to change; click to apply."
     );
     // Computed once: redrawing and hovering the same cell keep it.
     let kept = app
@@ -304,7 +305,7 @@ fn hovering_previews_the_engines_cells_once_and_prepares_nothing() {
     assert_eq!(marked(&mut app), expected);
     assert!(
         app.status_label()
-            .starts_with("Replace from (5, 1) with grass: 23 cells")
+            .starts_with("Replace from (5, 1) with grass by terrain: 23 cells")
     );
     app.capture("replace-preview").unwrap();
     let record: serde_json::Value = serde_json::from_slice(
@@ -314,7 +315,7 @@ fn hovering_previews_the_engines_cells_once_and_prepares_nothing() {
     assert_eq!(
         record["fill_preview"],
         serde_json::json!({"rule": "replace", "at": [5, 1], "proto": "grass", "cells": 23,
-            "first": expected[..8]})
+            "first": expected[..8], "by_terrain": true})
     );
     // Off the map, over a panel: no hover and no preview.
     let x = app.ui.sidebar_x();
@@ -726,6 +727,6 @@ fn without_cell_slots_the_fill_line_says_the_preview_is_unavailable() {
     assert!(crate::prototype::stroke_overlay(&app).is_empty());
     assert_eq!(
         app.status_label(),
-        "Fill from (1, 1) with sand: 24 cells to change; click to apply. Preview unavailable for this view."
+        "Fill from (1, 1) with sand by terrain: 24 cells to change; click to apply. Preview unavailable for this view."
     );
 }

@@ -54,6 +54,9 @@ pub(super) const RAISE: &str = "Move it up the favourites";
 /// The star row in Place mode while a catalog stamp is chosen: a click
 /// stamps, the chosen prototype is hidden, and stamps are not favourites.
 pub(super) const STAMP_CHOSEN: &str = "Star: a stamp is chosen";
+/// The star row in Terrain mode while an Empty row is chosen: erasing is
+/// not a value, so it cannot be a favourite.
+pub(super) const ERASE_CHOSEN: &str = "Star: erasing is chosen";
 
 /// The name of the session's `index`th written-back file.
 pub(super) fn saved_name(index: u32) -> String {
@@ -275,6 +278,12 @@ impl Application {
         }
     }
 
+    /// Whether Terrain mode has an Empty row chosen, which is no value to
+    /// star.
+    fn erase_hides_choice(&self) -> bool {
+        self.tools.mode() == ToolMode::Terrain && self.tools.erase_choice().is_some()
+    }
+
     /// Whether Place mode's chosen prototype is hidden by a chosen stamp
     /// or a copy captured from the map.
     fn stamp_hides_choice(&self) -> bool {
@@ -306,6 +315,8 @@ impl Application {
                 return Err(refuse(if self.stamp_hides_choice() {
                     "a stamp is chosen, and stamps cannot be favourites; choose a prototype first"
                         .into()
+                } else if self.erase_hides_choice() {
+                    "erasing cannot be a favourite; choose a terrain value or palette first".into()
                 } else {
                     "choose a value first".into()
                 }));
@@ -394,6 +405,8 @@ impl Application {
         rows.push((
             if self.stamp_hides_choice() {
                 STAMP_CHOSEN
+            } else if self.erase_hides_choice() {
+                ERASE_CHOSEN
             } else if starred.is_some() {
                 UNSTAR
             } else {
