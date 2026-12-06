@@ -107,16 +107,12 @@ pub(crate) fn notes(
     let mut lines = Vec::new();
     for (output, count) in kept.into_iter().enumerate() {
         if count > 0 {
-            let grid_name = &profile.ground_layers[output];
-            lines.push(if count == 1 {
-                format!(
-                    "Erase: 1 erased tile of terrain layer {grid} still holds a hand-placed tile on grid {grid_name}, which stays drawn; erase it on {grid_name} to clear it."
-                )
-            } else {
-                format!(
-                    "Erase: {count} erased tiles of terrain layer {grid} still hold hand-placed tiles on grid {grid_name}, which stay drawn; erase them on {grid_name} to clear them."
-                )
-            });
+            lines.push(override_note(
+                catalog,
+                grid,
+                &profile.ground_layers[output],
+                count,
+            ));
         }
     }
     let present = |world: &World, (cx, cy): (i64, i64)| {
@@ -137,6 +133,28 @@ pub(crate) fn notes(
         ));
     }
     lines
+}
+
+/// The note for `count` erased tiles of terrain layer `grid` that still
+/// hold a hand-placed tile on `output`, a grid transitions draw into.
+/// Erasing there needs that grid's own grant, so the note advises it only
+/// where the catalog gives it.
+fn override_note(catalog: &PreviewCatalog, grid: &str, output: &str, count: usize) -> String {
+    let (tiles, hold, stays, them) = if count == 1 {
+        ("tile", "holds a hand-placed tile", "stays", "it")
+    } else {
+        ("tiles", "hold hand-placed tiles", "stay", "them")
+    };
+    let advice = if catalog.editing().terrain_erase.contains(output) {
+        format!("erase {them} on {output} to clear {them}")
+    } else {
+        format!(
+            "clearing {them} needs the catalog to grant erase on {output} (editing.terrain erase)"
+        )
+    };
+    format!(
+        "Erase: {count} erased {tiles} of terrain layer {grid} still {hold} on grid {output}, which {stays} drawn; {advice}."
+    )
 }
 
 #[cfg(test)]

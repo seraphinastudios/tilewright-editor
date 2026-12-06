@@ -238,7 +238,8 @@ exactly as before.
   the erased tiles that still hold a hand-placed tile there, which stays
   drawn ("Erase: 2 erased tiles of terrain layer floor still hold
   hand-placed tiles on grid edge, which stay drawn; erase them on edge to
-  clear them."); and after any erase that deletes chunks, how many
+  clear them."; when the catalog does not grant erase on that grid, the
+  note says instead that clearing them needs that grant); and after any erase that deletes chunks, how many
   ("Deletes 1 map chunk the erase leaves wholly empty (no terrain, every
   height 0, no zones and no objects); Undo restores it.").
 

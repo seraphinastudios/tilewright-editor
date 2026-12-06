@@ -98,7 +98,9 @@ them.
 - **The notes.** After an erase the engine reads the active view of the
   committed and the prepared World. On the transitions' terrain layer it
   counts, per derived grid, the erased tiles that still hold a hand-placed
-  tile there; on any grid it counts the chunks the change deleted. Both are
+  tile there, advising an erase on that grid only when the catalog grants
+  it (otherwise saying that clearing them needs that grant); on any grid
+  it counts the chunks the change deleted. Both are
   notes, not refusals, like every other note.
 - **Reports.** The catalog report (`catalog` tool, `catalog --json`) gains
   `erase`, the list of grids that grant it, and overview's terrain grant
