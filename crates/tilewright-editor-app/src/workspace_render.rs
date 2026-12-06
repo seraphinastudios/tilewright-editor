@@ -313,7 +313,7 @@ pub fn sculpt_overlay(
     cells: &BTreeSet<[i64; 2]>,
     shape: CellShape,
 ) -> Vec<Quad> {
-    ringed_marks(prepared, cells, shape, SCULPT_MARK)
+    ringed_marks(prepared, cells, shape, SCULPT_MARK, SCULPT_MARK_SCALE)
 }
 
 /// The mark of a point of the road being drawn: amber, where a sculpt
@@ -330,7 +330,52 @@ pub fn road_point_overlay(
     points: &BTreeSet<[i64; 2]>,
     shape: CellShape,
 ) -> Vec<Quad> {
-    ringed_marks(prepared, points, shape, ROAD_POINT_MARK)
+    ringed_marks(prepared, points, shape, ROAD_POINT_MARK, SCULPT_MARK_SCALE)
+}
+
+/// The ghost of a derived tile a terrain edit would draw: the tile's own
+/// art at 70 % opacity, so the tile it replaces still shows through.
+pub const TRANSITION_GHOST_TINT: [f32; 4] = [1.0, 1.0, 1.0, 0.7];
+/// A derived tile a terrain edit would take away: a copy of the tile
+/// tinted red at 75 % over itself (on dark edge art it reads brown).
+pub const TRANSITION_REMOVED_TINT: [f32; 4] = [1.0, 0.25, 0.2, 0.75];
+/// The mark of a tile whose derived tiles a terrain edit changes: cyan,
+/// where a sculpt mark is magenta and a road point amber; and of a hand
+/// override in the edit's area that the rules would not draw: red. Both
+/// are ringed like a sculpt mark, smaller: the change mark at
+/// [`TRANSITION_MARK_SCALE`] and the override mark at
+/// [`OVERRIDE_MARK_SCALE`] of the tile, so on one tile the change mark
+/// sits inside the override's.
+pub const TRANSITION_MARK: [f32; 4] = [0.1, 0.82, 0.95, 1.0];
+pub const OVERRIDE_MARK: [f32; 4] = [0.95, 0.2, 0.12, 1.0];
+pub const TRANSITION_MARK_SCALE: f32 = 0.22;
+pub const OVERRIDE_MARK_SCALE: f32 = 0.38;
+
+/// The marks of a terrain edit's result preview: on every tile of
+/// `overrides` the ringed [`OVERRIDE_MARK`], then on every tile of
+/// `changed` the ringed [`TRANSITION_MARK`], above every tile and object
+/// like [`sculpt_overlay`]'s. Unpickable; they need no cell slots.
+pub fn transition_marks(
+    prepared: &PreparedPreview,
+    changed: &BTreeSet<[i64; 2]>,
+    overrides: &BTreeSet<[i64; 2]>,
+    shape: CellShape,
+) -> Vec<Quad> {
+    let mut marks = ringed_marks(
+        prepared,
+        overrides,
+        shape,
+        OVERRIDE_MARK,
+        OVERRIDE_MARK_SCALE,
+    );
+    marks.extend(ringed_marks(
+        prepared,
+        changed,
+        shape,
+        TRANSITION_MARK,
+        TRANSITION_MARK_SCALE,
+    ));
+    marks
 }
 
 /// The slope and fall marks of the height tint: a strip along a tile's side
@@ -525,13 +570,18 @@ pub fn side_strip(
     Some([from, to, inner(to), inner(from)])
 }
 
-/// [`sculpt_overlay`]'s marks, the centre one in `color`.
+/// [`sculpt_overlay`]'s marks, the centre one in `color`, at `scale` of
+/// the tile.
 fn ringed_marks(
     prepared: &PreparedPreview,
     cells: &BTreeSet<[i64; 2]>,
     shape: CellShape,
     color: [f32; 4],
+    scale: f32,
 ) -> Vec<Quad> {
+    if cells.is_empty() {
+        return Vec::new();
+    }
     let (depth, painter_order) = above_world(prepared);
     let mut tiles: BTreeMap<[i64; 2], Vec<&Quad>> = BTreeMap::new();
     for quad in prepared.cell_scene.quads() {
@@ -543,7 +593,7 @@ fn ringed_marks(
     }
     let mut marks = Vec::new();
     for parts in tiles.into_values() {
-        let Some(mark) = flat_mark(&parts, depth, painter_order) else {
+        let Some(mark) = flat_mark(&parts, depth, painter_order, scale) else {
             continue;
         };
         let mark = Quad { color, ..mark };
@@ -588,9 +638,9 @@ pub fn undrawn_cells(prepared: &PreparedPreview, cells: &[[i64; 2]]) -> Vec<[i64
 
 /// One flat quad over `parts`, the quads of one cell: the cell art (the
 /// first part's texture, sampled whole) on the union bounds of the parts
-/// scaled by [`SCULPT_MARK_SCALE`] about their centre, in [`SCULPT_MARK`]
-/// at `depth` and `painter_order`.
-fn flat_mark(parts: &[&Quad], depth: i16, painter_order: u32) -> Option<Quad> {
+/// scaled by `scale` about their centre, in [`SCULPT_MARK`] at `depth` and
+/// `painter_order`.
+fn flat_mark(parts: &[&Quad], depth: i16, painter_order: u32, scale: f32) -> Option<Quad> {
     let first = parts.first()?;
     let points = || parts.iter().flat_map(|quad| quad.positions);
     let (Some(left), Some(right), Some(top), Some(bottom)) = (
@@ -602,10 +652,7 @@ fn flat_mark(parts: &[&Quad], depth: i16, painter_order: u32) -> Option<Quad> {
         return None;
     };
     let centre = [f32::midpoint(left, right), f32::midpoint(top, bottom)];
-    let half = [
-        (right - left) / 2.0 * SCULPT_MARK_SCALE,
-        (bottom - top) / 2.0 * SCULPT_MARK_SCALE,
-    ];
+    let half = [(right - left) / 2.0 * scale, (bottom - top) / 2.0 * scale];
     let [near_x, far_x] = [centre[0] - half[0], centre[0] + half[0]];
     let [near_y, far_y] = [centre[1] - half[1], centre[1] + half[1]];
     Some(Quad {
@@ -1251,6 +1298,27 @@ pub fn compose(
     compose_with_overlay(system, ui, world, resources, &[], SceneLimits::default())
 }
 
+/// The highest World resource identity a frame samples, above which the
+/// interface's own identities start. Thumbnails, and the ghosts of a
+/// terrain edit's derived tiles in `overlay`, reuse ready World textures
+/// that need not be in the World scene, so they count. Overlay copies of
+/// the cell scene sample the cell reference art at the top of the range,
+/// which the World resources serve; it is left out.
+fn highest_resource(world: &SceneBundle, thumbnails: &[Quad], overlay: &[Quad]) -> u64 {
+    world
+        .quads()
+        .iter()
+        .chain(thumbnails)
+        .chain(
+            overlay.iter().filter(|quad| {
+                quad.resource_id != tilewright_editor_preview::CELL_REFERENCE_RESOURCE
+            }),
+        )
+        .map(|quad| quad.resource_id.0)
+        .max()
+        .unwrap_or(0)
+}
+
 /// [`compose`] with `overlay` quads (see [`stroke_overlay`]), within
 /// `limits`. The overlay keeps its geometry, resource, layer, depth and
 /// painter order; it gets fresh semantic identities above the World's, so
@@ -1288,15 +1356,7 @@ pub fn compose_with_overlay(
         })
         .collect::<Result<Vec<_>>>()?;
     let thumbnails = thumbnail_quads(ui, identity)?;
-    // Thumbnails reuse ready World textures that need not be in the World
-    // scene, so UI resource identities start above both.
-    let resource = world
-        .quads()
-        .iter()
-        .chain(&thumbnails)
-        .map(|quad| quad.resource_id.0)
-        .max()
-        .unwrap_or(0);
+    let resource = highest_resource(world, &thumbnails, &overlay);
     let solid = UiTexture {
         id: ResourceId(
             resource

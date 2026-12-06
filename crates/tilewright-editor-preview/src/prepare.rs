@@ -8,7 +8,7 @@ use crate::{
 };
 use std::{collections::BTreeMap, sync::Arc};
 use tilewright_render_world::{Anchor, HeightField, TextureRef, WorldObject, WorldView};
-use tilewright_scene::{Digest256, ResourceId, SemanticId};
+use tilewright_scene::{Digest256, SemanticId};
 use tilewright_source::{CHUNK_SIZE, World};
 
 // Preserve source insertion order independently of sorted semantic-ID allocation.
@@ -35,14 +35,14 @@ fn chunk_span(bounds: [i64; 4]) -> ([i64; 2], [i64; 2]) {
 fn inside(bounds: [i64; 4], x: i64, y: i64) -> bool {
     x >= bounds[0] && y >= bounds[1] && x < bounds[0] + bounds[2] && y < bounds[1] + bounds[3]
 }
-fn rank(world: &World, name: &str) -> Result<u16, PreviewError> {
+pub(crate) fn rank(world: &World, name: &str) -> Result<u16, PreviewError> {
     world
         .profile()
         .render_layer_index(name)
         .and_then(|n| u16::try_from(n).ok())
         .ok_or_else(|| failure(format!("unsupported render layer: {name}")))
 }
-fn texture(
+pub(crate) fn texture(
     catalog: &PreviewCatalog,
     cache: &ReadyResources,
     proto: &str,
@@ -572,7 +572,7 @@ impl Adapter<'_> {
                 }
             }
             let reference = TextureRef {
-                id: ResourceId(u64::MAX),
+                id: crate::CELL_REFERENCE_RESOURCE,
                 revision: 1,
                 digest: Digest256(hash(&bytes)),
                 width,
