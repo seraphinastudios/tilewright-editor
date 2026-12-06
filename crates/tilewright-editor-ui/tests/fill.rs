@@ -11,7 +11,7 @@ use tilewright_editor_commands::{History, RecoveryStore};
 use tilewright_editor_document::WorldDocument;
 use tilewright_editor_preview::{PreviewLimits, loader};
 use tilewright_editor_testkit::fixture_world;
-use tilewright_editor_ui::{Action, Actor, RefusalCode, Session, fill};
+use tilewright_editor_ui::{Action, Actor, RefusalCode, Session, fill, tools};
 
 const EAST: &str = "planes/main/layers/0/0_0.jsonc";
 const WEST: &str = "planes/main/layers/0/-1_0.jsonc";
@@ -681,6 +681,7 @@ fn the_tool_builds_the_rules_fill_and_never_a_stroke_under_it() {
     use tilewright_editor_ui::tools::{TerrainRule, ToolMode, ToolState};
     let (_dir, session) = fixture_with(|_| {});
     let catalog = session.catalog();
+    let world = session.history().document().world();
     let cell = |grid: &str| SelectionKey::Cell {
         plane: "main".into(),
         layer: 0,
@@ -696,14 +697,14 @@ fn the_tool_builds_the_rules_fill_and_never_a_stroke_under_it() {
     assert!(!tools.filling());
     assert!(
         tools
-            .fill_action(catalog, &cell("floor"), expected, false)
+            .fill_action(world, catalog, &cell("floor"), expected, false)
             .is_err()
     );
     for (rule, contiguous) in [(TerrainRule::Fill, true), (TerrainRule::Replace, false)] {
         tools.set_terrain_rule(rule);
         assert!(tools.filling());
         assert_eq!(
-            tools.fill_action(catalog, &cell("floor"), expected, false),
+            tools.fill_action(world, catalog, &cell("floor"), expected, false),
             Ok(Action::FillTerrain {
                 plane: "main".into(),
                 layer: 0,
@@ -712,19 +713,21 @@ fn the_tool_builds_the_rules_fill_and_never_a_stroke_under_it() {
                 y: 3,
                 proto: Some("sand".into()),
                 contiguous,
-                by_terrain: false,
+                // The sample's floor is its transitions' terrain layer,
+                // and Match by terrain is on by default.
+                by_terrain: true,
                 expected,
             })
         );
         // Editing paused, another grid or an object: no fill.
         assert!(
             tools
-                .fill_action(catalog, &cell("floor"), expected, true)
+                .fill_action(world, catalog, &cell("floor"), expected, true)
                 .is_err()
         );
         assert!(
             tools
-                .fill_action(catalog, &cell("edge"), expected, false)
+                .fill_action(world, catalog, &cell("edge"), expected, false)
                 .is_err()
         );
         let object = SelectionKey::Object {
@@ -732,7 +735,7 @@ fn the_tool_builds_the_rules_fill_and_never_a_stroke_under_it() {
         };
         assert!(
             tools
-                .fill_action(catalog, &object, expected, false)
+                .fill_action(world, catalog, &object, expected, false)
                 .is_err()
         );
         // A press never begins a stroke under the rule.
@@ -758,7 +761,7 @@ fn the_tool_builds_the_rules_fill_and_never_a_stroke_under_it() {
     assert!(!tools.filling() && tools.drawing_road());
     assert!(
         tools
-            .fill_action(catalog, &cell("floor"), expected, false)
+            .fill_action(world, catalog, &cell("floor"), expected, false)
             .is_err()
     );
     // Outside Terrain mode there is no fill, whatever the rule.
@@ -766,7 +769,7 @@ fn the_tool_builds_the_rules_fill_and_never_a_stroke_under_it() {
     assert!(!tools.filling());
     assert!(
         tools
-            .fill_action(catalog, &cell("floor"), expected, false)
+            .fill_action(world, catalog, &cell("floor"), expected, false)
             .is_err()
     );
 }
@@ -858,4 +861,84 @@ fn a_fill_on_another_ground_grid_reads_that_grid() {
     let operation = &transaction["operations"][0];
     assert_eq!(operation["grid"], "edge");
     assert_eq!(operation["cells"].as_array().unwrap().len(), 12);
+}
+
+#[test]
+fn the_tool_records_erasing_and_matching_by_terrain_as_chosen() {
+    use tilewright_editor_ui::SelectionKey;
+    use tilewright_editor_ui::tools::{TerrainRule, ToolMode, ToolState};
+    // Erasing granted on floor (the terrain layer) and on edge (a grid
+    // transitions draw into).
+    let (_dir, session) = fixture_with(|root| {
+        edit_json(root, "preview.jsonc", |catalog| {
+            catalog["editing"]["terrain"] = json!([
+                {"grid": "floor", "values": ["grass", "sand"], "erase": true},
+                {"grid": "edge", "values": ["grass_edge_15"], "erase": true},
+            ]);
+        });
+    });
+    let catalog = session.catalog();
+    let world = session.history().document().world();
+    let cell = |grid: &str| SelectionKey::Cell {
+        plane: "main".into(),
+        layer: 0,
+        grid: grid.into(),
+        x: 2,
+        y: 3,
+    };
+    let expected = revision(&session);
+    let mut tools = ToolState::default();
+    tools.set_mode(ToolMode::Terrain);
+    tools.set_terrain_rule(TerrainRule::Fill);
+    let recorded = |tools: &ToolState, grid: &str| match tools
+        .fill_action(world, catalog, &cell(grid), expected, false)
+        .unwrap()
+    {
+        Action::FillTerrain {
+            proto, by_terrain, ..
+        } => (proto, by_terrain),
+        other => panic!("{other:?}"),
+    };
+    // Each combination of value or erase, terrain layer or not, toggle on
+    // or off.
+    assert!(tools.match_terrain(), "on by default");
+    tools.choose_terrain(catalog, "floor", "sand").unwrap();
+    assert!(tools.match_terrain_offered(world));
+    assert_eq!(recorded(&tools, "floor"), (Some("sand".into()), true));
+    tools.choose_erase(catalog, "floor").unwrap();
+    assert_eq!(tools.erase_choice(), Some("floor"));
+    assert!(tools.terrain_choice().is_none());
+    assert!(tools.match_terrain_offered(world));
+    assert_eq!(recorded(&tools, "floor"), (None, true));
+    // The erase choice is of its own grid only.
+    assert!(
+        tools
+            .fill_action(world, catalog, &cell("edge"), expected, false)
+            .is_err()
+    );
+    tools.set_match_terrain(false);
+    assert_eq!(recorded(&tools, "floor"), (None, false));
+    tools.choose_terrain(catalog, "floor", "grass").unwrap();
+    assert_eq!(tools.erase_choice(), None);
+    assert_eq!(recorded(&tools, "floor"), (Some("grass".into()), false));
+    // Edge is not the terrain layer: never by terrain, whatever the toggle.
+    tools.set_match_terrain(true);
+    tools.choose_erase(catalog, "edge").unwrap();
+    assert!(!tools.match_terrain_offered(world));
+    assert_eq!(recorded(&tools, "edge"), (None, false));
+    tools
+        .choose_terrain(catalog, "edge", "grass_edge_15")
+        .unwrap();
+    assert_eq!(
+        recorded(&tools, "edge"),
+        (Some("grass_edge_15".into()), false)
+    );
+    // The labels and the grids offered.
+    assert_eq!(tools::erase_palette(catalog), ["edge", "floor"]);
+    assert_eq!(tools::erase_label(world, "floor"), "floor / Empty");
+    assert_eq!(tools::erase_label(world, "edge"), "edge / Clear override");
+    // Without the grant there is no Empty row to choose.
+    let (_dir, plain) = fixture_with(|_| {});
+    assert!(tools::erase_palette(plain.catalog()).is_empty());
+    assert!(tools.choose_erase(plain.catalog(), "floor").is_err());
 }
