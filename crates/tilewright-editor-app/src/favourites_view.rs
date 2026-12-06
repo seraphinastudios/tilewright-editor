@@ -306,6 +306,10 @@ impl Application {
                 return Err(refuse(if self.stamp_hides_choice() {
                     "a stamp is chosen, and stamps cannot be favourites; choose a prototype first"
                         .into()
+                } else if self.tools.mode() == ToolMode::Terrain
+                    && self.tools.erase_choice().is_some()
+                {
+                    "erasing cannot be a favourite; choose a terrain value or palette first".into()
                 } else {
                     "choose a value first".into()
                 }));

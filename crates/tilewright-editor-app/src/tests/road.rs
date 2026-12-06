@@ -192,6 +192,7 @@ fn previews_what_enter_prepares(prepare: fn(&Path)) {
         let action = app
             .tools
             .road_action(
+                app.session.history().document().world(),
                 app.session.catalog(),
                 app.session.history().document().revision(),
                 app.view.frame_revision,
@@ -897,6 +898,7 @@ fn a_frame_record_names_the_road_only_while_it_is_drawn() {
             "points": [[0, 2], [5, 2]],
             "brush": {"shape": "square", "width": 1},
             "proto": "sand",
+            "by_terrain": true,
             "cells": 6,
             "changes": 4,
             "first": [[0, 2], [1, 2], [2, 2], [3, 2]],

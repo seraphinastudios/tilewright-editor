@@ -536,9 +536,26 @@ values; erasing is not listed there. The member is the same in catalog
 formats 1 and 2, and an editor from before it refuses a catalog that has
 it. With the flag, the engine's brush stroke, fill, replace and road erase
 when their `proto` is `null` ([ENGINE.md, Erase](ENGINE.md#erase)); the
-sandbox runner and the MCP editing server take that form now. Terrain mode
-does not offer erasing yet: an Empty row ("Clear override" on a grid
-transitions draw into) is a later change.
+sandbox runner and the MCP editing server take that form too.
+
+In Terrain mode the palette ends each such grid's values with an Empty
+row, as the zone palette ends with Default: "floor / Empty", or "edge /
+Clear override" on a grid that transitions draw into, where every stored
+value is a hand-placed tile, so erasing one lets the transition's own tile
+show again. A grid without the flag has no such row. Choosing the row
+chooses the empty value in place of a terrain value or scatter palette
+(choosing one of those ends it): the brush, Fill, Replace and Road then
+write `null` on that grid, through the same previews, and only cells that
+hold a value change. The status lines say so: "Erasing 9 cells, 9 to
+change; release to apply." while a stroke is held ("Clearing overrides on
+9 cells" on such a grid), "Fill from (1, 1) erasing: 24 cells to change;
+click to apply." while hovering, and "Road erasing: 2 points, ..." for a
+road; the frame evidence's `fill_preview` and `road` members give
+`"proto": null`. After the saved change the engine's notes show as every
+note does, first on the status line and all of them in the details: how
+many erased tiles of the terrain layer still hold a hand-placed tile on a
+grid transitions draw into, and how many map chunks the erase deleted.
+The Empty row cannot be starred as a favourite.
 
 #### Matching by terrain
 
@@ -554,12 +571,29 @@ covers every cell of that terrain, variants included, and keeps the
 variants of the terrain it paints, so filling grass over grass changes
 nothing. Cells and start cells
 whose value is in no terrain are matched by their raw value, as before.
-The sandbox runner and the MCP editing server take the member now, for
+The sandbox runner and the MCP editing server take the member, for
 example `{"kind": "fill_terrain", "plane": "main", "layer": 0, "grid":
 "floor", "x": 0, "y": 0, "proto": "sand", "contiguous": true,
-"by_terrain": true}` with its `expected`. Terrain mode does not set it
-yet: a by-terrain toggle, on by default on the terrain layer, is a later
-change.
+"by_terrain": true}` with its `expected`; there it is opt-in.
+
+In Terrain mode it is on by default, like Keep walkable. While the chosen
+terrain value or Empty row is of the profile's terrain layer, the sidebar
+shows "Match by terrain: on  G" after the rule rows; the row or **G**
+turns it off ("Match by terrain: off  G") and on again, and it is kept
+across modes. While it is on, every brush stroke, Fill, Replace and Road
+on the terrain layer records `"by_terrain": true` (the frame evidence's
+`fill_preview` and `road` members say `"by_terrain": true` too), and the
+stroke, fill and road previews show what that changes, because they ask
+the same engine planner; a hovered Fill or Replace preview follows the
+toggle at once. A variant row still places its variant: the member
+changes nothing for a variant. An Empty row with it erases a Fill's or
+Replace's whole terrain region, variants included. A road that scatters
+a palette never matches by terrain. On another grid, with a scatter
+palette or nothing chosen, and in a world whose profile has no
+transitions, the row is not shown, nothing records the member, and G is
+refused: "Match by terrain applies only on the terrain layer of the World
+profile's terrain transitions: choose a terrain value of that grid
+first." Outside Terrain mode G does nothing.
 
 ### Terrain drag brush
 
@@ -655,7 +689,8 @@ out, even at the smallest window; pressing it moves to the next rule), and
 lists the rules after the palette: **Brush**
 (drag paints, the default), **Fill** (a click fills the joined area),
 **Replace** (a click replaces every match in the view) or **Road** (clicked
-points, see [Roads](#roads)). A row chooses its rule; **F** cycles Brush,
+points, see [Roads](#roads)), then, on the terrain layer, the
+[Match by terrain](#matching-by-terrain) toggle (G). A row chooses its rule; **F** cycles Brush,
 Fill, Replace, Road in Terrain mode and does nothing elsewhere. The rule is kept across modes, like the brush. With Fill or
 Replace the brush rows stay but are unavailable, and `[`, `]` and `B` do
 nothing; a press never starts a stroke.
@@ -790,7 +825,8 @@ brush's (`[`, `]` and `B`; odd widths 1 to 17, square or disc; the disc
 keeps a diagonal road as wide as a straight one); the corridor is clipped
 to the view and capped at 4,096 cells, as a stroke is. The road lays the
 chosen terrain value, or scatters the chosen palette. A press never starts
-a drag stroke with this rule.
+a drag stroke with this rule. With an [Empty row](#erasing-ground)
+chosen the road erases along its path instead.
 
 Keys while a road is drawn, before the global keys:
 
@@ -2341,7 +2377,8 @@ value it hovers (5,1) (`replace-preview`), clicks there (`replace-pending`,
 the saved replace) and undoes it, so the World is as it was; the brush rule
 and terrain choice are restored. Those frames' JSON has a `fill_preview`
 member: the rule, start
-cell, terrain and how many cells are marked. When the catalog names a
+cell, terrain, `"by_terrain": true` while matching by terrain, and how
+many cells are marked. When the catalog names a
 scatter palette it then chooses the first (`speckle` in the sample) and
 drags a 3x3 brush from (1,1) to (2,4), over 20 cells of the grass columns,
 capturing the live preview mid-gesture (`scatter-preview`; the status line
@@ -2350,7 +2387,8 @@ and the terrain choice are restored. Its seed comes
 from the same seeded source as the placements' uids, so the drawn values
 are the same on every run. It then draws a road: with sand, the Road rule
 and a one-cell brush it clicks (0,1), (3,1) and (3,5) (`road-preview`,
-whose JSON has a `road` member with the points, the brush, the covered and
+whose JSON has a `road` member with the points, the brush, the terrain,
+`"by_terrain": true` while matching by terrain, the covered and
 changed cells, or, while editing is paused, `refused` with the pause's
 words in place of the changed cells) and presses Enter, which builds it
 (`road`, `road-built`);

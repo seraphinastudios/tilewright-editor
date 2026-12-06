@@ -253,6 +253,7 @@ fn hovering_previews_the_engines_cells_once_and_prepares_nothing() {
     let action = app
         .tools
         .fill_action(
+            app.session.history().document().world(),
             app.session.catalog(),
             &app.hover.cell.as_ref().unwrap().1,
             app.session.history().document().revision(),
@@ -314,7 +315,7 @@ fn hovering_previews_the_engines_cells_once_and_prepares_nothing() {
     assert_eq!(
         record["fill_preview"],
         serde_json::json!({"rule": "replace", "at": [5, 1], "proto": "grass", "cells": 23,
-            "first": expected[..8]})
+            "first": expected[..8], "by_terrain": true})
     );
     // Off the map, over a panel: no hover and no preview.
     let x = app.ui.sidebar_x();

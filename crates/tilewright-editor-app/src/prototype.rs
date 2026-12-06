@@ -61,6 +61,10 @@ pub(crate) const GRADE_NO_ROAD_ROW: &str = "Grading: no road since last edit";
 /// then.
 pub(crate) const WALKABLE_UNAVAILABLE: &str = "Keep walkable needs movement limits in the World profile (movement.max_step): without them there is no step to keep.";
 pub(crate) const WALKABLE_UNAVAILABLE_ROW: &str = "Keep walkable: no movement";
+/// Why Match by terrain (G) is refused outside Terrain mode.
+pub(crate) const MATCH_TERRAIN_MODE: &str = "Match by terrain is Terrain mode's: press T first.";
+/// Why Match by terrain (G) is refused when it does not apply.
+pub(crate) const MATCH_TERRAIN_UNAVAILABLE: &str = "Match by terrain applies only on the terrain layer of the World profile's terrain transitions: choose a terrain value of that grid first.";
 const ROAD_OFF_VIEW: &str =
     "Road points are tiles of the view: no tile under the pointer, so no point was added.";
 
@@ -1506,6 +1510,7 @@ impl Application {
         Some(
             self.tools
                 .fill_action(
+                    self.committed_world(),
                     self.session.catalog(),
                     cell,
                     self.session.history().document().revision(),
@@ -1755,6 +1760,7 @@ impl Application {
         let action = self
             .tools
             .fill_action(
+                self.committed_world(),
                 self.session.catalog(),
                 &cell,
                 self.session.history().document().revision(),
@@ -1814,6 +1820,7 @@ impl Application {
         let action = self
             .tools
             .road_action(
+                self.committed_world(),
                 self.session.catalog(),
                 self.session.history().document().revision(),
                 self.view.frame_revision,
@@ -1907,6 +1914,7 @@ impl Application {
         let stroke = self
             .tools
             .road_stroke(
+                self.committed_world(),
                 self.session.catalog(),
                 self.session.history().document().revision(),
                 self.view.frame_revision,
@@ -1942,7 +1950,7 @@ impl Application {
         let head = match &preview.stroke {
             Ok(stroke) => format!(
                 "Road {}: {points}, {} {}",
-                road_target_words(stroke.target()),
+                road_target_words(self.session.world(), stroke.grid(), stroke.target()),
                 stroke.len(),
                 if stroke.len() == 1 { "cell" } else { "cells" }
             ),
@@ -1995,6 +2003,9 @@ impl Application {
                 }
                 StrokeTarget::Terrain(proto) => {
                     record["proto"] = proto.as_deref().map(terminal_field).into();
+                    if stroke.by_terrain() {
+                        record["by_terrain"] = true.into();
+                    }
                 }
                 _ => {}
             }
@@ -2131,6 +2142,7 @@ impl Application {
             Err(reason) => return Some(reason),
         };
         let Action::FillTerrain {
+            grid,
             x,
             y,
             proto,
@@ -2141,7 +2153,7 @@ impl Application {
             return None;
         };
         let rule = if *contiguous { "Fill" } else { "Replace" };
-        let proto = terrain_words(proto.as_deref());
+        let proto = terrain_words(self.session.world(), grid, proto.as_deref());
         Some(match self.fill_changes() {
             Some(cells) => format!(
                 "{rule} from ({x}, {y}) {proto}: {} cells to change; click to apply.{}",
@@ -2365,11 +2377,21 @@ impl Application {
             self.brush_rows(&mut rows);
             self.favourite_rows(&mut rows, &mut fits, ready);
             rows.push(("Terrain palette".into(), None, true, false));
-            for choice in tools::terrain_palette(self.session.catalog()) {
-                self.terrain_row(&mut rows, &mut fits, choice, ready);
+            // Each grid's values, then its Empty row when the catalog
+            // grants erasing it, as the zone palette ends with Default.
+            let erasable = tools::erase_palette(self.session.catalog());
+            let palette = tools::terrain_palette(self.session.catalog());
+            for (index, choice) in palette.iter().enumerate() {
+                let grid = choice.grid.clone();
+                self.terrain_row(&mut rows, &mut fits, choice.clone(), ready);
+                let last = palette.get(index + 1).is_none_or(|next| next.grid != grid);
+                if last && erasable.contains(&grid.as_str()) {
+                    self.erase_row(&mut rows, &mut fits, &grid, ready);
+                }
             }
             self.scatter_rows(&mut rows, ready);
             self.rule_rows(&mut rows);
+            self.match_terrain_row(&mut rows);
             self.grade_rows(&mut rows);
         }
         if mode == ToolMode::Place {
@@ -2412,6 +2434,73 @@ impl Application {
             ready,
             active,
         ));
+    }
+
+    /// The Empty row of grid `grid` ("Clear override" on a grid
+    /// transitions draw into), after the grid's values: the brush, Fill,
+    /// Replace and Road then erase it. The grid is fitted later, so the
+    /// words stay readable.
+    fn erase_row(
+        &self,
+        rows: &mut UiRows,
+        fits: &mut Vec<(usize, IdText)>,
+        grid: &str,
+        ready: bool,
+    ) {
+        let words = tools::erase_words(self.session.world(), grid);
+        fits.push((
+            rows.len(),
+            IdText::Id {
+                id: grid.into(),
+                variants: vec![
+                    (String::new(), format!(" / {words}")),
+                    (format!("{words}: "), String::new()),
+                ],
+            },
+        ));
+        rows.push((
+            tools::erase_label(self.session.world(), grid),
+            Some(Control::ErasePalette(grid.to_owned())),
+            ready,
+            self.tools.erase_choice() == Some(grid),
+        ));
+    }
+
+    /// Terrain mode's Match by terrain toggle, after the rules: on or off,
+    /// laid out only when the chosen terrain or Empty row is of the
+    /// profile's transitions terrain layer, where it applies.
+    fn match_terrain_row(&self, rows: &mut UiRows) {
+        if !self.tools.match_terrain_offered(self.committed_world()) {
+            return;
+        }
+        let on = self.tools.match_terrain();
+        rows.push((
+            format!("Match by terrain: {}  G", if on { "on" } else { "off" }),
+            Some(Control::MatchTerrain),
+            true,
+            on,
+        ));
+    }
+
+    /// Match by terrain's control and key: turn it on or off. Refused,
+    /// saying why, outside Terrain mode or when it does not apply to the
+    /// chosen terrain.
+    fn toggle_match_terrain(&mut self) -> Result<()> {
+        if self.tools.mode() != ToolMode::Terrain {
+            return Err(MATCH_TERRAIN_MODE.into());
+        }
+        if !self.tools.match_terrain_offered(self.committed_world()) {
+            return Err(MATCH_TERRAIN_UNAVAILABLE.into());
+        }
+        // The hover stays: the fill preview is worked out again for the
+        // action the toggle now makes.
+        self.tools.set_match_terrain(!self.tools.match_terrain());
+        Ok(())
+    }
+
+    /// The committed World: what a change made now is prepared against.
+    fn committed_world(&self) -> &tilewright_source::World {
+        self.session.history().document().world()
     }
 
     /// Outside Zone mode, the zone overlay toggle sits between the
@@ -4570,8 +4659,11 @@ impl Application {
         }
         if let Some(stroke) = self.tools.stroke() {
             let changes = self.stroke_plan(stroke).map_or(0, |cells| cells.len());
+            let world = self.session.world();
             let target = match stroke.target() {
-                StrokeTarget::Terrain(proto) => terrain_words(proto.as_deref()),
+                StrokeTarget::Terrain(proto) => {
+                    terrain_words(world, stroke.grid(), proto.as_deref())
+                }
                 StrokeTarget::Zone(Some(zone)) => format!("into zone {zone}"),
                 StrokeTarget::Zone(None) => "back to the default zone".into(),
                 StrokeTarget::Scatter { palette, seed } => {
@@ -4582,9 +4674,19 @@ impl Application {
                 StrokeTarget::Flatten { target } => format!("to {target}"),
                 StrokeTarget::Smooth { .. } => "smooth".into(),
             };
+            // An erase says so first: "Erasing 9 cells", "Clearing
+            // overrides on 9 cells".
+            let head = match stroke.target() {
+                StrokeTarget::Terrain(None)
+                    if tools::is_transition_output(world, stroke.grid()) =>
+                {
+                    format!("Clearing overrides on {} cells", stroke.len())
+                }
+                StrokeTarget::Terrain(None) => format!("Erasing {} cells", stroke.len()),
+                _ => format!("Painting {} cells {target}", stroke.len()),
+            };
             return format!(
-                "Painting {} cells {target}, {changes} to change; release to apply.{}{}",
-                stroke.len(),
+                "{head}, {changes} to change; release to apply.{}{}",
                 if stroke.capped() {
                     " Brush limit reached."
                 } else {
@@ -4883,6 +4985,7 @@ impl Application {
                 Ok(())
             }
             Control::KeepWalkable => self.toggle_keep_walkable(),
+            Control::MatchTerrain => self.toggle_match_terrain(),
             Control::ZoneOverlay
             | Control::ZonePalette(_)
             | Control::ZoneName
@@ -4945,11 +5048,13 @@ impl Application {
                 self.tools
                     .choose_terrain(self.session.catalog(), &grid, &prototype)
                     .map_err(|error| error.to_string())?;
-                if self.view.grid.as_deref() != Some(grid.as_str()) {
-                    self.view.grid = Some(grid);
-                    self.action(Action::ClearSelection)?;
-                }
-                Ok(())
+                self.view_terrain_grid(grid)
+            }
+            Control::ErasePalette(grid) => {
+                self.tools
+                    .choose_erase(self.session.catalog(), &grid)
+                    .map_err(|error| error.to_string())?;
+                self.view_terrain_grid(grid)
             }
             Control::EditDraft => Ok(()),
             Control::CancelDraft => {
@@ -4958,6 +5063,17 @@ impl Application {
             }
             Control::Coordinates | Control::Field(_) => self.draft_control(control),
         }
+    }
+
+    /// After a terrain value or Empty row of `grid` is chosen: Terrain
+    /// mode picks cells of that grid's mask, so another grid clears the
+    /// selection.
+    fn view_terrain_grid(&mut self, grid: String) -> Result<()> {
+        if self.view.grid.as_deref() != Some(grid.as_str()) {
+            self.view.grid = Some(grid);
+            self.action(Action::ClearSelection)?;
+        }
+        Ok(())
     }
 
     /// Apply the open draft (Enter, Apply, or a press elsewhere): its
@@ -5454,6 +5570,7 @@ impl Application {
             y,
             proto,
             contiguous,
+            by_terrain,
             ..
         })) = self.hovered_fill()
         else {
@@ -5464,6 +5581,10 @@ impl Application {
             "at": [x, y],
             "proto": proto.as_deref().map(terminal_field),
         });
+        // Only when matching by terrain, as the action records it.
+        if by_terrain {
+            record["by_terrain"] = true.into();
+        }
         match (
             self.fill_changes(),
             self.hover.preview.as_ref().map(|p| &p.changes),
@@ -7277,6 +7398,7 @@ fn native_key(app: &mut Application, key: Keycode) -> Result<()> {
         Keycode::J if matches!(app.tools.mode(), ToolMode::Sculpt | ToolMode::Terrain) => {
             app.control(Control::KeepWalkable)
         }
+        Keycode::G if app.tools.mode() == ToolMode::Terrain => app.control(Control::MatchTerrain),
         Keycode::_1 if app.tools.mode() == ToolMode::Sculpt => app.control(Control::SculptStep(1)),
         Keycode::_8 if app.tools.mode() == ToolMode::Sculpt => app.control(Control::SculptStep(8)),
         Keycode::Slash | Keycode::KpDivide if app.tools.mode() == ToolMode::Place => {
@@ -7390,12 +7512,14 @@ fn road_allows(control: &Control) -> bool {
             | Control::SculptTool(_)
             | Control::SculptStep(_)
             | Control::KeepWalkable
+            | Control::MatchTerrain
             | Control::ZoneOverlay
             | Control::HeightOverlay
             | Control::BrushSize(_)
             | Control::BrushShape
             | Control::TerrainRule(_)
             | Control::Palette { .. }
+            | Control::ErasePalette(_)
             | Control::ScatterPalette(_)
             | Control::FavouriteStar
             | Control::FavouriteRaise
@@ -7562,19 +7686,28 @@ fn native_present(
 
 /// What a road lays, for its status line: `of sand`, or `from palette
 /// speckle (seed 7)`.
-fn road_target_words(target: &StrokeTarget) -> String {
+fn road_target_words(
+    world: &tilewright_source::World,
+    grid: &str,
+    target: &StrokeTarget,
+) -> String {
     match target {
         StrokeTarget::Scatter { palette, seed } => format!("from palette {palette} (seed {seed})"),
         StrokeTarget::Terrain(Some(proto)) => format!("of {proto}"),
-        StrokeTarget::Terrain(None) => "erasing".into(),
+        StrokeTarget::Terrain(None) => terrain_words(world, grid, None),
         _ => String::new(),
     }
 }
 
-/// What a terrain stroke or fill writes, for its status line: `with sand`,
-/// or `erasing` for the empty value.
-fn terrain_words(proto: Option<&str>) -> String {
-    proto.map_or_else(|| "erasing".into(), |proto| format!("with {proto}"))
+/// What a terrain stroke or fill of grid `grid` writes, for its status
+/// line: `with sand`; for the empty value `erasing`, or `clearing
+/// overrides` on a grid transitions draw into, as its Empty row says.
+fn terrain_words(world: &tilewright_source::World, grid: &str, proto: Option<&str>) -> String {
+    match proto {
+        Some(proto) => format!("with {proto}"),
+        None if tools::is_transition_output(world, grid) => "clearing overrides".into(),
+        None => "erasing".into(),
+    }
 }
 
 /// The cells a running stroke's release would change, from the same
