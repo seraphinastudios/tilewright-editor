@@ -453,3 +453,31 @@ fn what_the_schema_cannot_express_the_server_still_refuses() {
         assert!(!server_takes(&mut client, &action), "{action}");
     }
 }
+
+/// An erase (decisions/0014-erase.md): the schema takes `proto: null` on
+/// `paint`, `paint_stroke` and `fill_terrain` and on no other kind, still
+/// requires the member, and the server agrees on each.
+#[test]
+fn the_schema_takes_a_null_proto_only_on_the_ground_kinds() {
+    let layout = Layout::new(|_| {});
+    let mut client = layout.open(None);
+    let replies = client.session(&[request(1, "tools/list", json!({}))]);
+    let tools = replies[0].1["result"]["tools"].as_array().unwrap();
+    let edit = tools.iter().find(|tool| tool["name"] == "edit").unwrap();
+    let schema = &edit["inputSchema"]["properties"]["action"];
+    let revision = client.revision();
+    for base in bases(&revision) {
+        let kind = base["kind"].as_str().unwrap().to_owned();
+        if base.get("proto").is_none() {
+            continue;
+        }
+        let mut erase = base.clone();
+        erase["proto"] = Value::Null;
+        let ground = ["paint", "paint_stroke", "fill_terrain"].contains(&kind.as_str());
+        assert_eq!(matches(schema, &erase), ground, "{kind}");
+        assert_eq!(server_takes(&mut client, &erase), ground, "{kind}");
+        let mut missing = base.clone();
+        missing.as_object_mut().unwrap().remove("proto");
+        assert!(!matches(schema, &missing), "{kind}");
+    }
+}

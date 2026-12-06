@@ -150,7 +150,7 @@ pub fn encode_action(action: &Action) -> Result<Value, ActionError> {
             proto,
             expected,
         } => json!({"kind": "paint", "plane": text(plane)?, "layer": layer, "grid": text(grid)?,
-            "x": integer(*x)?, "y": integer(*y)?, "proto": text(proto)?, "expected": hex(expected)}),
+            "x": integer(*x)?, "y": integer(*y)?, "proto": optional(proto.as_deref())?, "expected": hex(expected)}),
         Action::PaintStroke {
             plane,
             layer,
@@ -160,7 +160,7 @@ pub fn encode_action(action: &Action) -> Result<Value, ActionError> {
             expected,
         } => {
             json!({"kind": "paint_stroke", "plane": text(plane)?, "layer": layer, "grid": text(grid)?,
-            "cells": encode_cells(cells)?, "proto": text(proto)?, "expected": hex(expected)})
+            "cells": encode_cells(cells)?, "proto": optional(proto.as_deref())?, "expected": hex(expected)})
         }
         Action::FillTerrain {
             plane,
@@ -173,7 +173,7 @@ pub fn encode_action(action: &Action) -> Result<Value, ActionError> {
             expected,
         } => {
             json!({"kind": "fill_terrain", "plane": text(plane)?, "layer": layer, "grid": text(grid)?,
-            "x": integer(*x)?, "y": integer(*y)?, "proto": text(proto)?, "contiguous": contiguous,
+            "x": integer(*x)?, "y": integer(*y)?, "proto": optional(proto.as_deref())?, "contiguous": contiguous,
             "expected": hex(expected)})
         }
         Action::ScatterTerrain {
@@ -416,7 +416,7 @@ pub fn decode_action(value: &jsonc::Value) -> Result<Action, ActionError> {
             grid: fields.text("grid")?,
             x: fields.integer("x")?,
             y: fields.integer("y")?,
-            proto: fields.text("proto")?,
+            proto: fields.optional("proto")?,
             expected,
         },
         "paint_stroke" => Action::PaintStroke {
@@ -424,7 +424,7 @@ pub fn decode_action(value: &jsonc::Value) -> Result<Action, ActionError> {
             layer: fields.layer("layer")?,
             grid: fields.text("grid")?,
             cells: fields.cells("cells")?,
-            proto: fields.text("proto")?,
+            proto: fields.optional("proto")?,
             expected,
         },
         "fill_terrain" => Action::FillTerrain {
@@ -433,7 +433,7 @@ pub fn decode_action(value: &jsonc::Value) -> Result<Action, ActionError> {
             grid: fields.text("grid")?,
             x: fields.integer("x")?,
             y: fields.integer("y")?,
-            proto: fields.text("proto")?,
+            proto: fields.optional("proto")?,
             contiguous: fields.boolean("contiguous")?,
             expected,
         },

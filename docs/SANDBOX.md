@@ -493,9 +493,9 @@ hold no NUL.
 |---|---|
 | `move` | `uid`, `x`, `y` |
 | `set_field` | `uid`, `field`, `value` (any JSON value, nested at most 8 deep and 64 KiB encoded, as the engine allows) |
-| `paint` | `plane`, `layer`, `grid`, `x`, `y`, `proto` |
-| `paint_stroke` | `plane`, `layer`, `grid`, `cells` (1 to 4,096 `[x, y]` pairs, distinct and in increasing order, the engine's own rule for a stroke), `proto` |
-| `fill_terrain` | `plane`, `layer`, `grid`, `x`, `y`, `proto`, `contiguous` (`true` or `false`) |
+| `paint` | `plane`, `layer`, `grid`, `x`, `y`, `proto` (string, or `null` to erase where the catalog grants it, [ADR 0014](../decisions/0014-erase.md)) |
+| `paint_stroke` | `plane`, `layer`, `grid`, `cells` (1 to 4,096 `[x, y]` pairs, distinct and in increasing order, the engine's own rule for a stroke), `proto` (string or `null`, as for `paint`) |
+| `fill_terrain` | `plane`, `layer`, `grid`, `x`, `y`, `proto` (string or `null`, as for `paint`), `contiguous` (`true` or `false`) |
 | `scatter_terrain` | `plane`, `layer`, `grid`, `cells` (as for `paint_stroke`), `palette` (a catalog palette's name), `seed` (an integer from 0 to 4,294,967,295) |
 | `adjust_heights` | `plane`, `layer`, `cells` (as for `paint_stroke`), `amount` (an integer from -1,024 to 1,024, not 0); optionally `walkable` (`true`) |
 | `flatten_heights` | `plane`, `layer`, `cells` (as for `paint_stroke`), `target` (an integer from -1,024 to 1,024); optionally `walkable` (`true`) |
@@ -535,8 +535,11 @@ own rule; `"walkable": false`, or the member on any other kind, is
 refused (each action has one form). A `place_objects` is a stamp
 ([Stamps](ENGINE.md#stamps)): its objects are written into the action,
 never named, and each object's layer and fields come from the catalog's
-grant of its prototype, as for `place`. An editor older than a kind or
-member refuses the whole action with `action.invalid`.
+grant of its prototype, as for `place`. A `proto` of `null` on `paint`,
+`paint_stroke` or `fill_terrain` erases ([Erase](ENGINE.md#erase)); a
+`place`'s `proto` is never `null`. An editor older than a kind or
+member refuses the whole action with `action.invalid`, and one older than
+erase refuses a `null` `proto` the same way.
 
 A reader takes any document the strict reader accepts: whitespace, member
 order and string escapes are free. A number may be re-spelled only within

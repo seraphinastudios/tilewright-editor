@@ -89,7 +89,7 @@ fn stroke_action(session: &Session, cells: Vec<[i64; 2]>, proto: &str) -> Action
         layer: 0,
         grid: "floor".into(),
         cells,
-        proto: proto.into(),
+        proto: Some(proto.into()),
         expected: session.history().document().revision(),
     }
 }

@@ -191,6 +191,57 @@ can cover other cells, and then it prepares another change.
 it would change now, from the same code; it prepares nothing. The desktop's
 hover preview uses it.
 
+A fill or replace whose `proto` is `None` erases its region
+([Erase](#erase)). The region is worked out exactly as above, from the
+start cell's value, so an erase from an empty start cell covers only empty
+cells and changes nothing.
+
+## Erase
+
+`Paint`, `PaintStroke` and `FillTerrain` take `proto: Option<String>`.
+`None` writes the empty value, no terrain, into ground grid `grid`
+([ADR 0014](../decisions/0014-erase.md)). A road finishes as a
+`PaintStroke`, so with no terrain it erases along its corridor. Nothing
+else about the kinds changes: a `Some` value is planned and refused
+exactly as before.
+
+- **The grant.** Erasing needs the grid's own flag in the catalog,
+  `editing.terrain[].erase: true` (`EditingCapabilities::terrain_erase`);
+  `false` or absent grants nothing, and a value in `values` never grants
+  erasing. An erase without the flag is refused with grant.missing,
+  checked before the view as for a value; outside the view with
+  scope.outside_view; a stale revision with revision.stale. No refusal
+  code is new.
+- **The plan.** The same planner as a value: one `terrain.set` in which
+  each cell is `"value": null` and expects its committed value. Cells that
+  already hold no terrain on the grid, and cells of chunks that do not
+  exist, are always left out, for a one-cell `Paint` too, so an erase
+  never writes into, and so never creates, a chunk. An erase that changes
+  no cell is refused with change.none. `Session::stroke_changes` and
+  `Session::fill_changes` answer for an erase from the same code, so the
+  preview and the prepared transaction cannot differ, and a recorded erase
+  prepared again on the same World gives the same transaction byte for
+  byte.
+- **One grid.** An erase changes only its own grid. On the terrain layer of
+  the profile's transitions it removes the painted terrain; on a grid
+  transitions draw into it removes the hand-placed tile there ("Clear
+  override"), so the transition's tile shows again. An erased terrain tile
+  draws no edges: World's resolver skips a tile with no terrain for both
+  inside and outside transitions.
+- **Chunks.** World deletes a chunk a change leaves wholly empty: no terrain
+  on any grid, every height 0, no zones and no objects. An erase usually
+  leaves its chunk, since heights, zones or objects remain. Undo restores a
+  deleted chunk exactly, as it restores every erased value.
+- **Notes** (`Session::notes`, never refusals), read over the active view
+  of the committed and the prepared World: after an erase on the
+  transitions' terrain layer, one per grid transitions draw into, counting
+  the erased tiles that still hold a hand-placed tile there, which stays
+  drawn ("Erase: 2 erased tiles of terrain layer floor still hold
+  hand-placed tiles on grid edge, which stay drawn; erase them on edge to
+  clear them."); and after any erase that deletes chunks, how many
+  ("Deletes 1 map chunk the erase leaves wholly empty (no terrain, every
+  height 0, no zones and no objects); Undo restores it.").
+
 ## Scatter
 
 `ScatterTerrain { plane, layer, grid, cells, palette, seed, expected }`
@@ -593,7 +644,7 @@ Messages are for people and may be reworded; codes are stable.
 | `source.invalid` | The source cannot be read, is not UTF-8, does not parse or load, or lacks a document the action needs. |
 | `catalog.refused` | The editor catalog or its resources no longer verify. |
 | `selection.stale` | A selection names a stale frame or an unknown semantic key. |
-| `grant.missing` | The catalog does not grant this edit. |
+| `grant.missing` | The catalog does not grant this edit, for example an erase on a grid without `erase: true`. |
 | `scope.outside_view` | The target is outside the active view, or for zone management and anchor deletion outside the view's plane. |
 | `target.unknown` | The named object, plane, zone, anchor, grid or field does not exist. |
 | `target.exists` | A new id is already used. |

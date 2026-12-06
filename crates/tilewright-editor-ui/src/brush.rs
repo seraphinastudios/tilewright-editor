@@ -127,8 +127,9 @@ pub fn segment(from: [i64; 2], to: [i64; 2]) -> Vec<[i64; 2]> {
 /// What a stroke paints into each covered cell.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum StrokeTarget {
-    /// This prototype, in the ground grid the stroke samples.
-    Terrain(String),
+    /// This prototype, in the ground grid the stroke samples, or `None` to
+    /// erase the cells (no terrain), where the catalog grants erasing.
+    Terrain(Option<String>),
     /// This zone in the `zone` grid, or `None` to empty the cells so they
     /// take the plane's default zone again.
     Zone(Option<String>),
@@ -345,7 +346,7 @@ mod tests {
             "main".into(),
             0,
             "floor".into(),
-            StrokeTarget::Terrain("sand".into()),
+            StrokeTarget::Terrain(Some("sand".into())),
             Brush {
                 shape: BrushShape::Square,
                 radius,

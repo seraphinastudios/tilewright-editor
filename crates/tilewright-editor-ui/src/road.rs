@@ -382,7 +382,43 @@ mod tests {
     }
 
     fn sand() -> StrokeTarget {
-        StrokeTarget::Terrain("sand".into())
+        StrokeTarget::Terrain(Some("sand".into()))
+    }
+
+    #[test]
+    fn an_erasing_road_is_a_paint_stroke_of_no_terrain_over_the_same_cells() {
+        let road = line(&[[0, 1], [5, 3]]);
+        let bounds = [0, 0, 8, 6];
+        let painted = road
+            .stroke(sand(), Brush::default(), [0; 32], 1, bounds)
+            .into_action()
+            .unwrap();
+        let erased = road
+            .stroke(
+                StrokeTarget::Terrain(None),
+                Brush::default(),
+                [0; 32],
+                1,
+                bounds,
+            )
+            .into_action()
+            .unwrap();
+        let (
+            Action::PaintStroke {
+                cells: painted,
+                proto: Some(_),
+                ..
+            },
+            Action::PaintStroke {
+                cells: erased,
+                proto: None,
+                ..
+            },
+        ) = (painted, erased)
+        else {
+            panic!("a road paints, or erases, one stroke");
+        };
+        assert_eq!(painted, erased);
     }
 
     #[test]

@@ -200,7 +200,7 @@ fn previews_what_enter_prepares(prepare: fn(&Path)) {
             .unwrap();
         let (cells, seed) = match &action {
             Action::PaintStroke { cells, proto, .. } => {
-                assert!(!scatter && proto == "sand");
+                assert!(!scatter && proto.as_deref() == Some("sand"));
                 (cells.clone(), None)
             }
             Action::ScatterTerrain {

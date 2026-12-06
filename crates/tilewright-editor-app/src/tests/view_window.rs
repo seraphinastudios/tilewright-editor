@@ -28,7 +28,7 @@ fn paint(app: &mut Application, x: i64, y: i64) -> Result<(), String> {
         grid: "floor".into(),
         x,
         y,
-        proto: "sand".into(),
+        proto: Some("sand".into()),
         expected,
     })
 }

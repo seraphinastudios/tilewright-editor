@@ -166,7 +166,8 @@ absent option, and `expected`, the sandbox revision it was made for
 (`state.revision`); a height edit may also hold `walkable`. The input
 schema says this as an `anyOf` with one choice per kind (21), each listing
 exactly its members as required (a height edit's `walkable` is a property
-but not required), with `additionalProperties: false`, and at the action's root the list of kinds
+but not required; the `proto` of `paint`, `paint_stroke` and
+`fill_terrain` is required and may be `null`), with `additionalProperties: false`, and at the action's root the list of kinds
 and the two members every kind has. It uses only keywords that draft-07
 and 2020-12 read alike: `anyOf` rather than `oneOf` (the kinds' consts
 already exclude each other, and more hosts take `anyOf`), and a cell or a
@@ -175,7 +176,18 @@ location's `at` as `items` with `minItems` and `maxItems` 2 rather than
 and hold no NUL; `x`, `y` and a cell's coordinates are integers of
 magnitude at most 2^53 − 1; `layer` is a 32-bit integer; `cells` holds 1 to
 4,096 distinct `[x, y]` pairs; `contiguous` (of `fill_terrain`) is a
-boolean; `seed` (of `scatter_terrain`) is an integer from 0 to
+boolean; `proto` (of `paint`, `paint_stroke` and `fill_terrain`) is a
+terrain value the catalog grants on `grid`, or `null` to erase: the cells
+then hold no terrain on that grid ([ENGINE.md, Erase](ENGINE.md#erase),
+[ADR 0014](../decisions/0014-erase.md)). Erasing needs the grid's erase
+grant, which the `catalog` tool lists under `erase` (a member present only
+when some grid grants it); without it the edit is refused with
+`grant.missing`. Cells already without terrain, and cells of map chunks
+that do not exist, are left out, so an erase never creates a chunk; a
+chunk an erase leaves wholly empty is deleted, the edit's `warnings` say
+so, and `undo` restores it. On the terrain layer the warnings also count
+the erased tiles that still hold a hand-placed tile on a grid transitions
+draw into. A `place`'s `proto` is never `null`; `seed` (of `scatter_terrain`) is an integer from 0 to
 4,294,967,295 and `palette` names one of the catalog's palettes (the
 neutral sample's is `speckle`), which the
 `catalog` tool lists under `palettes`, a paged list like the others (page it
@@ -411,7 +423,9 @@ undos, cursors going stale, arguments refused, an edit of a large file
 (past the size limit the removed review once had), the recovery latch and a blocked session against goldens, the readers' depth limits against the runner's, nothing on the
 process's standard output, the log), `schema.rs` (the `action` schema
 against the server, and what the schema cannot say; its evaluator knows
-no `oneOf` or `prefixItems`), `hostile.rs` (world-text marking, and random
+no `oneOf` or `prefixItems`), `erase.rs` (an erase of each kind, its
+undo and the catalog's `erase`, and each refused without the grant),
+`hostile.rs` (world-text marking, and random
 and mutated messages that each get exactly the replies the rules give).
 `crates/tilewright-editor-app/tests/mcp_sandbox.rs` runs the provisioner
 with `--mcp` and the binary, edits with undo and redo, observes and
