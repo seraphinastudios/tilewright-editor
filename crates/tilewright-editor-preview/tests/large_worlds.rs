@@ -470,6 +470,33 @@ fn large_world_benchmark() {
             prepared.scene.quads().len(),
             prepared.cell_scene.quads().len(),
         );
+        // The result preview of a terrain edit (docs/OFFLINE-PROTOTYPE.md):
+        // a 3-row stroke across the view, a 32 x 32 fill and the whole view.
+        for (name, cells) in [
+            (
+                "stroke",
+                (30..33)
+                    .flat_map(|y| (0..64).map(move |x| [x, y]))
+                    .collect::<Vec<[i64; 2]>>(),
+            ),
+            (
+                "fill",
+                (16..48)
+                    .flat_map(|y| (16..48).map(move |x| [x, y]))
+                    .collect(),
+            ),
+            (
+                "view",
+                (0..64).flat_map(|y| (0..64).map(move |x| [x, y])).collect(),
+            ),
+        ] {
+            let (resolve, ghost, changes, quads) =
+                transition_cost(&document, &catalog, &resources, &prepared, &cells);
+            print!(
+                " transition_{name}_cells={} transition_{name}_changes={changes} transition_{name}_resolve_ms={resolve:.2} transition_{name}_ghost_ms={ghost:.2} transition_{name}_ghost_quads={quads}",
+                cells.len()
+            );
+        }
         if let Some(renderer) = &mut renderer {
             let request = tilewright_render_api::RenderRequest {
                 scene: &prepared.scene,
@@ -500,6 +527,56 @@ fn large_world_benchmark() {
             None => println!(),
         }
     }
+}
+
+/// The median time of the result preview of painting sand on `cells`:
+/// the what-if resolution and comparison, and the ghosts' compile; then
+/// how many derived tiles change and how many ghost quads they make.
+fn transition_cost(
+    document: &WorldDocument,
+    catalog: &tilewright_editor_preview::PreviewCatalog,
+    resources: &tilewright_editor_preview::ReadyResources,
+    prepared: &PreparedPreview,
+    cells: &[[i64; 2]],
+) -> (f64, f64, usize, usize) {
+    let edit = tilewright_editor_preview::TerrainEdit {
+        plane: "main",
+        layer: 0,
+        grid: "floor",
+        value: Some("sand"),
+        cells,
+    };
+    let mut preview = None;
+    let resolve = median(
+        (0..9)
+            .map(|_| {
+                let start = Instant::now();
+                preview =
+                    tilewright_editor_preview::transition_preview(document.world(), VIEW, &edit);
+                milliseconds(start)
+            })
+            .collect(),
+    );
+    let preview = preview.expect("the sample has transitions");
+    let drawn: Vec<(&str, [i64; 2], &str)> = preview
+        .changes
+        .iter()
+        .filter_map(|change| Some((change.grid.as_str(), change.at, change.after.as_deref()?)))
+        .collect();
+    let mut quads = 0;
+    let ghost = median(
+        (0..9)
+            .map(|_| {
+                let start = Instant::now();
+                quads = prepared
+                    .ghost_quads(document.world(), catalog, resources, &drawn, [1.0; 4])
+                    .expect("ghosts")
+                    .len();
+                milliseconds(start)
+            })
+            .collect(),
+    );
+    (resolve, ghost, preview.changes.len(), quads)
 }
 
 /// The process's peak resident set (`VmHWM`), on Linux.

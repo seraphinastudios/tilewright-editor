@@ -1,7 +1,8 @@
 // Copyright 2026 Seraphina Studios
 // SPDX-License-Identifier: MIT
 
-//! The frame's compose candidates: the whole overlay, then no overlay.
+//! The frame's compose candidates: the whole overlay, then (with a
+//! terrain edit's ghosts) the overlay without the ghosts, then no overlay.
 //! Boundary tests through the native loop's presentation.
 use super::zones::{button, route};
 use super::{acknowledge_ui, brush_application, cell_pixel};
@@ -64,8 +65,10 @@ fn only_an_exceeded_limit_before_the_last_candidate_moves_to_the_next() {
     assert_eq!(tried, [3, 0]);
 }
 
-/// The person's overlays, built as `workspace_presentation` builds them.
-fn overlay(app: &Application) -> Vec<Quad> {
+/// The person's overlays with a terrain edit's ghosts (empty without
+/// ghosts) and without them, built as `workspace_presentation` builds them.
+fn overlay(app: &Application) -> (Vec<Quad>, Vec<Quad>) {
+    use crate::prototype::transition_view::{transition_ghosts, transition_marks};
     use crate::prototype::{
         badge_overlay, height_overlay, road_point_marks, stroke_overlay, zone_overlay,
     };
@@ -84,15 +87,39 @@ fn overlay(app: &Application) -> Vec<Quad> {
         person.append(&mut stroke);
     }
     person.extend(road_point_marks(app));
+    person.extend(transition_marks(app));
     person.extend(badge_overlay(app));
     person.extend(stroke);
-    person
+    let ghosts = transition_ghosts(app);
+    let whole = if ghosts.is_empty() {
+        Vec::new()
+    } else {
+        person.iter().copied().chain(ghosts).collect()
+    };
+    (whole, person)
+}
+
+/// A candidate's flags: whether it leaves out the person's overlays, and
+/// whether it leaves out a terrain edit's ghosts.
+pub(super) type Flags = (bool, bool);
+
+/// The candidates `workspace_presentation` tries for these overlays.
+fn candidates<'a>(whole: &'a [Quad], person: &'a [Quad]) -> Vec<ComposeCandidate<'a>> {
+    if whole.is_empty() {
+        crate::prototype::compose_candidates(person)
+    } else {
+        crate::prototype::ghosted_candidates(whole, person)
+    }
 }
 
 /// The frame each candidate composes under the default limits, with the
-/// interface as laid out now, and its flag.
-fn candidate_frames(app: &mut Application, overlay: &[Quad]) -> Vec<(Presentation, bool)> {
-    crate::prototype::compose_candidates(overlay)
+/// interface as laid out now, and its flags.
+fn candidate_frames(
+    app: &mut Application,
+    whole: &[Quad],
+    person: &[Quad],
+) -> Vec<(Presentation, Flags)> {
+    candidates(whole, person)
         .iter()
         .map(|candidate: &ComposeCandidate<'_>| {
             let presentation = crate::workspace_render::compose_with_overlay(
@@ -104,7 +131,10 @@ fn candidate_frames(app: &mut Application, overlay: &[Quad]) -> Vec<(Presentatio
                 SceneLimits::default(),
             )
             .unwrap();
-            (presentation, candidate.preview_omitted)
+            (
+                presentation,
+                (candidate.preview_omitted, candidate.ghosts_omitted),
+            )
         })
         .collect()
 }
@@ -119,19 +149,24 @@ fn reserved_quads(app: &mut Application) -> usize {
     .0
 }
 
-/// Lay `app` out with `omitted`; the candidate frames, the shared field's
+/// Lay `app` out with `flags`; the candidate frames, the shared field's
 /// reserved quads and the status then.
-fn laid_out(app: &mut Application, omitted: bool) -> (Vec<(Presentation, bool)>, usize, String) {
-    app.preview_omitted = omitted;
+pub(super) fn laid_out(
+    app: &mut Application,
+    flags: Flags,
+) -> (Vec<(Presentation, Flags)>, usize, String) {
+    app.preview_omitted = flags.0;
+    app.transitions.ghosts_omitted = flags.1;
     app.frame_limits = SceneLimits::default();
     app.refresh_ui();
     let reserved = reserved_quads(app);
-    let frames = candidate_frames(app, &overlay(app));
+    let (whole, person) = overlay(app);
+    let frames = candidate_frames(app, &whole, &person);
     (frames, reserved, app.status_label())
 }
 
 /// The first candidate whose frame fits within `limit` quads, if any.
-fn first_fitting(frames: &[(Presentation, bool)], limit: usize) -> Option<usize> {
+fn first_fitting(frames: &[(Presentation, Flags)], limit: usize) -> Option<usize> {
     frames
         .iter()
         .position(|(presentation, _)| presentation.scene.quads().len() <= limit)
@@ -155,10 +190,10 @@ fn editor_quads(presentation: &Presentation) -> Vec<Quad> {
 /// Returns the limits checked.
 fn assert_boundaries(app: &mut Application) -> usize {
     let mut checked = 0;
-    let person = overlay(app);
-    let flags: Vec<bool> = crate::prototype::compose_candidates(&person)
+    let (whole, person) = overlay(app);
+    let flags: Vec<Flags> = candidates(&whole, &person)
         .iter()
-        .map(|candidate| candidate.preview_omitted)
+        .map(|candidate| (candidate.preview_omitted, candidate.ghosts_omitted))
         .collect();
     for at in 0..flags.len() {
         let (frames, reserved, status) = laid_out(app, flags[at]);
@@ -168,7 +203,10 @@ fn assert_boundaries(app: &mut Application) -> usize {
             laid_out(app, flags[at]);
             app.frame_limits.maximum_quads = limit + reserved;
             let presented = crate::prototype::workspace_presentation(app);
-            let (presented_flag, presented_status) = (app.preview_omitted, app.status_label());
+            let (presented_flag, presented_status) = (
+                (app.preview_omitted, app.transitions.ghosts_omitted),
+                app.status_label(),
+            );
             let Some(first) = first_fitting(&frames, limit) else {
                 let Err(error) = presented else {
                     panic!("candidate {at} at {limit}: the bare frame fitted");
@@ -185,17 +223,26 @@ fn assert_boundaries(app: &mut Application) -> usize {
                     frames.iter().map(|(p, _)| editor_quads(p)).collect(),
                 )
             } else {
-                // Laid out again with the first pass's flag.
-                assert_eq!(first, at + 1);
-                let (frames, again, _) = laid_out(app, flags[first]);
-                let second = first_fitting(&frames, limit + reserved - again);
-                (
-                    second,
-                    frames
-                        .iter()
-                        .map(|(p, _)| editor_quads(p))
-                        .collect::<Vec<_>>(),
-                )
+                // Laid out again with each pass's flags, never going back
+                // to a candidate an earlier pass gave up, until the flags
+                // the interface says are those of the frame composed.
+                let mut index = first;
+                let mut current = flags[at];
+                let mut expected = Some(first);
+                let mut final_frames = Vec::new();
+                while flags[index] != current {
+                    current = flags[index];
+                    let (frames, again, _) = laid_out(app, current);
+                    final_frames = frames.iter().map(|(p, _)| editor_quads(p)).collect();
+                    let Some(offset) = first_fitting(&frames[index..], limit + reserved - again)
+                    else {
+                        expected = None;
+                        break;
+                    };
+                    index += offset;
+                    expected = Some(index);
+                }
+                (expected, final_frames)
             };
             match (expected, presented) {
                 (Some(index), Ok(presentation)) => {
@@ -217,7 +264,7 @@ fn assert_boundaries(app: &mut Application) -> usize {
             checked += 1;
         }
     }
-    laid_out(app, false);
+    laid_out(app, (false, false));
     checked
 }
 
@@ -235,9 +282,11 @@ fn stroke_only() -> (tempfile::TempDir, Application) {
 fn every_candidate_presents_at_its_own_limit_and_gives_way_one_below() {
     let mut checked = 0;
     let (_temporary, mut app) = stroke_only();
+    // The sand stroke draws grass edges: its frame has ghosts.
+    assert!(!crate::prototype::transition_view::transition_ghosts(&app).is_empty());
     checked += assert_boundaries(&mut app);
     let (_temporary, mut app) = brush_application();
     acknowledge_ui(&mut app);
     checked += assert_boundaries(&mut app);
-    assert_eq!(checked, 2 * (2 + 1));
+    assert_eq!(checked, 2 * (3 + 1));
 }

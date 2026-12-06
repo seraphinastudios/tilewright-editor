@@ -259,7 +259,14 @@ fn escape_removes_the_preview_and_a_saved_change_fences_no_new_stroke() {
 
 #[test]
 fn the_preview_never_reaches_a_semantic_plane_or_changes_what_a_click_picks() {
-    let (_temporary, mut app) = brush_application();
+    // Without transitions, so the stroke has no result preview of the
+    // edges it would draw (tests/transition_preview.rs): only the cell
+    // tint changes pixels.
+    let (_temporary, mut app) = super::brush_application_with(|root| {
+        super::fixtures::edit_json(root, "profile/profile.jsonc", |profile| {
+            profile.as_object_mut().unwrap().remove("transitions");
+        });
+    });
     let start = cell_pixel(&mut app, 0, 3);
     let end = cell_pixel(&mut app, 3, 3);
     route(&mut app, &button(true, start)).unwrap();
@@ -619,17 +626,14 @@ fn a_preview_past_the_scene_limits_is_left_out_and_reported_not_blocking() {
     assert!(omitted);
     assert!(!presentation.scene.quads().iter().any(is_preview));
     // Any other composition failure is not mistaken for a too-large
-    // preview: identities colliding with an interface texture fail as is.
+    // preview: an overlay texture identity that leaves the interface no
+    // room above it fails as is.
     let mut colliding = overlay[0];
-    colliding.resource_id = presentation
-        .scene
-        .quads()
-        .iter()
-        .map(|quad| quad.resource_id)
-        .filter(|id| id.0 != u64::MAX)
-        .max()
-        .unwrap();
-    assert!(compose_candidates_with(&mut app, &[colliding]).is_err());
+    colliding.resource_id = tilewright_scene::ResourceId(u64::MAX - 1);
+    assert!(matches!(
+        compose_candidates_with(&mut app, &[colliding]),
+        Err(crate::workspace_render::CompositionError::ResourceIdentityExhausted)
+    ));
 }
 
 /// Compose the frame with `overlay` as the person's own, the way the

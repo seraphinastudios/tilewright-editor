@@ -628,11 +628,12 @@ fn the_preview_and_the_dispatch_agree() {
         .unwrap();
     let mut running = tools.stroke().unwrap().clone();
     assert!(
-        !running.by_terrain(),
-        "a stroke matches raw values unless asked"
+        running.by_terrain(),
+        "the desktop's Match by terrain is on by default on the terrain layer"
     );
     let cells: Vec<[i64; 2]> = running.cells().collect();
     assert_eq!(cells.len(), 18);
+    running.set_by_terrain(false);
     let raw = session.stroke_changes(&running).unwrap();
     assert_eq!(raw, [[0, 5], [1, 1], [2, 3]]);
     running.set_by_terrain(true);
