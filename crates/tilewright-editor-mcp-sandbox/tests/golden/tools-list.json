@@ -238,8 +238,10 @@
                     "flatten_heights",
                     "smooth_heights",
                     "ramp_heights",
+                    "cliff_heights",
                     "paint_zones",
                     "remove",
+                    "remove_objects",
                     "place",
                     "place_objects",
                     "rename_zone",
@@ -851,7 +853,7 @@
                     "check_walkable": {
                       "type": "boolean",
                       "default": false,
-                      "description": "Check that the ramp can be walked: every side edge between two of the ramp's cells must rise at most the World profile's movement.max_step (the overview tool reports movement), or the whole ramp is refused with target.unsupported, naming the steepest edge, its rise and how far apart the ends would need to be. The heights are never changed to pass: there is no clamp. Edges from a ramp cell to a tile outside the ramp (its side walls) are not checked. Also refused when the ramp's tiles are not joined through side neighbours, which is the case for radius 0 on a line that is not straight along x or y (its tiles touch only at corners, so there is no side step to check): use a radius of at least 1. Refused when the profile has no movement. Omit it, or false, for the rule alone."
+                      "description": "Check that the ramp can be walked: every side edge between two of the ramp's cells must rise at most the World profile's movement.max_step (the overview tool reports movement), or the whole ramp is refused with target.unsupported, naming the steepest edge, its rise and how far apart the ends would need to be. The heights are never changed to pass: there is no clamp. Edges from a ramp cell to a tile outside the ramp (its side walls) are not checked. Also refused when the ramp's tiles are not joined through side neighbours, which is the case for radius 0 on a line that is not straight along x or y (it steps diagonally at least once, and a side step cannot cross such a hop, so the rise across it cannot be checked): use a radius of at least 1. Refused when the profile has no movement. Omit it, or false, for the rule alone."
                     },
                     "expected": {
                       "type": "string",
@@ -868,6 +870,89 @@
                     "radius",
                     "from_height",
                     "to_height",
+                    "expected"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "const": "cliff_heights"
+                    },
+                    "plane": {
+                      "type": "string",
+                      "maxLength": 4096,
+                      "pattern": "^[^\\u0000]*$"
+                    },
+                    "layer": {
+                      "type": "integer",
+                      "minimum": -2147483648,
+                      "maximum": 2147483647
+                    },
+                    "from": {
+                      "type": "array",
+                      "items": {
+                        "type": "integer",
+                        "minimum": -9007199254740991,
+                        "maximum": 9007199254740991
+                      },
+                      "minItems": 2,
+                      "maxItems": 2,
+                      "description": "The first plane tile [x, y] of the cliff's straight line, in the catalog's active view. from and to are two different tiles at most 4096 apart along x and along y. The line runs from from toward to, which decides the sides (see drop)."
+                    },
+                    "to": {
+                      "type": "array",
+                      "items": {
+                        "type": "integer",
+                        "minimum": -9007199254740991,
+                        "maximum": 9007199254740991
+                      },
+                      "minItems": 2,
+                      "maxItems": 2,
+                      "description": "The last plane tile [x, y] of the cliff's straight line, in the catalog's active view. from and to are two different tiles at most 4096 apart along x and along y. The line runs from from toward to, which decides the sides (see drop)."
+                    },
+                    "radius": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 8,
+                      "description": "The cliff's corridor: the square of 2 * radius + 1 tiles on a side centred on every tile of the straight tile line from from to to, clipped to the catalog's active view: tiles outside it are never written. Only its tiles between the two ends are set: with s the dot product of (tile - from) and (to - from) and L2 the squared distance from from to to, the tiles with 0 <= s <= L2, the same tiles a ramp with these points and radius sets. Corridor tiles past either end are left unchanged, so a cliff continued straight on from another one's end joins it exactly. Tiles of map chunks that do not exist are left out. A corridor of more than 4096 tiles is refused whole, never cut short. At least 1: with 0 there would be no shelves, only the line's own tiles, which along x, along y or at 45 degrees all lie on the line (top) and on other lines form a one-tile staircase that drops across the line only at scattered side edges."
+                    },
+                    "drop": {
+                      "enum": [
+                        "left",
+                        "right"
+                      ],
+                      "description": "Which side of the line drops to bottom, seen from from looking toward to on the plane with x growing to the right and y growing downward (as the tile coordinates are). Exactly: with (dx, dy) = to - from, a tile (x, y) lies at c = dx * (y - from_y) - dy * (x - from_x); c < 0 is left and c > 0 is right. So a cliff drawn toward growing x drops to smaller y with left and to larger y with right. Tiles on the drop side become bottom; every other tile, including those exactly on the line (c = 0), becomes top."
+                    },
+                    "top": {
+                      "type": "integer",
+                      "minimum": -1024,
+                      "maximum": 1024,
+                      "description": "The height of the cliff's high shelf, recorded rather than read from the world (read it with the tile tool). top must be above bottom. Needs the catalog's editing.heights range (the catalog tool reports it as heights), and both heights must lie in it. Every edge between two set tiles on different sides of the line then drops by exactly top - bottom. A cliff has no walkable or check_walkable: when the World profile has movement (the overview tool reports it), a drop of at most movement.max_step is refused with target.unsupported as a step; use flatten_heights for that. Tiles already at their height are left out."
+                    },
+                    "bottom": {
+                      "type": "integer",
+                      "minimum": -1024,
+                      "maximum": 1024,
+                      "description": "The height of the cliff's low shelf, recorded rather than read from the world (read it with the tile tool). top must be above bottom. Needs the catalog's editing.heights range (the catalog tool reports it as heights), and both heights must lie in it. Every edge between two set tiles on different sides of the line then drops by exactly top - bottom. A cliff has no walkable or check_walkable: when the World profile has movement (the overview tool reports it), a drop of at most movement.max_step is refused with target.unsupported as a step; use flatten_heights for that. Tiles already at their height are left out."
+                    },
+                    "expected": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$",
+                      "description": "The sandbox revision the action was made for: state.revision."
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "plane",
+                    "layer",
+                    "from",
+                    "to",
+                    "radius",
+                    "drop",
+                    "top",
+                    "bottom",
                     "expected"
                   ],
                   "additionalProperties": false
@@ -953,6 +1038,74 @@
                   "required": [
                     "kind",
                     "uid",
+                    "expected"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "const": "remove_objects"
+                    },
+                    "plane": {
+                      "type": "string",
+                      "maxLength": 4096,
+                      "pattern": "^[^\\u0000]*$"
+                    },
+                    "layer": {
+                      "type": "integer",
+                      "minimum": -2147483648,
+                      "maximum": 2147483647
+                    },
+                    "cells": {
+                      "type": "array",
+                      "items": {
+                        "type": "array",
+                        "items": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        },
+                        "minItems": 2,
+                        "maxItems": 2
+                      },
+                      "minItems": 1,
+                      "maxItems": 4096,
+                      "uniqueItems": true,
+                      "description": "Cells [x, y], distinct and in increasing order of x, then y."
+                    },
+                    "protos": {
+                      "anyOf": [
+                        {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "maxLength": 4096,
+                            "pattern": "^[^\\u0000]*$"
+                          },
+                          "minItems": 1,
+                          "maxItems": 64,
+                          "uniqueItems": true
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "Which object prototypes to remove: 1 to 64 prototypes the catalog's editing.objects grants (the catalog tool lists them), distinct and in increasing byte order, or null for every granted prototype. Every top-level object on the tiles in cells (each a tile of the catalog's active view) whose prototype is granted and in protos is removed with its inventory, objects with and without a uid alike, as one change and one undo step: tile by tile in the order of cells, and on each tile from the top of its stack down. Objects whose prototype the catalog does not grant stay, and a note counts them. A prototype in protos the catalog does not grant is refused with grant.missing; more than 1024 objects to remove refuse the whole action with input.budget, naming the count (remove them in smaller areas); no object to remove is change.none. The first note sums up the removal: the objects by prototype, the inventory deleted with them, the uids freed (do not reuse them) and any portal or anchor that targets a cleared tile."
+                    },
+                    "expected": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$",
+                      "description": "The sandbox revision the action was made for: state.revision."
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "plane",
+                    "layer",
+                    "cells",
+                    "protos",
                     "expected"
                   ],
                   "additionalProperties": false

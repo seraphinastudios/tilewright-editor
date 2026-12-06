@@ -6,6 +6,7 @@
 
 use serde_json::{Value, json};
 use tilewright_editor_sandbox::{decode_action, encode_action, limits};
+use tilewright_editor_ui::cliff::Side;
 use tilewright_editor_ui::stamp::StampObject;
 use tilewright_editor_ui::{Action, PortalTarget, RefusalCode, SelectionKey};
 use tilewright_jsonc as jsonc;
@@ -195,6 +196,28 @@ fn every_edit_kind_round_trips_exactly_with_edge_values() {
             check_walkable: false,
             expected: [0; 32],
         },
+        Action::CliffHeights {
+            plane: odd.clone(),
+            layer: i32::MIN,
+            from: [-MAX, MAX],
+            to: [-MAX + 4096, MAX - 4096],
+            radius: limits::RAMP_RADIUS,
+            drop: Side::Left,
+            top: limits::CLIFF_HEIGHT,
+            bottom: -limits::CLIFF_HEIGHT,
+            expected: [0xff; 32],
+        },
+        Action::CliffHeights {
+            plane: "p".into(),
+            layer: i32::MAX,
+            from: [0, 0],
+            to: [1, 0],
+            radius: 1,
+            drop: Side::Right,
+            top: 1,
+            bottom: 0,
+            expected: [0; 32],
+        },
         Action::PaintZones {
             plane: "p".into(),
             layer: 0,
@@ -224,6 +247,24 @@ fn every_edit_kind_round_trips_exactly_with_edge_values() {
         Action::SetPortal {
             uid: "u".into(),
             target: None,
+            expected: revision,
+        },
+        Action::RemoveObjects {
+            plane: odd.clone(),
+            layer: i32::MIN,
+            cells: vec![[-MAX, -MAX], [MAX, MAX]],
+            protos: None,
+            expected: [0xff; 32],
+        },
+        Action::RemoveObjects {
+            plane: "p".into(),
+            layer: i32::MAX,
+            cells: vec![[0, 0]],
+            protos: Some(
+                (0..limits::FILTER_PROTOS)
+                    .map(|index| format!("{index:03}{}", "x".repeat(limits::TEXT_BYTES - 3)))
+                    .collect(),
+            ),
             expected: revision,
         },
         Action::SetPortal {
@@ -519,6 +560,8 @@ fn reading_refuses_every_other_form() {
     assert_eq!(smooth["kind"], "smooth_heights");
     let ramp = encode_action(&edit(22, [3; 32])).unwrap();
     assert_eq!(ramp["kind"], "ramp_heights");
+    let cliff = encode_action(&edit(23, [3; 32])).unwrap();
+    assert_eq!(cliff["kind"], "cliff_heights");
     assert_eq!(smooth["kernel"], 1);
     let with = |base: &Value, key: &str, value: Value| {
         let mut changed = base.clone();
@@ -687,6 +730,42 @@ fn reading_refuses_every_other_form() {
         with(&flatten, "check_walkable", json!(true)),
         with(&good, "check_walkable", json!(true)),
         without(&with_value(&ramp, "check_walkable", json!(true)), "radius"),
+        // A cliff: its members, its points, the order of its heights, and
+        // neither `walkable` nor `check_walkable` (decisions/0017-cliff.md).
+        with(&cliff, "from", json!([0, 2, 1])),
+        with(&cliff, "from", json!([0.5, 2])),
+        with(&cliff, "from", json!(null)),
+        with(&cliff, "to", json!(cliff["from"].clone())),
+        with(&cliff, "to", json!([4097, 4])),
+        without(&cliff, "to"),
+        with(&cliff, "radius", json!(9)),
+        with(&cliff, "radius", json!(0)),
+        with(&cliff, "radius", json!(-1)),
+        with(&cliff, "radius", json!(1.0)),
+        with(&cliff, "radius", json!(null)),
+        with(&cliff, "drop", json!("Left")),
+        with(&cliff, "drop", json!("up")),
+        with(&cliff, "drop", json!(1)),
+        with(&cliff, "drop", json!(null)),
+        with(&cliff, "drop", json!(true)),
+        without(&cliff, "drop"),
+        with(&cliff, "top", json!(1025)),
+        with(&cliff, "top", json!(-4)),
+        with(&cliff, "top", json!(cliff["bottom"].clone())),
+        with(&cliff, "top", json!(6.0)),
+        with(&cliff, "top", json!("6")),
+        with(&cliff, "bottom", json!(-1025)),
+        with(&cliff, "bottom", json!(null)),
+        without(&cliff, "bottom"),
+        with(&cliff, "from_height", json!(0)),
+        with(&cliff, "cells", json!([[0, 0]])),
+        with(&cliff, "kind", json!("cliff")),
+        with(&cliff, "walkable", json!(true)),
+        with(&cliff, "walkable", json!(false)),
+        with(&cliff, "check_walkable", json!(true)),
+        with(&cliff, "check_walkable", json!(false)),
+        with(&cliff, "by_terrain", json!(true)),
+        with(&ramp, "drop", json!("left")),
         // `walkable` is written only as true, and only on a height edit.
         with(&heights, "walkable", json!(false)),
         with(&flatten, "walkable", json!(false)),
@@ -1139,7 +1218,7 @@ fn check_walkable_is_written_only_when_true() {
 /// The edit actions of every kind, in an order in which each applies
 /// after the ones before it on the neutral fixture; the fill twice, once
 /// as a fill and once as a replace.
-const KINDS: usize = 23;
+const KINDS: usize = 25;
 #[allow(clippy::too_many_lines)]
 fn edit(kind: usize, expected: [u8; 32]) -> Action {
     let main = || String::from("main");
@@ -1317,6 +1396,26 @@ fn edit(kind: usize, expected: [u8; 32]) -> Action {
             check_walkable: false,
             expected,
         },
+        // A cliff across the view: rows below row 4 drop to -3.
+        23 => Action::CliffHeights {
+            plane: main(),
+            layer: 0,
+            from: [0, 4],
+            to: [7, 4],
+            radius: 1,
+            drop: Side::Right,
+            top: 5,
+            bottom: -3,
+            expected,
+        },
+        // Remove the gates and markers on four tiles.
+        24 => Action::RemoveObjects {
+            plane: main(),
+            layer: 0,
+            cells: vec![[0, 3], [1, 4], [3, 2], [7, 0]],
+            protos: Some(vec!["gate".into(), "marker".into()]),
+            expected,
+        },
         // Flatten the view's top three rows to -2.
         _ => Action::FlattenHeights {
             plane: main(),
@@ -1447,4 +1546,271 @@ fn an_erase_is_a_null_proto_on_the_three_ground_kinds() {
     .unwrap();
     place["proto"] = Value::Null;
     assert_eq!(read(&place.to_string()), Err(RefusalCode::ActionInvalid));
+}
+
+/// A cliff (decisions/0017-cliff.md) has one form: every member present,
+/// `drop` named, and no optional member. A cliff the engine could never
+/// record has no form; each fault is named for itself, in the decoder's
+/// order: the radius and heights, then the points, then the order of the
+/// heights.
+#[test]
+#[allow(clippy::too_many_lines)]
+fn a_cliff_has_one_form_and_names_each_fault() {
+    let plain = edit(23, [7; 32]);
+    let encoded = encode_action(&plain).unwrap();
+    assert_eq!(encoded["drop"], json!("right"));
+    assert!(!encoded.to_string().contains("walkable"));
+    round_trip(&plain);
+    let message = |value: &Value| {
+        let text = value.to_string();
+        let document = jsonc::Document::parse(&text, &jsonc::Limits::default()).unwrap();
+        decode_action(document.root())
+            .unwrap_err()
+            .message()
+            .to_owned()
+    };
+    let with = |changes: &[(&str, Value)]| {
+        let mut changed = encoded.clone();
+        for (key, value) in changes {
+            changed[*key] = value.clone();
+        }
+        changed
+    };
+    for (changes, expected) in [
+        (
+            vec![("to", json!([0, 4]))],
+            "a cliff's from and to are two different cells",
+        ),
+        (
+            vec![("to", json!([4097, 4]))],
+            "a cliff's from and to are at most 4096 cells apart along x and along y",
+        ),
+        (
+            vec![("to", json!([0, 4])), ("radius", json!(9))],
+            "a cliff radius is an integer from 1 to 8",
+        ),
+        (
+            vec![("radius", json!(0)), ("top", json!(1025))],
+            "a cliff radius is an integer from 1 to 8",
+        ),
+        (
+            vec![("drop", json!("up")), ("top", json!(1025))],
+            "a cliff drop is \"left\" or \"right\"",
+        ),
+        (
+            vec![("to", json!([0, 4])), ("top", json!(1025))],
+            "a cliff top or bottom is an integer from -1024 to 1024",
+        ),
+        (
+            vec![("to", json!([0, 4])), ("top", json!(-3))],
+            "a cliff's from and to are two different cells",
+        ),
+        (
+            vec![("top", json!(-3))],
+            "a cliff's top is above its bottom: top -3 is not above bottom -3",
+        ),
+    ] {
+        let value = with(&changes);
+        assert_eq!(message(&value), expected, "{value}");
+    }
+    // The writer refuses what the reader refuses, with the same message.
+    for (from, to, radius, top, bottom, expected) in [
+        (
+            [1, 1],
+            [1, 1],
+            1,
+            1,
+            0,
+            "a cliff's from and to are two different cells",
+        ),
+        (
+            [1, 1],
+            [1, 1],
+            9,
+            1,
+            0,
+            "a cliff radius is an integer from 1 to 8",
+        ),
+        (
+            [1, 1],
+            [1, 1],
+            1,
+            1025,
+            0,
+            "a cliff top or bottom is an integer from -1024 to 1024",
+        ),
+        (
+            [0, 0],
+            [4097, 0],
+            1,
+            1,
+            0,
+            "a cliff's from and to are at most 4096 cells apart along x and along y",
+        ),
+        (
+            [1, 1],
+            [1, 1],
+            1,
+            0,
+            0,
+            "a cliff's from and to are two different cells",
+        ),
+        (
+            [0, 0],
+            [1, 0],
+            1,
+            0,
+            0,
+            "a cliff's top is above its bottom: top 0 is not above bottom 0",
+        ),
+        (
+            [1, 1],
+            [1, 1],
+            0,
+            1025,
+            0,
+            "a cliff radius is an integer from 1 to 8",
+        ),
+    ] {
+        let bad = Action::CliffHeights {
+            plane: "p".into(),
+            layer: 0,
+            from,
+            to,
+            radius,
+            drop: Side::Left,
+            top,
+            bottom,
+            expected: [0; 32],
+        };
+        let error = encode_action(&bad).unwrap_err();
+        assert_eq!(error.code(), RefusalCode::ActionInvalid);
+        assert_eq!(error.message(), expected, "{bad:?}");
+    }
+}
+
+/// An area removal (decisions/0018-remove-objects.md) has one form:
+/// `protos` is `null` or 1 to 64 distinct strings in increasing order.
+/// Each fault is named for itself, in the decoder's order: the plane, the
+/// layer, the cells (count, cells, order), then the filter (its kind, its
+/// count, each string, its order).
+#[test]
+#[allow(clippy::too_many_lines)]
+fn an_area_removal_has_one_form_and_names_each_fault() {
+    let plain = edit(24, [7; 32]);
+    let encoded = encode_action(&plain).unwrap();
+    assert_eq!(encoded["protos"], json!(["gate", "marker"]));
+    round_trip(&plain);
+    let message = |value: &Value| {
+        let text = value.to_string();
+        let document = jsonc::Document::parse(&text, &jsonc::Limits::default()).unwrap();
+        let error = decode_action(document.root()).unwrap_err();
+        (error.code(), error.message().to_owned())
+    };
+    let with = |changes: &[(&str, Value)]| {
+        let mut changed = encoded.clone();
+        for (key, value) in changes {
+            changed[*key] = value.clone();
+        }
+        changed
+    };
+    let many: Vec<String> = (0..=limits::FILTER_PROTOS)
+        .map(|index| format!("p{index:03}"))
+        .collect();
+    for (changes, code, expected) in [
+        (
+            vec![("protos", json!([]))],
+            RefusalCode::ActionInvalid,
+            "an object filter names at least one prototype; null is every granted prototype",
+        ),
+        (
+            vec![("protos", json!(many))],
+            RefusalCode::ActionBudget,
+            "an object filter names at most 64 prototypes",
+        ),
+        (
+            vec![("protos", json!(["marker", "gate"]))],
+            RefusalCode::ActionInvalid,
+            "an object filter's prototypes are distinct and in increasing order",
+        ),
+        (
+            vec![("protos", json!(["gate", "gate"]))],
+            RefusalCode::ActionInvalid,
+            "an object filter's prototypes are distinct and in increasing order",
+        ),
+        (
+            vec![("protos", json!(["gate", 1]))],
+            RefusalCode::ActionInvalid,
+            "an object filter's prototypes are strings",
+        ),
+        (
+            vec![("protos", json!(["x".repeat(limits::TEXT_BYTES + 1)]))],
+            RefusalCode::ActionBudget,
+            "an action string is too long",
+        ),
+        (
+            vec![("protos", json!("gate"))],
+            RefusalCode::ActionInvalid,
+            "action member protos is an array of prototypes or null",
+        ),
+        // The cells before the filter.
+        (
+            vec![("cells", json!([[1, 0], [0, 0]])), ("protos", json!([]))],
+            RefusalCode::ActionInvalid,
+            "a stroke's cells are distinct and in increasing order",
+        ),
+        (
+            vec![("cells", json!([])), ("protos", json!([]))],
+            RefusalCode::ActionInvalid,
+            "a stroke has at least one cell",
+        ),
+    ] {
+        let value = with(&changes);
+        assert_eq!(message(&value), (code, expected.to_owned()), "{value}");
+    }
+    // Every member is present, null for every granted prototype, and no
+    // optional member is taken.
+    let mut without = encoded.clone();
+    without.as_object_mut().unwrap().remove("protos");
+    assert_eq!(read(&without.to_string()), Err(RefusalCode::ActionInvalid));
+    for member in ["walkable", "check_walkable", "by_terrain"] {
+        assert_eq!(
+            read(&with(&[(member, json!(true))]).to_string()),
+            Err(RefusalCode::ActionInvalid)
+        );
+    }
+    assert!(matches!(
+        read(&with(&[("protos", Value::Null)]).to_string()),
+        Ok(Action::RemoveObjects { protos: None, .. })
+    ));
+    // The writer refuses what the reader refuses, with the same message.
+    for (protos, expected) in [
+        (
+            Vec::new(),
+            "an object filter names at least one prototype; null is every granted prototype",
+        ),
+        (
+            vec!["marker".to_owned(), "gate".to_owned()],
+            "an object filter's prototypes are distinct and in increasing order",
+        ),
+    ] {
+        let Action::RemoveObjects {
+            plane,
+            layer,
+            cells,
+            expected: revision,
+            ..
+        } = plain.clone()
+        else {
+            unreachable!()
+        };
+        let bad = Action::RemoveObjects {
+            plane,
+            layer,
+            cells,
+            protos: Some(protos),
+            expected: revision,
+        };
+        assert_eq!(encode_action(&bad).unwrap_err().message(), expected);
+    }
 }

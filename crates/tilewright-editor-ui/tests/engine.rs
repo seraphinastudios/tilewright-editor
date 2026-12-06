@@ -128,8 +128,10 @@ fn edit_kind(action: &Action) -> Option<&'static str> {
         Action::FlattenHeights { .. } => Some("FlattenHeights"),
         Action::SmoothHeights { .. } => Some("SmoothHeights"),
         Action::RampHeights { .. } => Some("RampHeights"),
+        Action::CliffHeights { .. } => Some("CliffHeights"),
         Action::PaintZones { .. } => Some("PaintZones"),
         Action::Remove { .. } => Some("Remove"),
+        Action::RemoveObjects { .. } => Some("RemoveObjects"),
         Action::Place { .. } => Some("Place"),
         Action::PlaceObjects { .. } => Some("PlaceObjects"),
         Action::RenameZone { .. } => Some("RenameZone"),
@@ -147,7 +149,7 @@ fn edit_kind(action: &Action) -> Option<&'static str> {
         | Action::Reopen => None,
     }
 }
-const EDIT_KINDS: [&str; 22] = [
+const EDIT_KINDS: [&str; 24] = [
     "Move",
     "SetField",
     "Paint",
@@ -158,8 +160,10 @@ const EDIT_KINDS: [&str; 22] = [
     "FlattenHeights",
     "SmoothHeights",
     "RampHeights",
+    "CliffHeights",
     "PaintZones",
     "Remove",
+    "RemoveObjects",
     "Place",
     "PlaceObjects",
     "RenameZone",
@@ -263,6 +267,17 @@ fn edits(expected: [u8; 32]) -> Vec<Action> {
             check_walkable: false,
             expected,
         },
+        Action::CliffHeights {
+            plane: main(),
+            layer: 0,
+            from: [0, 3],
+            to: [5, 3],
+            radius: 1,
+            drop: tilewright_editor_ui::cliff::Side::Right,
+            top: 6,
+            bottom: -2,
+            expected,
+        },
         Action::PaintZones {
             plane: main(),
             layer: 0,
@@ -272,6 +287,14 @@ fn edits(expected: [u8; 32]) -> Vec<Action> {
         },
         Action::Remove {
             uid: "marker_2".into(),
+            expected,
+        },
+        // The trail marker and the west gate, by tile and stack index.
+        Action::RemoveObjects {
+            plane: main(),
+            layer: 0,
+            cells: vec![[0, 3], [3, 2]],
+            protos: None,
             expected,
         },
         Action::Place {
@@ -619,6 +642,17 @@ fn refusals_carry_codes_by_meaning() {
             },
             RefusalCode::TargetUnknown,
         ),
+        // Tiles that hold no object: nothing to remove.
+        (
+            Action::RemoveObjects {
+                plane: "main".into(),
+                layer: 0,
+                cells: vec![[5, 5], [6, 5]],
+                protos: None,
+                expected,
+            },
+            RefusalCode::ChangeNone,
+        ),
         (
             Action::CreateZone {
                 plane: "main".into(),
@@ -950,6 +984,20 @@ fn granted_refusals(expected: [u8; 32]) -> Vec<(Action, RefusalCode)> {
                 from_height: 0,
                 to_height: 2,
                 check_walkable: false,
+                expected,
+            },
+            RefusalCode::ScopeOutsideView,
+        ),
+        (
+            Action::CliffHeights {
+                plane: main_plane(),
+                layer: 0,
+                from: [0, 0],
+                to: [0, 100],
+                radius: 1,
+                drop: tilewright_editor_ui::cliff::Side::Left,
+                top: 2,
+                bottom: 0,
                 expected,
             },
             RefusalCode::ScopeOutsideView,

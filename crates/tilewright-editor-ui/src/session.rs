@@ -220,6 +220,33 @@ pub enum Action {
         check_walkable: bool,
         expected: [u8; 32],
     },
+    /// A cliff: two flat shelves at `top` and `bottom` on either side of
+    /// the straight line from plane tile `from` to `to`, both tiles of the
+    /// active view, over the corridor of `radius` around that line, in one
+    /// `terrain.set` on the grid `height` ([`crate::cliff::plan`]). The
+    /// cells are a ramp's with the same points and radius: the corridor
+    /// ([`crate::corridor::corridor`]) clipped to the view and to the cells
+    /// between the two ends, leaving out cells of chunks that do not exist.
+    /// Cells on the `drop` side of the line ([`crate::cliff::Side`], seen
+    /// from `from` looking toward `to` with plane y growing downward)
+    /// become `bottom`; the others, those on the line included, become
+    /// `top`; cells already at their height are left out, and every other
+    /// cell expects its committed height. Needs `editing.heights` holding
+    /// both heights, which are recorded, never sampled, with `top` above
+    /// `bottom`. A cliff has no `walkable` or `check_walkable`: with the
+    /// profile's movement limits, a drop of at most `max_step` is refused
+    /// as a step.
+    CliffHeights {
+        plane: String,
+        layer: i32,
+        from: [i64; 2],
+        to: [i64; 2],
+        radius: u16,
+        drop: crate::cliff::Side,
+        top: i32,
+        bottom: i32,
+        expected: [u8; 32],
+    },
     /// One zone brush gesture: every covered cell of the active view gets
     /// `zone`, or is emptied (`None`, the plane's default zone), in one
     /// `terrain.set` on the grid `zone`. Needs `editing.zones.paint`.
@@ -234,6 +261,24 @@ pub enum Action {
     /// one `object.remove`.
     Remove {
         uid: String,
+        expected: [u8; 32],
+    },
+    /// Remove every granted top-level object on the covered cells of the
+    /// active view, with its inventory, in one transaction of one
+    /// `object.remove` per object ([`crate::remove_objects::plan`]):
+    /// cells in order, and on each tile from the top of its stack down,
+    /// each addressed by tile and stack index and expecting its prototype
+    /// and uid, so objects without a uid are reached too. `protos`
+    /// narrows it to those prototypes (`None`: every granted one); every
+    /// prototype it names must be granted. Objects the catalog does not
+    /// grant stay, and a note counts them. More than
+    /// [`crate::remove_objects::MAXIMUM_REMOVED_OBJECTS`] objects refuse
+    /// the whole action, never cut short.
+    RemoveObjects {
+        plane: String,
+        layer: i32,
+        cells: Vec<[i64; 2]>,
+        protos: Option<Vec<String>>,
         expected: [u8; 32],
     },
     /// Place one new object of a granted prototype on plane tile `x, y` of
@@ -1151,6 +1196,63 @@ impl Session {
             check_walkable,
         )
     }
+    /// The cells a cliff would change if it were dispatched now, each with
+    /// its height before and after: exactly the cells of the `terrain.set`
+    /// that dispatching its [`Action::CliffHeights`] would prepare, in the
+    /// same order, computed by the same code ([`crate::cliff::plan`]). It
+    /// reads only the committed World in memory and prepares nothing. An
+    /// error means the dispatch would be refused too, including a cliff
+    /// that changes no cell, a step, a stale `expected` and a view outside
+    /// the edit area.
+    ///
+    /// # Errors
+    /// As a dispatch of the cliff would refuse it before publication.
+    pub fn cliff_changes(
+        &self,
+        plane: &str,
+        layer: i32,
+        cliff: &crate::cliff::Cliff,
+        expected: [u8; 32],
+    ) -> Result<Vec<crate::sculpt::HeightChange>, SessionError> {
+        self.previewable(expected)?;
+        crate::cliff::plan(
+            self.history.document().world(),
+            &self.catalog,
+            plane,
+            layer,
+            cliff,
+        )
+    }
+    /// The objects an area removal would remove if it were dispatched now,
+    /// in the order of its `object.remove` operations, with the count of
+    /// objects on the covered tiles the catalog does not grant: exactly
+    /// what dispatching its [`Action::RemoveObjects`] would prepare,
+    /// computed by the same code ([`crate::remove_objects::plan`]). It
+    /// reads only the committed World in memory and prepares nothing. An
+    /// error means the dispatch would be refused too, including a removal
+    /// that removes nothing, one over the cap, a stale `expected` and a
+    /// view outside the edit area.
+    ///
+    /// # Errors
+    /// As a dispatch of the removal would refuse it before publication.
+    pub fn remove_objects_changes(
+        &self,
+        plane: &str,
+        layer: i32,
+        cells: &[[i64; 2]],
+        protos: Option<&[String]>,
+        expected: [u8; 32],
+    ) -> Result<crate::remove_objects::RemovalPlan, SessionError> {
+        self.previewable(expected)?;
+        crate::remove_objects::plan(
+            self.history.document().world(),
+            &self.catalog,
+            plane,
+            layer,
+            cells,
+            protos,
+        )
+    }
     /// The cells of one scatter stroke that its `terrain.set` changes, each
     /// with its committed value and the value [`crate::scatter::value`]
     /// draws for it, in stroke order. Dispatch of [`Action::ScatterTerrain`]
@@ -1666,6 +1768,23 @@ impl Session {
                 } => crate::stamp::occupied_warning(committed, plane, *layer, [*x, *y], objects)
                     .into_iter()
                     .collect(),
+                // An area removal's summary first, for the same reason.
+                Action::RemoveObjects {
+                    plane,
+                    layer,
+                    cells,
+                    protos,
+                    ..
+                } => crate::remove_objects::plan(
+                    committed,
+                    &self.catalog,
+                    plane,
+                    *layer,
+                    cells,
+                    protos.as_deref(),
+                )
+                .map(|found| crate::remove_objects::notes(committed, plane, *layer, &found))
+                .unwrap_or_default(),
                 _ => Vec::new(),
             },
             _ => Vec::new(),
@@ -2066,6 +2185,41 @@ impl Session {
                     &json!({"op":"terrain.set","plane":plane,"layer":layer,"grid":"height","cells":cells}),
                 )
             }
+            Action::CliffHeights {
+                plane,
+                layer,
+                from,
+                to,
+                radius,
+                drop,
+                top,
+                bottom,
+                expected,
+            } => {
+                let cliff = crate::cliff::Cliff {
+                    from,
+                    to,
+                    radius,
+                    drop,
+                    top,
+                    bottom,
+                };
+                let cells: Vec<Value> = crate::cliff::plan(
+                    self.history.document().world(),
+                    &self.catalog,
+                    &plane,
+                    layer,
+                    &cliff,
+                )?
+                .into_iter()
+                .map(|(at, before, after)| json!({"at":at,"value":after,"expect":before}))
+                .collect();
+                // One cliff, one operation, as for a ramp.
+                self.prepare(
+                    expected,
+                    &json!({"op":"terrain.set","plane":plane,"layer":layer,"grid":"height","cells":cells}),
+                )
+            }
             Action::PaintZones {
                 plane,
                 layer,
@@ -2108,6 +2262,30 @@ impl Session {
                     expected,
                     &json!({"op":"object.remove","uid":uid,"expect":{"proto":object.proto}}),
                 )
+            }
+            Action::RemoveObjects {
+                plane,
+                layer,
+                cells,
+                protos,
+                expected,
+            } => {
+                let found = crate::remove_objects::plan(
+                    self.history.document().world(),
+                    &self.catalog,
+                    &plane,
+                    layer,
+                    &cells,
+                    protos.as_deref(),
+                )?;
+                let operations: Vec<Value> = found
+                    .removals
+                    .iter()
+                    .map(|removal| crate::remove_objects::operation(&plane, layer, removal))
+                    .collect();
+                // One transaction: one undo step, and World's exact inverse
+                // reinserts every object, inventory included, byte for byte.
+                self.prepare_operations(expected, &operations)
             }
             Action::Place {
                 plane,
@@ -2388,8 +2566,10 @@ fn is_edit(action: &Action) -> bool {
         | Action::FlattenHeights { .. }
         | Action::SmoothHeights { .. }
         | Action::RampHeights { .. }
+        | Action::CliffHeights { .. }
         | Action::PaintZones { .. }
         | Action::Remove { .. }
+        | Action::RemoveObjects { .. }
         | Action::Place { .. }
         | Action::PlaceObjects { .. }
         | Action::RenameZone { .. }

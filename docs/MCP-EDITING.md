@@ -164,9 +164,10 @@ for edits:
 `kind` and exactly that kind's members, every one present, `null` for an
 absent option, and `expected`, the sandbox revision it was made for
 (`state.revision`); a height edit may also hold `walkable`, a ramp
-`check_walkable`, and a `paint_stroke` or `fill_terrain` `by_terrain`.
+`check_walkable`, and a `paint_stroke` or `fill_terrain` `by_terrain`
+(a cliff holds neither `walkable` nor `check_walkable`).
 The input
-schema says this as an `anyOf` with one choice per kind (22), each listing
+schema says this as an `anyOf` with one choice per kind (24), each listing
 exactly its members as required (a height edit's `walkable`, a ramp's
 `check_walkable` and a stroke's or fill's `by_terrain` are properties
 but not required; the `proto` of `paint`, `paint_stroke` and
@@ -235,11 +236,36 @@ with an exact half upward ([ENGINE.md, Ramp](ENGINE.md#ramp),
 [ADR 0015](../decisions/0015-ramp.md)); its `check_walkable` (optional,
 `false` by default) refuses a ramp with a side edge between two of its
 tiles steeper than `max_step`, naming the steepest edge and how far apart
-the ends would have to be, and a ramp whose tiles touch only at their
-corners (radius 0 on a line not along x or y, which has no side edge to
-check), and never changes a height to pass (it is not
+the ends would have to be, and a ramp whose tiles are not all joined
+through side neighbours (radius 0 on a line not along x or y, which steps
+diagonally at least once, so a side step cannot cross every hop and the
+rise across such a hop cannot be checked), and never changes a height to pass (it is not
 the clamp, and a ramp has no `walkable`); it is refused with
-target.unsupported when the profile has no `movement`; `objects` (of `place_objects`, a stamp) is 1 to 64 objects, each
+target.unsupported when the profile has no `movement`; `from` and `to` of
+`cliff_heights` are as for a ramp, `radius` is an integer from 1 to 8 (with
+0 there would be no shelves, only the line's own tiles), `drop` is `"left"` or
+`"right"`, and `top` and `bottom` are integers from -1,024 to 1,024 that the
+range must hold, `top` above `bottom`: the cliff sets the same tiles a ramp
+would, those on the `drop` side of the line (seen from `from` looking
+toward `to`, with y growing downward: `dx·(y − from_y) − dy·(x − from_x)`
+negative is left, positive right) to `bottom` and the others, the line
+included, to `top`, so every edge across the line drops by exactly `top −
+bottom` ([ENGINE.md, Cliff](ENGINE.md#cliff),
+[ADR 0017](../decisions/0017-cliff.md)); a cliff has no `walkable` or
+`check_walkable`, and when the profile has `movement` a drop of at most
+`max_step` is refused with target.unsupported as a step; `protos` of
+`remove_objects` is `null` (every prototype the catalog's `editing.objects`
+grants) or 1 to 64 granted prototypes, distinct and in increasing byte
+order: the action removes every granted top-level object on its `cells`
+that the filter holds, objects with and without a uid alike, with its
+inventory, as one change and one undo step (tile by tile in the order of
+`cells`, each tile from the top of its stack down), leaves the objects the
+catalog does not grant (a warning counts them), and refuses more than
+1,024 objects whole with input.budget, naming the count; its first warning
+sums the removal up: the objects by prototype, the inventory deleted with
+them, the uids freed and any portal or anchor that targets a cleared tile
+([ENGINE.md, Remove objects](ENGINE.md#remove-objects),
+[ADR 0018](../decisions/0018-remove-objects.md)); `objects` (of `place_objects`, a stamp) is 1 to 64 objects, each
 exactly a `proto` and an `offset` `[dx, dy]` of integers from -4,095 to
 4,095 from the anchor tile `x`, `y`, inserted in that order (64 objects
 with 128-byte prototypes at the widest offsets make a request of under 16
@@ -256,7 +282,8 @@ each member missing, an extra member and an unknown kind, and requires them
 to agree (more than 300 cases). To make them agree, the server rewrites a
 number with no fraction (`3.0`, `1e3`), which JSON Schema's `integer`
 admits, to the integer it is, in `x`, `y`, `layer`, `seed`, `amount`, `kernel`, a flatten's `target`, a ramp's
-`radius`, `from_height`, `to_height`, `from` and `to`, the cells, a
+`radius`, `from_height`, `to_height`, `from` and `to`, a cliff's
+`radius`, `top`, `bottom`, `from` and `to`, the cells, a
 stamp object's `offset` and a location's `layer` and `at`, and drops a
 height edit's `"walkable": false`, a ramp's `"check_walkable": false` and
 a stroke's or fill's `"by_terrain": false`, which the Action JSON form
@@ -272,6 +299,9 @@ Schema cannot say, the server still refuses, and a test holds each:
 - the order of a stroke's cells (increasing, as the engine requires);
 - a ramp's two points: two different tiles at most 4,096 apart along x and
   along y;
+- a cliff's two points, likewise, and its `top` above its `bottom`;
+- the order of an object filter's prototypes (increasing, as the engine
+  requires);
 - a string's size in UTF-8 bytes: the bound is 4,096 bytes, and
   `maxLength` counts characters, so a string of 4,096 characters beyond
   ASCII is refused with `action.budget`;

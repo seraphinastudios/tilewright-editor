@@ -1211,6 +1211,32 @@ with its `expected`: `tile` reports `height` 0 at (0, 4), 3 at (3, 4) and
 is refused: each tile would rise 2, and the refusal says the ends must be
 at least 14 tiles apart.
 
+A `cliff_heights` action sets two flat shelves on either side of a
+straight line between two recorded tiles, over the same tiles a ramp with
+those points and radius would set ([docs/ENGINE.md](ENGINE.md#cliff),
+[ADR 0017](../decisions/0017-cliff.md)). The desktop has no Cliff tool yet.
+In the same sandbox, `edit`
+`{"kind": "cliff_heights", "plane": "main", "layer": 0, "from": [0, 1], "to": [7, 1], "radius": 1, "drop": "right", "top": 12, "bottom": -4}`
+with its `expected`: the line runs toward growing x, so its right is
+toward growing y, and `tile` reports `height` 12 at (3, 0) and (3, 1), on
+the line, and -4 at (3, 2). Given the profile `"movement": {"max_step":
+1, "fall_unit": 4}`, the same action with `"top": -3` is refused: a drop of
+1 is a step, and the refusal says to use Flatten.
+
+A `remove_objects` action removes every granted object on a set of tiles,
+objects without a uid included, in one change and one undo step
+([docs/ENGINE.md](ENGINE.md#remove-objects),
+[ADR 0018](../decisions/0018-remove-objects.md)). The desktop has no area
+eraser yet. In a sandbox of the neutral sample, `edit`
+`{"kind": "remove_objects", "plane": "main", "layer": 0, "cells": [[0, 3], [1, 4]], "protos": null}`
+with its `expected` removes `gate_west` and `marker_2`; its first warning
+is "Removes 2 objects from 2 tiles: 1 gate, 1 marker. Freed uids
+gate_west, marker_2; do not reuse them for other objects.", `tile` reports
+no objects on either tile, and one `undo` brings both back. With
+`"protos": ["marker"]` only `marker_2` goes; with `"protos": ["grass"]`,
+which the catalog does not grant as an object, the action is refused with
+grant.missing.
+
 #### Sculpt mode
 
 Under a catalog with a [height range](#height-range), the sidebar has a

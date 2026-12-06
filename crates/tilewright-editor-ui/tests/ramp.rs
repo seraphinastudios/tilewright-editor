@@ -807,19 +807,21 @@ fn refusals_carry_their_codes_and_messages_and_leave_nothing_prepared() {
 }
 
 #[test]
-fn the_check_refuses_a_ramp_whose_tiles_touch_only_at_corners() {
+fn the_check_refuses_a_ramp_whose_tiles_are_not_all_side_joined() {
     let (_dir, mut session) = fixture_with(|root| {
         set_heights(root, |_| 0);
         movement(root, 1);
     });
-    // Radius 0 on a diagonal: no side edge joins two of its tiles, so the
-    // check could pass any steepness. It is refused, in both directions.
+    // Radius 0 off an axis: some hops are diagonal, with no side edge to
+    // check, so the check could pass any steepness. It is refused, in both
+    // directions, also where other hops share a side ((0, 0) to (3, 1)).
     for ramp in [
         ramp_of([0, 0], [10, 10], 0, (0, 16)),
         ramp_of([10, 10], [0, 0], 0, (16, 0)),
         ramp_of([0, 0], [2, 4], 0, (0, 7)),
         ramp_of([2, 4], [0, 0], 0, (7, 0)),
         ramp_of([3, 3], [4, 4], 0, (0, 1)),
+        ramp_of([0, 0], [3, 1], 0, (0, 9)),
     ] {
         let error = session
             .dry_run(action(&session, ramp, true), |_| ())
@@ -827,7 +829,7 @@ fn the_check_refuses_a_ramp_whose_tiles_touch_only_at_corners() {
         assert_eq!(error.code(), RefusalCode::TargetUnsupported, "{ramp:?}");
         assert_eq!(
             error.message(),
-            "the walkable check refused: with radius 0 the ramp's tiles touch only at their corners, so no side step joins them and its slope cannot be checked; use a radius of at least 1",
+            "the walkable check refused: with radius 0 the ramp's tiles are not all joined through side neighbours, so a side step cannot cross every hop and its slope cannot be checked; use a radius of at least 1",
         );
         // Without the check, the rule alone draws it.
         assert!(plan(&session, ramp, false).is_ok(), "{ramp:?}");
