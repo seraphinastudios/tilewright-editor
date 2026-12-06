@@ -101,7 +101,7 @@ fn f_reaches_smooth_after_flatten_and_goes_on_to_ramp_and_the_steps_do_nothing()
             (SculptTool::Flatten, "Sculpt: Flatten  F".to_owned()),
             (SculptTool::Smooth, "Sculpt: Smooth  F".to_owned()),
             (SculptTool::Ramp, "Sculpt: Ramp  F".to_owned()),
-            (SculptTool::Cliff, "Sculpt: Cliff drop 8  F".to_owned()),
+            (SculptTool::Cliff, "Sculpt: Cliff  F".to_owned()),
             (SculptTool::Raise, "Sculpt: Raise by 8  F".to_owned()),
         ]
     );

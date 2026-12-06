@@ -830,37 +830,33 @@ fn the_guides_hand_test_reads_as_written() {
     );
     // 8.
     route(&mut app, &key(Keycode::F)).unwrap();
-    let texts = sidebar_texts(&mut app);
-    assert!(texts.contains(&"Sculpt: Cliff drop 8  F".to_owned()));
-    acknowledge_ui(&mut app);
-    drag(&mut app, [1, 4], &[[6, 4]]);
-    let radius = "a cliff needs a radius of at least 1 so both shelves are drawn";
-    assert_eq!(
-        app.status_label(),
-        format!(
-            "Cliff from (1, 4) to (6, 4), top 0, bottom -8, low side left of the drag, radius 0 refused: {radius}"
-        )
-    );
-    assert!(release(&mut app, [6, 4]).unwrap_err().contains(radius));
-    route(&mut app, &key(Keycode::RightBracket)).unwrap();
-    acknowledge_ui(&mut app);
-    drag(&mut app, [1, 4], &[[6, 4]]);
-    assert_eq!(
-        marked(&mut app),
-        (1..=6).map(|x| [x, 3]).collect::<BTreeSet<_>>()
-    );
-    assert_eq!(
-        app.status_label(),
-        "Cliff from (1, 4) to (6, 4), top 0, bottom -8, low side left of the drag, radius 1, 6 to change; release to apply."
-    );
-    release(&mut app, [6, 4]).unwrap();
-    assert_eq!(height(&app, 3, 3), -8);
-    assert_eq!(height(&app, 3, 5), 0);
+    assert!(sidebar_texts(&mut app).contains(&"Sculpt: Cliff  F".to_owned()));
     route(&mut app, &key(Keycode::I)).unwrap();
     assert_eq!(
         app.tools.cliff_drop(),
         tilewright_editor_ui::cliff::Side::Right
     );
+    acknowledge_ui(&mut app);
+    drag(&mut app, [1, 1], &[[1, 3]]);
+    let radius = "a cliff needs a radius of at least 1 so both shelves are drawn";
+    assert_eq!(
+        app.status_label(),
+        format!(
+            "Cliff from (1, 1) to (1, 3), top 8, bottom 0, low side right of the drag, radius 0 refused: {radius}"
+        )
+    );
+    assert!(release(&mut app, [1, 3]).unwrap_err().contains(radius));
+    route(&mut app, &key(Keycode::RightBracket)).unwrap();
+    acknowledge_ui(&mut app);
+    drag(&mut app, [1, 1], &[[1, 3]]);
+    assert_eq!(marked(&mut app), BTreeSet::from([[2, 1], [2, 2], [2, 3]]));
+    assert_eq!(
+        app.status_label(),
+        "Cliff from (1, 1) to (1, 3), top 8, bottom 0, low side right of the drag, radius 1, 3 to change; release to apply."
+    );
+    release(&mut app, [1, 3]).unwrap();
+    assert_eq!(height(&app, 2, 2), 8);
+    assert_eq!(height(&app, 0, 2), 0);
     route(&mut app, &key(Keycode::F)).unwrap();
     assert_eq!(app.tools.sculpt_tool(), SculptTool::Raise);
     assert!(app.tools.heights_visible());

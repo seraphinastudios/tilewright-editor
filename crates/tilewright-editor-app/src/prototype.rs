@@ -400,9 +400,9 @@ struct LinePreview {
     to: [i64; 2],
     radius: u16,
     shape: LineShape,
-    /// A ramp's end height, sampled at the far end now, or the sample's
-    /// refusal; `None` for a cliff.
-    to_height: Option<std::result::Result<i32, String>>,
+    /// A ramp's end height, sampled at the far end now, or a cliff's
+    /// bottom, sampled just across the line; or why there is none.
+    far_height: std::result::Result<i32, String>,
     /// The cells the release changes, or the refusal.
     plan: std::result::Result<Vec<[i64; 2]>, String>,
     /// The changes whose tiles this view does not draw.
@@ -439,26 +439,32 @@ impl LinePreview {
                 } else {
                     ""
                 };
-                match &self.to_height {
-                    Some(Ok(to_height)) => format!(
+                match &self.far_height {
+                    Ok(to_height) => format!(
                         "{head} to ({tx}, {ty}) at {to_height}, radius {}{walkable}",
                         self.radius
                     ),
                     _ => format!("{head} to ({tx}, {ty})"),
                 }
             }
-            LineShape::Cliff { top, bottom, drop } => {
+            LineShape::Cliff { top, drop } => {
                 if point {
                     return format!(
-                        "Cliff from ({fx}, {fy}), top {top}, bottom {bottom}, low side {}: drag along its edge, then release.",
+                        "Cliff from ({fx}, {fy}), top {top}, low side {}: drag along its edge, then release.",
                         side_words(drop)
                     );
                 }
-                format!(
-                    "Cliff from ({fx}, {fy}) to ({tx}, {ty}), top {top}, bottom {bottom}, low side {}, radius {}",
-                    side_words(drop),
-                    self.radius
-                )
+                match &self.far_height {
+                    Ok(bottom) => format!(
+                        "Cliff from ({fx}, {fy}) to ({tx}, {ty}), top {top}, bottom {bottom}, low side {}, radius {}",
+                        side_words(drop),
+                        self.radius
+                    ),
+                    Err(_) => format!(
+                        "Cliff from ({fx}, {fy}) to ({tx}, {ty}), top {top}, low side {}",
+                        side_words(drop)
+                    ),
+                }
             }
         };
         match &self.plan {
@@ -2281,67 +2287,43 @@ impl Application {
         let line = self.tools.line_stroke()?;
         let world = self.session.history().document().world();
         let catalog = self.session.catalog();
-        if line.is_point() {
-            // The release would be refused in the tool's own words.
-            return Some(LinePreview {
-                from: line.from(),
-                to: line.to(),
-                radius: line.radius(),
-                shape: line.shape(),
-                to_height: None,
-                plan: Err(line.point_refusal().to_owned()),
-                undrawn: 0,
-            });
-        }
-        let (to_height, plan) = match line.shape() {
-            LineShape::Ramp {
-                from_height,
-                check_walkable,
-            } => {
-                let to_height = line_stroke::sample(
-                    world,
-                    catalog,
+        // A ramp's end height or a cliff's bottom, sampled as the release
+        // samples it; on the pressed tile, the tool's own refusal.
+        let far_height = line.far_height(world, catalog);
+        let plan = far_height.clone().and_then(|far| {
+            match line.shape() {
+                LineShape::Ramp {
+                    from_height,
+                    check_walkable,
+                } => self.session.ramp_changes(
                     line.plane(),
                     line.layer(),
-                    line.to(),
-                    line_stroke::Sample::RampEnd,
-                );
-                let plan = to_height.clone().and_then(|to_height| {
-                    let ramp = tilewright_editor_ui::ramp::Ramp {
+                    &tilewright_editor_ui::ramp::Ramp {
                         from: line.from(),
                         to: line.to(),
                         radius: line.radius(),
                         from_height,
-                        to_height,
-                    };
-                    self.session
-                        .ramp_changes(
-                            line.plane(),
-                            line.layer(),
-                            &ramp,
-                            check_walkable,
-                            line.expected(),
-                        )
-                        .map_err(|error| error.message().to_owned())
-                });
-                (Some(to_height), plan)
+                        to_height: far,
+                    },
+                    check_walkable,
+                    line.expected(),
+                ),
+                LineShape::Cliff { top, drop } => self.session.cliff_changes(
+                    line.plane(),
+                    line.layer(),
+                    &tilewright_editor_ui::cliff::Cliff {
+                        from: line.from(),
+                        to: line.to(),
+                        radius: line.radius(),
+                        drop,
+                        top,
+                        bottom: far,
+                    },
+                    line.expected(),
+                ),
             }
-            LineShape::Cliff { top, bottom, drop } => {
-                let cliff = tilewright_editor_ui::cliff::Cliff {
-                    from: line.from(),
-                    to: line.to(),
-                    radius: line.radius(),
-                    drop,
-                    top,
-                    bottom,
-                };
-                let plan = self
-                    .session
-                    .cliff_changes(line.plane(), line.layer(), &cliff, line.expected())
-                    .map_err(|error| error.message().to_owned());
-                (None, plan)
-            }
-        };
+            .map_err(|error| error.message().to_owned())
+        });
         let plan = plan.map(|changes| changes.into_iter().map(|(at, _, _)| at).collect());
         let undrawn = plan.as_ref().map_or(0, |changes: &Vec<[i64; 2]>| {
             crate::workspace_render::undrawn_cells(&self.prepared, changes).len()
@@ -2351,7 +2333,7 @@ impl Application {
             to: line.to(),
             radius: line.radius(),
             shape: line.shape(),
-            to_height,
+            far_height,
             plan,
             undrawn,
         })
@@ -2869,9 +2851,9 @@ impl Application {
                 self.tools.sculpt_tool() == tool,
             ));
         }
-        // Flatten sets one height, smooth has one strength and a ramp
-        // samples both its heights: the steps are dimmed for them and do
-        // nothing. For a cliff the step is its drop.
+        // Flatten sets one height, smooth has one strength, and a ramp and
+        // a cliff sample both their heights: the steps are dimmed for them
+        // and do nothing.
         let stepped = self.tools.sculpt_tool().stepped();
         for step in tools::SCULPT_STEPS {
             rows.push((
@@ -4703,9 +4685,7 @@ impl Application {
                 (SculptTool::Flatten, _) => "Sculpt: Flatten  F".to_owned(),
                 (SculptTool::Smooth, _) => "Sculpt: Smooth  F".to_owned(),
                 (SculptTool::Ramp, _) => "Sculpt: Ramp  F".to_owned(),
-                (SculptTool::Cliff, _) => {
-                    format!("Sculpt: Cliff drop {}  F", self.tools.sculpt_step())
-                }
+                (SculptTool::Cliff, _) => "Sculpt: Cliff  F".to_owned(),
                 _ => format!(
                     "Sculpt: {} by {}  F",
                     if tool == SculptTool::Lower {
@@ -5134,8 +5114,7 @@ impl Application {
             }
             SessionPhase::Ready if self.cliff_chosen() => {
                 return format!(
-                    "Ready. Drag along the cliff's top edge; it drops {} on the {} (I switches).",
-                    self.tools.sculpt_step(),
+                    "Ready. Drag along the cliff's top edge; it drops to the ground just across it on the {} (I switches).",
                     side_words(self.tools.cliff_drop())
                 );
             }
@@ -7693,8 +7672,8 @@ fn native_key(app: &mut Application, key: Keycode) -> Result<()> {
         Keycode::F if app.tools.mode() == ToolMode::Sculpt => {
             app.control(Control::SculptTool(app.tools.sculpt_tool().next()))
         }
-        // Flatten sets one height, smooth has one strength and a ramp
-        // samples both heights: the step keys do nothing for them.
+        // Flatten sets one height, smooth has one strength, and a ramp and
+        // a cliff sample both heights: the step keys do nothing for them.
         Keycode::_1 | Keycode::_8
             if app.tools.mode() == ToolMode::Sculpt && !app.tools.sculpt_tool().stepped() =>
         {
@@ -8050,7 +8029,7 @@ fn line_frame(preview: &LinePreview) -> serde_json::Value {
         } => {
             record["tool"] = "ramp".into();
             record["from_height"] = from_height.into();
-            if let Some(Ok(to_height)) = &preview.to_height {
+            if let Ok(to_height) = &preview.far_height {
                 record["to_height"] = (*to_height).into();
             }
             // Only when checked, so every other record keeps its shape.
@@ -8058,10 +8037,12 @@ fn line_frame(preview: &LinePreview) -> serde_json::Value {
                 record["check_walkable"] = true.into();
             }
         }
-        LineShape::Cliff { top, bottom, drop } => {
+        LineShape::Cliff { top, drop } => {
             record["tool"] = "cliff".into();
             record["top"] = top.into();
-            record["bottom"] = bottom.into();
+            if let Ok(bottom) = &preview.far_height {
+                record["bottom"] = (*bottom).into();
+            }
             record["drop"] = drop.name().into();
         }
     }

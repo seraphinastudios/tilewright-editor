@@ -7,8 +7,8 @@
 //! drag previews with the sculpt marks exactly the cells the engine's plan
 //! changes, and the release is one saved `ramp_heights` (its end height
 //! sampled there, Keep walkable as `check_walkable`) or `cliff_heights`
-//! (its top sampled at the press, its bottom the step below, its low side
-//! chosen with I) that undoes as one step. Keep walkable reads "not for
+//! (its top sampled at the press, its bottom just across the line on the
+//! low side chosen with I) that undoes as one step. Keep walkable reads "not for
 //! Cliff" while Cliff is chosen and J changes nothing; presses without a
 //! height in the range, too steep ramps and steps drawn as cliffs are
 //! refused in words. Every world is a temporary copy of the MIT neutral
@@ -200,7 +200,7 @@ fn f_cycles_through_all_six_tools_and_each_shows_its_rows() {
             (SculptTool::Flatten, "Sculpt: Flatten  F".to_owned()),
             (SculptTool::Smooth, "Sculpt: Smooth  F".to_owned()),
             (SculptTool::Ramp, "Sculpt: Ramp  F".to_owned()),
-            (SculptTool::Cliff, "Sculpt: Cliff drop 8  F".to_owned()),
+            (SculptTool::Cliff, "Sculpt: Cliff  F".to_owned()),
             (SculptTool::Raise, "Sculpt: Raise by 8  F".to_owned()),
         ]
     );
@@ -228,14 +228,15 @@ fn f_cycles_through_all_six_tools_and_each_shows_its_rows() {
     assert_eq!(row(&mut app, "Low side: left of the drag  I"), None);
     route(&mut app, &key(Keycode::I)).unwrap();
     assert_eq!(app.tools.cliff_drop(), Side::Left);
-    // A cliff's drop is the step, and I chooses its low side.
+    // A cliff samples both its heights too: the steps are dimmed, and I
+    // chooses its low side.
     route(&mut app, &key(Keycode::F)).unwrap();
     assert_eq!(app.tools.sculpt_tool(), SculptTool::Cliff);
     assert_eq!(
         app.status_label(),
-        "Ready. Drag along the cliff's top edge; it drops 8 on the left of the drag (I switches)."
+        "Ready. Drag along the cliff's top edge; it drops to the ground just across it on the left of the drag (I switches)."
     );
-    assert_eq!(row(&mut app, "Step 8  8"), Some((true, true)));
+    assert_eq!(row(&mut app, "Step 8  8"), Some((false, true)));
     assert_eq!(
         row(&mut app, "Low side: left of the drag  I"),
         Some((true, true))
@@ -247,10 +248,11 @@ fn f_cycles_through_all_six_tools_and_each_shows_its_rows() {
         Some((true, true))
     );
     route(&mut app, &key(Keycode::_1)).unwrap();
-    assert_eq!(pinned(&mut app), "Sculpt: Cliff drop 1  F");
+    assert_eq!(app.tools.sculpt_step(), 8);
+    assert_eq!(pinned(&mut app), "Sculpt: Cliff  F");
     assert_eq!(
         app.status_label(),
-        "Ready. Drag along the cliff's top edge; it drops 1 on the right of the drag (I switches)."
+        "Ready. Drag along the cliff's top edge; it drops to the ground just across it on the right of the drag (I switches)."
     );
     // The side is kept across tools and modes; I is Cliff's alone.
     route(&mut app, &key(Keycode::F)).unwrap();
@@ -390,9 +392,16 @@ fn keep_walkable_checks_a_ramp_and_refuses_one_too_steep_in_the_engines_words() 
 
 #[test]
 #[allow(clippy::too_many_lines)]
-fn a_cliff_drops_the_step_on_the_chosen_side_and_keep_walkable_is_not_for_it() {
+fn a_cliff_drops_to_the_ground_sampled_across_the_line_and_keep_walkable_is_not_for_it() {
+    // Rows 0 to 2 at 0, row 3 at -1 and the rows below at -8, under steps
+    // of at most 2.
+    let ground = |y: i64| match y {
+        ..=2 => 0,
+        3 => -1,
+        _ => -8,
+    };
     let (temporary, mut app) = tool_application(SculptTool::Cliff, |root| {
-        sloped(root);
+        heights(root, -16, 16, |_, y| ground(y));
         movement(root, 2);
     });
     let chunk = temporary
@@ -416,36 +425,50 @@ fn a_cliff_drops_the_step_on_the_chosen_side_and_keep_walkable_is_not_for_it() {
         WALKABLE_NOT_FOR_CLIFF
     );
     assert!(app.tools.keep_walkable());
-    // Step 1 is a step under max_step 2: refused in the engine's words.
+    // Drawn toward growing x from (1, 2), its left is (1, 1), level with
+    // the top: not lower, refused in the tool's words before the release.
     acknowledge_ui(&mut app);
-    drag(&mut app, [1, 3], &[[6, 3]]);
-    let reason = "a cliff drop of 1 (top -2, bottom -3) is at most the profile's movement.max_step 2, so it can be walked: that is a step; use Flatten";
+    drag(&mut app, [1, 2], &[[6, 2]]);
+    let words = "The low side is not lower than the top edge: tile (1, 1), just across the line, stands at 0 and the top at 0. Lower it first, or use Flatten.";
+    assert_eq!(
+        app.status_label(),
+        format!("Cliff from (1, 2) to (6, 2), top 0, low side left of the drag refused: {words}")
+    );
+    assert!(marked(&mut app).is_empty());
+    assert_eq!(release(&mut app, [6, 2]).unwrap_err(), words);
+    // Its right is (1, 3), at -1: a drop of 1 is a step under max_step 2,
+    // refused in the engine's words.
+    route(&mut app, &key(Keycode::I)).unwrap();
+    acknowledge_ui(&mut app);
+    drag(&mut app, [1, 2], &[[6, 2]]);
+    let reason = "a cliff drop of 1 (top 0, bottom -1) is at most the profile's movement.max_step 2, so it can be walked: that is a step; use Flatten";
     assert_eq!(
         app.status_label(),
         format!(
-            "Cliff from (1, 3) to (6, 3), top -2, bottom -3, low side left of the drag, radius 1 refused: {reason}"
+            "Cliff from (1, 2) to (6, 2), top 0, bottom -1, low side right of the drag, radius 1 refused: {reason}"
         )
     );
-    let error = release(&mut app, [6, 3]).unwrap_err();
+    let error = release(&mut app, [6, 2]).unwrap_err();
     assert!(error.contains(reason), "{error}");
     assert_eq!(app.session.history().depths(), (0, 0));
-    // Step 8: drawn toward growing x, its left is row 2, up the screen.
-    route(&mut app, &key(Keycode::_8)).unwrap();
+    // From (1, 3), at -1, its right is (1, 4), at -8: a cliff of 7.
     acknowledge_ui(&mut app);
     let before = super::fixtures::revision(&app.session);
     drag(&mut app, [1, 3], &[]);
     assert_eq!(
         app.status_label(),
-        "Cliff from (1, 3), top -2, bottom -10, low side left of the drag: drag along its edge, then release."
+        "Cliff from (1, 3), top -1, low side right of the drag: drag along its edge, then release."
     );
     // Keys while dragging change nothing: the side is fixed at the press.
     route(&mut app, &key(Keycode::I)).unwrap();
-    assert_eq!(app.tools.cliff_drop(), Side::Left);
+    assert_eq!(app.tools.cliff_drop(), Side::Right);
     motion(&mut app, &[[6, 3]]);
     let expected: BTreeMap<[i64; 2], i32> = (1..=6)
-        .flat_map(|x| [([x, 2], -10), ([x, 3], -2), ([x, 4], -2)])
-        .filter(|&([x, y], after)| i32::try_from(x - y).unwrap() != after)
+        .flat_map(|x| [([x, 2], -1), ([x, 3], -1), ([x, 4], -8)])
+        .filter(|&([_, y], after)| ground(y) != after)
+        .map(|(at, after)| (at, i32::try_from(after).unwrap()))
         .collect();
+    assert_eq!(expected.len(), 6);
     assert_eq!(engine(&app), expected);
     assert_eq!(
         marked(&mut app),
@@ -453,14 +476,12 @@ fn a_cliff_drops_the_step_on_the_chosen_side_and_keep_walkable_is_not_for_it() {
     );
     assert_eq!(
         app.status_label(),
-        format!(
-            "Cliff from (1, 3) to (6, 3), top -2, bottom -10, low side left of the drag, radius 1, {} to change; release to apply.",
-            expected.len()
-        )
+        "Cliff from (1, 3) to (6, 3), top -1, bottom -8, low side right of the drag, radius 1, 6 to change; release to apply."
     );
+    let frame = Application::sculpt_frame(&app).unwrap();
     assert_eq!(
-        Application::sculpt_frame(&app).unwrap()["drop"],
-        json!("left")
+        (&frame["top"], &frame["bottom"], &frame["drop"]),
+        (&json!(-1), &json!(-8), &json!("right"))
     );
     release(&mut app, [6, 3]).unwrap();
     assert_eq!(
@@ -471,34 +492,71 @@ fn a_cliff_drops_the_step_on_the_chosen_side_and_keep_walkable_is_not_for_it() {
             from: [1, 3],
             to: [6, 3],
             radius: 1,
-            drop: Side::Left,
-            top: -2,
-            bottom: -10,
+            drop: Side::Right,
+            top: -1,
+            bottom: -8,
             expected: before,
         }
     );
     assert_eq!(saved(&app), expected);
-    assert_eq!([height(&app, 3, 2), height(&app, 3, 3)], [-10, -2]);
+    assert_eq!([height(&app, 3, 2), height(&app, 3, 4)], [-1, -8]);
     assert_eq!(app.session.history().depths(), (1, 0));
     route(&mut app, &key(Keycode::Z)).unwrap();
     assert_eq!(fs::read(&chunk).unwrap(), original);
-    // The other side, chosen between gestures: row 4 drops.
+    // The left side, drawn back toward smaller x from (6, 3): its left is
+    // (6, 4), down the screen, at -8.
     route(&mut app, &key(Keycode::I)).unwrap();
-    assert_eq!(app.tools.cliff_drop(), Side::Right);
+    assert_eq!(app.tools.cliff_drop(), Side::Left);
     acknowledge_ui(&mut app);
-    drag(&mut app, [1, 3], &[[6, 3]]);
-    release(&mut app, [6, 3]).unwrap();
+    drag(&mut app, [6, 3], &[[1, 3]]);
+    release(&mut app, [1, 3]).unwrap();
     assert!(matches!(
         accepted(&app),
         Action::CliffHeights {
-            drop: Side::Right,
+            drop: Side::Left,
+            top: -1,
+            bottom: -8,
             ..
         }
     ));
-    assert_eq!([height(&app, 3, 2), height(&app, 3, 4)], [-2, -10]);
+    assert_eq!([height(&app, 3, 2), height(&app, 3, 4)], [-1, -8]);
     // Back on another tool, the toggle is J's again, as it was.
     route(&mut app, &key(Keycode::F)).unwrap();
     assert_eq!(row(&mut app, "Keep walkable: on  J"), Some((true, true)));
+}
+
+#[test]
+fn a_cliffs_low_side_without_a_height_in_the_range_is_refused_before_release() {
+    // A view over chunk 0_0 and the chunk 1_0 that does not exist; (30, 2)
+    // stands at 30, outside the range -8 to 8.
+    let (_temporary, mut app) = tool_application(SculptTool::Cliff, |root| {
+        heights(root, -8, 8, |x, y| if [x, y] == [30, 2] { 30 } else { 0 });
+        edit_json(root, "preview.jsonc", |catalog| {
+            catalog["view"]["bounds"] = json!([28, 0, 8, 6]);
+        });
+    });
+    // Drawn down from (31, 1), its left is (32, 1), without a chunk.
+    drag(&mut app, [31, 1], &[[31, 4]]);
+    let words =
+        "Cliff needs ground just across the line on its low side: tile (32, 1) has no map chunk.";
+    assert_eq!(
+        app.status_label(),
+        format!("Cliff from (31, 1) to (31, 4), top 0, low side left of the drag refused: {words}")
+    );
+    assert!(marked(&mut app).is_empty());
+    assert_eq!(release(&mut app, [31, 4]).unwrap_err(), words);
+    // Drawn down from (31, 2), its right is (30, 2), at 30.
+    route(&mut app, &key(Keycode::I)).unwrap();
+    acknowledge_ui(&mut app);
+    drag(&mut app, [31, 2], &[[31, 5]]);
+    let words = "Cliff refused: tile (30, 2), just across the line on its low side, has height 30, outside the granted range -8 to 8; draw the cliff where the low side is inside it.";
+    assert!(
+        app.status_label().ends_with(words),
+        "{}",
+        app.status_label()
+    );
+    assert_eq!(release(&mut app, [31, 5]).unwrap_err(), words);
+    assert_eq!(app.session.history().depths(), (0, 0));
 }
 
 #[test]
@@ -555,9 +613,11 @@ fn presses_and_ramp_ends_without_a_height_in_the_range_are_refused_in_words() {
 fn escape_abandons_a_ramp_or_cliff_and_nothing_is_saved() {
     for tool in [SculptTool::Ramp, SculptTool::Cliff] {
         let (_temporary, mut app) = tool_application(tool, sloped);
-        route(&mut app, &key(Keycode::_8)).unwrap();
+        // A cliff from (1, 1) to (6, 1) dropping right samples (1, 2), at
+        // -1 under the top 0.
+        route(&mut app, &key(Keycode::I)).unwrap();
         acknowledge_ui(&mut app);
-        drag(&mut app, [1, 1], &[[6, 4]]);
+        drag(&mut app, [1, 1], &[[6, 1]]);
         assert!(app.tools.stroking());
         assert!(!marked(&mut app).is_empty());
         // A running gesture owns the keyboard: F does not change the tool.

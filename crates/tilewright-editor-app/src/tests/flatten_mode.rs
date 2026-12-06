@@ -94,7 +94,7 @@ fn f_cycles_all_six_tools_and_the_steps_do_nothing_for_flatten() {
             (SculptTool::Flatten, "Sculpt: Flatten  F".to_owned()),
             (SculptTool::Smooth, "Sculpt: Smooth  F".to_owned()),
             (SculptTool::Ramp, "Sculpt: Ramp  F".to_owned()),
-            (SculptTool::Cliff, "Sculpt: Cliff drop 8  F".to_owned()),
+            (SculptTool::Cliff, "Sculpt: Cliff  F".to_owned()),
             (SculptTool::Raise, "Sculpt: Raise by 8  F".to_owned()),
         ]
     );

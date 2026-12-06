@@ -48,7 +48,7 @@ pub enum ToolMode {
 /// Ramp and cliff take only the press and the release
 /// ([`crate::line_stroke`]): a ramp is a `ramp_heights` between the
 /// heights under them, a cliff a `cliff_heights` from the height under the
-/// press down by the step, on the chosen side of the line.
+/// press down to the height just across the line on the chosen side.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum SculptTool {
     #[default]
@@ -91,12 +91,12 @@ impl SculptTool {
             Self::Cliff => Self::Raise,
         }
     }
-    /// Whether the step (1 or 8) applies: to raise and lower, and to a
-    /// cliff, whose drop it is; not to flatten, whose stroke sets one
-    /// height, nor to smooth, whose kernel has one fixed strength, nor to
-    /// a ramp, whose two heights are both sampled.
+    /// Whether the step (1 or 8) applies: to raise and lower; not to
+    /// flatten, whose stroke sets one height, nor to smooth, whose kernel
+    /// has one fixed strength, nor to a ramp or a cliff, whose two heights
+    /// are both sampled.
     pub const fn stepped(self) -> bool {
-        matches!(self, Self::Raise | Self::Lower | Self::Cliff)
+        matches!(self, Self::Raise | Self::Lower)
     }
     /// Whether a drag records only its two ends ([`crate::line_stroke`]).
     pub const fn line(self) -> bool {
@@ -689,8 +689,7 @@ impl ToolState {
     }
     /// The signed amount a raise or lower stroke records: the step,
     /// negative to lower (and for the other tools, which record a target,
-    /// a kernel or two heights instead, the step; a cliff's drop is the
-    /// step too).
+    /// a kernel or two heights instead, the step).
     pub fn sculpt_amount(&self) -> i32 {
         let step = i32::from(self.sculpt_step.0);
         match self.sculpt {
@@ -2470,8 +2469,9 @@ impl ToolState {
     /// Begin a Ramp or Cliff gesture of Sculpt mode at the inspected
     /// `cell`, with `height` the caller sampled there at the press from
     /// the committed World ([`crate::line_stroke::sample`]): a ramp's start
-    /// height, or a cliff's top. A cliff's bottom is the top less the step
-    /// and its low side the chosen one ([`Self::cliff_drop`]); a ramp
+    /// height, or a cliff's top. A cliff's low side is the chosen one
+    /// ([`Self::cliff_drop`]), and its bottom is sampled once the line has
+    /// a direction ([`crate::line_stroke::LineStroke::far_height`]); a ramp
     /// checks its slope when Keep walkable applies ([`Self::walkable_in`]).
     /// The brush radius is the corridor's. All are fixed at the press.
     pub fn begin_line_stroke(
@@ -2515,7 +2515,6 @@ impl ToolState {
         } else {
             LineShape::Cliff {
                 top: height,
-                bottom: height - i32::from(self.sculpt_step.0),
                 drop: self.cliff_drop.0,
             }
         };

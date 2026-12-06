@@ -1488,8 +1488,19 @@ The sixth tool, Cliff (F after Ramp; F again goes back to Raise), draws a
 straight drop. Press on a tile of the cliff's top edge and drag along the
 edge to its other end: the top is the height of the pressed tile, read at
 the press from the committed World (refused as Ramp's start is), and the
-bottom is the top less the step, 1 or 8, so the step rows apply to it and
-the pinned row reads "Sculpt: Cliff drop 8  F". The low side is chosen
+bottom is the height of the ground just across the line from the pressed
+tile, on the low side, read from the committed World where the pointer
+is now and again at the release. "Just across the line" is one of the
+pressed tile's four side neighbours: of those strictly on the low side,
+the one farthest from the line, and on a 45° line, where two are equally
+far, the one farther along the drag ([ADR
+0017](../decisions/0017-cliff.md), amendment). Dragged to the right from
+(2, 2) that is (2, 1) for "left" and (2, 3) for "right"; dragged down and
+to the right to (5, 5), (3, 2) and (2, 3). So lower the ground on the low
+side first (Lower, or Flatten) and draw the cliff along its edge; the
+drop is whatever lies between the two. Both heights are sampled, so the
+step rows are dimmed and keys 1 and 8 do nothing for it, and the pinned
+row reads "Sculpt: Cliff  F". The low side is chosen
 before the drag with the row "Low side: left of the drag  I" (or I),
 which switches to "right of the drag" and back; it is kept across tools
 and modes. Left and right are seen from the press looking toward the
@@ -1502,13 +1513,22 @@ corridor between the two ends on the low side becomes the bottom and
 every other one, those on the line included, the top. The brush's radius
 is the cliff's, and must be at least 1 ("...radius 0 refused: a cliff
 needs a radius of at least 1 so both shelves are drawn"; press `]`).
-The status line reads "Ready. Drag along the cliff's top edge; it drops 8
-on the left of the drag (I switches)." When the World profile has
-movement limits and the drop is at most `movement.max_step`, the edge can
-be walked, so it is not a cliff: the status line gives the engine's
-refusal ("... refused: a cliff drop of 1 (top -2, bottom -3) is at most
-the profile's movement.max_step 2, so it can be walked: that is a step;
-use Flatten"), and a larger step draws it. Each drag draws one straight
+The status line reads "Ready. Drag along the cliff's top edge; it drops
+to the ground just across it on the left of the drag (I switches)." A
+low side tile without a map chunk, or with a height outside the granted
+range, is refused before the release, as Flatten's start tile is ("Cliff
+needs ground just across the line on its low side: tile (32, 1) has no
+map chunk.", "Cliff refused: tile (30, 2), just across the line on its
+low side, has height 30, outside the granted range -8 to 8; draw the
+cliff where the low side is inside it."), and so is a low side that is
+not lower than the top ("The low side is not lower than the top edge:
+tile (1, 1), just across the line, stands at 0 and the top at 0. Lower it
+first, or use Flatten."). When the World profile has movement limits and
+the sampled drop is at most `movement.max_step`, the edge can be walked,
+so it is not a cliff: the status line gives the engine's refusal ("...
+refused: a cliff drop of 1 (top 0, bottom -1) is at most the profile's
+movement.max_step 2, so it can be walked: that is a step; use Flatten").
+Each drag draws one straight
 segment: a longer or turning cliff is several drags, each continued from
 the last one's end ([ADR 0017](../decisions/0017-cliff.md), "Continuing a
 cliff", says where the joins are exact).
@@ -1516,8 +1536,8 @@ cliff", says where the joins are exact).
 A Ramp or Cliff drag shows its preview like the other tools (below), and
 its status line says what the release would record: "Ramp from (1, 1) at
 8 to (6, 1) at 0, radius 0, 4 to change; release to apply.", or "Cliff
-from (1, 4) to (6, 4), top 0, bottom -8, low side left of the drag,
-radius 1, 6 to change; release to apply." Before the pointer leaves the
+from (1, 1) to (1, 3), top 8, bottom 0, low side right of the drag,
+radius 1, 3 to change; release to apply." Before the pointer leaves the
 pressed tile it says what to do next ("Ramp from (1, 1) at 8: drag to
 where it ends, then release."), and a release there saves nothing ("A
 ramp needs two tiles: press where it starts and release where it ends;
@@ -1638,7 +1658,7 @@ only where unchanged tiles beside the edit anchor it
 ([ADR 0017](../decisions/0017-cliff.md), "After a cliff").
 
 Sculpt mode's keys, while no drag runs: F cycles Raise, Lower, Flatten,
-Smooth, Ramp and Cliff; 1 and 8 choose the step (Raise, Lower and Cliff);
+Smooth, Ramp and Cliff; 1 and 8 choose the step (Raise and Lower);
 I switches Cliff's low side; J turns Keep walkable on or off (not for
 Cliff); `[`, `]` and B size and shape the brush; H hides the tint. A
 running drag owns the keyboard: Esc abandons it and every other key is
@@ -1693,17 +1713,19 @@ heights as in the [Heights](#heights) hand test):
    button: (2, 1) to (5, 1) are marked, and the status line reads "Ramp
    from (1, 1) at 8 to (6, 1) at 0, radius 0, 4 to change; release to
    apply." Release: row 1 reads 8, 6, 5, 3, 2, 0 from (1, 1) to (6, 1).
-8. Press F (the pinned row reads "Sculpt: Cliff drop 8  F" and the row
-   "Low side: left of the drag  I" shows). Press on (1, 4) and drag to
-   (6, 4): the status line ends "radius 0 refused: a cliff needs a radius
-   of at least 1 so both shelves are drawn", and the release saves
-   nothing. Press `]` (3x3) and drag again: the six tiles (1, 3) to
-   (6, 3), up the screen, left of the drag, are marked, and the status
-   line reads "Cliff from (1, 4) to (6, 4), top 0, bottom -8, low side
-   left of the drag, radius 1, 6 to change; release to apply." Release:
-   (3, 3) reads -8 and (3, 5) still 0. Press I for the right side next
-   time, then F to go back to Raise, then T: the tint goes off again, as
-   it was before U.
+8. Press F (the pinned row reads "Sculpt: Cliff  F" and the row "Low
+   side: left of the drag  I" shows), then I ("right of the drag"). Press
+   on (1, 1), height 8, and drag down to (1, 3): the ground just across
+   the line on the right is (0, 1), at 0, and the status line ends "top
+   8, bottom 0, low side right of the drag, radius 0 refused: a cliff
+   needs a radius of at least 1 so both shelves are drawn"; the release
+   saves nothing. Press `]` (3x3) and drag again: (2, 1), (2, 2) and
+   (2, 3), on the top side, are marked (column 0 is already at the
+   bottom), and the status line reads "Cliff from (1, 1) to (1, 3), top
+   8, bottom 0, low side right of the drag, radius 1, 3 to change;
+   release to apply." Release: (2, 2) reads 8 and (0, 2) still 0. Press F
+   to go back to Raise, then T: the tint goes off again, as it was before
+   U.
 
 ### Zones
 

@@ -13,9 +13,11 @@
 //! The heights are sampled from the committed World, as Flatten samples
 //! its target ([`crate::sculpt::flatten_target`]): a Ramp's start height
 //! at the press and its end height at the release; a Cliff's top at the
-//! press, with its bottom the top less the sculpt step. A tile without a
-//! map chunk, or with a height outside the granted range, gives no sample
-//! and the gesture is refused in words.
+//! press, and its bottom at the tile just across the line on its low side
+//! ([`across`]) once the line has a direction. A tile without a map
+//! chunk, or with a height outside the granted range, gives no sample and
+//! the gesture is refused in words, as is a cliff whose low side is not
+//! lower than its top.
 use tilewright_editor_preview::PreviewCatalog;
 use tilewright_source::World;
 
@@ -32,9 +34,10 @@ pub enum LineShape {
         from_height: i32,
         check_walkable: bool,
     },
-    /// A cliff with shelves at `top`, sampled at the press, and `bottom`,
-    /// the low side being `drop`.
-    Cliff { top: i32, bottom: i32, drop: Side },
+    /// A cliff with its top shelf at `top`, sampled at the press, its
+    /// low side being `drop`; its bottom is sampled just across the line
+    /// ([`across`]) once the line has a direction.
+    Cliff { top: i32, drop: Side },
 }
 
 /// One Ramp or Cliff gesture from press to release: where it started and
@@ -130,12 +133,57 @@ impl LineStroke {
             }
         }
     }
-    /// The action the release records in `world`: the ramp, its end
-    /// height sampled now, or the cliff.
+    /// The height the release samples now from `world`, the committed
+    /// World: a ramp's `to_height`, at the far end, or a cliff's `bottom`,
+    /// at the tile just across the line from the pressed tile on its low
+    /// side ([`across`]).
     ///
     /// # Errors
-    /// A ramp's end sample refused, in words.
+    /// In words: the gesture is still on the pressed tile; the sampled
+    /// tile has no chunk or a height outside the range ([`sample`]); a
+    /// cliff's low side is not lower than its top.
+    pub fn far_height(&self, world: &World, catalog: &PreviewCatalog) -> Result<i32, String> {
+        if self.is_point() {
+            return Err(self.point_refusal().into());
+        }
+        match self.shape {
+            LineShape::Ramp { .. } => sample(
+                world,
+                catalog,
+                &self.plane,
+                self.layer,
+                self.to,
+                Sample::RampEnd,
+            ),
+            LineShape::Cliff { top, drop } => {
+                let at = across(self.from, self.to, drop)
+                    .ok_or_else(|| self.point_refusal().to_owned())?;
+                let bottom = sample(
+                    world,
+                    catalog,
+                    &self.plane,
+                    self.layer,
+                    at,
+                    Sample::CliffLow,
+                )?;
+                if bottom >= top {
+                    let [x, y] = at;
+                    return Err(format!(
+                        "The low side is not lower than the top edge: tile ({x}, {y}), just across the line, stands at {bottom} and the top at {top}. Lower it first, or use Flatten."
+                    ));
+                }
+                Ok(bottom)
+            }
+        }
+    }
+    /// The action the release records in `world`: the ramp with its end
+    /// height, or the cliff with its bottom, sampled now
+    /// ([`Self::far_height`]).
+    ///
+    /// # Errors
+    /// The sample refused, in words.
     pub fn action(&self, world: &World, catalog: &PreviewCatalog) -> Result<Action, String> {
+        let far = self.far_height(world, catalog)?;
         Ok(match self.shape {
             LineShape::Ramp {
                 from_height,
@@ -147,18 +195,11 @@ impl LineStroke {
                 to: self.to,
                 radius: self.radius,
                 from_height,
-                to_height: sample(
-                    world,
-                    catalog,
-                    &self.plane,
-                    self.layer,
-                    self.to,
-                    Sample::RampEnd,
-                )?,
+                to_height: far,
                 check_walkable,
                 expected: self.expected,
             },
-            LineShape::Cliff { top, bottom, drop } => Action::CliffHeights {
+            LineShape::Cliff { top, drop } => Action::CliffHeights {
                 plane: self.plane.clone(),
                 layer: self.layer,
                 from: self.from,
@@ -166,11 +207,45 @@ impl LineStroke {
                 radius: self.radius,
                 drop,
                 top,
-                bottom,
+                bottom: far,
                 expected: self.expected,
             },
         })
     }
+}
+
+/// The tile just across a cliff's line from its pressed tile `from`, on
+/// the low side `drop`, for the line from `from` toward `to` (frozen for
+/// the desktop's Cliff tool; `decisions/0017-cliff.md`, amendment): of
+/// the four side neighbours of `from`, those strictly on the `drop` side
+/// by [`crate::cliff::low`]'s sign of `cross(to − from, n − from)`; of
+/// those, the one farthest from the line (the largest `|cross|`); and of
+/// a tie, which only a 45° line has, the one farther along the line
+/// toward `to` (the larger `(n − from)·(to − from)`). The two tied
+/// neighbours of a 45° line always differ there, so the rule picks
+/// exactly one tile for every line. `None` when `from` is `to` (no line)
+/// or a neighbour would leave the `i64` range.
+#[must_use]
+pub fn across(from: [i64; 2], to: [i64; 2], drop: Side) -> Option<[i64; 2]> {
+    let dx = i128::from(to[0]) - i128::from(from[0]);
+    let dy = i128::from(to[1]) - i128::from(from[1]);
+    if dx == 0 && dy == 0 {
+        return None;
+    }
+    [[0_i64, -1], [1, 0], [0, 1], [-1, 0]]
+        .into_iter()
+        .filter_map(|[nx, ny]| {
+            let cross = dx * i128::from(ny) - dy * i128::from(nx);
+            let low = match drop {
+                Side::Left => cross < 0,
+                Side::Right => cross > 0,
+            };
+            let along = dx * i128::from(nx) + dy * i128::from(ny);
+            let tile = [from[0].checked_add(nx)?, from[1].checked_add(ny)?];
+            low.then_some((cross.abs(), along, tile))
+        })
+        .max_by_key(|&(distance, along, _)| (distance, along))
+        .map(|(_, _, tile)| tile)
 }
 
 /// The other side: what I switches a cliff's low side to.
@@ -191,6 +266,8 @@ pub enum Sample {
     RampEnd,
     /// A cliff's top, at the press.
     CliffTop,
+    /// A cliff's bottom, just across the line ([`across`]).
+    CliffLow,
 }
 
 /// The committed height of plane tile `[x, y]` of `layer` in `world`, for
@@ -216,14 +293,27 @@ pub fn sample(
         Sample::RampStart => ("Ramp", "a starting tile", "start"),
         Sample::RampEnd => ("Ramp", "an end tile", "end"),
         Sample::CliffTop => ("Cliff", "a starting tile", "start"),
+        Sample::CliffLow => ("Cliff", "ground just across the line", ""),
     };
     let height = world
         .planes()
         .get(plane)
         .and_then(|found| crate::heights::cell_height(found, layer, x, y))
         .ok_or_else(|| {
-            format!("{tool} needs {tile} with ground: tile ({x}, {y}) has no map chunk.")
+            if what == Sample::CliffLow {
+                format!(
+                    "Cliff needs ground just across the line on its low side: tile ({x}, {y}) has no map chunk."
+                )
+            } else {
+                format!("{tool} needs {tile} with ground: tile ({x}, {y}) has no map chunk.")
+            }
         })?;
+    if what == Sample::CliffLow && !grant.contains(height) {
+        return Err(format!(
+            "Cliff refused: tile ({x}, {y}), just across the line on its low side, has height {height}, outside the granted range {} to {}; draw the cliff where the low side is inside it.",
+            grant.min, grant.max
+        ));
+    }
     if !grant.contains(height) {
         return Err(format!(
             "{tool} refused: tile ({x}, {y}) has height {height}, outside the granted range {} to {}; {verb} on a tile inside it.",

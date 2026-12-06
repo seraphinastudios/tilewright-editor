@@ -807,12 +807,11 @@ fn sculpt_steps_are_one_and_eight() {
     assert_eq!(SculptTool::Smooth.next(), SculptTool::Ramp);
     assert_eq!(SculptTool::Ramp.next(), SculptTool::Cliff);
     assert_eq!(SculptTool::Cliff.next(), SculptTool::Raise);
-    // The step is for raise and lower, and is a cliff's drop; flatten
-    // records a target, smooth a kernel, and a ramp two sampled heights.
+    // The step is for raise and lower; flatten records a target, smooth a
+    // kernel, and a ramp and a cliff two sampled heights.
     assert!(SculptTool::Raise.stepped() && SculptTool::Lower.stepped());
-    assert!(SculptTool::Cliff.stepped());
     assert!(!SculptTool::Flatten.stepped() && !SculptTool::Smooth.stepped());
-    assert!(!SculptTool::Ramp.stepped());
+    assert!(!SculptTool::Ramp.stepped() && !SculptTool::Cliff.stepped());
     // Only Ramp and Cliff take just their two ends.
     let lines: Vec<SculptTool> = SculptTool::ALL
         .into_iter()

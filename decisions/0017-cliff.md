@@ -254,23 +254,57 @@ below.
 
 ## Amendment, 2026-12-06: the desktop Cliff tool (pull request 6)
 
-Chosen by the implementing agent within the owner's brief, which suggested
-this gesture; the owner can revisit it.
+The owner chose, on 2026-12-06, that the desktop samples the low side for
+the drop ("Sample the low side"). The exact neighbour rule, the words and
+the rest were chosen by the implementing agent; the owner can revisit
+them.
 
 - **Gesture.** Sculpt mode's sixth tool (F after Ramp). Press on a tile of
   the top edge and release on the other end of the edge; only the two
   tiles count. The brush radius is the cliff's, so `[` and `]` set its
   width; radius 0 is refused by the engine in its own words.
-- **Heights.** `top` is the committed height of the pressed tile, read
-  once at the press as Flatten reads its target, and refused the same way
-  on a tile without a chunk or outside the granted range. `bottom` is
-  `top` less the sculpt step, 1 or 8, so the step rows apply to Cliff
-  (they are dimmed for Flatten, Smooth and Ramp). This needs no new key
-  and no second sample: the release tile lies on the line, on the top, so
-  sampling it would give no second height. A drop of 1 or 8 is what the
-  desktop draws; a deeper or other drop is an agent's `cliff_heights`, or
-  a second gesture from the new shelf. Under a `movement.max_step` of 8 or
-  more neither step draws a cliff, and the engine's step refusal says so.
+- **`top`** is the committed height of the pressed tile, read once at the
+  press as Flatten reads its target, and refused the same way on a tile
+  without a chunk or outside the granted range.
+- **`bottom`** is the committed height of the tile just across the line
+  from the pressed tile on the low side. The line has a direction only
+  once the pointer is on a second tile, so it is read for the preview
+  from the tile under the pointer, and again at the release, both from
+  the committed World. The step does not apply: the step rows are dimmed
+  for Cliff and keys 1 and 8 do nothing.
+- **Just across the line** (frozen for the desktop tool,
+  `line_stroke::across`). With `d = to − from`, take the four side
+  neighbours `n` of `from` (`from` plus (0, −1), (1, 0), (0, 1) or
+  (−1, 0)). Keep those strictly on the low side by this ADR's sign rule
+  (`cross(n) = dx·(n_y − from_y) − dy·(n_x − from_x)`, negative for
+  `"left"`, positive for `"right"`). Of those, take the one farthest from
+  the line, the largest `|cross(n)|`; and of two equally far, which only a
+  45° line has, the one farther along the line toward `to`, the larger
+  `(n − from)·d`. The two tied neighbours of a 45° line always differ
+  there (one lies at `+|dx|`, the other at `−|dx|`), so the rule picks
+  exactly one tile for every direction, and the two sides pick different
+  tiles. Worked examples from `from` (2, 2):
+
+  | `to` | `d` | `"left"` | `"right"` |
+  |---|---|---|---|
+  | (6, 2) | (4, 0) | (2, 1): `cross` −4 | (2, 3): `cross` 4 |
+  | (5, 5) | (3, 3) | (3, 2): `cross` −3, along 3; (2, 1) ties at −3 but lies at −3 along | (2, 3): `cross` 3, along 3; (1, 2) lies at −3 along |
+  | (7, 4) | (5, 2) | (2, 1): `cross` −5, ahead of (3, 2) at −2 | (2, 3): `cross` 5 |
+  | (3, 6) | (1, 4) | (3, 2): `cross` −4, ahead of (2, 1) at −1 | (1, 2): `cross` 4 |
+
+  The tile need not be one the cliff covers: it is the ground the cliff
+  drops to, read once.
+- **Refusals, before the release, in the tool's words.** That tile without
+  a chunk ("Cliff needs ground just across the line on its low side: tile
+  (32, 1) has no map chunk.") or with a height outside the granted range
+  ("Cliff refused: tile (30, 2), just across the line on its low side, has
+  height 30, outside the granted range -8 to 8; draw the cliff where the
+  low side is inside it."), as for Flatten's start tile; and a low side
+  that is not lower than the top ("The low side is not lower than the top
+  edge: tile (1, 1), just across the line, stands at 0 and the top at 0.
+  Lower it first, or use Flatten."). With `movement`, a sampled drop of at
+  most `max_step` is still the engine's step refusal ("that is a step; use
+  Flatten").
 - **Side.** `drop` is chosen before the drag with the one free key, I (the
   row "Low side: left of the drag  I"), left by default and kept across
   tools and modes. The words are this ADR's convention, seen from the

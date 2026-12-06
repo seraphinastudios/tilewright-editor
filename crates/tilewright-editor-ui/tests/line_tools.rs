@@ -258,30 +258,57 @@ fn a_ramp_records_both_sampled_ends_the_radius_and_keep_walkable() {
 }
 
 #[test]
-fn a_cliff_records_its_top_the_step_below_and_the_side_chosen_at_the_press() {
+fn a_cliff_records_its_top_and_the_low_side_sampled_just_across_the_line() {
+    // Heights x - y.
     let (_dir, mut session) = fixture_with(|_| {});
-    let mut tools = line_tools(SculptTool::Cliff, 8, 2);
-    // Left by default; I switches.
-    assert_eq!(tools.cliff_drop(), Side::Left);
-    let action = gesture(&mut session, &mut tools, [4, 1], &[[4, 5]]).unwrap();
+    let expected = revision(&session);
+    let cliff = |from, to, drop, top, bottom, radius| Action::CliffHeights {
+        plane: "main".into(),
+        layer: 0,
+        from,
+        to,
+        radius,
+        drop,
+        top,
+        bottom,
+        expected,
+    };
+    // Left by default; I switches. The step plays no part.
+    for step in [1, 8] {
+        let mut tools = line_tools(SculptTool::Cliff, step, 2);
+        assert_eq!(tools.cliff_drop(), Side::Left);
+        assert_eq!(tools.toggle_cliff_drop(), Side::Right);
+        // Drawn toward growing y, its right is toward smaller x: (3, 1),
+        // at 2, below the top 3 at (4, 1).
+        let action = gesture(&mut session, &mut tools, [4, 1], &[[4, 5]]).unwrap();
+        assert_eq!(action, cliff([4, 1], [4, 5], Side::Right, 3, 2, 2));
+        // A 45° line: of (1, 2) and (2, 3), both one step right of the
+        // line from (2, 2) to (5, 5), the one along the line toward its
+        // end: (2, 3) at -1.
+        let action = gesture(&mut session, &mut tools, [2, 2], &[[5, 5]]).unwrap();
+        assert_eq!(action, cliff([2, 2], [5, 5], Side::Right, 0, -1, 2));
+    }
+    // Drawn toward growing x, its right is toward growing y: (2, 3) at
+    // -1 below (2, 2) at 0; its left, (2, 1) at 1, is above it.
+    let mut tools = line_tools(SculptTool::Cliff, 8, 1);
+    let words = "The low side is not lower than the top edge: tile (2, 1), just across the line, stands at 1 and the top at 0. Lower it first, or use Flatten.";
     assert_eq!(
-        action,
-        Action::CliffHeights {
-            plane: "main".into(),
-            layer: 0,
-            from: [4, 1],
-            to: [4, 5],
-            radius: 2,
-            drop: Side::Left,
-            top: 3,
-            bottom: -5,
-            expected: revision(&session),
-        }
+        gesture(&mut session, &mut tools, [2, 2], &[[6, 2]]).unwrap_err(),
+        words
     );
-    assert_eq!(tools.toggle_cliff_drop(), Side::Right);
-    tools.set_sculpt_step(1).unwrap();
-    press(&mut session, &mut tools, [2, 3]).unwrap();
+    assert!(!tools.stroking());
+    tools.toggle_cliff_drop();
+    let action = gesture(&mut session, &mut tools, [2, 2], &[[6, 2]]).unwrap();
+    assert_eq!(action, cliff([2, 2], [6, 2], Side::Right, 0, -1, 1));
+    // Level ground across the line is not lower either: (4, 1) to (4, 5)
+    // dropping left samples (5, 1) at 4, above the top 3.
+    tools.toggle_cliff_drop();
+    assert_eq!(
+        gesture(&mut session, &mut tools, [4, 1], &[[4, 5]]).unwrap_err(),
+        "The low side is not lower than the top edge: tile (5, 1), just across the line, stands at 4 and the top at 3. Lower it first, or use Flatten."
+    );
     // A switch during the gesture is for the next one.
+    press(&mut session, &mut tools, [2, 3]).unwrap();
     tools.toggle_cliff_drop();
     let Some(line) = tools.line_stroke() else {
         panic!("a running gesture");
@@ -290,15 +317,79 @@ fn a_cliff_records_its_top_the_step_below_and_the_side_chosen_at_the_press() {
         line.shape(),
         LineShape::Cliff {
             top: -1,
-            bottom: -2,
-            drop: Side::Right
+            drop: Side::Left
         }
     );
     assert!(line.is_point());
-    assert!(tools.stroking());
     assert!(tools.cancel_stroke());
     assert!(!tools.stroking());
-    assert_eq!(tools.cliff_drop(), Side::Left);
+    assert_eq!(tools.cliff_drop(), Side::Right);
+}
+
+#[test]
+fn just_across_the_line_is_one_side_neighbour_for_every_direction() {
+    use line_stroke::across;
+    // The amendment's worked examples.
+    assert_eq!(across([2, 2], [6, 2], Side::Left), Some([2, 1]));
+    assert_eq!(across([2, 2], [6, 2], Side::Right), Some([2, 3]));
+    assert_eq!(across([2, 2], [5, 5], Side::Left), Some([3, 2]));
+    assert_eq!(across([2, 2], [5, 5], Side::Right), Some([2, 3]));
+    assert_eq!(across([2, 2], [7, 4], Side::Left), Some([2, 1]));
+    assert_eq!(across([2, 2], [3, 6], Side::Left), Some([3, 2]));
+    assert_eq!(across([2, 2], [7, 4], Side::Right), Some([2, 3]));
+    assert_eq!(across([2, 2], [3, 6], Side::Right), Some([1, 2]));
+    assert_eq!(across([2, 2], [2, 2], Side::Left), None);
+    // Every direction: a side neighbour, strictly on the chosen side,
+    // none farther from the line, and the two sides never the same tile.
+    let from = [0_i64, 0];
+    for dx in -9..=9_i64 {
+        for dy in -9..=9_i64 {
+            if dx == 0 && dy == 0 {
+                continue;
+            }
+            let cross = |[x, y]: [i64; 2]| dx * y - dy * x;
+            let picks: Vec<[i64; 2]> = [Side::Left, Side::Right]
+                .into_iter()
+                .map(|side| {
+                    let at = across(from, [dx, dy], side).unwrap();
+                    assert_eq!(at[0].abs() + at[1].abs(), 1, "{at:?}");
+                    let low = |c: i64| if side == Side::Left { c < 0 } else { c > 0 };
+                    assert!(low(cross(at)), "{dx} {dy} {side:?}");
+                    for other in [[0, -1], [1, 0], [0, 1], [-1, 0]] {
+                        if low(cross(other)) {
+                            assert!(cross(other).abs() <= cross(at).abs());
+                        }
+                    }
+                    at
+                })
+                .collect();
+            assert_ne!(picks[0], picks[1]);
+        }
+    }
+}
+
+#[test]
+fn a_small_sampled_drop_is_refused_as_a_step() {
+    // Heights -y under steps of at most 2: one row down is a drop of 1.
+    let (_dir, mut session) = fixture_with(|root| {
+        set_heights(root, |[_, y]| -i32::try_from(y).unwrap());
+        movement(root, 2);
+    });
+    let mut tools = line_tools(SculptTool::Cliff, 8, 1);
+    tools.toggle_cliff_drop();
+    let action = gesture(&mut session, &mut tools, [1, 1], &[[6, 1]]).unwrap();
+    assert!(matches!(
+        action,
+        Action::CliffHeights {
+            top: -1,
+            bottom: -2,
+            ..
+        }
+    ));
+    assert_eq!(
+        session.dry_run(action, |_| ()).unwrap_err().message(),
+        "a cliff drop of 1 (top -1, bottom -2) is at most the profile's movement.max_step 2, so it can be walked: that is a step; use Flatten"
+    );
 }
 
 #[test]
@@ -344,22 +435,25 @@ fn samples_are_refused_without_a_chunk_or_outside_the_range() {
         );
         assert!(!tools.stroking());
     }
-    // A cliff samples nothing at the release: its end may lie anywhere in
-    // the view, the missing chunk's cells being left out by the engine.
+    // A cliff's low side is sampled just across the line, refused the
+    // same way: drawn down from (31, 2) its right is (30, 2), at 30;
+    // drawn down from (31, 1) its left is (32, 1), without a chunk.
     let mut tools = line_tools(SculptTool::Cliff, 8, 1);
-    let action = gesture(&mut session, &mut tools, [29, 1], &[[33, 1]]).unwrap();
-    assert!(matches!(
-        action,
-        Action::CliffHeights {
-            top: 0,
-            bottom: -8,
-            ..
-        }
-    ));
-    assert!(session.dry_run(action, |_| ()).is_ok());
+    tools.toggle_cliff_drop();
+    assert_eq!(
+        gesture(&mut session, &mut tools, [31, 2], &[[31, 5]]).unwrap_err(),
+        "Cliff refused: tile (30, 2), just across the line on its low side, has height 30, outside the granted range -16 to 16; draw the cliff where the low side is inside it."
+    );
+    tools.toggle_cliff_drop();
+    assert_eq!(
+        gesture(&mut session, &mut tools, [31, 1], &[[31, 4]]).unwrap_err(),
+        "Cliff needs ground just across the line on its low side: tile (32, 1) has no map chunk."
+    );
+    assert!(!tools.stroking());
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn the_engines_preview_is_what_the_release_dispatches() {
     let (_dir, mut session) = fixture_with(|root| movement(root, 2));
     // A walkable ramp, a ramp too steep to walk, and cliffs either way.
@@ -370,15 +464,45 @@ fn the_engines_preview_is_what_the_release_dispatches() {
         // From 0 at (2, 2) to 7 at (7, 0): too steep only kept walkable.
         gesture(&mut session, &mut tools, [2, 2], &[[7, 0]]).unwrap()
     };
+    // Cliffs over heights -4y, rows falling toward growing y: east
+    // dropping right, west dropping left, and a 45° line dropping right,
+    // each sampling the row below at -8 under the top -4 at (·, 1).
+    let (_cliff_dir, mut cliff_session) = fixture_with(|root| {
+        set_heights(root, |[_, y]| -4 * i32::try_from(y).unwrap());
+        movement(root, 2);
+    });
     let mut cliffs = Vec::new();
-    for side in [Side::Left, Side::Right] {
+    for (from, to, side) in [
+        ([1, 1], [6, 1], Side::Right),
+        ([6, 1], [1, 1], Side::Left),
+        ([1, 1], [5, 5], Side::Right),
+    ] {
         let mut tools = line_tools(SculptTool::Cliff, 8, 1);
         if tools.cliff_drop() != side {
             tools.toggle_cliff_drop();
         }
-        cliffs.push(gesture(&mut session, &mut tools, [1, 1], &[[6, 4]]).unwrap());
+        let action = gesture(&mut cliff_session, &mut tools, from, &[to]).unwrap();
+        assert!(matches!(
+            action,
+            Action::CliffHeights {
+                top: -4,
+                bottom: -8,
+                ..
+            }
+        ));
+        cliffs.push(action);
     }
-    for action in [gentle, steep].into_iter().chain(cliffs) {
+    let mut compared = 0;
+    let actions: Vec<(Action, bool)> = [(gentle, false), (steep, false)]
+        .into_iter()
+        .chain(cliffs.into_iter().map(|action| (action, true)))
+        .collect();
+    for (action, on_cliffs) in actions {
+        let session = if on_cliffs {
+            &mut cliff_session
+        } else {
+            &mut session
+        };
         let preview = match &action {
             Action::RampHeights {
                 plane,
@@ -428,11 +552,12 @@ fn the_engines_preview_is_what_the_release_dispatches() {
             ),
             _ => unreachable!(),
         };
-        let dispatched = prepared(&mut session, action.clone());
+        let dispatched = prepared(session, action.clone());
         match (preview, dispatched) {
             (Ok(preview), Ok(dispatched)) => {
                 assert!(!preview.is_empty());
                 assert_eq!(preview, dispatched, "{action:?}");
+                compared += 1;
             }
             (Err(preview), Err(dispatched)) => {
                 assert_eq!(preview.code(), dispatched.code());
@@ -441,6 +566,8 @@ fn the_engines_preview_is_what_the_release_dispatches() {
             (preview, dispatched) => panic!("{preview:?} against {dispatched:?}"),
         }
     }
+    // The gentle ramp and the three cliffs are drawn, not refused.
+    assert!(compared >= 4, "{compared}");
 }
 
 #[test]
@@ -488,6 +615,9 @@ fn a_released_gesture_publishes_and_undoes_as_one_step() {
     let original = fs::read(dir.path().join(CHUNK)).unwrap();
     let mut records = Records::default();
     let mut tools = line_tools(SculptTool::Cliff, 8, 1);
+    // Drawn toward growing y, its right samples (0, 0) at 0, below the top
+    // 1 at (1, 0).
+    tools.toggle_cliff_drop();
     let action = gesture(&mut session, &mut tools, [1, 0], &[[1, 5]]).unwrap();
     let changes: BTreeMap<[i64; 2], i32> = prepared(&mut session, action.clone())
         .unwrap()
