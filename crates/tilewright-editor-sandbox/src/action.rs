@@ -244,7 +244,8 @@ pub fn encode_action(action: &Action) -> Result<Value, ActionError> {
             check_walkable,
             expected,
         } => {
-            // In the decoder's order: the radius and heights, then the points.
+            // The radius and heights before the points, as the decoder checks
+            // them; the plane and coordinates are checked after.
             let radius = ramp_radius(i64::from(*radius))?;
             let from_height = ramp_height(i64::from(*from_height))?;
             let to_height = ramp_height(i64::from(*to_height))?;

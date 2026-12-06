@@ -193,8 +193,9 @@ pub enum Action {
     /// `editing.heights` holding both end heights, which are recorded,
     /// never sampled. With `check_walkable`, a ramp with a side edge
     /// between two of its cells steeper than the profile's
-    /// `movement.max_step` is refused, never changed, and the action is
-    /// refused without movement limits; `false` is the rule alone.
+    /// `movement.max_step` is refused, never changed, as is a ramp whose
+    /// cells are not 4-connected (radius 0 off an axis), and the action
+    /// is refused without movement limits; `false` is the rule alone.
     RampHeights {
         plane: String,
         layer: i32,

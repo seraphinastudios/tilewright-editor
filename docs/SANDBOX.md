@@ -533,8 +533,8 @@ other than 1 is refused as an unknown kind is: no reader can know what
 another version means. A `ramp_heights` names its two points, its radius
 and the heights at its two ends, never the heights between them
 ([Ramp](ENGINE.md#ramp), [ADR 0015](../decisions/0015-ramp.md));
-`"check_walkable": true` refuses a ramp too steep to walk instead of
-changing it, and `"check_walkable": false`, or the member on any other
+`"check_walkable": true` refuses a ramp too steep to walk, or one whose
+tiles touch only at corners (radius 0 off an axis), instead of changing it, and `"check_walkable": false`, or the member on any other
 kind, is refused, as is `walkable` on a ramp. `"walkable": true` on a height edit applies the
 ramp clamp of [Keep walkable](ENGINE.md#keep-walkable) after the edit's
 own rule; `"walkable": false`, or the member on any other kind, is

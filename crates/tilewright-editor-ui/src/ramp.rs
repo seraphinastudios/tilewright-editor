@@ -110,10 +110,10 @@ pub fn check(ramp: &Ramp) -> Result<Axis, SessionError> {
 /// [`RefusalCode::ScopeOutsideView`] for a point outside the active view;
 /// [`RefusalCode::InputBudget`] for a corridor of more than
 /// [`corridor::MAXIMUM_CORRIDOR_CELLS`] cells in the view;
-/// [`RefusalCode::TargetUnsupported`] with `check_walkable` when the
-/// ramp's cells are not 4-connected, when a new height would stack past
-/// the 32-bit range on this layer, or, with `check_walkable`, when a side
-/// edge between two ramp cells rises more than `max_step`
+/// [`RefusalCode::TargetUnsupported`] when, with `check_walkable`, the
+/// ramp's cells are not 4-connected; always when a new height would stack
+/// past the 32-bit range on this layer; or, with `check_walkable`, when a
+/// side edge between two ramp cells rises more than `max_step`
 /// ([`check_slope`]); [`RefusalCode::ChangeNone`] when no cell would
 /// change, saying how many were already at their height and how many in
 /// chunks that do not exist.
