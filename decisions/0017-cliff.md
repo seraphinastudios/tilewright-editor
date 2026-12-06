@@ -322,14 +322,21 @@ them.
   bottom for a line along x or y; on other lines the tie-break or the
   slope can pick the tile just past the first cliff's end, which is
   ground the first cliff did not set (with the low side lowered first,
-  as for any cliff, it is lower too). A turn toward the low side of up
-  to 45° samples the first cliff's bottom shelf and is drawn: after
+  as for any cliff, it is lower too). After a first cliff along x or y,
+  a turn toward the low side of up to 45° samples its bottom shelf and
+  is drawn: after
   (0, 0) to (10, 0) dropping left, a drag from (10, 0) to (20, −3), or to
   (14, −4) by the tie-break, samples (10, −1). A turn sharper than 45°
-  samples a tile on the first cliff's top shelf, not necessarily on its
-  line: (9, 0) for a drag to (12, −4); and after (0, 0) to (4, 2) dropping
-  left, a turn up from (4, 2) samples (3, 2). Such a drag pressed at the
-  corner is refused as not lower; the segment is drawn from its far end
+  samples a tile on its top shelf: (9, 0), on its line, for a drag to
+  (12, −4). After a slanted first cliff the sampled tile depends only on
+  the second drag's direction, so the threshold moves with the slope,
+  and the tile can lie on the top shelf off the line (after (0, 0) to
+  (4, 2) dropping left, a turn up from (4, 2) samples (3, 2)), on the
+  bottom shelf after a turn sharper than 45° (after (0, 0) to (11, 1), a
+  drag from (11, 1) to (21, −8) samples (11, 0)), or past the first
+  cliff's end after a shallower one (after (0, 0) to (4, 7), a drag from
+  (4, 7) to (10, 14) samples (5, 7)). A drag at the corner that
+  samples the top shelf is refused as not lower; the segment is drawn from its far end
   back to the corner with the other side, so that both samples come from
   ground the first cliff did not set (its low side lowered first, as for
   any cliff). The live preview marks the

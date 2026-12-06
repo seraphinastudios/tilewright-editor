@@ -726,34 +726,43 @@ fn a_brush_stroke_and_a_line_gesture_never_run_together() {
     assert!(tools.line_stroke().is_some());
     tools.set_sculpt_tool(SculptTool::Raise);
     assert!(tools.line_stroke().is_none() && !tools.stroking());
-    // A brush stroke begun after a gesture leaves no gesture behind.
-    tools.set_sculpt_tool(SculptTool::Ramp);
-    press(&mut session, &mut tools, [2, 2]).unwrap();
-    tools.set_sculpt_tool(SculptTool::Raise);
-    let key = session.selection().unwrap().clone();
-    let inspected = inspector::inspect(
-        session.world(),
-        session.catalog(),
-        session.selection(),
-        session.generation(),
-        revision(&session),
-    );
-    tools.begin_stroke(&inspected, &key, false).unwrap();
-    assert!(tools.stroke().is_some());
-    assert!(tools.line_stroke().is_none());
+    // Beginning a brush stroke also clears any gesture; that path cannot
+    // be reached through choosing tools or modes, which end the gesture
+    // first, so it is a defence and not tested here.
 }
 
 #[test]
-fn a_turn_up_to_45_degrees_samples_the_first_cliffs_bottom() {
+fn which_shelf_a_turn_samples_follows_the_second_drag_alone() {
     use line_stroke::across;
-    // A first cliff from (0, 0) to (10, 0) dropping left: row 0 is its top
-    // and row -1 its bottom shelf. Turning left from its end, dropping left:
-    // a shallow turn and a 45° turn sample (10, -1), on the bottom shelf;
-    // a turn sharper than 45° samples (9, 0), on the top, and is refused.
-    assert_eq!(across([10, 0], [20, -3], Side::Left), Some([10, -1]));
-    assert_eq!(across([10, 0], [14, -4], Side::Left), Some([10, -1]));
-    assert_eq!(across([10, 0], [12, -4], Side::Left), Some([9, 0]));
-    // A slanted first cliff from (0, 0) to (4, 2) dropping left: turning up
-    // from (4, 2) samples (3, 2), which its top shelf covers.
-    assert_eq!(across([4, 2], [4, -4], Side::Left), Some([3, 2]));
+    use tilewright_editor_ui::cliff::low;
+    use tilewright_editor_ui::corridor::Axis;
+    // Where `at` lies on a first cliff from `from` to `to` dropping left:
+    // its bottom shelf, its top shelf, or outside its span.
+    let shelf = |from: [i64; 2], to: [i64; 2], at: [i64; 2]| {
+        let axis = Axis::new(from, to).unwrap();
+        match (axis.spans(at), low(axis, Side::Left, at)) {
+            (false, _) => "beyond",
+            (true, true) => "bottom",
+            (true, false) => "top",
+        }
+    };
+    // After (0, 0) to (10, 0), dropping left: up to 45° the bottom shelf,
+    // sharper the top, on the line.
+    for (to, sample, on) in [
+        ([20, -3], [10, -1], "bottom"),
+        ([14, -4], [10, -1], "bottom"),
+        ([12, -4], [9, 0], "top"),
+    ] {
+        assert_eq!(across([10, 0], to, Side::Left), Some(sample), "{to:?}");
+        assert_eq!(shelf([0, 0], [10, 0], sample), on, "{to:?}");
+    }
+    // After slanted first cliffs the threshold moves with the slope.
+    for (first, to, sample, on) in [
+        ([4, 2], [4, -4], [3, 2], "top"),
+        ([11, 1], [21, -8], [11, 0], "bottom"),
+        ([4, 7], [10, 14], [5, 7], "beyond"),
+    ] {
+        assert_eq!(across(first, to, Side::Left), Some(sample), "{first:?}");
+        assert_eq!(shelf([0, 0], first, sample), on, "{first:?}");
+    }
 }

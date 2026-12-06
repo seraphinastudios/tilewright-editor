@@ -1534,15 +1534,18 @@ segment: a longer or turning cliff is several drags
 the joins are exact). Straight on, continue from the last one's end: the
 tile just across the line there is the first cliff's bottom along x or y,
 and on other lines it can be the ground just beyond the first cliff's
-end, which is lower too once the low side was lowered first. A turn
-toward the low side of up to 45° samples the first cliff's bottom shelf
-and is drawn: after (0, 0) to (10, 0) dropping left, a drag from (10, 0)
+end, which is lower too once the low side was lowered first. After a
+first cliff along x or y, a turn toward the low side of up to 45° samples
+its bottom shelf and is drawn: after (0, 0) to (10, 0) dropping left, a drag from (10, 0)
 to (20, -3) or to (14, -4) samples (10, -1). A turn sharper than 45°
 samples a tile on the first cliff's top shelf ((9, 0) for a drag to
 (12, -4)), so a drag pressed at the corner is refused as not lower; draw
 that segment from its far end back to the corner instead, with the other
 side chosen, so both heights come from ground the first cliff did not
-set (with its low side lowered first, as for any cliff).
+set (with its low side lowered first, as for any cliff). After a slanted
+first cliff the threshold moves with its slope: the sampled tile depends
+only on the second drag's direction, and can be the first cliff's bottom
+shelf, its top shelf, or the ground just past its end.
 Pressed at the view's edge, the tile just across the line is sampled even
 when it lies outside the view and is not drawn.
 

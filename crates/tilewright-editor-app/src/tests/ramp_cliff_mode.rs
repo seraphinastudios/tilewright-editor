@@ -697,7 +697,7 @@ fn the_side_and_keep_walkable_outlive_cliff_across_modes() {
 }
 
 #[test]
-fn a_ramps_changes_this_view_does_not_draw_are_counted_like_a_strokes() {
+fn a_ramps_changes_this_view_does_not_draw_are_counted_like_brush_strokes() {
     // Top-down, range -8 to 8: (3, 0) at i32::MAX and (4, 0) at 100000 are
     // so far off that their tiles are not drawn; (1, 0) at 5 is.
     let (_temporary, mut app) = tool_application(SculptTool::Ramp, |root| {
