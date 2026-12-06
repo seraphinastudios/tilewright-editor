@@ -248,5 +248,39 @@ them.
 
 ## Not decided here
 
-The desktop Cliff tool, its key and its handling of turns (pull request
-6), polyline and jagged cliffs, and road carving (pull request 10).
+Polyline and jagged cliffs, and road carving (pull request 10). The desktop
+Cliff tool, its key and its handling of turns are settled by the amendment
+below.
+
+## Amendment, 2026-12-06: the desktop Cliff tool (pull request 6)
+
+Chosen by the implementing agent within the owner's brief, which suggested
+this gesture; the owner can revisit it.
+
+- **Gesture.** Sculpt mode's sixth tool (F after Ramp). Press on a tile of
+  the top edge and release on the other end of the edge; only the two
+  tiles count. The brush radius is the cliff's, so `[` and `]` set its
+  width; radius 0 is refused by the engine in its own words.
+- **Heights.** `top` is the committed height of the pressed tile, read
+  once at the press as Flatten reads its target, and refused the same way
+  on a tile without a chunk or outside the granted range. `bottom` is
+  `top` less the sculpt step, 1 or 8, so the step rows apply to Cliff
+  (they are dimmed for Flatten, Smooth and Ramp). This needs no new key
+  and no second sample: the release tile lies on the line, on the top, so
+  sampling it would give no second height. A drop of 1 or 8 is what the
+  desktop draws; a deeper or other drop is an agent's `cliff_heights`, or
+  a second gesture from the new shelf. Under a `movement.max_step` of 8 or
+  more neither step draws a cliff, and the engine's step refusal says so.
+- **Side.** `drop` is chosen before the drag with the one free key, I (the
+  row "Low side: left of the drag  I"), left by default and kept across
+  tools and modes. The words are this ADR's convention, seen from the
+  press looking toward the release, so they never have to be guessed; a
+  running gesture keeps the side it began with.
+- **Keep walkable.** While Cliff is chosen the row reads "Keep walkable:
+  not for Cliff", J is refused in words, and the toggle keeps its setting
+  for the other tools.
+- **Turns and window borders.** Each drag is one straight cliff; the tool
+  does nothing special at a turn or a border. The live preview marks the
+  cells the release changes, so a jog at a turn shows before the release,
+  and the tiles near a border that no cliff covers (see "Continuing a
+  cliff") are left unmarked; Flatten sets them.

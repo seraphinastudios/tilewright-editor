@@ -79,7 +79,7 @@ fn widget(app: &mut Application, text: &str) -> (bool, bool) {
 }
 
 #[test]
-fn f_reaches_smooth_after_flatten_and_goes_back_to_raise_and_the_steps_do_nothing() {
+fn f_reaches_smooth_after_flatten_and_goes_on_to_ramp_and_the_steps_do_nothing() {
     let (_temporary, mut app) = sculpt_application(spike);
     route(&mut app, &key(Keycode::_8)).unwrap();
     let pinned = |app: &mut Application| {
@@ -89,7 +89,7 @@ fn f_reaches_smooth_after_flatten_and_goes_back_to_raise_and_the_steps_do_nothin
             .unwrap()
     };
     let mut seen = Vec::new();
-    for _ in 0..5 {
+    for _ in 0..7 {
         seen.push((app.tools.sculpt_tool(), pinned(&mut app)));
         route(&mut app, &key(Keycode::F)).unwrap();
     }
@@ -100,6 +100,8 @@ fn f_reaches_smooth_after_flatten_and_goes_back_to_raise_and_the_steps_do_nothin
             (SculptTool::Lower, "Sculpt: Lower by 8  F".to_owned()),
             (SculptTool::Flatten, "Sculpt: Flatten  F".to_owned()),
             (SculptTool::Smooth, "Sculpt: Smooth  F".to_owned()),
+            (SculptTool::Ramp, "Sculpt: Ramp  F".to_owned()),
+            (SculptTool::Cliff, "Sculpt: Cliff drop 8  F".to_owned()),
             (SculptTool::Raise, "Sculpt: Raise by 8  F".to_owned()),
         ]
     );
@@ -121,8 +123,10 @@ fn f_reaches_smooth_after_flatten_and_goes_back_to_raise_and_the_steps_do_nothin
     route(&mut app, &key(Keycode::_1)).unwrap();
     assert_eq!(app.tools.sculpt_step(), 8);
     assert!(app.notice.is_none());
-    // Back at Raise, the kept step applies again.
-    route(&mut app, &key(Keycode::F)).unwrap();
+    // Past Ramp and Cliff, back at Raise, the kept step applies again.
+    for _ in 0..3 {
+        route(&mut app, &key(Keycode::F)).unwrap();
+    }
     assert_eq!(app.tools.sculpt_tool(), SculptTool::Raise);
     assert_eq!(app.tools.sculpt_amount(), 8);
 }

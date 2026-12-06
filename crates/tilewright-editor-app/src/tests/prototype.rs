@@ -2222,6 +2222,9 @@ mod shared_typed_fields;
 #[path = "flatten_mode.rs"]
 mod flatten_mode;
 
+#[path = "ramp_cliff_mode.rs"]
+mod ramp_cliff_mode;
+
 #[path = "smooth_mode.rs"]
 mod smooth_mode;
 

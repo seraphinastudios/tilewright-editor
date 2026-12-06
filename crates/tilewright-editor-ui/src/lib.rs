@@ -159,6 +159,7 @@ pub mod grants;
 pub mod heights;
 mod insertion;
 pub mod inspector;
+pub mod line_stroke;
 pub mod movement;
 pub mod portals;
 pub mod ramp;

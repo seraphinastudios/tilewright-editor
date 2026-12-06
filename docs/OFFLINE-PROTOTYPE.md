@@ -1341,8 +1341,9 @@ with its `expected`: (3, 2), at -4 among heights from -4 to
 A `ramp_heights` action sets an even slope between two recorded tiles and
 the heights recorded at them, over the corridor of a radius around the line
 between them ([docs/ENGINE.md](ENGINE.md#ramp),
-[ADR 0015](../decisions/0015-ramp.md)). The desktop has no Ramp tool yet;
-agents and the sandbox use the action. In the same sandbox, `edit`
+[ADR 0015](../decisions/0015-ramp.md)). The desktop's Ramp tool records
+one per drag ([Sculpt mode](#sculpt-mode)); agents and the sandbox name the
+action themselves. In the same sandbox, `edit`
 `{"kind": "ramp_heights", "plane": "main", "layer": 0, "from": [0, 4], "to": [7, 4], "radius": 0, "from_height": 0, "to_height": 7}`
 with its `expected`: `tile` reports `height` 0 at (0, 4), 3 at (3, 4) and
 7 at (7, 4). Given the profile `"movement": {"max_step": 1, "fall_unit":
@@ -1353,8 +1354,8 @@ at least 14 tiles apart.
 A `cliff_heights` action sets two flat shelves on either side of a
 straight line between two recorded tiles, over the same tiles a ramp with
 those points and radius would set ([docs/ENGINE.md](ENGINE.md#cliff),
-[ADR 0017](../decisions/0017-cliff.md)). The desktop has no Cliff tool yet.
-In the same sandbox, `edit`
+[ADR 0017](../decisions/0017-cliff.md)). The desktop's Cliff tool records
+one per drag ([Sculpt mode](#sculpt-mode)). In the same sandbox, `edit`
 `{"kind": "cliff_heights", "plane": "main", "layer": 0, "from": [0, 1], "to": [7, 1], "radius": 1, "drop": "right", "top": 12, "bottom": -4}`
 with its `expected`: the line runs toward growing x, so its right is
 toward growing y, and `tile` reports `height` 12 at (3, 0) and (3, 1), on
@@ -1411,7 +1412,7 @@ drawn where it stands, so it cannot be pointed at: press on a neighbour
 inside the range and let the brush cover its cell (a 3 × 3 brush reaches
 it), then read the count in the status line.
 
-The fourth tool, Smooth (F after Flatten; F again goes back to Raise),
+The fourth tool, Smooth (F after Flatten; F again goes on to Ramp),
 evens out the heights of the cells a drag covers: each moves toward the
 weighted mean of the 5 × 5 tiles centred on it, reaching two tiles out
 (weights 1, 4, 6, 4, 1 across times 1, 4, 6, 4, 1 down, so the cell itself
@@ -1451,6 +1452,78 @@ change, 36 already even"; after the release every row reads 0, 0, 0, 2, 6, 8,
 8, 8 (the inspector shows each tile's height). The same drag again: "24 to change, 24 already
 even", then 0, 0, 1, 3, 5, 7, 8, 8. A third: "Smoothing 48 cells refused:
 smooth changes no cell: 48 covered cells already even, ...".
+
+The fifth tool, Ramp (F after Smooth; F again goes on to Cliff), draws an
+even slope between two tiles. Press on the tile where the ramp starts and
+release on the tile where it ends: only those two tiles count, not the
+path between them. The start height is read at the press and the end
+height at the release, both from the committed World, as Flatten reads
+its target, and the release saves one `ramp_heights` action
+([docs/ENGINE.md](ENGINE.md#ramp)) with both tiles, both heights and the
+brush's radius: the ramp covers the square brush stamped along the line
+between the two tiles, from the start to the end and no further, so
+`[` and `]` set its width (B's circle does not apply; the corridor is
+always square). Its row reads "Ramp: drag from start to end", the pinned
+row "Sculpt: Ramp  F", and the status line "Ready. Drag from where the
+ramp starts to where it ends." Both heights are sampled, so the step rows
+are dimmed and keys 1 and 8 do nothing for it. A press, or a release, on a
+tile without a map chunk is refused ("Ramp needs a starting tile with
+ground: tile (33, 1) has no map chunk.", or "an end tile" at the
+release), and so is one on a tile whose height is outside the granted
+range ("Ramp refused: tile (30, 2) has height 30, outside the granted
+range -8 to 8; start on a tile inside it.", "end on" at the release).
+While Keep walkable applies (below), the ramp records `check_walkable:
+true`: a ramp with a side edge steeper than `movement.max_step` is
+refused, not changed, and the status line gives the engine's words,
+which name the steepest edge and how far apart the ends must be ("Ramp
+from (0, 1) at 0 to (5, 1) at 15, radius 1 (checked walkable) refused:
+ramp too steep to walk: the side edge from (0, 0) at height 0 to (1, 0)
+at height 3 rises 3, more than the profile's movement.max_step 1; ...
+with its ends at least 15 tiles apart along x or y it would pass"). The
+ramp's own side walls, where it meets the ground beside it, are not
+checked; the [slope and fall marks](#slope-and-fall-marks) show them
+after the release.
+
+The sixth tool, Cliff (F after Ramp; F again goes back to Raise), draws a
+straight drop. Press on a tile of the cliff's top edge and drag along the
+edge to its other end: the top is the height of the pressed tile, read at
+the press from the committed World (refused as Ramp's start is), and the
+bottom is the top less the step, 1 or 8, so the step rows apply to it and
+the pinned row reads "Sculpt: Cliff drop 8  F". The low side is chosen
+before the drag with the row "Low side: left of the drag  I" (or I),
+which switches to "right of the drag" and back; it is kept across tools
+and modes. Left and right are seen from the press looking toward the
+release, on the screen as drawn ([ADR 0017](../decisions/0017-cliff.md),
+"The rule"): a cliff dragged to the right drops up the screen with "left"
+and down it with "right"; on the isometric view the same holds along the
+line as it is drawn. The release saves one `cliff_heights` action
+([docs/ENGINE.md](ENGINE.md#cliff)): every tile of the brush's square
+corridor between the two ends on the low side becomes the bottom and
+every other one, those on the line included, the top. The brush's radius
+is the cliff's, and must be at least 1 ("...radius 0 refused: a cliff
+needs a radius of at least 1 so both shelves are drawn"; press `]`).
+The status line reads "Ready. Drag along the cliff's top edge; it drops 8
+on the left of the drag (I switches)." When the World profile has
+movement limits and the drop is at most `movement.max_step`, the edge can
+be walked, so it is not a cliff: the status line gives the engine's
+refusal ("... refused: a cliff drop of 1 (top -2, bottom -3) is at most
+the profile's movement.max_step 2, so it can be walked: that is a step;
+use Flatten"), and a larger step draws it. Each drag draws one straight
+segment: a longer or turning cliff is several drags, each continued from
+the last one's end ([ADR 0017](../decisions/0017-cliff.md), "Continuing a
+cliff", says where the joins are exact).
+
+A Ramp or Cliff drag shows its preview like the other tools (below), and
+its status line says what the release would record: "Ramp from (1, 1) at
+8 to (6, 1) at 0, radius 0, 4 to change; release to apply.", or "Cliff
+from (1, 4) to (6, 4), top 0, bottom -8, low side left of the drag,
+radius 1, 6 to change; release to apply." Before the pointer leaves the
+pressed tile it says what to do next ("Ramp from (1, 1) at 8: drag to
+where it ends, then release."). The marked cells are the engine's own
+answer for the action the release would record now
+(`Session::ramp_changes` or `Session::cliff_changes`, with a ramp's end
+height read under the pointer), so a refusal shows before the release in
+the same words. The release is one change and one undo step.
 
 While dragging, before the release, each cell the release would change
 carries a mark: a magenta copy of the cell's flat shape at half its size
@@ -1511,7 +1584,13 @@ place of `amount` and `at_target` in place of `at_end`; a Smooth stroke's
 has `kernel` (1) in place of `amount` and `even` in place of `at_end`.
 When some changed cells are not drawn, each kind's record also has
 `undrawn`: their `count` and the `first` eight. A stroke kept walkable
-also has `walkable` (`true`) and `held`, the cells the clamp holds.
+also has `walkable` (`true`) and `held`, the cells the clamp holds. A Ramp
+or Cliff drag's member has `tool` (`"ramp"` or `"cliff"`), `from`, `to`
+and `radius`; a ramp's `from_height`, `to_height` (once sampled) and
+`check_walkable` (`true`, only when checked); a cliff's `top`, `bottom` and
+`drop` (`"left"` or `"right"`); then `changes` and the `first` eight
+changed cells (and `undrawn`, their count, when there are any), or
+`refused`.
 
 ##### Keep walkable
 
@@ -1519,7 +1598,7 @@ When the World profile has movement limits (`movement.max_step`, which
 the [slope and fall marks](#slope-and-fall-marks) judge), Sculpt mode's
 rows end with "Keep walkable: on  J", on by default; the row or J turns it
 off ("Keep walkable: off  J") and on again, and it is kept across modes.
-While it is on, every stroke (Raise, Lower, Flatten and Smooth) records
+While it is on, every stroke of Raise, Lower, Flatten and Smooth records
 `walkable: true`, and the engine clamps the tool's result into a ramp
 ([docs/ENGINE.md](ENGINE.md#keep-walkable)): each changed cell may differ
 from an unchanged tile around it by at most `max_step` per tile of
@@ -1543,6 +1622,24 @@ them there is no step to keep." Strokes then record the tool's rule
 alone. The clamp reads only inside the view, so an edge from a changed
 cell on the view's edge to the tile beyond it is not kept; draw away from
 the edge, or move the view, where that matters.
+
+The Ramp tool is never clamped: with the toggle on it records
+`check_walkable: true`, and the engine refuses a ramp too steep to walk
+rather than change it (see Ramp above). While Cliff is chosen the row
+reads "Keep walkable: not for Cliff", laid out disabled, and the toggle
+keeps its setting for the other tools; J is refused: "Keep walkable is
+not for Cliff: a cliff's drop is what it draws, so it is never clamped or
+checked; the toggle is unchanged." Do not count on J to protect a cliff
+from a later smooth or flatten either: the clamp keeps a cliff's edge
+only where unchanged tiles beside the edit anchor it
+([ADR 0017](../decisions/0017-cliff.md), "After a cliff").
+
+Sculpt mode's keys, while no drag runs: F cycles Raise, Lower, Flatten,
+Smooth, Ramp and Cliff; 1 and 8 choose the step (Raise, Lower and Cliff);
+I switches Cliff's low side; J turns Keep walkable on or off (not for
+Cliff); `[`, `]` and B size and shape the brush; H hides the tint. A
+running drag owns the keyboard: Esc abandons it and every other key is
+ignored until the release.
 
 The scripted demonstration has no sculpt step: the neutral sample grants no
 height range, and it stays that way. Hand test on a copy (every height of the
@@ -1587,8 +1684,23 @@ heights as in the [Heights](#heights) hand test):
    status line reads "Smoothing 3 cells, 3 to change; release to apply."
    (4, 2) moves too: the raised tiles two tiles away count. Release: the
    inspector, on (2, 2), reads "Height: 3" (its 5 × 5
-   mean is 768 / 256 = 3 exactly), (3, 2) reads 2 and (4, 2) 1. Press F to
-   go back to Raise, then T: the tint goes off again, as it was before U.
+   mean is 768 / 256 = 3 exactly), (3, 2) reads 2 and (4, 2) 1.
+7. Press F (the pinned row reads "Sculpt: Ramp  F"). Press on (1, 1),
+   height 8, and drag to (6, 1), height 0, with the 1x1 brush, holding the
+   button: (2, 1) to (5, 1) are marked, and the status line reads "Ramp
+   from (1, 1) at 8 to (6, 1) at 0, radius 0, 4 to change; release to
+   apply." Release: row 1 reads 8, 6, 5, 3, 2, 0 from (1, 1) to (6, 1).
+8. Press F (the pinned row reads "Sculpt: Cliff drop 8  F" and the row
+   "Low side: left of the drag  I" shows). Press on (1, 4) and drag to
+   (6, 4): the status line ends "radius 0 refused: a cliff needs a radius
+   of at least 1 so both shelves are drawn", and the release saves
+   nothing. Press `]` (3x3) and drag again: the six tiles (1, 3) to
+   (6, 3), up the screen, left of the drag, are marked, and the status
+   line reads "Cliff from (1, 4) to (6, 4), top 0, bottom -8, low side
+   left of the drag, radius 1, 6 to change; release to apply." Release:
+   (3, 3) reads -8 and (3, 5) still 0. Press I for the right side next
+   time, then F to go back to Raise, then T: the tint goes off again, as
+   it was before U.
 
 ### Zones
 
