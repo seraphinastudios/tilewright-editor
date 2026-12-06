@@ -672,7 +672,13 @@ impl ToolState {
     pub fn sculpt_tool(&self) -> SculptTool {
         self.sculpt
     }
+    /// Choose Sculpt mode's tool. A running Ramp or Cliff gesture belongs
+    /// to the tool it began with, so choosing another ends it; a running
+    /// brush stroke keeps the target fixed at its press.
     pub fn set_sculpt_tool(&mut self, tool: SculptTool) {
+        if tool != self.sculpt {
+            self.line = None;
+        }
         self.sculpt = tool;
     }
     /// How far one stroke raises or lowers: one of [`SCULPT_STEPS`].
@@ -2387,6 +2393,8 @@ impl ToolState {
         );
         stroke.set_by_terrain(self.by_terrain_in(inspector.world, stroke.grid()));
         stroke.stamp([x, y]);
+        // A brush stroke and a Ramp or Cliff gesture never run together.
+        self.line = None;
         self.stroke = Some(stroke);
         Ok(())
     }
@@ -2447,6 +2455,8 @@ impl ToolState {
             bounds,
         );
         stroke.stamp([*x, *y]);
+        // A brush stroke and a Ramp or Cliff gesture never run together.
+        self.line = None;
         self.stroke = Some(stroke);
         Ok(())
     }
@@ -2639,6 +2649,8 @@ impl ToolState {
         );
         stroke.set_walkable(self.walkable_in(inspector.world));
         stroke.stamp([*x, *y]);
+        // A brush stroke and a Ramp or Cliff gesture never run together.
+        self.line = None;
         self.stroke = Some(stroke);
         Ok(())
     }
@@ -2693,6 +2705,8 @@ impl ToolState {
         );
         self.retire_draft();
         stroke.stamp([*x, *y]);
+        // A brush stroke and a Ramp or Cliff gesture never run together.
+        self.line = None;
         self.stroke = Some(stroke);
         Ok(())
     }

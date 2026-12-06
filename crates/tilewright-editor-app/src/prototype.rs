@@ -406,7 +406,7 @@ struct LinePreview {
     /// The cells the release changes, or the refusal.
     plan: std::result::Result<Vec<[i64; 2]>, String>,
     /// The changes whose tiles this view does not draw.
-    undrawn: usize,
+    undrawn: Vec<[i64; 2]>,
 }
 
 /// A cliff's low side in the status line and the sidebar, with the ADR's
@@ -470,7 +470,7 @@ impl LinePreview {
         match &self.plan {
             Err(reason) => format!("{head} refused: {reason}"),
             Ok(changes) => {
-                let undrawn = match self.undrawn {
+                let undrawn = match self.undrawn.len() {
                     0 => String::new(),
                     count => format!(", {count} not drawn at this view"),
                 };
@@ -2325,9 +2325,12 @@ impl Application {
             .map_err(|error| error.message().to_owned())
         });
         let plan = plan.map(|changes| changes.into_iter().map(|(at, _, _)| at).collect());
-        let undrawn = plan.as_ref().map_or(0, |changes: &Vec<[i64; 2]>| {
-            crate::workspace_render::undrawn_cells(&self.prepared, changes).len()
-        });
+        let undrawn = plan.as_ref().map_or_else(
+            |_| Vec::new(),
+            |changes: &Vec<[i64; 2]>| {
+                crate::workspace_render::undrawn_cells(&self.prepared, changes)
+            },
+        );
         Some(LinePreview {
             from: line.from(),
             to: line.to(),
@@ -8050,8 +8053,13 @@ fn line_frame(preview: &LinePreview) -> serde_json::Value {
         Ok(changes) => {
             record["changes"] = changes.len().into();
             record["first"] = changes.iter().take(8).copied().collect::<Vec<_>>().into();
-            if preview.undrawn > 0 {
-                record["undrawn"] = preview.undrawn.into();
+            // As for the other sculpt tools, only when some change has no
+            // tile drawn.
+            if !preview.undrawn.is_empty() {
+                record["undrawn"] = serde_json::json!({
+                    "count": preview.undrawn.len(),
+                    "first": preview.undrawn.iter().take(8).copied().collect::<Vec<_>>(),
+                });
             }
         }
         Err(reason) => record["refused"] = terminal_field(reason).into(),

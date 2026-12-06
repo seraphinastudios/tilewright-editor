@@ -695,3 +695,32 @@ fn the_side_and_keep_walkable_outlive_cliff_across_modes() {
         Some((false, false))
     );
 }
+
+#[test]
+fn a_ramps_changes_this_view_does_not_draw_are_counted_like_a_strokes() {
+    // Top-down, range -8 to 8: (3, 0) at i32::MAX and (4, 0) at 100000 are
+    // so far off that their tiles are not drawn; (1, 0) at 5 is.
+    let (_temporary, mut app) = tool_application(SculptTool::Ramp, |root| {
+        heights(root, -8, 8, |x, y| match [x, y] {
+            [1, 0] => 5,
+            [3, 0] => i64::from(i32::MAX),
+            [4, 0] => 100_000,
+            _ => 0,
+        });
+    });
+    // A level ramp at 0 along row 1 levels row 0 too.
+    drag(&mut app, [0, 1], &[[6, 1]]);
+    assert_eq!(
+        engine(&app).keys().copied().collect::<BTreeSet<_>>(),
+        BTreeSet::from([[1, 0], [3, 0], [4, 0]])
+    );
+    assert_eq!(marked(&mut app), BTreeSet::from([[1, 0]]));
+    assert_eq!(
+        app.status_label(),
+        "Ramp from (0, 1) at 0 to (6, 1) at 0, radius 1, 3 to change, 2 not drawn at this view; release to apply."
+    );
+    assert_eq!(
+        Application::sculpt_frame(&app).unwrap()["undrawn"],
+        json!({"count": 2, "first": [[3, 0], [4, 0]]})
+    );
+}

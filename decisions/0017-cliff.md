@@ -322,12 +322,17 @@ them.
   bottom for a line along x or y; on other lines the tie-break or the
   slope can pick the tile just past the first cliff's end, which is
   ground the first cliff did not set (with the low side lowered first,
-  as for any cliff, it is lower too). At a turn toward the low side the tile just across the line
-  from the corner is on the first cliff's line, at its top, so a drag
-  pressed at the corner is refused as not lower; the segment is drawn
-  from its far end back to the corner with the other side, so that both
-  samples come from ground the first cliff did not set (its low side
-  lowered first, as for any cliff). The live preview marks the
+  as for any cliff, it is lower too). A turn toward the low side of up
+  to 45° samples the first cliff's bottom shelf and is drawn: after
+  (0, 0) to (10, 0) dropping left, a drag from (10, 0) to (20, −3), or to
+  (14, −4) by the tie-break, samples (10, −1). A turn sharper than 45°
+  samples a tile on the first cliff's top shelf, not necessarily on its
+  line: (9, 0) for a drag to (12, −4); and after (0, 0) to (4, 2) dropping
+  left, a turn up from (4, 2) samples (3, 2). Such a drag pressed at the
+  corner is refused as not lower; the segment is drawn from its far end
+  back to the corner with the other side, so that both samples come from
+  ground the first cliff did not set (its low side lowered first, as for
+  any cliff). The live preview marks the
   cells the release changes, so a jog at a turn shows before the release,
   and the tiles near a border that no cliff covers (see "Continuing a
   cliff") are left unmarked; Flatten sets them.

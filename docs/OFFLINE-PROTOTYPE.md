@@ -1534,12 +1534,15 @@ segment: a longer or turning cliff is several drags
 the joins are exact). Straight on, continue from the last one's end: the
 tile just across the line there is the first cliff's bottom along x or y,
 and on other lines it can be the ground just beyond the first cliff's
-end, which is lower too once the low side was lowered first. At a turn
-toward the low side the tile just across the line from the corner lies on
-the first cliff's top, so a drag pressed at the corner is refused as not
-lower; draw that segment from its far end back to the corner instead,
-with the other side chosen, so both heights come from ground the first
-cliff did not set (with its low side lowered first, as for any cliff).
+end, which is lower too once the low side was lowered first. A turn
+toward the low side of up to 45° samples the first cliff's bottom shelf
+and is drawn: after (0, 0) to (10, 0) dropping left, a drag from (10, 0)
+to (20, -3) or to (14, -4) samples (10, -1). A turn sharper than 45°
+samples a tile on the first cliff's top shelf ((9, 0) for a drag to
+(12, -4)), so a drag pressed at the corner is refused as not lower; draw
+that segment from its far end back to the corner instead, with the other
+side chosen, so both heights come from ground the first cliff did not
+set (with its low side lowered first, as for any cliff).
 Pressed at the view's edge, the tile just across the line is sampled even
 when it lies outside the view and is not drawn.
 
@@ -1622,8 +1625,8 @@ or Cliff drag's member has `tool` (`"ramp"` or `"cliff"`), `from`, `to`
 and `radius`; a ramp's `from_height`, `to_height` (once sampled) and
 `check_walkable` (`true`, only when checked); a cliff's `top`, `bottom`
 (once sampled) and `drop` (`"left"` or `"right"`); then `changes` and the
-`first` eight changed cells (and `undrawn`, their count, when there are any), or
-`refused`.
+`first` eight changed cells (and `undrawn`, as for the other tools, when
+there are any), or `refused`.
 
 ##### Keep walkable
 

@@ -715,3 +715,45 @@ fn a_gesture_ends_on_one_tile_a_changed_frame_a_pause_or_a_cancel() {
         tools.set_mode(ToolMode::Sculpt);
     }
 }
+
+#[test]
+fn a_brush_stroke_and_a_line_gesture_never_run_together() {
+    let (_dir, mut session) = fixture_with(|_| {});
+    let mut tools = line_tools(SculptTool::Ramp, 8, 1);
+    press(&mut session, &mut tools, [2, 2]).unwrap();
+    // Choosing the same tool again keeps the gesture; another ends it.
+    tools.set_sculpt_tool(SculptTool::Ramp);
+    assert!(tools.line_stroke().is_some());
+    tools.set_sculpt_tool(SculptTool::Raise);
+    assert!(tools.line_stroke().is_none() && !tools.stroking());
+    // A brush stroke begun after a gesture leaves no gesture behind.
+    tools.set_sculpt_tool(SculptTool::Ramp);
+    press(&mut session, &mut tools, [2, 2]).unwrap();
+    tools.set_sculpt_tool(SculptTool::Raise);
+    let key = session.selection().unwrap().clone();
+    let inspected = inspector::inspect(
+        session.world(),
+        session.catalog(),
+        session.selection(),
+        session.generation(),
+        revision(&session),
+    );
+    tools.begin_stroke(&inspected, &key, false).unwrap();
+    assert!(tools.stroke().is_some());
+    assert!(tools.line_stroke().is_none());
+}
+
+#[test]
+fn a_turn_up_to_45_degrees_samples_the_first_cliffs_bottom() {
+    use line_stroke::across;
+    // A first cliff from (0, 0) to (10, 0) dropping left: row 0 is its top
+    // and row -1 its bottom shelf. Turning left from its end, dropping left:
+    // a shallow turn and a 45° turn sample (10, -1), on the bottom shelf;
+    // a turn sharper than 45° samples (9, 0), on the top, and is refused.
+    assert_eq!(across([10, 0], [20, -3], Side::Left), Some([10, -1]));
+    assert_eq!(across([10, 0], [14, -4], Side::Left), Some([10, -1]));
+    assert_eq!(across([10, 0], [12, -4], Side::Left), Some([9, 0]));
+    // A slanted first cliff from (0, 0) to (4, 2) dropping left: turning up
+    // from (4, 2) samples (3, 2), which its top shelf covers.
+    assert_eq!(across([4, 2], [4, -4], Side::Left), Some([3, 2]));
+}
