@@ -14,9 +14,7 @@ use tilewright_editor_preview::{PreviewLimits, loader};
 use tilewright_editor_testkit::fixture_world;
 use tilewright_editor_ui::{Action, Actor, RefusalCode, Session};
 
-#[cfg(target_os = "linux")]
 const EAST: &str = "planes/main/layers/0/0_0.jsonc";
-#[cfg(target_os = "linux")]
 const WEST: &str = "planes/main/layers/0/-1_0.jsonc";
 
 fn copy_tree(source: &Path, destination: &Path) {
@@ -82,7 +80,6 @@ impl RecoveryStore for Records {
 fn revision(session: &Session) -> [u8; 32] {
     session.history().document().revision()
 }
-#[cfg(target_os = "linux")]
 /// The committed value of plane cell `[x, y]` on ground grid `index`
 /// (`0` floor, `1` edge).
 fn ground(session: &Session, index: usize, [x, y]: [i64; 2]) -> Option<String> {
@@ -92,7 +89,6 @@ fn ground(session: &Session, index: usize, [x, y]: [i64; 2]) -> Option<String> {
     let local = usize::try_from(y.rem_euclid(32) * 32 + x.rem_euclid(32)).unwrap();
     chunk.ground.get(index)?.value(local).map(str::to_owned)
 }
-#[cfg(target_os = "linux")]
 fn floor(session: &Session, cell: [i64; 2]) -> Option<String> {
     ground(session, 0, cell)
 }
@@ -129,7 +125,6 @@ fn fill(session: &Session, at: [i64; 2], proto: Option<&str>, contiguous: bool) 
         expected: revision(session),
     }
 }
-#[cfg(target_os = "linux")]
 /// The sealed transaction and the notes a dry run of `action` prepares.
 fn prepared(
     session: &mut Session,
@@ -142,7 +137,6 @@ fn prepared(
         })
         .unwrap()
 }
-#[cfg(target_os = "linux")]
 /// The cells of the sealed single `terrain.set`.
 fn operation_cells(sealed: &str) -> Vec<Value> {
     let sealed: Value = serde_json::from_str(sealed).unwrap();
@@ -151,7 +145,6 @@ fn operation_cells(sealed: &str) -> Vec<Value> {
     assert_eq!(operations[0]["op"], "terrain.set");
     operations[0]["cells"].as_array().unwrap().clone()
 }
-#[cfg(target_os = "linux")]
 fn ats(cells: &[Value]) -> Vec<[i64; 2]> {
     cells
         .iter()
@@ -251,7 +244,6 @@ fn the_erase_grant_is_bounded_by_the_view_like_every_terrain_grant() {
     assert_eq!(refusal(&mut session, |_| stale), RefusalCode::RevisionStale);
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn a_paint_erases_one_cell_and_an_empty_cell_changes_nothing() {
     let (_dir, mut session) = fixture_with(grant_erase);
@@ -266,6 +258,10 @@ fn a_paint_erases_one_cell_and_an_empty_cell_changes_nothing() {
         refusal(&mut session, |s| paint(s, [6, 4], None)),
         RefusalCode::ChangeNone
     );
+    // Publication is checked, which only Linux provides (see `session.rs`).
+    if !cfg!(target_os = "linux") {
+        return;
+    }
     session
         .dispatch(paint(&session, [0, 0], None), &mut Records::default())
         .unwrap();
@@ -277,7 +273,6 @@ fn a_paint_erases_one_cell_and_an_empty_cell_changes_nothing() {
     );
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn a_stroke_erases_its_cells_and_leaves_out_the_empty_ones() {
     let (_dir, mut session) = fixture_with(grant_erase);
@@ -291,6 +286,10 @@ fn a_stroke_erases_its_cells_and_leaves_out_the_empty_ones() {
     assert_eq!(written[1]["expect"], "sand");
     // No stored tile on `edge` there, and no chunk left empty.
     assert!(notes.is_empty(), "{notes:?}");
+    // Publication is checked, which only Linux provides (see `session.rs`).
+    if !cfg!(target_os = "linux") {
+        return;
+    }
     let mut records = Records::default();
     session
         .dispatch(stroke(&session, "floor", &cells, None), &mut records)
@@ -312,7 +311,6 @@ fn a_stroke_erases_its_cells_and_leaves_out_the_empty_ones() {
     ));
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn fill_and_replace_erase_their_region_and_keep_their_matching() {
     let (_dir, mut session) = fixture_with(grant_erase);
@@ -340,6 +338,10 @@ fn fill_and_replace_erase_their_region_and_keep_their_matching() {
     assert_eq!(refusal(&mut session, |_| empty), RefusalCode::ChangeNone);
     // Erase the sand, then fill the hole with grass from an empty cell: an
     // empty start cell still matches the empty cells joined to it.
+    // Publication is checked, which only Linux provides (see `session.rs`).
+    if !cfg!(target_os = "linux") {
+        return;
+    }
     session.dispatch(action, &mut Records::default()).unwrap();
     for &cell in &changes {
         assert_eq!(floor(&session, cell), None);
@@ -389,7 +391,6 @@ fn a_recorded_erase_replays_byte_for_byte_and_undo_restores_it() {
     }
 }
 
-#[cfg(target_os = "linux")]
 /// The view over both fixture chunks, with the floor erase granted and the
 /// west chunk (its floor cells at x = -2 and -1, rows 0 to 2, and the
 /// object `marker_negative`) changed by `west`.
@@ -400,17 +401,13 @@ fn west_fixture(west: impl FnOnce(&mut Value)) -> (tempfile::TempDir, Session) {
         edit_json(root, WEST, west);
     })
 }
-#[cfg(target_os = "linux")]
 /// A change to the west chunk's source.
 type Change = Box<dyn FnOnce(&mut Value)>;
-#[cfg(target_os = "linux")]
 /// Erase every floor cell of the west chunk.
 const WEST_CELLS: [[i64; 2]; 6] = [[-2, 0], [-2, 1], [-2, 2], [-1, 0], [-1, 1], [-1, 2]];
-#[cfg(target_os = "linux")]
 fn without_objects(chunk: &mut Value) {
     chunk.as_object_mut().unwrap().remove("objects");
 }
-#[cfg(target_os = "linux")]
 /// A zone grid holding `zone` at local row 10, column 0, else empty.
 fn one_zone(zone: &str) -> Value {
     let rows: Vec<String> = (0..32)
@@ -425,7 +422,6 @@ fn one_zone(zone: &str) -> Value {
     json!({"palette": {"a": zone}, "rows": rows})
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn an_erase_deletes_a_chunk_only_when_nothing_remains_in_it() {
     let heights = |height: i32| {
@@ -470,16 +466,22 @@ fn an_erase_deletes_a_chunk_only_when_nothing_remains_in_it() {
         let (dir, mut session) = west_fixture(west);
         let path = dir.path().join(WEST);
         let original = fs::read(&path).unwrap();
+        // The prepared change already says whether World deletes the chunk.
+        let (_, notes) = prepared(&mut session, |s| stroke(s, "floor", &WEST_CELLS, None));
+        let note = notes
+            .iter()
+            .any(|note| note.starts_with("Deletes 1 map chunk "));
+        assert_eq!(note, deleted, "with {what}: {notes:?}");
+        // Publication is checked, which only Linux provides (see `session.rs`).
+        if !cfg!(target_os = "linux") {
+            continue;
+        }
         let mut records = Records::default();
         session
             .dispatch(stroke(&session, "floor", &WEST_CELLS, None), &mut records)
             .unwrap();
-        let note = session
-            .notes()
-            .iter()
-            .any(|note| note.starts_with("Deletes 1 map chunk "));
+        assert_eq!(session.notes(), notes, "with {what}");
         assert_eq!(path.exists(), !deleted, "with {what}");
-        assert_eq!(note, deleted, "with {what}: {:?}", session.notes());
         let present = session.history().document().world().planes()["main"]
             .chunks
             .contains_key(&(0, -1, 0));
@@ -523,53 +525,79 @@ fn an_erase_never_creates_a_chunk() {
     assert!(!below.exists());
 }
 
-#[cfg(target_os = "linux")]
-#[test]
-fn erasing_the_terrain_layer_counts_the_hand_placed_tiles_left_on_its_outputs() {
-    let (_dir, mut session) = fixture_with(|root| {
+/// The neutral fixture with erase granted on `floor`, and on `edge` too
+/// when `edge_granted`, and hand-placed edges at (0, 0), (1, 0) and (0, 1).
+fn overrides(edge_granted: bool) -> (tempfile::TempDir, Session) {
+    fixture_with(|root| {
         grant_erase(root);
+        if edge_granted {
+            edit_json(root, "preview.jsonc", |catalog| {
+                let terrain = catalog["editing"]["terrain"].as_array_mut().unwrap();
+                terrain.push(json!({"grid": "edge", "values": ["grass_edge_1"], "erase": true}));
+            });
+        }
         edit_json(root, EAST, |chunk| {
             let mut rows = vec![".".repeat(32); 32];
             rows[0] = format!("{:.<32}", "ee");
             rows[1] = format!("{:.<32}", "e");
             chunk["terrain"]["edge"] = json!({"palette": {"e": "grass_edge_1"}, "rows": rows});
         });
-    });
-    // (0, 0) and (0, 1) hold hand-placed edges; (1, 1) and (2, 0) do not
-    // (and (1, 0), which does, is not erased).
-    let cells = [[0, 0], [0, 1], [1, 1], [2, 0]];
-    let (_, notes) = prepared(&mut session, |s| stroke(s, "floor", &cells, None));
-    assert_eq!(
-        notes,
-        [
-            "Erase: 2 erased tiles of terrain layer floor still hold hand-placed tiles on grid edge, which stay drawn; erase them on edge to clear them."
-        ]
-    );
-    session
-        .dispatch(
-            stroke(&session, "floor", &cells, None),
-            &mut Records::default(),
-        )
-        .unwrap();
-    assert_eq!(session.notes(), notes);
-    // Only the floor changed: the edges are still stored.
-    assert_eq!(floor(&session, [0, 0]), None);
-    assert_eq!(ground(&session, 1, [0, 0]).as_deref(), Some("grass_edge_1"));
-    assert_eq!(ground(&session, 1, [0, 1]).as_deref(), Some("grass_edge_1"));
-    // One tile, said so.
-    let (_, notes) = prepared(&mut session, |s| paint(s, [1, 0], None));
-    assert_eq!(
-        notes,
-        [
-            "Erase: 1 erased tile of terrain layer floor still holds a hand-placed tile on grid edge, which stays drawn; erase it on edge to clear it."
-        ]
-    );
-    // Painting a value says nothing of the kind.
-    let (_, notes) = prepared(&mut session, |s| paint(s, [1, 0], Some("sand")));
-    assert!(notes.is_empty(), "{notes:?}");
+    })
 }
 
-#[cfg(target_os = "linux")]
+#[test]
+fn erasing_the_terrain_layer_counts_the_hand_placed_tiles_left_on_its_outputs() {
+    // Without erase granted on `edge`, the note does not advise an erase
+    // there that would be refused; with it, it does.
+    for (edge_granted, two, one) in [
+        (
+            false,
+            "Erase: 2 erased tiles of terrain layer floor still hold hand-placed tiles on grid edge, which stay drawn; clearing them needs the catalog to grant erase on edge (editing.terrain erase).",
+            "Erase: 1 erased tile of terrain layer floor still holds a hand-placed tile on grid edge, which stays drawn; clearing it needs the catalog to grant erase on edge (editing.terrain erase).",
+        ),
+        (
+            true,
+            "Erase: 2 erased tiles of terrain layer floor still hold hand-placed tiles on grid edge, which stay drawn; erase them on edge to clear them.",
+            "Erase: 1 erased tile of terrain layer floor still holds a hand-placed tile on grid edge, which stays drawn; erase it on edge to clear it.",
+        ),
+    ] {
+        let (_dir, mut session) = overrides(edge_granted);
+        // (0, 0) and (0, 1) hold hand-placed edges; (1, 1) and (2, 0) do
+        // not (and (1, 0), which does, is not erased).
+        let cells = [[0, 0], [0, 1], [1, 1], [2, 0]];
+        let (_, notes) = prepared(&mut session, |s| stroke(s, "floor", &cells, None));
+        assert_eq!(notes, [two]);
+        // One tile, said so.
+        let (_, notes) = prepared(&mut session, |s| paint(s, [1, 0], None));
+        assert_eq!(notes, [one]);
+        // Painting a value says nothing of the kind.
+        let (_, notes) = prepared(&mut session, |s| paint(s, [1, 0], Some("sand")));
+        assert!(notes.is_empty(), "{notes:?}");
+        // The advice holds: erasing on `edge` is refused exactly when the
+        // note says it needs the grant.
+        let clear = session.dry_run(stroke(&session, "edge", &[[0, 0]], None), |_| ());
+        assert_eq!(
+            clear.err().map(|error| error.code()),
+            (!edge_granted).then_some(RefusalCode::GrantMissing)
+        );
+        // Publication is checked, which only Linux provides (see `session.rs`).
+        if !cfg!(target_os = "linux") {
+            continue;
+        }
+        session
+            .dispatch(
+                stroke(&session, "floor", &cells, None),
+                &mut Records::default(),
+            )
+            .unwrap();
+        assert_eq!(session.notes(), [two]);
+        // Only the floor changed: the edges are still stored.
+        assert_eq!(floor(&session, [0, 0]), None);
+        assert_eq!(ground(&session, 1, [0, 0]).as_deref(), Some("grass_edge_1"));
+        assert_eq!(ground(&session, 1, [0, 1]).as_deref(), Some("grass_edge_1"));
+    }
+}
+
 #[test]
 fn erasing_a_transition_output_grid_clears_the_hand_placed_tile() {
     // "Clear override": the same erase, on the grid transitions draw into.
@@ -599,6 +627,15 @@ fn erasing_a_transition_output_grid_clears_the_hand_placed_tile() {
         ])
     );
     assert!(notes.is_empty(), "{notes:?}");
+    // The floor is not erasable here: its entry has no `erase`.
+    assert_eq!(
+        refusal(&mut session, |s| paint(s, [0, 0], None)),
+        RefusalCode::GrantMissing
+    );
+    // Publication is checked, which only Linux provides (see `session.rs`).
+    if !cfg!(target_os = "linux") {
+        return;
+    }
     session
         .dispatch(
             stroke(&session, "edge", &[[0, 0], [1, 0], [2, 0]], None),
@@ -607,9 +644,4 @@ fn erasing_a_transition_output_grid_clears_the_hand_placed_tile() {
         .unwrap();
     assert_eq!(ground(&session, 1, [0, 0]), None);
     assert_eq!(floor(&session, [0, 0]).as_deref(), Some("grass"));
-    // The floor is not erasable here: its entry has no `erase`.
-    assert_eq!(
-        refusal(&mut session, |s| paint(s, [0, 0], None)),
-        RefusalCode::GrantMissing
-    );
 }
