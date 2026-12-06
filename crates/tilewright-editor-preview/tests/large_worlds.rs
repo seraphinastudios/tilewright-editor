@@ -169,6 +169,20 @@ fn full_load(document: &WorldDocument) -> tilewright_source::World {
     .unwrap()
 }
 
+/// The world and index as a full indexed load gives them, under the
+/// document's options: what the reopen after a commit did before World
+/// 0.2.6.
+fn full_indexed_load(
+    document: &WorldDocument,
+) -> (tilewright_source::World, tilewright_source::ReferenceIndex) {
+    tilewright_source::load_indexed_in(
+        document.source(),
+        &document.load_options(),
+        &tilewright_source::Overlay::new(),
+    )
+    .unwrap()
+}
+
 /// What the edit preview did before World 0.2.5: the plan and the baseline
 /// check of `PAINT` from full loads.
 fn full_preview(document: &WorldDocument) -> tilewright_edit::Plan {
@@ -218,12 +232,48 @@ fn the_edit_path_gives_what_full_loads_give() {
     assert_eq!(preview.inverse(), planned.inverse());
 }
 
+/// The reopen after a commit, undo or redo loads from the document's World
+/// and index (World's `load_indexed_next`), which only saves work: each
+/// reopened World and index are those of a full indexed load. A History
+/// continues only after a durable publication, which Windows cannot give
+/// (`tilewright-editor-commands`' history tests), so this runs on Unix; the
+/// document crate's `an_indexed_reload_gives_the_world_and_index_a_full_indexed_load_gives`
+/// checks the same reload on every platform.
+#[cfg(unix)]
+#[test]
+fn the_reopen_after_commit_undo_and_redo_gives_what_a_full_indexed_load_gives() {
+    let (_directory, root) = generated(6, 16);
+    let document = WorldDocument::open_prototype(&root).unwrap();
+    let mut history = History::new(document);
+    let options = PublishOptions {
+        unchecked_access: true,
+    };
+    let revision = history.document().revision();
+    history.prepare(revision, "reuse", PAINT).unwrap();
+    for step in 0..3 {
+        if step == 1 {
+            history.prepare_undo().unwrap();
+        } else if step == 2 {
+            history.prepare_redo().unwrap();
+        }
+        history.commit(&mut Discard, &options).unwrap();
+        let (world, references) = full_indexed_load(history.document());
+        assert_eq!(**history.document().world(), world, "step {step}");
+        assert_eq!(
+            history.document().references(),
+            Some(&references),
+            "step {step}"
+        );
+    }
+}
+
 /// The edit path takes the chunks whose bytes did not change from the
 /// document's World, under the options that World was loaded with, rather
 /// than parsing them again. World gives no count of the chunks it takes,
 /// and its results are those of full loads, so the proof is time: on about
-/// 600 chunks of 64 objects, the revision check and the edit preview cost
-/// well under the full loads they replace. A base loaded under other limits
+/// 600 chunks of 64 objects, the revision check, the edit preview and the
+/// indexed reopen after one chunk changed cost well under the full loads
+/// they replace. A base loaded under other limits
 /// would take nothing and cost what a full load costs. Timing depends on
 /// the machine, so this runs only by hand (`docs/LARGE-WORLDS.md`).
 #[test]
@@ -249,10 +299,25 @@ fn the_edit_path_reuses_the_chunks_that_did_not_change() {
             tilewright_editor_commands::preview(&document, "reuse", PAINT).unwrap();
         },
     );
+    // One chunk changes on disk, as a commit changes it; the document still
+    // holds the revision before, as the History's does when it reopens.
+    let chunk = root.join("planes/main/layers/0/0_0.jsonc");
+    let text = fs::read_to_string(&chunk).unwrap() + "\n";
+    fs::write(&chunk, text).unwrap();
+    let (full_reopen, reopen) = fastest_interleaved(
+        7,
+        &mut || {
+            full_indexed_load(&document);
+        },
+        &mut || {
+            document.reload().unwrap();
+        },
+    );
     eprintln!(
-        "revision check {revision:.1} ms, full load {full_revision:.1} ms, ratio {:.2}; edit preview {edit:.1} ms, full loads {full_edit:.1} ms, ratio {:.2}",
+        "revision check {revision:.1} ms, full load {full_revision:.1} ms, ratio {:.2}; edit preview {edit:.1} ms, full loads {full_edit:.1} ms, ratio {:.2}; indexed reopen {reopen:.1} ms, full indexed load {full_reopen:.1} ms, ratio {:.2}",
         revision / full_revision,
-        edit / full_edit
+        edit / full_edit,
+        reopen / full_reopen
     );
     assert!(
         revision < 0.6 * full_revision,
@@ -261,6 +326,10 @@ fn the_edit_path_reuses_the_chunks_that_did_not_change() {
     assert!(
         edit < 0.6 * full_edit,
         "the edit preview took {edit:.1} ms, from full loads {full_edit:.1} ms"
+    );
+    assert!(
+        reopen < 0.6 * full_reopen,
+        "the indexed reopen took {reopen:.1} ms, a full indexed load {full_reopen:.1} ms"
     );
 }
 
