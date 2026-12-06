@@ -37,12 +37,16 @@ pub(super) struct TransitionCache {
 }
 
 /// Everything a plan depends on: the session generation, the committed
-/// revision, the frame and its view, and the edit itself.
+/// revision, the frame, the prepared scene and its view, and the edit
+/// itself.
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct PlanKey {
     generation: u64,
     revision: [u8; 32],
     frame: u64,
+    /// The prepared scene the ghosts and marks were made from: a resize
+    /// prepares the scene again at the same frame generation.
+    prepared: u64,
     bounds: [i64; 4],
     plane: String,
     layer: i32,
@@ -66,6 +70,7 @@ pub(super) struct TransitionPlan {
 impl TransitionPlan {
     /// How many changed derived tiles get a ghost of their new tile, and
     /// how many are taken away.
+    #[cfg(all(test, target_os = "linux"))]
     pub(super) fn counts(&self) -> (usize, usize) {
         let ghosted = self
             .preview
@@ -128,6 +133,7 @@ impl Application {
             generation: self.session.generation(),
             revision: self.session.history().document().revision(),
             frame: self.view.frame_revision,
+            prepared: self.prepared_scenes,
             bounds: self.view.bounds,
             plane,
             layer,
@@ -224,17 +230,27 @@ impl Application {
     }
 
     /// The frame evidence's `transition_preview` member while a result
-    /// preview shows: how many derived tiles change (and of those, how many
-    /// are drawn anew and how many taken away), the stale overrides, the
-    /// first changes, and whether only the marks show.
+    /// preview applies: how many derived tiles change, by kind (`added`
+    /// where there was no tile, `replaced`, `removed`), the stale
+    /// overrides, the first changes, and what the composed frame shows of
+    /// it (`shown`): `ghosts` (ghosts and marks), `marks` (the ghosts left
+    /// out, with the `reason`) or `none` (every overlay left out, with the
+    /// `reason`). Read after the frame is composed, as the evidence is.
     pub(super) fn transition_frame(&self) -> Option<serde_json::Value> {
         let plan = self.transition_plan()?;
-        let (ghosted, removed) = plan.counts();
+        let count = |kind: fn(&tilewright_editor_preview::DerivedChange) -> bool| {
+            plan.preview
+                .changes
+                .iter()
+                .filter(|change| kind(change))
+                .count()
+        };
         let mut record = serde_json::json!({
             "changes": plan.preview.changes.len(),
             "tiles": plan.preview.changed_tiles().len(),
-            "drawn": ghosted,
-            "removed": removed,
+            "added": count(|c| c.before.is_none()),
+            "replaced": count(|c| c.before.is_some() && c.after.is_some()),
+            "removed": count(|c| c.after.is_none()),
             "overrides": plan.preview.overrides.len(),
             "first": plan.preview.changes.iter().take(8).map(|change| serde_json::json!({
                 "grid": change.grid,
@@ -243,17 +259,21 @@ impl Application {
                 "after": change.after,
             })).collect::<Vec<_>>(),
         });
-        let marks_only = match &plan.ghosts {
-            Err(reason) => Some(reason.clone()),
-            Ok(ghosts) if !ghosts.is_empty() && self.transitions.ghosts_omitted => {
-                Some("scene limits".to_owned())
+        let (shown, reason) = if self.preview_omitted {
+            ("none", Some("scene limits".to_owned()))
+        } else {
+            match &plan.ghosts {
+                Err(reason) => ("marks", Some(reason.clone())),
+                Ok(ghosts) if !ghosts.is_empty() && self.transitions.ghosts_omitted => {
+                    ("marks", Some("scene limits".to_owned()))
+                }
+                Ok(_) => ("ghosts", None),
             }
-            Ok(_) => None,
         };
-        // Only when the ghosts are left out, so every other record keeps
-        // its shape.
-        if let Some(reason) = marks_only {
-            record["marks_only"] = reason.into();
+        record["shown"] = shown.into();
+        // Only when something is left out.
+        if let Some(reason) = reason {
+            record["reason"] = reason.into();
         }
         Some(record)
     }

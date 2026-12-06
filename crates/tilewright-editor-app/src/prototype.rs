@@ -8102,12 +8102,13 @@ fn compose_first_fitting(
     crate::workspace_render::CompositionError,
 > {
     compose_fitting(candidates, compose)
-        .map(|(presentation, candidate)| (presentation, candidate.preview_omitted))
+        .map(|(presentation, index)| (presentation, candidates[index].preview_omitted))
 }
 
-/// [`compose_first_fitting`], returning the candidate that was composed.
-fn compose_fitting<'a>(
-    candidates: &[ComposeCandidate<'a>],
+/// [`compose_first_fitting`], returning the index of the candidate that
+/// was composed.
+fn compose_fitting(
+    candidates: &[ComposeCandidate<'_>],
     mut compose: impl FnMut(
         &[tilewright_scene::Quad],
     ) -> std::result::Result<
@@ -8115,7 +8116,7 @@ fn compose_fitting<'a>(
         crate::workspace_render::CompositionError,
     >,
 ) -> std::result::Result<
-    (crate::workspace_render::Presentation, ComposeCandidate<'a>),
+    (crate::workspace_render::Presentation, usize),
     crate::workspace_render::CompositionError,
 > {
     debug_assert!(
@@ -8127,16 +8128,15 @@ fn compose_fitting<'a>(
     let Some((last, before)) = candidates.split_last() else {
         unreachable!("the candidates end with the bare frame");
     };
-    let flagged = |candidate: &ComposeCandidate<'a>, presentation| (presentation, *candidate);
-    for candidate in before {
+    for (index, candidate) in before.iter().enumerate() {
         match compose(candidate.overlay) {
             Err(crate::workspace_render::CompositionError::Scene(
                 tilewright_scene::Error::LimitExceeded,
             )) => {}
-            result => return result.map(|presentation| flagged(candidate, presentation)),
+            result => return result.map(|presentation| (presentation, index)),
         }
     }
-    compose(last.overlay).map(|presentation| flagged(last, presentation))
+    compose(last.overlay).map(|presentation| (presentation, before.len()))
 }
 
 fn workspace_presentation(app: &mut Application) -> Result<crate::workspace_render::Presentation> {
@@ -8196,7 +8196,9 @@ fn workspace_presentation(app: &mut Application) -> Result<crate::workspace_rend
     } else {
         ghosted_candidates(&whole, &person)
     };
-    let compose = |app: &mut Application, (quads, samples): (usize, u64)| {
+    // Composes the first fitting candidate from `start` on, and gives its
+    // index in `candidates`.
+    let compose = |app: &mut Application, (quads, samples): (usize, u64), start: usize| {
         let limits = tilewright_scene::SceneLimits {
             maximum_quads: app.frame_limits.maximum_quads.saturating_sub(quads),
             maximum_raster_samples: app
@@ -8205,7 +8207,7 @@ fn workspace_presentation(app: &mut Application) -> Result<crate::workspace_rend
                 .saturating_sub(samples),
             ..app.frame_limits
         };
-        compose_fitting(&candidates, |overlay| {
+        compose_fitting(&candidates[start..], |overlay| {
             crate::workspace_render::compose_with_overlay(
                 &mut app.text,
                 &app.ui,
@@ -8215,27 +8217,36 @@ fn workspace_presentation(app: &mut Application) -> Result<crate::workspace_rend
                 limits,
             )
         })
+        .map(|(presentation, index)| (presentation, start + index))
         .map_err(|error| error.to_string())
     };
     let reserved = shared_field_reservation(field.as_ref());
-    let (mut presentation, mut fitted) = compose(app, reserved)?;
+    let (mut presentation, mut fitted) = compose(app, reserved, 0)?;
     presentation.unsupported_runs += shared_field_unsupported(app, field.as_ref());
-    if app.unsupported_runs != presentation.unsupported_runs
-        || app.preview_omitted != fitted.preview_omitted
-        || app.transitions.ghosts_omitted != fitted.ghosts_omitted
-    {
+    // The toolbar's unsupported-text banner and the status line's preview
+    // words follow the composed candidate; the sidebar, and the field's row
+    // in it, do not. While they disagree, lay the interface out again and
+    // compose again with the same field and its reservation, never going
+    // back to a candidate an earlier pass gave up: longer words can push a
+    // frame on to the next candidate, never back, so this ends by the bare
+    // frame, and the status line always says what the frame shows.
+    for _ in 0..=candidates.len() {
+        let candidate = candidates[fitted];
+        if app.unsupported_runs == presentation.unsupported_runs
+            && app.preview_omitted == candidate.preview_omitted
+            && app.transitions.ghosts_omitted == candidate.ghosts_omitted
+        {
+            break;
+        }
         app.unsupported_runs = presentation.unsupported_runs;
-        app.preview_omitted = fitted.preview_omitted;
-        app.transitions.ghosts_omitted = fitted.ghosts_omitted;
+        app.preview_omitted = candidate.preview_omitted;
+        app.transitions.ghosts_omitted = candidate.ghosts_omitted;
         app.refresh_ui();
-        // The toolbar's unsupported-text banner and the status line's
-        // preview words change; the sidebar, and the field's row in it, do
-        // not. Compose again with the same field and its reservation.
-        (presentation, fitted) = compose(app, reserved)?;
+        (presentation, fitted) = compose(app, reserved, fitted)?;
         presentation.unsupported_runs += shared_field_unsupported(app, field.as_ref());
-        app.preview_omitted = fitted.preview_omitted;
-        app.transitions.ghosts_omitted = fitted.ghosts_omitted;
     }
+    app.preview_omitted = candidates[fitted].preview_omitted;
+    app.transitions.ghosts_omitted = candidates[fitted].ghosts_omitted;
     if let Some(field) = field {
         field.attach(&mut presentation, app.frame_limits)?;
     }

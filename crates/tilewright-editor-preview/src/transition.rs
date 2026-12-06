@@ -215,6 +215,28 @@ impl TransitionPreview {
     }
 }
 
+/// The tiles within one tile of any of `cells` inside the view `bounds`,
+/// by chunk: the only tiles an edit of `cells` can change.
+fn edit_area(cells: &[[i64; 2]], bounds: [i64; 4]) -> BTreeMap<(i64, i64), BTreeSet<AreaTile>> {
+    let mut area: BTreeMap<(i64, i64), BTreeSet<AreaTile>> = BTreeMap::new();
+    for &[x, y] in cells {
+        for dy in -1..=1 {
+            for dx in -1..=1 {
+                let (Some(nx), Some(ny)) = (x.checked_add(dx), y.checked_add(dy)) else {
+                    continue;
+                };
+                if !inside(bounds, [nx, ny]) {
+                    continue;
+                }
+                let (chunk, index) = locate([nx, ny]);
+                // Row-major order within the chunk: row, column, index.
+                area.entry(chunk).or_default().insert((ny, nx, index));
+            }
+        }
+    }
+    area
+}
+
 /// What `edit` would do to the derived tiles inside the view `bounds` of
 /// `world`, from World's resolver run over the what-if plane
 /// ([`WhatIf`]) and over the committed plane. `None` when the profile has
@@ -250,24 +272,16 @@ pub fn transition_preview(
         edit.value,
         edit.cells,
     );
-    // The edit's area inside the view, by chunk.
-    let mut area: BTreeMap<(i64, i64), BTreeSet<AreaTile>> = BTreeMap::new();
-    for &[x, y] in edit.cells {
-        for dy in -1..=1 {
-            for dx in -1..=1 {
-                let (Some(nx), Some(ny)) = (x.checked_add(dx), y.checked_add(dy)) else {
-                    continue;
-                };
-                if !inside(bounds, [nx, ny]) {
-                    continue;
-                }
-                let (chunk, index) = locate([nx, ny]);
-                // Row-major order within the chunk: row, column, index.
-                area.entry(chunk).or_default().insert((ny, nx, index));
-            }
-        }
-    }
-    let outputs: Vec<usize> = (0..ground_layers).filter(|&g| g != terrain).collect();
+    let area = edit_area(edit.cells, bounds);
+    // The ground layers transitions draw into: only they hold derived
+    // tiles, and only a tile stored there can override a rule. A tile on
+    // any other ground layer (a hand-placed decoration) is left alone.
+    let outputs: BTreeSet<usize> = transitions
+        .transitions()
+        .iter()
+        .map(tilewright_source::transitions::Transition::layer)
+        .filter(|&g| g != terrain && g < ground_layers)
+        .collect();
     let mut changes = Vec::new();
     let mut overrides = Vec::new();
     for (&(cx, cy), tiles) in &area {
@@ -331,6 +345,11 @@ pub fn transition_preview(
             }
         }
     }
+    // Row-major over the whole view, then ground-layer order, whichever
+    // chunk a tile is in.
+    let ground = |grid: &str| profile.ground_layers.iter().position(|g| g == grid);
+    changes.sort_by_key(|change| (change.at[1], change.at[0], ground(&change.grid)));
+    overrides.sort_by_key(|stale| (stale.at[1], stale.at[0], ground(&stale.grid)));
     Some(TransitionPreview { changes, overrides })
 }
 
@@ -341,13 +360,16 @@ impl PreparedPreview {
     /// on the grid's render layer (so a tile that has no quad in this
     /// frame yet gets its projected shape too), unpickable, in `tint`.
     ///
-    /// Each ghost draws directly after the last World quad of its tile on
-    /// a ground layer at or below its own (the tile it replaces, or the
-    /// ground under it) and before anything the World draws later: higher
-    /// ground layers, objects and nearer tiles cover it as they cover the
-    /// terrain. A tile with no World ground yet takes its cell slot
-    /// ([`PreparedPreview::cell_slots`]) instead, and draws before every
-    /// World quad when it has none. Nothing is projected or ordered here.
+    /// Each ghost takes its place in the World's draw order the way
+    /// [`PreparedPreview::cell_slots`] places a cell: the World's terrain,
+    /// then the ghosts, then the World's placed objects are compiled
+    /// together with the shared renderer, and each ghost quad draws directly
+    /// after the last World quad drawn before it (equal order keys keep list
+    /// order, so after the tile it replaces), and before anything the World
+    /// draws later: whatever the renderer would draw over the real tile,
+    /// such as a lifted nearer tile, a higher ground layer or an object,
+    /// covers it. A ghost before every World quad draws first. Nothing is
+    /// projected or ordered here.
     ///
     /// Refused when a prototype has no ready art, a grid is not a ground
     /// layer, or the ghosts cannot be compiled within the scene limits; the
@@ -370,71 +392,60 @@ impl PreparedPreview {
             }
             rank(world, grid)
         };
-        let mut objects = Vec::with_capacity(ghosts.len());
-        let mut tiles = Vec::with_capacity(ghosts.len());
+        let inputs = &self.slot_inputs;
+        let offset = inputs
+            .world_objects
+            .iter()
+            .map(|object| object.semantic_id.0)
+            .max()
+            .unwrap_or(0);
+        let (ground, placed) = inputs.world_objects.split_at(inputs.terrain);
+        let mut objects = ground.to_vec();
         for (index, &(grid, at, proto)) in ghosts.iter().enumerate() {
             let (texture, anchor) = texture(catalog, cache, proto, true)?;
-            let layer_rank = ground_rank(grid)?;
-            let id = u32::try_from(index + 1).map_err(|_| failure("ghost identity overflow"))?;
+            let id = u32::try_from(index + 1)
+                .ok()
+                .and_then(|index| offset.checked_add(index))
+                .ok_or_else(|| failure("ghost identity overflow"))?;
             objects.push(WorldObject::new(
                 SemanticId(id),
                 at,
-                layer_rank,
+                ground_rank(grid)?,
                 anchor,
                 texture,
             ));
-            tiles.push((at, layer_rank));
         }
+        objects.extend_from_slice(placed);
         let view = WorldView {
             objects,
-            ..self.slot_inputs.cell_view.clone()
+            ..inputs.cell_view.clone()
         };
-        let compiled = tilewright_render_world::compile(&view, self.slot_inputs.limits)
+        let doubled = tilewright_scene::SceneLimits {
+            maximum_quads: inputs.limits.maximum_quads.saturating_mul(2),
+            maximum_raster_samples: inputs.limits.maximum_raster_samples.saturating_mul(2),
+            ..inputs.limits
+        };
+        let combined = tilewright_render_world::compile(&view, doubled)
             .map_err(|error| failure(error.to_string()))?;
-        // The last drawn World ground quad of each tile and render layer.
-        let mut ground: BTreeMap<[i64; 2], Vec<(u16, Slot)>> = BTreeMap::new();
-        for quad in self.scene.quads() {
-            if let Some(SelectionKey::Cell { grid, x, y, .. }) = self.picks.get(&quad.semantic_id)
-                && let Ok(layer_rank) = rank(world, grid)
-            {
-                ground
-                    .entry([*x, *y])
-                    .or_default()
-                    .push((layer_rank, (quad.depth, quad.painter_order)));
-            }
-        }
-        let cells: BTreeMap<[i64; 2], SemanticId> = self
-            .cell_picks
-            .iter()
-            .filter_map(|(id, key)| match key {
-                SelectionKey::Cell { x, y, .. } => Some(([*x, *y], *id)),
-                SelectionKey::Object { .. } => None,
-            })
-            .collect();
-        let slot = |at: [i64; 2], layer_rank: u16| -> Option<(i16, u32)> {
-            ground
-                .get(&at)
-                .and_then(|quads| {
-                    quads
-                        .iter()
-                        .filter(|(below, _)| *below <= layer_rank)
-                        .map(|(_, slot)| *slot)
-                        .max()
-                })
-                .or_else(|| {
-                    let id = cells.get(&at)?;
-                    self.cell_slots()?.get(id).copied().flatten()
-                })
-        };
-        Ok(compiled
+        // A World quad is the same (identity, part) in both scenes.
+        let in_world: BTreeMap<(SemanticId, u16), Slot> = self
+            .scene
             .quads()
             .iter()
-            .filter_map(|quad| {
-                let index = usize::try_from(quad.semantic_id.0).ok()?.checked_sub(1)?;
-                let (at, layer_rank) = *tiles.get(index)?;
-                let (depth, painter_order) =
-                    slot(at, layer_rank).unwrap_or((quad.depth.saturating_sub(1), 0));
-                Some(Quad {
+            .map(|quad| {
+                (
+                    (quad.semantic_id, quad.part),
+                    (quad.depth, quad.painter_order),
+                )
+            })
+            .collect();
+        // Scene quads are stored in draw order.
+        let mut last: Option<Slot> = None;
+        let mut quads = Vec::new();
+        for quad in combined.quads() {
+            if quad.semantic_id.0 > offset {
+                let (depth, painter_order) = last.unwrap_or((quad.depth.saturating_sub(1), 0));
+                quads.push(Quad {
                     color: tint,
                     grayscale: 0.0,
                     glow: None,
@@ -443,9 +454,15 @@ impl PreparedPreview {
                     depth,
                     painter_order,
                     ..*quad
-                })
-            })
-            .collect())
+                });
+            } else if let Some(slot) = in_world.get(&(quad.semantic_id, quad.part)) {
+                last = Some(*slot);
+            }
+        }
+        if quads.len() > inputs.limits.maximum_quads {
+            return Err(failure("ghost quads exceed the scene limits"));
+        }
+        Ok(quads)
     }
 
     /// Unpickable copies of this frame's World quads of the derived tiles

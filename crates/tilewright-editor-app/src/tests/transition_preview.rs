@@ -46,7 +46,7 @@ fn hover(at: [f32; 2]) -> Event {
 
 /// The 1280x800 workspace on the sample changed by `prepare`, in Terrain
 /// mode with a one-cell brush and `value` chosen on `floor`.
-fn terrain_application(
+pub(super) fn terrain_application(
     prepare: impl FnOnce(&Path),
     value: &str,
 ) -> (tempfile::TempDir, Application) {
@@ -275,7 +275,7 @@ fn a_stale_hand_override_in_the_area_is_marked() {
 
 /// Vertical stripes of grass and sand over the whole of chunk `[0, 0]`
 /// and a 32 x 32 view: every sand tile draws a grass edge.
-fn stripes(root: &Path) {
+pub(super) fn stripes(root: &Path) {
     edit_json(root, "planes/main/layers/0/0_0.jsonc", |chunk| {
         chunk["terrain"]["floor"] = json!({
             "palette": {"g": "grass", "s": "sand"},
@@ -287,15 +287,22 @@ fn stripes(root: &Path) {
     });
 }
 
-#[test]
-fn a_frame_that_cannot_hold_the_ghosts_keeps_the_marks_and_says_so() {
-    let (_temporary, mut app) = terrain_application(stripes, "sand");
+/// A 17 x 17 sand stroke pressed at (8, 8) on [`stripes`]: well over a
+/// hundred ghost quads.
+pub(super) fn striped_stroke() -> (tempfile::TempDir, Application) {
+    let (temporary, mut app) = terrain_application(stripes, "sand");
     app.tools.set_brush(tilewright_editor_ui::brush::Brush {
         shape: tilewright_editor_ui::brush::BrushShape::Square,
         radius: 8,
     });
     acknowledge_ui(&mut app);
     drag(&mut app, [8, 8], &[]);
+    (temporary, app)
+}
+
+#[test]
+fn a_frame_that_cannot_hold_the_ghosts_keeps_the_marks_and_says_so() {
+    let (_temporary, mut app) = striped_stroke();
     let ghosts = transition_ghosts(&app).len();
     assert!(ghosts > 100, "{ghosts} ghost quads");
     let whole = presented_count(&mut app);
@@ -325,16 +332,15 @@ fn a_frame_that_cannot_hold_the_ghosts_keeps_the_marks_and_says_so() {
         "{}",
         app.status_label()
     );
-    assert_eq!(
-        app.transition_frame().unwrap()["marks_only"],
-        "scene limits"
-    );
+    assert_eq!(app.transition_frame().unwrap()["shown"], "marks");
+    assert_eq!(app.transition_frame().unwrap()["reason"], "scene limits");
     // Room again: the ghosts are back.
     app.frame_limits = tilewright_scene::SceneLimits::default();
     let shown = presented(&mut app);
     assert!(!app.transitions.ghosts_omitted);
     assert!(count(&shown, TRANSITION_REMOVED_TINT) > 0);
-    assert!(app.transition_frame().unwrap().get("marks_only").is_none());
+    assert_eq!(app.transition_frame().unwrap()["shown"], "ghosts");
+    assert!(app.transition_frame().unwrap().get("reason").is_none());
 }
 
 /// How many quads the frame the native loop would present now holds.
@@ -414,4 +420,77 @@ fn no_result_preview_off_the_terrain_layer_or_without_transitions() {
     presented(&mut app);
     assert!(app.tools.stroke().is_some());
     assert!(app.transition_plan().is_none());
+}
+
+#[test]
+fn a_resize_rebuilds_the_plan_from_the_new_scene() {
+    use crate::workspace_ui::WorkspaceUi;
+    let (_temporary, mut app) = terrain_application(|_| {}, "sand");
+    app.control(Control::TerrainRule(TerrainRule::Fill))
+        .unwrap();
+    acknowledge_ui(&mut app);
+    let pixel = cell_pixel(&mut app, 1, 1);
+    route(&mut app, &hover(pixel)).unwrap();
+    presented(&mut app);
+    let built = app.transitions.built.get();
+    let before = app.transition_plan().unwrap().marks.clone();
+    // A resize prepares the scene again at the same frame generation.
+    let frame = app.view.frame_revision;
+    app.ui = WorkspaceUi::new((720, 480), (720, 480));
+    app.view.camera.width = 720;
+    app.view.camera.height = 480;
+    app.reflow().unwrap();
+    assert_eq!(frame, app.view.frame_revision);
+    acknowledge_ui(&mut app);
+    let moved = cell_pixel(&mut app, 1, 1);
+    route(&mut app, &hover(moved)).unwrap();
+    presented(&mut app);
+    assert_eq!(app.transitions.built.get(), built + 1);
+    let plan = app.transition_plan().unwrap();
+    let overrides = plan
+        .preview
+        .overrides
+        .iter()
+        .map(|stale| stale.at)
+        .collect();
+    let fresh = crate::workspace_render::transition_marks(
+        &app.prepared,
+        &plan.preview.changed_tiles(),
+        &overrides,
+        crate::prototype::cell_shape(&app),
+    );
+    assert_eq!(plan.marks, fresh);
+    assert_ne!(plan.marks, before, "the marks moved with the view");
+}
+
+#[test]
+fn longer_status_words_never_leave_a_false_status_line() {
+    use super::compose_candidates::laid_out;
+    let (_temporary, mut app) = striped_stroke();
+    // The marks-only frame (candidate 1) with the plain status line, and
+    // with the words that say the ghosts are left out.
+    let (plain, reserved, _) = laid_out(&mut app, (false, false));
+    let (worded, _, _) = laid_out(&mut app, (false, true));
+    let marks_plain = plain[1].0.scene.quads().len();
+    let marks_worded = worded[1].0.scene.quads().len();
+    assert!(marks_worded > marks_plain, "the words take quads");
+    assert!(plain[0].0.scene.quads().len() > marks_plain);
+    // At a limit the marks-only frame meets with the plain line but not
+    // with its words, the frame falls to the bare one, and the status line
+    // and the evidence say so, not that the tiles are marked.
+    laid_out(&mut app, (false, false));
+    app.frame_limits.maximum_quads = marks_plain + reserved;
+    crate::prototype::workspace_presentation(&mut app).unwrap();
+    assert!(app.preview_omitted);
+    assert!(!app.transitions.ghosts_omitted);
+    let status = app.status_label();
+    assert!(!status.contains(GHOSTS_OMITTED), "{status}");
+    assert!(status.ends_with(" Too many cells to preview."), "{status}");
+    let record = app.transition_frame().unwrap();
+    assert_eq!(record["shown"], "none");
+    assert_eq!(record["reason"], "scene limits");
+    // The next frame at the same limit is the same: the line is stable.
+    crate::prototype::workspace_presentation(&mut app).unwrap();
+    assert!(app.preview_omitted);
+    assert_eq!(app.status_label(), status);
 }

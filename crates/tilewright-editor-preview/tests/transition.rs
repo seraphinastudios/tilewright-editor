@@ -167,7 +167,16 @@ fn check(root: &Path, cells: &[[i64; 2]], target: Option<&str>) -> Vec<DerivedCh
     let after = edited(root, cells, target);
     let after = after.world();
     let plane = &before.planes()["main"];
-    let what_if = WhatIf::new(plane, 0, 2, 0, target, cells);
+    let profile = before.profile();
+    let terrain = profile.transitions.as_deref().unwrap().terrain_layer();
+    let what_if = WhatIf::new(
+        plane,
+        0,
+        profile.ground_layers.len(),
+        terrain,
+        target,
+        cells,
+    );
     for (cx, cy) in around(cells) {
         assert_eq!(
             resolved(&before, &what_if, cx, cy),
@@ -402,7 +411,8 @@ fn ghosts_take_their_tiles_place_and_refuse_what_cannot_be_drawn() {
     let world = document.world();
     let tint = [1.0, 1.0, 1.0, 0.5];
     // (5, 2) is sand with no edge: the ghost is a tile that has no quad in
-    // the frame yet. It draws right after the tile's sand.
+    // the frame yet. Where it draws in the order is checked against real
+    // frames by `ghosts_draw_where_the_real_tiles_draw`.
     let ghosts = prepared
         .ghost_quads(
             world,
@@ -413,24 +423,12 @@ fn ghosts_take_their_tiles_place_and_refuse_what_cannot_be_drawn() {
         )
         .unwrap();
     assert!(!ghosts.is_empty());
-    let sand = prepared
-        .scene
-        .quads()
-        .iter()
-        .filter(|quad| {
-            matches!(prepared.picks.get(&quad.semantic_id),
-                Some(SelectionKey::Cell { grid, x: 5, y: 2, .. }) if grid == "floor")
-        })
-        .map(|quad| (quad.depth, quad.painter_order))
-        .max()
-        .unwrap();
     for ghost in &ghosts {
-        assert_eq!((ghost.depth, ghost.painter_order), sand);
         assert_eq!(ghost.color, tint);
         assert!(!ghost.pickable);
         assert_eq!(ghost.layer, tilewright_scene::Layer::World);
     }
-    // An edge the frame already draws: the ghost draws right after it.
+    // An edge the frame already draws: the ghost draws after it.
     let (edge_tile, edge_slot) = prepared
         .scene
         .quads()
@@ -560,4 +558,355 @@ fn transition_preview_sample_benchmark() {
         cells.len(),
         samples[samples.len() / 2]
     );
+}
+
+/// Store `rows` of heights in chunk `[0, 0]`.
+fn heights(rows: Vec<Vec<i32>>) -> impl FnOnce(&Path) {
+    move |root| {
+        let path = root.join("planes/main/layers/0/0_0.jsonc");
+        let mut chunk: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        chunk["terrain"]["height"] = json!({ "rows": rows });
+        fs::write(path, serde_json::to_string_pretty(&chunk).unwrap()).unwrap();
+    }
+}
+
+/// The isometric projection.
+fn isometric(root: &Path) {
+    let path = root.join("profile/profile.jsonc");
+    let mut profile: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    profile["projection"] = json!({"kind": "isometric", "tile_width": 32, "tile_height": 16});
+    fs::write(&path, serde_json::to_string_pretty(&profile).unwrap()).unwrap();
+}
+
+/// Put the object `uid` on the render layer `layer`.
+fn object_layer(uid: &'static str, layer: &'static str) -> impl FnOnce(&Path) {
+    move |root| {
+        let path = root.join("planes/main/layers/0/0_0.jsonc");
+        let mut chunk: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        for object in chunk["objects"].as_array_mut().unwrap() {
+            if object["uid"] == uid {
+                object["layer"] = json!(layer);
+            }
+        }
+        fs::write(path, serde_json::to_string_pretty(&chunk).unwrap()).unwrap();
+    }
+}
+
+type QuadKey = (SelectionKey, u16);
+
+/// The last quad of `quads` (in draw order) before position `end` whose
+/// key is in `common`.
+fn last_common<'a>(
+    quads: impl Iterator<Item = &'a tilewright_scene::Quad>,
+    picks: &std::collections::BTreeMap<tilewright_scene::SemanticId, SelectionKey>,
+    common: &BTreeSet<QuadKey>,
+) -> Option<QuadKey> {
+    let mut last = None;
+    for quad in quads {
+        if let Some(key) = picks.get(&quad.semantic_id) {
+            let key = (key.clone(), quad.part);
+            if common.contains(&key) {
+                last = Some(key);
+            }
+        }
+    }
+    last
+}
+
+/// Paint `cells` with `value` on the sample changed by `change`: every
+/// ghost quad of the result preview draws after the same World quad as the
+/// real tile does in the frame of the World the edit leaves, prepared and
+/// compiled by the shared renderer, counting only the quads both frames
+/// share (every tile but the changed derived tiles, and every object).
+fn ghost_order_matches(change: impl FnOnce(&Path), cells: &[[i64; 2]], value: &str) {
+    let (_directory, root) = sample(change);
+    let limits = PreviewLimits::default();
+    let document = WorldDocument::open_prototype(&root).unwrap();
+    let (catalog, resources) = loader::load(document.source(), document.world(), limits).unwrap();
+    let view = catalog.default_view(document.world(), 320, 240, 1);
+    let before = prepare(document.world(), &catalog, &resources, &view, limits).unwrap();
+    let preview = transition_preview(
+        document.world(),
+        view.bounds,
+        &TerrainEdit {
+            plane: "main",
+            layer: 0,
+            grid: "floor",
+            value: Some(value),
+            cells,
+        },
+    )
+    .unwrap();
+    let drawn: Vec<(&str, [i64; 2], &str)> = preview
+        .changes
+        .iter()
+        .filter_map(|c| Some((c.grid.as_str(), c.at, c.after.as_deref()?)))
+        .collect();
+    assert!(!drawn.is_empty(), "the edit draws new derived tiles");
+    let ghosts = before
+        .ghost_quads(document.world(), &catalog, &resources, &drawn, [1.0; 4])
+        .unwrap();
+    let plan = edited(&root, cells, Some(value));
+    let after = prepare(plan.world(), &catalog, &resources, &view, limits).unwrap();
+    let keys = |prepared: &tilewright_editor_preview::PreparedPreview| -> BTreeSet<QuadKey> {
+        prepared
+            .scene
+            .quads()
+            .iter()
+            .filter_map(|q| Some((prepared.picks.get(&q.semantic_id)?.clone(), q.part)))
+            .collect()
+    };
+    let changed: BTreeSet<SelectionKey> = preview
+        .changes
+        .iter()
+        .map(|c| SelectionKey::Cell {
+            plane: "main".into(),
+            layer: 0,
+            grid: c.grid.clone(),
+            x: c.at[0],
+            y: c.at[1],
+        })
+        .collect();
+    let common: BTreeSet<QuadKey> = keys(&before)
+        .intersection(&keys(&after))
+        .filter(|(key, _)| !changed.contains(key))
+        .cloned()
+        .collect();
+    let offset = before.picks.keys().map(|id| id.0).max().unwrap_or(0);
+    let mut checked = 0;
+    for ghost in &ghosts {
+        let index = usize::try_from(ghost.semantic_id.0 - offset - 1).unwrap();
+        let (grid, [x, y], _) = drawn[index];
+        let real = SelectionKey::Cell {
+            plane: "main".into(),
+            layer: 0,
+            grid: grid.into(),
+            x,
+            y,
+        };
+        let slot = (ghost.depth, ghost.painter_order);
+        // Before: everything up to and including the quad at its slot.
+        let mut through = Vec::new();
+        for quad in before.scene.quads() {
+            if (quad.depth, quad.painter_order) > slot {
+                break;
+            }
+            through.push(*quad);
+        }
+        let ghost_after = last_common(through.iter(), &before.picks, &common);
+        // After: everything before the real tile's same part.
+        let position = after
+            .scene
+            .quads()
+            .iter()
+            .position(|q| after.picks.get(&q.semantic_id) == Some(&real) && q.part == ghost.part)
+            .expect("the real tile is drawn");
+        let real_after = last_common(
+            after.scene.quads()[..position].iter(),
+            &after.picks,
+            &common,
+        );
+        assert_eq!(
+            ghost_after, real_after,
+            "ghost of {real:?} part {}",
+            ghost.part
+        );
+        checked += 1;
+    }
+    assert!(checked > 0);
+}
+
+#[test]
+fn ghosts_draw_where_the_real_tiles_draw() {
+    // Flat, top-down.
+    ghost_order_matches(|_| {}, &[[0, 2], [1, 2], [2, 2]], "sand");
+    // Lifted nearer rows: a nearer raised tile covers the ghost exactly
+    // where it covers the real edge.
+    let lifted = || {
+        heights(
+            (0..32)
+                .map(|y| vec![if y >= 3 { 12 } else { 0 }; 32])
+                .collect(),
+        )
+    };
+    ghost_order_matches(lifted(), &[[0, 2], [1, 2], [2, 2]], "sand");
+    // An object on the ground render layer below the edges, on a tile that
+    // gets an edge.
+    ghost_order_matches(object_layer("marker_2", "floor"), &[[0, 4], [1, 4]], "sand");
+    // Isometric, flat and with heights.
+    ghost_order_matches(isometric, &[[0, 2], [1, 2], [2, 2]], "sand");
+    ghost_order_matches(
+        |root| {
+            isometric(root);
+            lifted()(root);
+        },
+        &[[0, 2], [1, 2], [2, 2]],
+        "sand",
+    );
+    ghost_order_matches(
+        |root| {
+            isometric(root);
+            heights(
+                (0..32)
+                    .map(|y| (0..32).map(|x| (x + y) % 3 * 4).collect())
+                    .collect(),
+            )(root);
+            object_layer("marker_2", "floor")(root);
+        },
+        &[[0, 4], [1, 4], [2, 3]],
+        "sand",
+    );
+}
+
+/// A third ground layer, `decor`, that no transition draws into, holding
+/// `sand` at `(4, 2)` and `(3, 3)`, next to the grass.
+fn with_decor(root: &Path) {
+    let path = root.join("profile/profile.jsonc");
+    let mut profile: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    profile["render_layers"] = json!(["floor", "edge", "decor", "item"]);
+    profile["ground_layers"] = json!(["floor", "edge", "decor"]);
+    fs::write(&path, serde_json::to_string_pretty(&profile).unwrap()).unwrap();
+    let path = root.join("planes/main/layers/0/0_0.jsonc");
+    let mut chunk: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    let mut rows = vec![".".repeat(32); 32];
+    rows[2].replace_range(4..5, "o");
+    rows[3].replace_range(3..4, "o");
+    chunk["terrain"]["decor"] = json!({"palette": {"o": "sand"}, "rows": rows});
+    fs::write(path, serde_json::to_string_pretty(&chunk).unwrap()).unwrap();
+}
+
+#[test]
+fn a_tile_on_a_ground_layer_no_transition_draws_into_is_no_override() {
+    let (_directory, root) = sample(with_decor);
+    let world = WorldDocument::open_prototype(&root)
+        .unwrap()
+        .world()
+        .clone();
+    for (cells, value) in [
+        (&[[3, 1], [3, 2], [3, 3]][..], Some("sand")),
+        (&[[3, 2], [3, 3]][..], None),
+    ] {
+        let preview = transition_preview(
+            &world,
+            BOUNDS,
+            &TerrainEdit {
+                plane: "main",
+                layer: 0,
+                grid: "floor",
+                value,
+                cells,
+            },
+        )
+        .unwrap();
+        assert!(preview.overrides.is_empty(), "{:?}", preview.overrides);
+        assert!(preview.changes.iter().all(|c| c.grid == "edge"));
+        assert!(!preview.changes.is_empty());
+    }
+    // The what-if resolution still equals World's, decor and all.
+    check(&root, &[[3, 1], [3, 2], [3, 3]], Some("sand"));
+}
+
+/// Whether the blob model produces `pattern` when drawing `inside`
+/// (World FORMAT.md, section 13): a corner bit only with both its sides
+/// inside, and with neither outside.
+fn blob_produces(inside: bool, pattern: u8) -> bool {
+    [(2, 1, 4), (8, 4, 16), (32, 16, 64), (128, 64, 1)]
+        .iter()
+        .all(|&(corner, a, b)| {
+            pattern & corner == 0
+                || if inside {
+                    pattern & a != 0 && pattern & b != 0
+                } else {
+                    pattern & a == 0 && pattern & b == 0
+                }
+        })
+}
+
+/// The sample's transitions replaced by one of `model` drawing `draw`:
+/// outside, grass edges onto the sand; inside, sand edges inside the sand
+/// where it meets anything else. Every pattern the model produces maps to
+/// one of the sample's edge prototypes.
+fn model(model: &'static str, draw: &'static str) -> impl FnOnce(&Path) {
+    move |root| {
+        let inside = draw == "inside";
+        let patterns: Vec<u8> = (0..=255u8)
+            .filter(|&p| {
+                (inside || p != 0)
+                    && match model {
+                        "corners" => p < 16,
+                        _ => blob_produces(inside, p),
+                    }
+            })
+            .collect();
+        let tiles: serde_json::Map<String, Value> = patterns
+            .iter()
+            .map(|p| (p.to_string(), json!(format!("grass_edge_{}", p % 15 + 1))))
+            .collect();
+        let mut transition = json!({"draw": draw, "model": model, "layer": "edge", "tiles": tiles});
+        if !inside {
+            transition["with"] = json!(["sand"]);
+        }
+        let (sand, grass) = if inside {
+            (json!([transition]), json!([]))
+        } else {
+            (json!([]), json!([transition]))
+        };
+        let document = json!({
+            "format": "tilewright.transitions/1",
+            "layer": "floor",
+            "terrains": [
+                {"id": "sand", "protos": ["sand"], "transitions": sand},
+                {"id": "grass", "protos": ["grass"], "transitions": grass},
+            ],
+        });
+        fs::write(
+            root.join("profile/transitions.jsonc"),
+            serde_json::to_string_pretty(&document).unwrap(),
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn corner_and_blob_models_resolve_as_the_written_edit_does() {
+    // Edits at chunk corners and boundaries, along diagonals, into a
+    // missing chunk, and an erase: the changed tiles reach the diagonal
+    // neighbours, never further.
+    let edits: [(&[[i64; 2]], Option<&str>); 7] = [
+        (&[[0, 0]], Some("sand")),
+        (&[[-1, 0]], Some("sand")),
+        (&[[3, 0], [4, 1], [5, 2]], Some("grass")),
+        (&[[4, 5]], Some("grass")),
+        (&[[2, -1], [3, -2]], Some("sand")),
+        (&[[3, 3]], None),
+        (&[[-1, 5], [0, 4]], Some("sand")),
+    ];
+    for (name, draw) in [
+        ("corners", "inside"),
+        ("corners", "outside"),
+        ("blob", "inside"),
+        ("blob", "outside"),
+    ] {
+        let (_directory, root) = sample(model(name, draw));
+        let mut diagonal = false;
+        for (cells, value) in edits {
+            let changes = check(&root, cells, value);
+            for change in &changes {
+                let near = cells
+                    .iter()
+                    .any(|&[x, y]| (change.at[0] - x).abs() <= 1 && (change.at[1] - y).abs() <= 1);
+                assert!(
+                    near,
+                    "{name} {draw}: {change:?} beyond the ring of {cells:?}"
+                );
+                diagonal |= cells
+                    .iter()
+                    .all(|&[x, y]| (change.at[0] - x).abs() == 1 && (change.at[1] - y).abs() == 1);
+            }
+        }
+        assert!(
+            diagonal,
+            "{name} {draw}: some change only diagonal to the edit"
+        );
+    }
 }

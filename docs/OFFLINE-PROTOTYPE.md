@@ -793,12 +793,19 @@ its eight neighbours' terrain and on its own stored tiles, so only the tiles
 within one tile of an edited cell can change: only the chunks holding those
 tiles inside the view are resolved, and the two results are compared there.
 The overrides are judged by resolving those chunks once more with their
-stored tiles left out. The ghosts are compiled by the shared renderer from
+stored tiles left out. Only the grids transitions draw into hold overrides:
+a tile on another ground grid (a hand-placed decoration) is never marked.
+Every model (`sides`, `corners`, `blob`, `none`, inside and outside) reads
+only a tile's eight neighbours, which the tests check at chunk corners and
+along diagonals. The ghosts are compiled by the shared renderer from
 the prototypes' ready art with the frame's own camera, height field and
-stretch, so a bent or stretched tile is ghosted in its drawn shape; each
-draws directly after the last World draw of its tile on its own ground layer
-or below, so objects, nearer tiles and higher ground layers cover it as they
-cover the terrain. Tiles outside the view are neither resolved nor shown,
+stretch, so a bent or stretched tile is ghosted in its drawn shape. They
+take their places in the draw order the way the cell marks do: the World's
+terrain, then the ghosts, then the World's placed objects are compiled
+together with the shared renderer, and each ghost draws directly after the
+last World draw before it, so whatever would draw over the real tile (a
+nearer raised tile, a higher ground layer, an object, even one on a lower
+ground render layer) covers the ghost too. Tiles outside the view are neither resolved nor shown,
 and nothing about what is written changes: no engine, wire, MCP or World
 change.
 
@@ -810,18 +817,15 @@ resolution and comparison, then the ghosts' compile:
 
 | View | Edit | Cells | Derived tiles changed | Resolve and compare | Ghosts |
 |---|---|---|---|---|---|
-| Neutral sample, 8 × 6 | 3-row sand stroke | 21 | | 0.016 ms (both) | |
-| Large world, 64 × 64, 170 chunks | 3-row sand stroke across the view | 192 | 97 | 0.17 ms | 0.58 ms |
-| Large world, 64 × 64, 170 chunks | 32 × 32 sand fill | 1,024 | 171 | 0.39 ms | 0.59 ms |
-| Large world, 64 × 64, 170 chunks | the whole view to sand | 4,096 | 498 | 1.28 ms | 0.59 ms |
-| Large world, 64 × 64, 8,100 chunks | 3-row sand stroke across the view | 192 | 97 | 0.19 ms | 1.44 ms |
-| Large world, 64 × 64, 8,100 chunks | the whole view to sand | 4,096 | 498 | 1.41 ms | 0.90 ms |
+| Neutral sample, 8 × 6 | 3-row sand stroke | 21 | 11 | 0.027 ms (both) | |
+| Large world, 64 × 64, 170 chunks | 3-row sand stroke across the view | 192 | 97 | 0.18 ms | 1.19 ms |
+| Large world, 64 × 64, 170 chunks | 32 × 32 sand fill | 1,024 | 171 | 0.39 ms | 1.17 ms |
+| Large world, 64 × 64, 170 chunks | the whole view to sand | 4,096 | 498 | 1.28 ms | 1.18 ms |
+| Large world, 64 × 64, 8,100 chunks | 3-row sand stroke across the view | 192 | 97 | 0.20 ms | 2.06 ms |
+| Large world, 64 × 64, 8,100 chunks | the whole view to sand | 4,096 | 498 | 1.41 ms | 1.60 ms |
 
-The ghost time is mostly a pass over the frame's World quads to find each
-tile's place in the draw order. Run the sample with `cargo test --release
--p tilewright-editor-preview --test transition -- --ignored --nocapture`
-and the large view with the large-worlds benchmark (`docs/LARGE-WORLDS.md` in
-the source), which prints the `transition_*` fields.
+The ghost time is mostly the one compile of the World's terrain, the ghosts
+and the placed objects together that orders them.
 
 The ghosts, marks and copies are unpickable and are part of the person's
 overlays. When the World, the overlays and the interface together would
@@ -833,12 +837,18 @@ preview."). When a ghost cannot be drawn at all (a derived prototype without
 ready art), only the marks show and the status line says why. Roads,
 scatter strokes and edits of other grids have no result preview.
 
+The status line always says what the composed frame shows: longer words
+can push a frame from the marks to no overlay at all, never back, and the
+line is laid out again until it matches.
+
 The frame evidence's `transition_preview` member, present only while a
-result preview shows, gives `changes` (derived tiles that change), `tiles`
-(tiles with a change), `drawn` (changes that draw a tile) and `removed`
-(changes that take one away), `overrides` (stale overrides marked), the
-first eight changes (`grid`, `at`, `before`, `after`) and, only when the
-ghosts are left out, `marks_only` with the reason.
+result preview applies, gives `changes` (derived tiles that change), `tiles`
+(tiles with a change), `added`, `replaced` and `removed` (changes that draw
+a tile where there was none, draw a different one, or take one away),
+`overrides` (stale overrides), the first eight changes (`grid`, `at`,
+`before`, `after`), and `shown`, what the composed frame shows of it:
+`ghosts` (ghosts and marks), `marks` (the ghosts left out) or `none` (every
+overlay left out), with the `reason` whenever something is left out.
 
 ### Scatter palettes
 

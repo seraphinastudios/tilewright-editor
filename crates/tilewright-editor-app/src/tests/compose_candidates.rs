@@ -101,7 +101,7 @@ fn overlay(app: &Application) -> (Vec<Quad>, Vec<Quad>) {
 
 /// A candidate's flags: whether it leaves out the person's overlays, and
 /// whether it leaves out a terrain edit's ghosts.
-type Flags = (bool, bool);
+pub(super) type Flags = (bool, bool);
 
 /// The candidates `workspace_presentation` tries for these overlays.
 fn candidates<'a>(whole: &'a [Quad], person: &'a [Quad]) -> Vec<ComposeCandidate<'a>> {
@@ -151,7 +151,10 @@ fn reserved_quads(app: &mut Application) -> usize {
 
 /// Lay `app` out with `flags`; the candidate frames, the shared field's
 /// reserved quads and the status then.
-fn laid_out(app: &mut Application, flags: Flags) -> (Vec<(Presentation, Flags)>, usize, String) {
+pub(super) fn laid_out(
+    app: &mut Application,
+    flags: Flags,
+) -> (Vec<(Presentation, Flags)>, usize, String) {
     app.preview_omitted = flags.0;
     app.transitions.ghosts_omitted = flags.1;
     app.frame_limits = SceneLimits::default();
@@ -220,17 +223,26 @@ fn assert_boundaries(app: &mut Application) -> usize {
                     frames.iter().map(|(p, _)| editor_quads(p)).collect(),
                 )
             } else {
-                // Laid out again with the first pass's flag.
-                assert_eq!(first, at + 1);
-                let (frames, again, _) = laid_out(app, flags[first]);
-                let second = first_fitting(&frames, limit + reserved - again);
-                (
-                    second,
-                    frames
-                        .iter()
-                        .map(|(p, _)| editor_quads(p))
-                        .collect::<Vec<_>>(),
-                )
+                // Laid out again with each pass's flags, never going back
+                // to a candidate an earlier pass gave up, until the flags
+                // the interface says are those of the frame composed.
+                let mut index = first;
+                let mut current = flags[at];
+                let mut expected = Some(first);
+                let mut final_frames = Vec::new();
+                while flags[index] != current {
+                    current = flags[index];
+                    let (frames, again, _) = laid_out(app, current);
+                    final_frames = frames.iter().map(|(p, _)| editor_quads(p)).collect();
+                    let Some(offset) = first_fitting(&frames[index..], limit + reserved - again)
+                    else {
+                        expected = None;
+                        break;
+                    };
+                    index += offset;
+                    expected = Some(index);
+                }
+                (expected, final_frames)
             };
             match (expected, presented) {
                 (Some(index), Ok(presentation)) => {
