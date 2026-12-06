@@ -28,7 +28,9 @@
 //!   the axis lies at the same `s`. [`Axis::spans`] says whether a cell
 //!   lies between the two ends (`0 ≤ dot ≤ L²` before the clamp), and
 //!   [`Axis::height`] interpolates between two end heights with the
-//!   rounding rule frozen there.
+//!   rounding rule frozen there. [`Axis::cross`] says which side of the
+//!   axis a cell lies on, which a cliff (`cliff_heights`,
+//!   [`crate::cliff`]) uses.
 use std::collections::BTreeSet;
 
 use crate::session::refusal::refuse;
@@ -277,6 +279,22 @@ impl Axis {
         let dot = (i128::from(cell[0]) - i128::from(self.from[0])) * self.delta[0]
             + (i128::from(cell[1]) - i128::from(self.from[1])) * self.delta[1];
         (0..=self.length_squared).contains(&dot)
+    }
+
+    /// Which side of the axis `cell` lies on: `cross(to − from, cell −
+    /// from) = dx·(y − from_y) − dy·(x − from_x)`, exact in 128-bit
+    /// integers for any `i64` cell. In plane coordinates, x growing to the
+    /// right and y growing downward, a negative value is on the left seen
+    /// from `from` looking toward `to`, a positive one on the right, and 0
+    /// on the line through both ends (frozen for `cliff_heights`; see
+    /// [`crate::cliff`]). With y growing upward the signs would swap.
+    #[must_use]
+    pub fn cross(self, cell: [i64; 2]) -> i128 {
+        let offset = [
+            i128::from(cell[0]) - i128::from(self.from[0]),
+            i128::from(cell[1]) - i128::from(self.from[1]),
+        ];
+        self.delta[0] * offset[1] - self.delta[1] * offset[0]
     }
 
     /// The height at `cell` of the even slope from `from_height` at `from`
