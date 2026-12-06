@@ -477,7 +477,13 @@ fn a_palette_choice_and_a_terrain_choice_exclude_each_other() {
     tools.set_terrain_rule(TerrainRule::Fill);
     assert!(
         tools
-            .fill_action(session.catalog(), &cell(1, 1), revision(&session), false)
+            .fill_action(
+                session.history().document().world(),
+                session.catalog(),
+                &cell(1, 1),
+                revision(&session),
+                false
+            )
             .is_err()
     );
     assert!(press(&mut session, &mut tools, &mut records, [1, 1], 3).is_err());
