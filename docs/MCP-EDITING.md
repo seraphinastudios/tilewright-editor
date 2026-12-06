@@ -199,9 +199,12 @@ terrain](ENGINE.md#by-terrain), [ADR
 whose `proto` is a terrain's first prototype leaves out cells already of
 that terrain, so their variants survive; with a variant, a value in no
 terrain or `null` it changes nothing. A fill or replace from a cell of a
-terrain covers every cell of that terrain, variants included (with
-`null`, it erases the whole terrain region); from an empty cell or a
-value in no terrain it matches the raw value. It is refused with
+terrain covers every cell of that terrain, variants included; from an
+empty cell or a value in no terrain it matches the raw value. As for the
+stroke, a first prototype then leaves out the region's cells already of
+its terrain, so filling a terrain's region with its own first prototype
+is refused with change.none, while `null` erases the whole terrain
+region. It is refused with
 input.invalid when the profile has no transitions or `grid` is not their
 terrain layer. A `place`'s `proto` is never `null`; `seed` (of `scatter_terrain`) is an integer from 0 to
 4,294,967,295 and `palette` names one of the catalog's palettes (the

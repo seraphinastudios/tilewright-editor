@@ -544,7 +544,8 @@ refused (each action has one form). `"by_terrain": true` on a
 transitions rather than the raw value ([By terrain](ENGINE.md#by-terrain),
 [ADR 0016](../decisions/0016-by-terrain.md)): a stroke of a terrain's
 first prototype keeps the variants of that terrain, and a fill or replace
-from a cell of a terrain covers every value of that terrain; the engine
+from a cell of a terrain covers every value of that terrain, again
+keeping the variants of the terrain a first prototype paints; the engine
 refuses it with input.invalid off the transitions' terrain layer.
 `"by_terrain": false`, or the member on any other kind, is refused. A `place_objects` is a stamp
 ([Stamps](ENGINE.md#stamps)): its objects are written into the action,

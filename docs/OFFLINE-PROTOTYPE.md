@@ -550,7 +550,9 @@ terrain instead ([ENGINE.md, By terrain](ENGINE.md#by-terrain),
 layer only: a stroke of a terrain's first prototype leaves out the cells
 already of that terrain, so their variants survive, while a variant row
 still places its variant; a Fill or Replace from a cell of a terrain
-covers every cell of that terrain, variants included. Cells and start cells
+covers every cell of that terrain, variants included, and keeps the
+variants of the terrain it paints, so filling grass over grass changes
+nothing. Cells and start cells
 whose value is in no terrain are matched by their raw value, as before.
 The sandbox runner and the MCP editing server take the member now, for
 example `{"kind": "fill_terrain", "plane": "main", "layer": 0, "grid":

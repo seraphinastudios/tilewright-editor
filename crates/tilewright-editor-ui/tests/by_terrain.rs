@@ -14,7 +14,7 @@ use tilewright_editor_commands::{History, RecoveryStore};
 use tilewright_editor_document::WorldDocument;
 use tilewright_editor_preview::{PreviewLimits, loader};
 use tilewright_editor_testkit::fixture_world;
-use tilewright_editor_ui::brush::{Brush, BrushShape};
+use tilewright_editor_ui::brush::{Brush, BrushShape, MAXIMUM_STROKE_CELLS};
 use tilewright_editor_ui::inspector;
 use tilewright_editor_ui::tools::{ToolMode, ToolState};
 use tilewright_editor_ui::{Action, Actor, RefusalCode, SelectionKey, Session};
@@ -55,11 +55,12 @@ fn edit_json(root: &Path, path: &str, change: impl FnOnce(&mut Value)) {
     fs::write(path, serde_json::to_vec_pretty(&value).unwrap()).unwrap();
 }
 /// The neutral fixture with the variant `grass_edge_15` (`v`) in terrain
-/// `grass`, and the floor of the 8 x 6 view:
+/// `grass` and the variant `grass_edge_14` (`w`) in terrain `sand`, and the
+/// floor of the 8 x 6 view:
 ///
 /// ```text
 ///   x 01234567
-/// y 0 ggggsssv
+/// y 0 ggggswsv
 ///   1 gvggssss
 ///   2 ggggstss
 ///   3 ggvgssss
@@ -68,7 +69,7 @@ fn edit_json(root: &Path, path: &str, change: impl FnOnce(&mut Value)) {
 /// ```
 ///
 /// `g` grass and `s` sand (each the first prototype of its terrain), `t`
-/// stone (in no terrain), `.` no terrain. The catalog grants all four
+/// stone (in no terrain), `.` no terrain. The catalog grants all five
 /// values and erasing on `floor`, and `grass_edge_1` on `edge`. Then
 /// `configure`.
 fn fixture_with(configure: impl FnOnce(&Path)) -> (tempfile::TempDir, Session) {
@@ -76,20 +77,21 @@ fn fixture_with(configure: impl FnOnce(&Path)) -> (tempfile::TempDir, Session) {
     let root = dir.path();
     copy_tree(&fixture_world("prototype-neutral"), root);
     edit_json(root, "profile/transitions.jsonc", |transitions| {
+        transitions["terrains"][0]["protos"] = json!(["sand", "grass_edge_14"]);
         transitions["terrains"][1]["protos"] = json!(["grass", "grass_edge_15"]);
     });
     edit_json(root, "preview.jsonc", |catalog| {
         catalog["editing"]["terrain"] = json!([
-            {"grid": "floor", "values": ["grass", "sand", "grass_edge_15", "stone"], "erase": true},
+            {"grid": "floor", "values": ["grass", "sand", "grass_edge_15", "grass_edge_14", "stone"], "erase": true},
             {"grid": "edge", "values": ["grass_edge_1"]},
         ]);
     });
     edit_json(root, EAST, |chunk| {
         let floor = &mut chunk["terrain"]["floor"];
-        floor["palette"] = json!({"g": "grass", "s": "sand", "v": "grass_edge_15", "t": "stone"});
+        floor["palette"] = json!({"g": "grass", "s": "sand", "v": "grass_edge_15", "w": "grass_edge_14", "t": "stone"});
         let rows = floor["rows"].as_array_mut().unwrap();
         for (row, text) in [
-            "ggggsssv", "gvggssss", "ggggstss", "ggvgssss", "ggggss.s", "tgggssss",
+            "ggggswsv", "gvggssss", "ggggstss", "ggvgssss", "ggggss.s", "tgggssss",
         ]
         .into_iter()
         .enumerate()
@@ -319,11 +321,29 @@ fn fill_and_replace_by_terrain_close_the_holes_variants_leave() {
         fill(s, [7, 0], Some("stone"), false, true)
     });
     assert_eq!(ats(&stoned), terrain);
-    // Filling a terrain's region with its own first prototype rewrites its
-    // variants: the region matches by terrain, and only cells already
-    // holding the value are left out, as for every fill.
-    let reset = sealed(&mut session, |s| fill(s, [0, 0], Some("grass"), true, true));
-    assert_eq!(ats(&reset), VARIANTS);
+    // Filling a terrain's region with its own first prototype keeps its
+    // variants, as the brush does: by terrain it changes nothing, and the
+    // refusal says why. By raw value the region is the raw grass cells,
+    // which already hold grass.
+    for contiguous in [true, false] {
+        for start in [[0, 0], [1, 1]] {
+            let error = session
+                .dry_run(
+                    fill(&session, start, Some("grass"), contiguous, true),
+                    |_| (),
+                )
+                .unwrap_err();
+            assert_eq!(error.code(), RefusalCode::ChangeNone);
+            assert!(error.message().contains("matching by terrain"), "{error:?}");
+            assert_eq!(
+                session
+                    .fill_changes(&fill(&session, start, Some("grass"), contiguous, true))
+                    .unwrap_err()
+                    .code(),
+                RefusalCode::ChangeNone
+            );
+        }
+    }
     assert_eq!(
         refusal(&mut session, |s| fill(
             s,
@@ -349,6 +369,68 @@ fn fill_and_replace_by_terrain_close_the_holes_variants_leave() {
     }
     assert_eq!(floor(&session, [0, 5]).as_deref(), Some("stone"));
     assert_eq!(floor(&session, [7, 0]).as_deref(), Some("grass_edge_15"));
+}
+
+/// The view's cells of terrain sand: x 4 to 7, every row, but the grass
+/// variant at (7, 0), the stone at (5, 2) and the empty (6, 4); the sand
+/// variant at (5, 0) included.
+fn sand_terrain() -> Vec<[i64; 2]> {
+    (4..8)
+        .flat_map(|x| (0..6).map(move |y| [x, y]))
+        .filter(|cell| ![[7, 0], [5, 2], [6, 4]].contains(cell))
+        .collect()
+}
+
+#[test]
+fn filling_another_terrain_covers_its_variants_and_keeps_the_painted_one() {
+    let (_dir, mut session) = fixture();
+    // Fill grass from sand, by terrain: every sand cell, the sand variant
+    // at (5, 0) included; by raw value the variant is a hole.
+    for (start, contiguous) in [([4, 0], true), ([5, 0], true), ([4, 0], false)] {
+        let action = fill(&session, start, Some("grass"), contiguous, true);
+        let preview = session.fill_changes(&action).unwrap();
+        let prepared = sealed(&mut session, |_| action);
+        assert_eq!(ats(&prepared), preview, "{start:?}");
+        assert_eq!(preview, sand_terrain(), "{start:?}");
+        assert!(preview.contains(&[5, 0]));
+    }
+    let raw = sealed(&mut session, |s| {
+        fill(s, [4, 0], Some("grass"), true, false)
+    });
+    let holes: Vec<[i64; 2]> = sand_terrain()
+        .into_iter()
+        .filter(|&cell| cell != [5, 0])
+        .collect();
+    assert_eq!(ats(&raw), holes);
+    // A replace with grass from the stone, in no terrain, matches the stone
+    // by its raw value and changes both stones.
+    let stones = sealed(&mut session, |s| {
+        fill(s, [5, 2], Some("grass"), false, true)
+    });
+    assert_eq!(ats(&stones), [[0, 5], [5, 2]]);
+    // Publication is checked, which only Linux provides (see `session.rs`).
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    session
+        .dispatch(
+            fill(&session, [4, 0], Some("grass"), true, true),
+            &mut Records::default(),
+        )
+        .unwrap();
+    for cell in sand_terrain() {
+        assert_eq!(floor(&session, cell).as_deref(), Some("grass"), "{cell:?}");
+    }
+    // The grass terrain's cells, its variants included, are left alone.
+    for variant in VARIANTS.into_iter().chain([[7, 0]]) {
+        assert_eq!(floor(&session, variant).as_deref(), Some("grass_edge_15"));
+    }
+    assert_eq!(floor(&session, [5, 2]).as_deref(), Some("stone"));
+    // Now one grass region: a fill of grass by terrain changes nothing.
+    assert_eq!(
+        refusal(&mut session, |s| fill(s, [4, 0], Some("grass"), true, true)),
+        RefusalCode::ChangeNone
+    );
 }
 
 #[test]
@@ -452,6 +534,15 @@ fn by_terrain_needs_the_transitions_terrain_layer() {
             .code(),
         RefusalCode::InputInvalid
     );
+    // A stroke checks its cells first: over the cap it is refused with
+    // input.budget, before by_terrain.
+    let over: Vec<[i64; 2]> = (0..=i64::try_from(MAXIMUM_STROKE_CELLS).unwrap())
+        .map(|x| [x, 0])
+        .collect();
+    assert_eq!(
+        refusal(&mut session, |s| stroke(s, &over, Some("sand"), true)),
+        RefusalCode::InputBudget
+    );
     // Without the member the same actions are prepared as before.
     sealed(&mut session, |s| stroke(s, &[[0, 0]], Some("sand"), false));
     sealed(&mut session, |s| fill(s, [0, 0], Some("sand"), true, false));
@@ -488,7 +579,8 @@ fn the_preview_and_the_dispatch_agree() {
         ([1, 1], Some("sand"), false),
         ([7, 0], None, false),
         ([5, 2], Some("grass"), false),
-        ([0, 0], Some("grass"), true),
+        ([4, 0], Some("grass"), true),
+        ([5, 0], Some("stone"), false),
     ] {
         let action = fill(&session, at, proto, contiguous, true);
         let preview = session.fill_changes(&action).unwrap();

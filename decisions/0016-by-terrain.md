@@ -62,11 +62,16 @@ no terrain.
   of the view. When the start cell has no terrain (it is empty, or of a
   chunk that does not exist) or holds a stray prototype, the region
   matches the start cell's raw value exactly as without the member. The
-  region then goes through the stroke planner unchanged: cells already
-  holding `proto` are left out, and only those. So a fill of `T`'s region
-  with `T`'s own first prototype rewrites the region's variants to it; a
-  fill of another value covers the variants, which is what closes the
-  holes.
+  region then goes through the stroke planner, which leaves out cells
+  already holding `proto`, and **the brush's rule applies to it too**:
+  when `proto` is a terrain's first prototype, the region's cells already
+  of that terrain are left out, so their variants survive. A fill of
+  another terrain's region with `T`'s first prototype covers that
+  region's variants, which is what closes the holes; a fill of `T`'s own
+  region with `T`'s first prototype changes nothing and is refused with
+  change.none, saying that every cell already holds that terrain. With a
+  variant or a value in no terrain nothing is left out beyond cells
+  already holding `proto`, as for the brush.
 - **Stray prototypes are matched by raw value.** A stray prototype is not
   part of any terrain: the brush paints over it, a fill by terrain of the
   terrain around it stops at it, and a fill started on it matches cells
@@ -85,6 +90,12 @@ no terrain.
 
 Everything else about an erase is ADR 0014's: its grant, the cells left
 out, the notes and the chunks World deletes.
+
+The skip rule for fill and replace was the coordinator's decision of
+2026-12-06, after the first draft of this pull request rewrote `T`'s
+variants to `T`'s first prototype when filling `T`'s own region: the
+brush and the fill now treat a terrain alike. The owner was told and can
+reverse it.
 
 ## Refusals
 

@@ -267,10 +267,15 @@ none. The rules are part of what a recorded step with the member means:
   value has terrain `T`, variants included, so a fill closes the holes
   variants left and a replace reaches them. A start cell with no terrain,
   or with a stray prototype, matches its raw value as without the member.
-  The region then goes through the stroke planner unchanged, which leaves
-  out only cells already holding `proto`: filling `T`'s region with `T`'s
-  first prototype rewrites its variants, and a fill or replace erase
-  erases the whole terrain region, variants included.
+  The region then goes through the stroke planner, which leaves out cells
+  already holding `proto`, and the brush's rule: when `proto` is a
+  terrain's first prototype, the region's cells already of that terrain
+  are left out, so their variants survive. Filling `T`'s own region with
+  `T`'s first prototype therefore changes nothing and is refused with
+  change.none ("every cell of the region already holds this terrain").
+  With a variant, a value in no terrain or `None` nothing more is left
+  out, so a fill or replace erase erases the whole terrain region,
+  variants included.
 - **Refusals.** The member is refused with input.invalid when the profile
   has no transitions or `grid` is not their terrain layer: for a stroke
   after the stroke rule and before the grant and the view, for a fill

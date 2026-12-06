@@ -107,6 +107,8 @@ pub enum Action {
     /// start cell whose value belongs to a terrain matches every cell whose
     /// value belongs to that terrain, variants included
     /// ([`crate::by_terrain`]); any other start cell matches its raw value.
+    /// A fill writing a terrain's first prototype then leaves out the cells
+    /// already of that terrain, as a brush stroke does.
     FillTerrain {
         plane: String,
         layer: i32,
@@ -1198,8 +1200,10 @@ impl Session {
     /// the region ([`crate::fill::region`], from the committed World) goes
     /// through the stroke rule and the stroke planner. With `by_terrain`
     /// the profile's transitions must govern `grid` (refused with
-    /// [`RefusalCode::InputInvalid`] before the start cell is checked), and
-    /// the region matches by terrain ([`crate::fill::matched_region`]).
+    /// [`RefusalCode::InputInvalid`] before the start cell is checked), the
+    /// region matches by terrain ([`crate::fill::matched_region`]), and a
+    /// fill writing a terrain's first prototype leaves out the cells
+    /// already of that terrain, as a brush stroke does.
     #[allow(clippy::too_many_arguments)]
     fn fill_plan<'w>(
         &'w self,
@@ -1232,11 +1236,22 @@ impl Session {
         // refuse a region of a view the catalog loaded; it is checked, not
         // assumed.
         stroke_cells(&region.cells)?;
-        let changes = self.terrain_changes(plane, layer, grid, &region.cells, proto, true)?;
+        let kept = transitions.and_then(|transitions| {
+            crate::by_terrain::kept_terrain(transitions, proto)
+                .map(|terrain| (transitions, terrain))
+        });
+        let mut changes = self.terrain_changes(plane, layer, grid, &region.cells, proto, true)?;
+        if let Some((transitions, terrain)) = kept {
+            changes.retain(|&(_, before)| {
+                crate::by_terrain::terrain_of(transitions, before) != Some(terrain)
+            });
+        }
         if changes.is_empty() {
             return Err(refuse(
                 RefusalCode::ChangeNone,
-                if proto.is_some() {
+                if kept.is_some() {
+                    "fill changes no cell: matching by terrain, every cell of the region already holds this terrain (its first prototype or a variant)"
+                } else if proto.is_some() {
                     "fill changes no cell: the region already has this terrain"
                 } else {
                     "erase changes no cell: the region already has no terrain on this grid"

@@ -16,7 +16,9 @@
 //!   erases, the member changes nothing.
 //! - **Fill and replace.** When the start cell's value has terrain `T`, the
 //!   region matches every cell whose value has terrain `T`; otherwise it
-//!   matches the start cell's raw value, as without the member.
+//!   matches the start cell's raw value, as without the member. Then, as
+//!   for the brush, a fill writing a terrain's first prototype leaves out
+//!   the region's cells already of that terrain.
 //!
 //! The member is refused with [`RefusalCode::InputInvalid`] when the
 //! profile has no transitions or the grid is not their terrain layer.
@@ -62,7 +64,7 @@ pub(crate) fn terrain_of(transitions: &Transitions, value: Option<&str>) -> Opti
     value.and_then(|value| transitions.terrain_of(value))
 }
 
-/// The terrain a brush stroke writing `proto` keeps: the terrain whose
+/// The terrain a brush stroke or a fill writing `proto` keeps: the terrain whose
 /// first prototype `proto` is. `None` for a variant, a value in no
 /// terrain, and an erase, for which `by_terrain` changes nothing.
 pub(crate) fn kept_terrain(transitions: &Transitions, proto: Option<&str>) -> Option<usize> {
