@@ -265,7 +265,7 @@ fn hovering_previews_the_engines_cells_once_and_prepares_nothing() {
     assert_eq!(marked(&mut app), expected);
     assert_eq!(
         app.status_label(),
-        "Fill from (1, 1) with sand: 24 cells to change; click to apply."
+        "Fill from (1, 1) with sand by terrain: 24 cells to change; click to apply."
     );
     // Computed once: redrawing and hovering the same cell keep it.
     let kept = app
@@ -305,7 +305,7 @@ fn hovering_previews_the_engines_cells_once_and_prepares_nothing() {
     assert_eq!(marked(&mut app), expected);
     assert!(
         app.status_label()
-            .starts_with("Replace from (5, 1) with grass: 23 cells")
+            .starts_with("Replace from (5, 1) with grass by terrain: 23 cells")
     );
     app.capture("replace-preview").unwrap();
     let record: serde_json::Value = serde_json::from_slice(
@@ -727,6 +727,6 @@ fn without_cell_slots_the_fill_line_says_the_preview_is_unavailable() {
     assert!(crate::prototype::stroke_overlay(&app).is_empty());
     assert_eq!(
         app.status_label(),
-        "Fill from (1, 1) with sand: 24 cells to change; click to apply. Preview unavailable for this view."
+        "Fill from (1, 1) with sand by terrain: 24 cells to change; click to apply. Preview unavailable for this view."
     );
 }

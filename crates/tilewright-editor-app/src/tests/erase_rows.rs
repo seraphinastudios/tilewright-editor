@@ -16,7 +16,9 @@ use super::road::{click, press};
 use super::sculpt_mode::{drag, release};
 use super::zones::{button, key, route, zone_application};
 use super::{acknowledge_ui, cell_pixel, terrain_value};
-use crate::prototype::{Application, MATCH_TERRAIN_MODE, MATCH_TERRAIN_UNAVAILABLE};
+use crate::prototype::{
+    Application, MATCH_TERRAIN_MODE, MATCH_TERRAIN_NO_TRANSITIONS, match_terrain_elsewhere,
+};
 use crate::workspace_ui::Control;
 use sdl3::{event::Event, keyboard::Keycode};
 use serde_json::json;
@@ -239,7 +241,35 @@ fn a_grid_transitions_draw_into_labels_its_row_clear_override() {
     assert!(row(&app, &Control::MatchTerrain).is_none());
     assert_eq!(
         press(&mut app, Keycode::G).unwrap_err(),
-        MATCH_TERRAIN_UNAVAILABLE
+        match_terrain_elsewhere("floor")
+    );
+    assert_eq!(
+        match_terrain_elsewhere("floor"),
+        "Match by terrain applies only on the terrain layer, grid floor: choose a terrain value or Empty row of floor first."
+    );
+    // Fill, Replace and Road say "clearing overrides" there, never "by
+    // terrain". Put the override back first.
+    press(&mut app, Keycode::Z).unwrap();
+    press(&mut app, Keycode::F).unwrap();
+    hover_tile(&mut app, [1, 1]);
+    assert_eq!(
+        app.status_label(),
+        "Fill from (1, 1) clearing overrides: 1 cells to change; click to apply."
+    );
+    press(&mut app, Keycode::F).unwrap();
+    hover_tile(&mut app, [1, 1]);
+    assert_eq!(
+        app.status_label(),
+        "Replace from (1, 1) clearing overrides: 1 cells to change; click to apply."
+    );
+    press(&mut app, Keycode::F).unwrap();
+    click(&mut app, [0, 1]).unwrap();
+    click(&mut app, [3, 1]).unwrap();
+    assert!(
+        app.status_label()
+            .starts_with("Road clearing overrides: 2 points, 4 cells, 1 to change;"),
+        "{}",
+        app.status_label()
     );
 }
 
@@ -252,7 +282,7 @@ fn the_empty_row_erases_with_the_brush_fill_replace_and_road() {
     drag(&mut app, [1, 1], &[]);
     assert_eq!(
         app.status_label(),
-        "Erasing 1 cells, 1 to change; release to apply."
+        "Erasing 1 cells by terrain, 1 to change; release to apply."
     );
     release(&mut app, [1, 1]).unwrap();
     assert_eq!(terrain_value(&app, 1, 1), None);
@@ -272,7 +302,7 @@ fn the_empty_row_erases_with_the_brush_fill_replace_and_road() {
     hover_tile(&mut app, [1, 1]);
     assert_eq!(
         app.status_label(),
-        "Fill from (1, 1) erasing: 24 cells to change; click to apply."
+        "Fill from (1, 1) erasing by terrain: 24 cells to change; click to apply."
     );
     let frame = app.fill_frame().unwrap();
     assert_eq!(frame["proto"], json!(null));
@@ -295,7 +325,7 @@ fn the_empty_row_erases_with_the_brush_fill_replace_and_road() {
     hover_tile(&mut app, [5, 1]);
     assert_eq!(
         app.status_label(),
-        "Replace from (5, 1) erasing: 23 cells to change; click to apply."
+        "Replace from (5, 1) erasing by terrain: 23 cells to change; click to apply."
     );
     click(&mut app, [5, 1]).unwrap();
     assert!(matches!(
@@ -316,7 +346,7 @@ fn the_empty_row_erases_with_the_brush_fill_replace_and_road() {
     click(&mut app, [3, 1]).unwrap();
     assert!(
         app.status_label()
-            .starts_with("Road erasing: 2 points, 4 cells, 4 to change;"),
+            .starts_with("Road erasing by terrain: 2 points, 4 cells, 4 to change;"),
         "{}",
         app.status_label()
     );
@@ -357,8 +387,12 @@ fn erasing_the_terrain_layer_says_which_hand_placed_tiles_remain() {
 #[test]
 fn match_by_terrain_is_on_by_default_on_the_terrain_layer_and_g_turns_it_off() {
     let (_temporary, mut app) = terrain_application(|_| {});
-    // Nothing chosen: not offered.
+    // Nothing chosen: not offered, and G names the grid it applies to.
     assert!(row(&app, &Control::MatchTerrain).is_none());
+    assert_eq!(
+        press(&mut app, Keycode::G).unwrap_err(),
+        match_terrain_elsewhere("floor")
+    );
     press_row(&mut app, &palette("floor", "sand"));
     assert_eq!(
         row(&app, &Control::MatchTerrain),
@@ -371,7 +405,14 @@ fn match_by_terrain_is_on_by_default_on_the_terrain_layer_and_g_turns_it_off() {
         .position(|text| text == "Road: click points, Enter builds")
         .unwrap();
     assert_eq!(texts[road + 1], "Match by terrain: on  G");
-    stroke(&mut app, [1, 1]).unwrap();
+    // The status lines say it while it applies.
+    acknowledge_ui(&mut app);
+    drag(&mut app, [1, 1], &[]);
+    assert_eq!(
+        app.status_label(),
+        "Painting 1 cells with sand by terrain, 1 to change; release to apply."
+    );
+    release(&mut app, [1, 1]).unwrap();
     assert!(matches!(
         accepted(&app),
         Action::PaintStroke {
@@ -379,14 +420,20 @@ fn match_by_terrain_is_on_by_default_on_the_terrain_layer_and_g_turns_it_off() {
             ..
         }
     ));
-    // G turns it off; strokes then match raw values.
+    // G turns it off; strokes then match raw values, and say nothing of it.
     press(&mut app, Keycode::G).unwrap();
     assert!(!app.tools.match_terrain());
     assert_eq!(
         row(&app, &Control::MatchTerrain),
         Some(("Match by terrain: off  G".into(), true, false))
     );
-    stroke(&mut app, [2, 2]).unwrap();
+    acknowledge_ui(&mut app);
+    drag(&mut app, [2, 2], &[]);
+    assert_eq!(
+        app.status_label(),
+        "Painting 1 cells with sand, 1 to change; release to apply."
+    );
+    release(&mut app, [2, 2]).unwrap();
     assert!(matches!(
         accepted(&app),
         Action::PaintStroke {
@@ -419,7 +466,7 @@ fn match_by_terrain_is_not_offered_without_transitions() {
     assert!(row(&app, &Control::MatchTerrain).is_none());
     assert_eq!(
         press(&mut app, Keycode::G).unwrap_err(),
-        MATCH_TERRAIN_UNAVAILABLE
+        MATCH_TERRAIN_NO_TRANSITIONS
     );
     // The toggle is still on, but nothing records it.
     assert!(app.tools.match_terrain());
@@ -463,6 +510,10 @@ fn a_variant_row_still_places_its_variant_and_the_preview_follows_the_toggle() {
     hover_tile(&mut app, [0, 0]);
     app.refresh_ui();
     assert_eq!(app.fill_changes().map(<[_]>::len), Some(24));
+    assert_eq!(
+        app.status_label(),
+        "Fill from (0, 0) with sand by terrain: 24 cells to change; click to apply."
+    );
     press(&mut app, Keycode::G).unwrap();
     app.refresh_ui();
     assert_eq!(app.fill_changes().map(<[_]>::len), Some(23));
@@ -485,4 +536,30 @@ fn a_variant_row_still_places_its_variant_and_the_preview_follows_the_toggle() {
             ..
         }
     ));
+}
+
+#[test]
+fn the_star_row_says_erasing_cannot_be_a_favourite() {
+    use crate::prototype::favourites_view::{ERASE_CHOSEN, Personal, STAR};
+    let (temporary, mut app) = terrain_application(erasing(false));
+    let file = format!(
+        r#"{{"format": "{}", "terrain": [{{"grid": "floor", "value": "sand"}}]}}"#,
+        tilewright_editor_ui::favourites::FORMAT
+    );
+    let directory = super::favourites::palettes_directory(temporary.path(), file.as_bytes());
+    app.favourites = Some(Personal::open(tilewright_source::SourceRoot::new(&directory)).unwrap());
+    press_row(&mut app, &palette("floor", "grass"));
+    assert_eq!(
+        row(&app, &Control::FavouriteStar),
+        Some((STAR.into(), true, false))
+    );
+    press_row(&mut app, &erase("floor"));
+    assert_eq!(
+        row(&app, &Control::FavouriteStar),
+        Some((ERASE_CHOSEN.into(), false, false))
+    );
+    assert_eq!(
+        app.control(Control::FavouriteStar).unwrap_err(),
+        "Favourites not saved: erasing cannot be a favourite; choose a terrain value or palette first"
+    );
 }

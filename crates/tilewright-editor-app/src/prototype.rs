@@ -63,8 +63,17 @@ pub(crate) const WALKABLE_UNAVAILABLE: &str = "Keep walkable needs movement limi
 pub(crate) const WALKABLE_UNAVAILABLE_ROW: &str = "Keep walkable: no movement";
 /// Why Match by terrain (G) is refused outside Terrain mode.
 pub(crate) const MATCH_TERRAIN_MODE: &str = "Match by terrain is Terrain mode's: press T first.";
-/// Why Match by terrain (G) is refused when it does not apply.
-pub(crate) const MATCH_TERRAIN_UNAVAILABLE: &str = "Match by terrain applies only on the terrain layer of the World profile's terrain transitions: choose a terrain value of that grid first.";
+/// Why Match by terrain (G) is refused when the World profile has no
+/// terrain transitions.
+pub(crate) const MATCH_TERRAIN_NO_TRANSITIONS: &str = "Match by terrain needs terrain transitions in the World profile (transitions): without them there is no terrain to match.";
+
+/// Why Match by terrain (G) is refused when the chosen terrain is not of
+/// the terrain layer, grid `layer`, or no terrain value is chosen.
+pub(crate) fn match_terrain_elsewhere(layer: &str) -> String {
+    format!(
+        "Match by terrain applies only on the terrain layer, grid {layer}: choose a terrain value or Empty row of {layer} first."
+    )
+}
 const ROAD_OFF_VIEW: &str =
     "Road points are tiles of the view: no tile under the pointer, so no point was added.";
 
@@ -1949,8 +1958,9 @@ impl Application {
         };
         let head = match &preview.stroke {
             Ok(stroke) => format!(
-                "Road {}: {points}, {} {}",
+                "Road {}{}: {points}, {} {}",
                 road_target_words(self.session.world(), stroke.grid(), stroke.target()),
+                by_terrain_words(stroke.by_terrain()),
                 stroke.len(),
                 if stroke.len() == 1 { "cell" } else { "cells" }
             ),
@@ -2147,13 +2157,18 @@ impl Application {
             y,
             proto,
             contiguous,
+            by_terrain,
             ..
         } = &action
         else {
             return None;
         };
         let rule = if *contiguous { "Fill" } else { "Replace" };
-        let proto = terrain_words(self.session.world(), grid, proto.as_deref());
+        let proto = format!(
+            "{}{}",
+            terrain_words(self.session.world(), grid, proto.as_deref()),
+            by_terrain_words(*by_terrain)
+        );
         Some(match self.fill_changes() {
             Some(cells) => format!(
                 "{rule} from ({x}, {y}) {proto}: {} cells to change; click to apply.{}",
@@ -2483,14 +2498,18 @@ impl Application {
     }
 
     /// Match by terrain's control and key: turn it on or off. Refused,
-    /// saying why, outside Terrain mode or when it does not apply to the
-    /// chosen terrain.
+    /// saying why, outside Terrain mode, without terrain transitions, or
+    /// when it does not apply to the chosen terrain (naming the grid it
+    /// applies to).
     fn toggle_match_terrain(&mut self) -> Result<()> {
         if self.tools.mode() != ToolMode::Terrain {
             return Err(MATCH_TERRAIN_MODE.into());
         }
+        let Some(layer) = tools::terrain_layer(self.committed_world()) else {
+            return Err(MATCH_TERRAIN_NO_TRANSITIONS.into());
+        };
         if !self.tools.match_terrain_offered(self.committed_world()) {
-            return Err(MATCH_TERRAIN_UNAVAILABLE.into());
+            return Err(match_terrain_elsewhere(layer));
         }
         // The hover stays: the fill preview is worked out again for the
         // action the toggle now makes.
@@ -4676,14 +4695,15 @@ impl Application {
             };
             // An erase says so first: "Erasing 9 cells", "Clearing
             // overrides on 9 cells".
+            let by = by_terrain_words(stroke.by_terrain());
             let head = match stroke.target() {
                 StrokeTarget::Terrain(None)
                     if tools::is_transition_output(world, stroke.grid()) =>
                 {
-                    format!("Clearing overrides on {} cells", stroke.len())
+                    format!("Clearing overrides on {} cells{by}", stroke.len())
                 }
-                StrokeTarget::Terrain(None) => format!("Erasing {} cells", stroke.len()),
-                _ => format!("Painting {} cells {target}", stroke.len()),
+                StrokeTarget::Terrain(None) => format!("Erasing {} cells{by}", stroke.len()),
+                _ => format!("Painting {} cells {target}{by}", stroke.len()),
             };
             return format!(
                 "{head}, {changes} to change; release to apply.{}{}",
@@ -7697,6 +7717,13 @@ fn road_target_words(
         StrokeTarget::Terrain(None) => terrain_words(world, grid, None),
         _ => String::new(),
     }
+}
+
+/// What a status line adds after what a stroke, fill or road writes while
+/// it matches by terrain: ` by terrain`, else nothing, so the line reads as
+/// before where Match by terrain is off or does not apply.
+fn by_terrain_words(by_terrain: bool) -> &'static str {
+    if by_terrain { " by terrain" } else { "" }
 }
 
 /// What a terrain stroke or fill of grid `grid` writes, for its status

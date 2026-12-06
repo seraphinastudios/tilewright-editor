@@ -302,13 +302,18 @@ pub fn erase_palette(catalog: &PreviewCatalog) -> Vec<&str> {
 /// transitions: where matching by terrain applies
 /// (`decisions/0016-by-terrain.md`).
 pub fn is_terrain_layer(world: &World, grid: &str) -> bool {
+    terrain_layer(world) == Some(grid)
+}
+
+/// The ground grid that is the terrain layer of `world`'s profile
+/// transitions, if the profile has transitions.
+pub fn terrain_layer(world: &World) -> Option<&str> {
     let profile = world.profile();
-    profile.transitions.as_deref().is_some_and(|transitions| {
-        profile
-            .ground_layers
-            .get(transitions.terrain_layer())
-            .is_some_and(|layer| layer == grid)
-    })
+    let transitions = profile.transitions.as_deref()?;
+    profile
+        .ground_layers
+        .get(transitions.terrain_layer())
+        .map(String::as_str)
 }
 
 /// Whether ground grid `grid` is one that `world`'s profile transitions

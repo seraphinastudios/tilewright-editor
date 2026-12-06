@@ -555,7 +555,8 @@ road; the frame evidence's `fill_preview` and `road` members give
 note does, first on the status line and all of them in the details: how
 many erased tiles of the terrain layer still hold a hand-placed tile on a
 grid transitions draw into, and how many map chunks the erase deleted.
-The Empty row cannot be starred as a favourite.
+The Empty row cannot be starred as a favourite: while it is chosen the
+star row reads "Star: erasing is chosen", laid out disabled.
 
 #### Matching by terrain
 
@@ -585,15 +586,23 @@ on the terrain layer records `"by_terrain": true` (the frame evidence's
 `fill_preview` and `road` members say `"by_terrain": true` too), and the
 stroke, fill and road previews show what that changes, because they ask
 the same engine planner; a hovered Fill or Replace preview follows the
-toggle at once. A variant row still places its variant: the member
+toggle at once. So that the default is seen, the status lines add "by
+terrain" after what they write while it applies: "Painting 9 cells with
+sand by terrain, 9 to change; release to apply.", "Fill from (1, 1) with
+sand by terrain: 24 cells to change; click to apply.", "Road of sand by
+terrain: 2 points, ..." and "Erasing 9 cells by terrain, ..."; while it is
+off, or where it does not apply, they read as without it. A variant row still places its variant: the member
 changes nothing for a variant. An Empty row with it erases a Fill's or
 Replace's whole terrain region, variants included. A road that scatters
 a palette never matches by terrain. On another grid, with a scatter
 palette or nothing chosen, and in a world whose profile has no
-transitions, the row is not shown, nothing records the member, and G is
-refused: "Match by terrain applies only on the terrain layer of the World
-profile's terrain transitions: choose a terrain value of that grid
-first." Outside Terrain mode G does nothing.
+transitions, the row is not shown and nothing records the member. G is
+refused then, saying why: without transitions "Match by terrain needs
+terrain transitions in the World profile (transitions): without them
+there is no terrain to match."; otherwise it names the terrain layer, as
+"Match by terrain applies only on the terrain layer, grid floor: choose a
+terrain value or Empty row of floor first." Outside Terrain mode G does
+nothing.
 
 ### Terrain drag brush
 
@@ -708,8 +717,9 @@ what is prepared.
 While hovering the map with Fill or Replace, the cells a click there would
 change are marked like a stroke preview's (white at 45 %, through the same
 unpickable copies of the exact cell-reference quads), and the status line
-says how many: "Fill from (1, 1) with sand: 24 cells to change; click to
-apply." The preview is the engine's own answer for that cell, rule and
+says how many: "Fill from (1, 1) with sand by terrain: 24 cells to
+change; click to apply." ("by terrain" while [Match by
+terrain](#matching-by-terrain) applies). The preview is the engine's own answer for that cell, rule and
 terrain (`Session::fill_changes`), worked out when one of them, the World
 or the frame changes, never per frame; hovering
 prepares nothing, writes nothing and rebuilds nothing. Over a panel or off
@@ -874,7 +884,7 @@ While a road is drawn its points are marked with ringed amber centre marks
 the cells finishing it would change are marked as a stroke's are, white at
 45 %: the engine's own plan for the same stroke Enter saves, so cells
 that already hold the terrain stay unmarked. The status line counts them:
-"Road of sand: 3 points, 212 cells, 180 to change; Enter builds it,
+"Road of sand by terrain: 3 points, 212 cells, 180 to change; Enter builds it,
 Backspace removes a point, Esc drops it." When finishing would change
 nothing, or be refused, nothing is marked and the line gives the engine's
 reason after "Enter prepares nothing:"; the road stays so it can be
