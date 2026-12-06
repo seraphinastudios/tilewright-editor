@@ -758,6 +758,88 @@ To try it by hand in a real window:
    the view, and only of the view, is marked. Move the pointer off the map
    without clicking.
 
+### Result preview of terrain edits
+
+On the profile's transitions terrain layer, the brush, Fill and Replace
+previews also show the edges and other derived tiles the edit will create
+or take away (World FORMAT.md, section 13), so a stroke can be judged before
+it is saved rather than saved, looked at and undone. The cells the edit
+writes keep their white mark; on top of that:
+
+- **Ghosts.** Each derived tile the edit draws anew, or draws differently,
+  is drawn in its own art at 70 % opacity over the tile it replaces,
+  including tiles that have no tile in the frame yet (a new edge on freshly
+  painted sand). Each derived tile the edit takes away (the edges an erase
+  or a repaint removes) is drawn over itself tinted red (brown on dark art).
+- **Change marks.** Every tile with a changed derived tile gets a small
+  cyan centre mark, ringed like a sculpt mark, above every tile and object.
+- **Override marks.** A hand override (a tile stored on a grid transitions
+  draw into, which wins over the rules there) within one tile of an edited
+  cell gets a larger red ringed mark under the change mark when the rules
+  would draw something else there after the edit, or nothing: a repaint or
+  an erase leaves such a tile in place ([ADR 0016](../decisions/0016-by-terrain.md),
+  [ADR 0014](../decisions/0014-erase.md)), and the mark shows it is stale.
+  Clearing it is an erase on that grid.
+
+How it works: the preview takes the cells the edit's own planner gives
+(`Session::stroke_changes` for a stroke, `Session::fill_changes` for a fill
+or replace, the same cells the release or the click writes), builds a
+what-if plane from the committed plane with those cells set (only the
+touched chunks are copied; a painted cell of a missing chunk creates it in
+the what-if plane, an erase never does), and runs World's own resolver
+(`Transitions::resolve_chunk`, which takes any `TerrainSource`) over it and
+over the committed plane. A tile's derived tiles depend only on its own and
+its eight neighbours' terrain and on its own stored tiles, so only the tiles
+within one tile of an edited cell can change: only the chunks holding those
+tiles inside the view are resolved, and the two results are compared there.
+The overrides are judged by resolving those chunks once more with their
+stored tiles left out. The ghosts are compiled by the shared renderer from
+the prototypes' ready art with the frame's own camera, height field and
+stretch, so a bent or stretched tile is ghosted in its drawn shape; each
+draws directly after the last World draw of its tile on its own ground layer
+or below, so objects, nearer tiles and higher ground layers cover it as they
+cover the terrain. Tiles outside the view are neither resolved nor shown,
+and nothing about what is written changes: no engine, wire, MCP or World
+change.
+
+The result is kept per plan (the session generation, the committed
+revision, the frame and the edit's cells): pointer samples, frames and
+status lines that do not change the plan reuse it, what-if plane and all.
+Measured on 2026-12-06 (release build, Ryzen 9 9950X3D, no GPU), for the
+resolution and comparison, then the ghosts' compile:
+
+| View | Edit | Cells | Derived tiles changed | Resolve and compare | Ghosts |
+|---|---|---|---|---|---|
+| Neutral sample, 8 × 6 | 3-row sand stroke | 21 | | 0.016 ms (both) | |
+| Large world, 64 × 64, 170 chunks | 3-row sand stroke across the view | 192 | 97 | 0.17 ms | 0.58 ms |
+| Large world, 64 × 64, 170 chunks | 32 × 32 sand fill | 1,024 | 171 | 0.39 ms | 0.59 ms |
+| Large world, 64 × 64, 170 chunks | the whole view to sand | 4,096 | 498 | 1.28 ms | 0.59 ms |
+| Large world, 64 × 64, 8,100 chunks | 3-row sand stroke across the view | 192 | 97 | 0.19 ms | 1.44 ms |
+| Large world, 64 × 64, 8,100 chunks | the whole view to sand | 4,096 | 498 | 1.41 ms | 0.90 ms |
+
+The ghost time is mostly a pass over the frame's World quads to find each
+tile's place in the draw order. Run the sample with `cargo test --release
+-p tilewright-editor-preview --test transition -- --ignored --nocapture`
+and the large view with the large-worlds benchmark (`docs/LARGE-WORLDS.md` in
+the source), which prints the `transition_*` fields.
+
+The ghosts, marks and copies are unpickable and are part of the person's
+overlays. When the World, the overlays and the interface together would
+pass the scene limits with the ghosts, the frame keeps everything else, the
+marks included, and the status line adds "Derived tiles marked, not
+ghosted: too many for one frame."; when they would pass the limits even
+without the ghosts, every overlay gives way as before ("Too many cells to
+preview."). When a ghost cannot be drawn at all (a derived prototype without
+ready art), only the marks show and the status line says why. Roads,
+scatter strokes and edits of other grids have no result preview.
+
+The frame evidence's `transition_preview` member, present only while a
+result preview shows, gives `changes` (derived tiles that change), `tiles`
+(tiles with a change), `drawn` (changes that draw a tile) and `removed`
+(changes that take one away), `overrides` (stale overrides marked), the
+first eight changes (`grid`, `at`, `before`, `after`) and, only when the
+ghosts are left out, `marks_only` with the reason.
+
 ### Scatter palettes
 
 A catalog may name palettes for the scatter brush in an optional
