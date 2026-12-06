@@ -3,7 +3,7 @@
 
 //! The result preview of a terrain edit (`transition_preview`, `WhatIf`):
 //! World's resolver over the what-if plane gives exactly what it gives
-//! over the plane a real World transaction of the same cells leaves, and
+//! over the plane World's own plan of a transaction of the same cells leaves, and
 //! the preview reports exactly the derived tiles that differ. Every world
 //! is a temporary copy of the MIT neutral sample, changed as each test
 //! says.
@@ -17,8 +17,7 @@ use std::{
     path::{Path, PathBuf},
     time::Instant,
 };
-use tilewright_edit::PublishOptions;
-use tilewright_editor_commands::{History, RecoveryStore};
+use tilewright_editor_commands::Preview;
 use tilewright_editor_document::WorldDocument;
 use tilewright_editor_preview::{
     DerivedChange, PreviewLimits, SelectionKey, TerrainEdit, WhatIf, loader, prepare,
@@ -26,13 +25,6 @@ use tilewright_editor_preview::{
 };
 use tilewright_editor_testkit::fixture_world;
 use tilewright_source::{CHUNK_SIZE, TerrainSource, World};
-
-struct Discard;
-impl RecoveryStore for Discard {
-    fn retain(&mut self, _inverse: &str) -> Result<(), String> {
-        Ok(())
-    }
-}
 
 fn copy_tree(source: &Path, destination: &Path) {
     fs::create_dir_all(destination).unwrap();
@@ -87,9 +79,11 @@ fn value(world: &World, grid: &str, [x, y]: [i64; 2]) -> Option<String> {
     chunk.ground.get(ground)?.value(index).map(str::to_owned)
 }
 
-/// The world a real World transaction leaves after setting `cells` of
-/// `floor` to `target`, each expecting its committed value.
-fn edited(root: &Path, cells: &[[i64; 2]], target: Option<&str>) -> std::sync::Arc<World> {
+/// What a real World transaction setting `cells` of `floor` to `target`,
+/// each expecting its committed value, leaves: World's own plan of it, as
+/// the editor prepares every change (`tilewright_editor_commands::preview`;
+/// saving publishes exactly that plan's files).
+fn edited(root: &Path, cells: &[[i64; 2]], target: Option<&str>) -> Preview {
     let document = WorldDocument::open_prototype(root).unwrap();
     let cells: Vec<Value> = cells
         .iter()
@@ -100,20 +94,7 @@ fn edited(root: &Path, cells: &[[i64; 2]], target: Option<&str>) -> std::sync::A
         "operations": [{"op": "terrain.set", "plane": "main", "layer": 0, "grid": "floor", "cells": cells}],
     })
     .to_string();
-    let mut history = History::new(document);
-    let revision = history.document().revision();
-    history
-        .prepare(revision, "test", &transaction)
-        .expect("prepare");
-    history
-        .commit(
-            &mut Discard,
-            &PublishOptions {
-                unchecked_access: true,
-            },
-        )
-        .expect("commit");
-    history.document().world().clone()
+    tilewright_editor_commands::preview(&document, "test", &transaction).expect("prepare")
 }
 
 /// Every ground layer's resolved tiles of chunk `(cx, cy)` of `source`.
@@ -184,12 +165,13 @@ const BOUNDS: [i64; 4] = [-8, -4, 24, 16];
 fn check(root: &Path, cells: &[[i64; 2]], target: Option<&str>) -> Vec<DerivedChange> {
     let before = WorldDocument::open_prototype(root).unwrap().world().clone();
     let after = edited(root, cells, target);
+    let after = after.world();
     let plane = &before.planes()["main"];
     let what_if = WhatIf::new(plane, 0, 2, 0, target, cells);
     for (cx, cy) in around(cells) {
         assert_eq!(
             resolved(&before, &what_if, cx, cy),
-            resolved(&after, &after.planes()["main"], cx, cy),
+            resolved(after, &after.planes()["main"], cx, cy),
             "chunk ({cx}, {cy}) of {cells:?} to {target:?}"
         );
     }
@@ -205,7 +187,7 @@ fn check(root: &Path, cells: &[[i64; 2]], target: Option<&str>) -> Vec<DerivedCh
         },
     )
     .unwrap();
-    assert_eq!(preview.changes, differences(&before, &after, BOUNDS));
+    assert_eq!(preview.changes, differences(&before, after, BOUNDS));
     preview.changes
 }
 
@@ -334,7 +316,8 @@ fn stale_overrides_in_the_edit_area_are_reported_with_what_the_rules_draw() {
     // What the rules alone draw there after the edit: the same edit on the
     // sample without the override.
     let after = edited(&plain, &cells, Some("grass"));
-    let rule = resolved(&after, &after.planes()["main"], 0, 0)[1][32 + 4].clone();
+    let after = after.world();
+    let rule = resolved(after, &after.planes()["main"], 0, 0)[1][32 + 4].clone();
     assert_eq!(preview.overrides.len(), 1, "{:?}", preview.overrides);
     let stale = &preview.overrides[0];
     assert_eq!(

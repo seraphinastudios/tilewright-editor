@@ -271,7 +271,7 @@ pub(super) fn transition_overlays(app: &Application) -> (Vec<Quad>, Vec<Quad>) {
 }
 
 /// The result preview's marks, above every tile and object.
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 pub(super) fn transition_marks(app: &Application) -> Vec<Quad> {
     app.transition_plan()
         .map_or_else(Vec::new, |plan| plan.marks.clone())
@@ -279,7 +279,7 @@ pub(super) fn transition_marks(app: &Application) -> Vec<Quad> {
 
 /// The result preview's ghosts, each in its tile's place in the World's
 /// draw order; empty when there are none or they cannot be drawn.
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 pub(super) fn transition_ghosts(app: &Application) -> Vec<Quad> {
     app.transition_plan()
         .and_then(|plan| plan.ghosts.as_ref().ok().cloned())

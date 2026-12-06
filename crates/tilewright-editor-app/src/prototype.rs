@@ -8088,7 +8088,7 @@ fn ghosted_candidates<'a>(
 /// next; any other error is returned, and so is whatever the last (bare)
 /// candidate gives. Returns the presentation and whether the person's
 /// overlays were left out.
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 fn compose_first_fitting(
     candidates: &[ComposeCandidate<'_>],
     compose: impl FnMut(
