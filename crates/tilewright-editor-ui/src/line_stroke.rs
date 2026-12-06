@@ -156,8 +156,10 @@ impl LineStroke {
                 Sample::RampEnd,
             ),
             LineShape::Cliff { top, drop } => {
-                let at = across(self.from, self.to, drop)
-                    .ok_or_else(|| self.point_refusal().to_owned())?;
+                let at = across(self.from, self.to, drop).ok_or_else(|| {
+                    "Cliff needs ground just across the line on its low side: there is no tile there."
+                        .to_owned()
+                })?;
                 let bottom = sample(
                     world,
                     catalog,
@@ -224,7 +226,8 @@ impl LineStroke {
 /// toward `to` (the larger `(n − from)·(to − from)`). The two tied
 /// neighbours of a 45° line always differ there, so the rule picks
 /// exactly one tile for every line. `None` when `from` is `to` (no line)
-/// or a neighbour would leave the `i64` range.
+/// or any neighbour of `from` would leave the `i64` range (no such tile
+/// can hold ground).
 #[must_use]
 pub fn across(from: [i64; 2], to: [i64; 2], drop: Side) -> Option<[i64; 2]> {
     let dx = i128::from(to[0]) - i128::from(from[0]);
@@ -232,18 +235,21 @@ pub fn across(from: [i64; 2], to: [i64; 2], drop: Side) -> Option<[i64; 2]> {
     if dx == 0 && dy == 0 {
         return None;
     }
-    [[0_i64, -1], [1, 0], [0, 1], [-1, 0]]
+    let mut candidates = Vec::with_capacity(4);
+    for [nx, ny] in [[0_i64, -1], [1, 0], [0, 1], [-1, 0]] {
+        let tile = [from[0].checked_add(nx)?, from[1].checked_add(ny)?];
+        let cross = dx * i128::from(ny) - dy * i128::from(nx);
+        let low = match drop {
+            Side::Left => cross < 0,
+            Side::Right => cross > 0,
+        };
+        let along = dx * i128::from(nx) + dy * i128::from(ny);
+        if low {
+            candidates.push((cross.abs(), along, tile));
+        }
+    }
+    candidates
         .into_iter()
-        .filter_map(|[nx, ny]| {
-            let cross = dx * i128::from(ny) - dy * i128::from(nx);
-            let low = match drop {
-                Side::Left => cross < 0,
-                Side::Right => cross > 0,
-            };
-            let along = dx * i128::from(nx) + dy * i128::from(ny);
-            let tile = [from[0].checked_add(nx)?, from[1].checked_add(ny)?];
-            low.then_some((cross.abs(), along, tile))
-        })
         .max_by_key(|&(distance, along, _)| (distance, along))
         .map(|(_, _, tile)| tile)
 }

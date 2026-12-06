@@ -2548,12 +2548,14 @@ impl ToolState {
             .map(Stroke::generation)
             .or_else(|| self.line.as_ref().map(LineStroke::generation))
     }
-    /// End a Ramp or Cliff gesture: its one action, the ramp's end height
-    /// sampled now from `world`, the committed World; `None` when no such
-    /// gesture was running. The gesture ends either way.
+    /// End a Ramp or Cliff gesture: its one action, with the ramp's end
+    /// height or the cliff's bottom sampled now from `world`, the
+    /// committed World; `None` when no such gesture was running. The
+    /// gesture ends either way.
     ///
     /// # Errors
-    /// A changed frame, a pause, or the end sample's refusal, in words.
+    /// A changed frame, a pause, a release on the pressed tile, or the
+    /// sample's refusal, in words.
     pub fn finish_line_stroke(
         &mut self,
         world: &World,

@@ -300,7 +300,7 @@ fn a_cliff_records_its_top_and_the_low_side_sampled_just_across_the_line() {
     tools.toggle_cliff_drop();
     let action = gesture(&mut session, &mut tools, [2, 2], &[[6, 2]]).unwrap();
     assert_eq!(action, cliff([2, 2], [6, 2], Side::Right, 0, -1, 1));
-    // Level ground across the line is not lower either: (4, 1) to (4, 5)
+    // Higher ground across the line is refused too: (4, 1) to (4, 5)
     // dropping left samples (5, 1) at 4, above the top 3.
     tools.toggle_cliff_drop();
     assert_eq!(
@@ -355,9 +355,16 @@ fn just_across_the_line_is_one_side_neighbour_for_every_direction() {
                     assert_eq!(at[0].abs() + at[1].abs(), 1, "{at:?}");
                     let low = |c: i64| if side == Side::Left { c < 0 } else { c > 0 };
                     assert!(low(cross(at)), "{dx} {dy} {side:?}");
+                    let along = |[x, y]: [i64; 2]| dx * x + dy * y;
                     for other in [[0, -1], [1, 0], [0, 1], [-1, 0]] {
-                        if low(cross(other)) {
+                        if low(cross(other)) && other != at {
                             assert!(cross(other).abs() <= cross(at).abs());
+                            // A tie, on a 45° line only, goes to the one
+                            // farther along the line; the two always differ.
+                            if cross(other).abs() == cross(at).abs() {
+                                assert_eq!(dx.abs(), dy.abs());
+                                assert!(along(other) < along(at), "{dx} {dy} {side:?}");
+                            }
                         }
                     }
                     at
@@ -456,17 +463,17 @@ fn samples_are_refused_without_a_chunk_or_outside_the_range() {
 #[allow(clippy::too_many_lines)]
 fn the_engines_preview_is_what_the_release_dispatches() {
     let (_dir, mut session) = fixture_with(|root| movement(root, 2));
-    // A walkable ramp, a ramp too steep to walk, and cliffs either way.
+    // Two ramps, both checked walkable, and cliffs either way.
     let mut ramp = line_tools(SculptTool::Ramp, 8, 1);
     let gentle = gesture(&mut session, &mut ramp, [0, 0], &[[7, 3]]).unwrap();
     let steep = {
         let mut tools = line_tools(SculptTool::Ramp, 8, 1);
-        // From 0 at (2, 2) to 7 at (7, 0): too steep only kept walkable.
+        // From 0 at (2, 2) to 7 at (7, 0), steeper, still within max_step 2.
         gesture(&mut session, &mut tools, [2, 2], &[[7, 0]]).unwrap()
     };
     // Cliffs over heights -4y, rows falling toward growing y: east
-    // dropping right, west dropping left, and a 45° line dropping right,
-    // each sampling the row below at -8 under the top -4 at (·, 1).
+    // dropping right, west dropping left, and 45° lines dropping right
+    // and left, each sampling the row below at -8 under the top -4 at (·, 1).
     let (_cliff_dir, mut cliff_session) = fixture_with(|root| {
         set_heights(root, |[_, y]| -4 * i32::try_from(y).unwrap());
         movement(root, 2);
@@ -476,6 +483,9 @@ fn the_engines_preview_is_what_the_release_dispatches() {
         ([1, 1], [6, 1], Side::Right),
         ([6, 1], [1, 1], Side::Left),
         ([1, 1], [5, 5], Side::Right),
+        // A 45° line dropping left: of (6, 1) and (5, 2), the one farther
+        // along the line toward (1, 5) is (5, 2), in the row below.
+        ([5, 1], [1, 5], Side::Left),
     ] {
         let mut tools = line_tools(SculptTool::Cliff, 8, 1);
         if tools.cliff_drop() != side {
@@ -566,8 +576,8 @@ fn the_engines_preview_is_what_the_release_dispatches() {
             (preview, dispatched) => panic!("{preview:?} against {dispatched:?}"),
         }
     }
-    // The gentle ramp and the three cliffs are drawn, not refused.
-    assert!(compared >= 4, "{compared}");
+    // Both ramps and the four cliffs are drawn, so each compares cells.
+    assert_eq!(compared, 6);
 }
 
 #[test]

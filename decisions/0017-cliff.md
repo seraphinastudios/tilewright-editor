@@ -289,11 +289,14 @@ them.
   |---|---|---|---|
   | (6, 2) | (4, 0) | (2, 1): `cross` −4 | (2, 3): `cross` 4 |
   | (5, 5) | (3, 3) | (3, 2): `cross` −3, along 3; (2, 1) ties at −3 but lies at −3 along | (2, 3): `cross` 3, along 3; (1, 2) lies at −3 along |
-  | (7, 4) | (5, 2) | (2, 1): `cross` −5, ahead of (3, 2) at −2 | (2, 3): `cross` 5 |
-  | (3, 6) | (1, 4) | (3, 2): `cross` −4, ahead of (2, 1) at −1 | (1, 2): `cross` 4 |
+  | (7, 4) | (5, 2) | (2, 1): `cross` −5, farther than (3, 2) at −2 | (2, 3): `cross` 5 |
+  | (3, 6) | (1, 4) | (3, 2): `cross` −4, farther than (2, 1) at −1 | (1, 2): `cross` 4 |
 
-  The tile need not be one the cliff covers: it is the ground the cliff
-  drops to, read once.
+  The tile need not be one the cliff covers: on a line that is neither
+  along an axis nor at 45° it can lie behind the press along the line,
+  outside the cliff's span, and at the view's edge it can lie outside the
+  view. It is the ground the cliff drops to, read once from the committed
+  World either way.
 - **Refusals, before the release, in the tool's words.** That tile without
   a chunk ("Cliff needs ground just across the line on its low side: tile
   (32, 1) has no map chunk.") or with a height outside the granted range
@@ -314,7 +317,14 @@ them.
   not for Cliff", J is refused in words, and the toggle keeps its setting
   for the other tools.
 - **Turns and window borders.** Each drag is one straight cliff; the tool
-  does nothing special at a turn or a border. The live preview marks the
+  does nothing special at a turn or a border. Continued straight on from
+  the last end, the tile just across the line is the first cliff's
+  bottom. At a turn toward the low side the tile just across the line
+  from the corner is on the first cliff's line, at its top, so a drag
+  pressed at the corner is refused as not lower; the segment is drawn
+  from its far end back to the corner with the other side, so that both
+  samples come from ground the first cliff did not set (its low side
+  lowered first, as for any cliff). The live preview marks the
   cells the release changes, so a jog at a turn shows before the release,
   and the tiles near a border that no cliff covers (see "Continuing a
   cliff") are left unmarked; Flatten sets them.

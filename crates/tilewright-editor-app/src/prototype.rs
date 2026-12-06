@@ -392,9 +392,9 @@ impl SculptPreview {
 /// What a running Ramp or Cliff gesture's release would do, from the
 /// engine's own plan ([`Session::ramp_changes`] or
 /// [`Session::cliff_changes`]) on the committed World: the action the
-/// release would record, or why there is none yet (a ramp's end height
-/// sampled where the pointer is now), and the cells it changes, or the
-/// engine's refusal.
+/// release would record, or why there is none yet (a ramp's end height or
+/// a cliff's bottom, sampled for the tile the pointer is on now), and the
+/// cells it changes, or the engine's refusal.
 struct LinePreview {
     from: [i64; 2],
     to: [i64; 2],
@@ -2281,8 +2281,8 @@ impl Application {
 
     /// What the running Ramp or Cliff gesture's release would do: the
     /// engine's plan for the action it would record now, from the same
-    /// code as the dispatch. A ramp samples its end height where the
-    /// pointer is now, as its release does.
+    /// code as the dispatch. A ramp samples its end height, and a cliff
+    /// its bottom, for the tile the pointer is on now, as the release does.
     fn line_preview(&self) -> Option<LinePreview> {
         let line = self.tools.line_stroke()?;
         let world = self.session.history().document().world();
