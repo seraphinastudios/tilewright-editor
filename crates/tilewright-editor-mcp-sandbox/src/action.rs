@@ -69,7 +69,7 @@ const WALKABLE: &str = r#"{"type":"boolean","default":false,"description":"Keep 
 pub const CHECK_WALKABLE_KINDS: [&str; 1] = ["ramp_heights"];
 
 /// The schema of a ramp's optional `check_walkable`.
-const CHECK_WALKABLE: &str = r#"{"type":"boolean","default":false,"description":"Check that the ramp can be walked: every side edge between two of the ramp's cells must rise at most the World profile's movement.max_step (the overview tool reports movement), or the whole ramp is refused with target.unsupported, naming the steepest edge, its rise and how far apart the ends would need to be. The heights are never changed to pass: there is no clamp. Edges from a ramp cell to a tile outside the ramp (its side walls) are not checked. Refused when the profile has no movement. Omit it, or false, for the rule alone."}"#;
+const CHECK_WALKABLE: &str = r#"{"type":"boolean","default":false,"description":"Check that the ramp can be walked: every side edge between two of the ramp's cells must rise at most the World profile's movement.max_step (the overview tool reports movement), or the whole ramp is refused with target.unsupported, naming the steepest edge, its rise and how far apart the ends would need to be. The heights are never changed to pass: there is no clamp. Edges from a ramp cell to a tile outside the ramp (its side walls) are not checked. Also refused when the ramp's tiles are not joined through side neighbours, which is the case for radius 0 on a line that is not straight along x or y (its tiles touch only at corners, so there is no side step to check): use a radius of at least 1. Refused when the profile has no movement. Omit it, or false, for the rule alone."}"#;
 
 /// A string of an action: at most [`limits::TEXT_BYTES`] bytes (the
 /// schema can only count characters) and no NUL.
@@ -169,12 +169,12 @@ fn member(kind: &str, name: &str) -> String {
             limits::RAMP_STEPS
         ),
         "radius" => format!(
-            r#"{{"type":"integer","minimum":0,"maximum":{},"description":"The ramp's corridor: the square of 2 * radius + 1 tiles on a side centred on every tile of the straight tile line from from to to (0 is the line alone), clipped to the catalog's active view. Tiles of map chunks that do not exist are left out. A corridor of more than {} tiles is refused whole, never cut short."}}"#,
+            r#"{{"type":"integer","minimum":0,"maximum":{},"description":"The ramp's corridor: the square of 2 * radius + 1 tiles on a side centred on every tile of the straight tile line from from to to (0 is the line alone), clipped to the catalog's active view: tiles outside it are never written. Only its tiles between the two ends are set (see from_height). Tiles of map chunks that do not exist are left out. A corridor of more than {} tiles is refused whole, never cut short."}}"#,
             limits::RAMP_RADIUS,
             limits::CELLS
         ),
         "from_height" | "to_height" => format!(
-            r#"{{"type":"integer","minimum":-{0},"maximum":{0},"description":"The height at {1}, recorded rather than read from the world (read it with the tile tool; a ramp continued from another starts at the height where that one ended). Needs the catalog's editing.heights range (the catalog tool reports it as heights), and both end heights must lie in it. Each corridor tile gets the height of its place along the line from from to to: from_height + (to_height - from_height) * s / L, s the dot product of (tile - from) and (to - from) kept from 0 to L, L the squared distance from from to to, rounded to the nearest whole number with an exact half rounded up. So each row across the ramp is level, and tiles beyond an end get that end's height. Tiles already at their height are left out."}}"#,
+            r#"{{"type":"integer","minimum":-{0},"maximum":{0},"description":"The height at {1}, recorded rather than read from the world (read it with the tile tool; a ramp continued from another starts at the height where that one ended). Needs the catalog's editing.heights range (the catalog tool reports it as heights), and both end heights must lie in it. Only the corridor tiles between the two ends are set: with s the dot product of (tile - from) and (to - from) and L2 the squared distance from from to to, the tiles with 0 <= s <= L2. Each gets from_height + (to_height - from_height) * s / L2, rounded to the nearest whole number with an exact half rounded up, so each row across the ramp is level. Corridor tiles past either end are left unchanged, so a ramp continued from another one's end joins it without a step. Tiles already at their height are left out."}}"#,
             limits::RAMP_HEIGHT,
             if name == "from_height" { "from" } else { "to" }
         ),

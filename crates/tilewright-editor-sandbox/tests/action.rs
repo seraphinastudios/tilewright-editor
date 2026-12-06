@@ -992,23 +992,66 @@ fn check_walkable_is_written_only_when_true() {
     without.as_object_mut().unwrap().remove("check_walkable");
     assert_eq!(without.to_string(), text);
     round_trip(&checked);
-    // A ramp the engine could never record has no form.
-    for (from, to) in [([1, 1], [1, 1]), ([0, 0], [4097, 0])] {
+    // A ramp the engine could never record has no form; each fault is
+    // named for itself, the radius and heights before the points.
+    for (from, to, radius, height, message) in [
+        (
+            [1, 1],
+            [1, 1],
+            0,
+            1,
+            "a ramp's from and to are two different cells",
+        ),
+        (
+            [0, 0],
+            [4097, 0],
+            0,
+            1,
+            "a ramp's from and to are at most 4096 cells apart along x and along y",
+        ),
+        (
+            [0, 0],
+            [4097, 0],
+            9,
+            1,
+            "a ramp radius is an integer from 0 to 8",
+        ),
+        (
+            [0, 0],
+            [4, 0],
+            9,
+            1,
+            "a ramp radius is an integer from 0 to 8",
+        ),
+        (
+            [1, 1],
+            [1, 1],
+            0,
+            1025,
+            "a ramp end height is an integer from -1024 to 1024",
+        ),
+        (
+            [0, 0],
+            [4, 0],
+            0,
+            -1025,
+            "a ramp end height is an integer from -1024 to 1024",
+        ),
+    ] {
         let bad = Action::RampHeights {
             plane: "p".into(),
             layer: 0,
             from,
             to,
-            radius: 0,
+            radius,
             from_height: 0,
-            to_height: 1,
+            to_height: height,
             check_walkable: false,
             expected: [0; 32],
         };
-        assert_eq!(
-            encode_action(&bad).unwrap_err().code(),
-            RefusalCode::ActionInvalid
-        );
+        let error = encode_action(&bad).unwrap_err();
+        assert_eq!(error.code(), RefusalCode::ActionInvalid);
+        assert_eq!(error.message(), message, "{bad:?}");
     }
 }
 

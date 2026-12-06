@@ -23,9 +23,11 @@
 //!
 //! Both end heights lie in the range, and every height lies between them,
 //! so nothing is clamped. Recorded with `check_walkable`, the result is
-//! then checked, not changed: every side edge between two of the ramp's
-//! cells must be a step under the profile's `movement.max_step`, or the
-//! whole ramp is refused ([`check_slope`]). Edges from a ramp cell to a
+//! then checked, not changed: the ramp's cells (before cells of missing
+//! chunks are left out) must be 4-connected ([`corridor::connected`]),
+//! which a radius of 0 on a line that is not along an axis is not, and
+//! every side edge between two of them must be a step under the profile's
+//! `movement.max_step`, or the whole ramp is refused ([`check_slope`]). Edges from a ramp cell to a
 //! tile outside the ramp, its side walls, are not checked.
 use std::collections::BTreeMap;
 use tilewright_editor_preview::PreviewCatalog;
@@ -108,7 +110,8 @@ pub fn check(ramp: &Ramp) -> Result<Axis, SessionError> {
 /// [`RefusalCode::ScopeOutsideView`] for a point outside the active view;
 /// [`RefusalCode::InputBudget`] for a corridor of more than
 /// [`corridor::MAXIMUM_CORRIDOR_CELLS`] cells in the view;
-/// [`RefusalCode::TargetUnsupported`] when a new height would stack past
+/// [`RefusalCode::TargetUnsupported`] with `check_walkable` when the
+/// ramp's cells are not 4-connected, when a new height would stack past
 /// the 32-bit range on this layer, or, with `check_walkable`, when a side
 /// edge between two ramp cells rises more than `max_step`
 /// ([`check_slope`]); [`RefusalCode::ChangeNone`] when no cell would
@@ -138,9 +141,19 @@ pub fn plan(
     let movement = check_walkable.then(|| movement(world)).transpose()?;
     let (found, base) = located(world, catalog, plane, layer, &[ramp.from, ramp.to])?;
     let cells = corridor::corridor(&[ramp.from, ramp.to], ramp.radius, catalog.view().2)?;
+    let cells: Vec<[i64; 2]> = cells.into_iter().filter(|&at| axis.spans(at)).collect();
+    if movement.is_some() && !corridor::connected(&cells) {
+        return Err(refuse(
+            RefusalCode::TargetUnsupported,
+            &format!(
+                "the walkable check refused: with radius {} the ramp's tiles touch only at their corners, so no side step joins them and its slope cannot be checked; use a radius of at least 1",
+                ramp.radius
+            ),
+        ));
+    }
     let mut heights = BTreeMap::new();
     let mut missing = 0usize;
-    for at in cells.into_iter().filter(|&at| axis.spans(at)) {
+    for at in cells {
         let Some(before) = crate::heights::cell_height(found, layer, at[0], at[1]) else {
             missing += 1;
             continue;

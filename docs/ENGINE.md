@@ -612,12 +612,20 @@ order:
 6. keeps the corridor's cells that lie between the two ends: with `d = to
    − from`, `L² = d·d` and `t = (c − from)·d` in 128-bit integers, the
    cells with `0 ≤ t ≤ L²` (the squares past each end are left out, so a
-   ramp continued from another's end never rewrites it), and leaves out
-   cells of chunks that do not exist;
+   ramp continued from another's end never rewrites it); with
+   `check_walkable`, refuses with target.unsupported cells that are not
+   4-connected (radius 0 on a line that is not along an axis, whose cells
+   touch only at corners and so have no side edge to check; the message
+   asks for a radius of at least 1, which always gives 4-connected cells);
+   then leaves out cells of chunks that do not exist;
 7. gives each cell `from_height + ⌊(2 × Δh × t + L²) / (2 × L²)⌋`, `Δh =
    to_height − from_height`: the exact height along the axis rounded to the
    nearest integer, an exact half upward, so every row across the ramp is
-   level and the same ramp drawn from the other end gives the same heights;
+   level, and the same ramp drawn from the other end gives the same height
+   at every tile both directions cover (the covered tiles follow the
+   recorded direction, since the line does: (3, 3) to (2, 1) with radius 1
+   covers (1, 3) and not (4, 1), and the reverse covers (4, 1) and not
+   (1, 3));
    a height that would stack past 32 bits is refused with
    target.unsupported;
 8. with `check_walkable`, refuses with target.unsupported a ramp with a
@@ -637,7 +645,7 @@ order:
 | Corridor | square of `2r + 1` around each line cell, clipped to the view, at most 4,096 cells, never truncated |
 | Cells | the corridor's cells with `0 ≤ (c − from)·d ≤ L²`, in chunks that exist |
 | Height | `from_height + ⌊(2·Δh·t + L²) / (2·L²)⌋`: nearest, an exact half upward |
-| Check | with `check_walkable`: every side edge between two ramp cells at most `max_step`, or refused; side walls exempt; nothing changed to pass |
+| Check | with `check_walkable`: the cells 4-connected, and every side edge between two of them at most `max_step`, or refused; side walls exempt; nothing changed to pass |
 | Arithmetic | 128-bit integers; nothing can overflow |
 
 The result is one `terrain.set` on the `height` grid in which each cell
@@ -651,8 +659,11 @@ change, from the same code, refused as its dispatch would be.
 
 A ramp continued from another one's end, with `from_height` read at that
 tile, joins without a step: straight on, every row across the join keeps
-its slope; at a turn, the corner cells of a wide ramp take the second
-ramp's heights. Across a window border the next ramp starts on the tile
+its slope. At a turn it is not exact: the corner tiles both ramps cover
+take the second ramp's heights, and the step from such a tile to its
+neighbour covered only by the first can reach about the radius times the
+sum of both slopes, plus one slope step; the second ramp's check does not
+read those edges, which are its side walls. Across a window border the next ramp starts on the tile
 beside the previous end, in the next window, with whatever `from_height`
 is recorded; the edge across the border is not read by any height rule.
 

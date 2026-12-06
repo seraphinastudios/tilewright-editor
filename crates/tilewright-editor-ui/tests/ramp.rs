@@ -610,9 +610,16 @@ fn the_slope_check_passes_a_walkable_ramp_and_refuses_a_steep_one() {
         .ramp_changes("main", 0, &steep, true, revision(&session))
         .unwrap_err();
     assert_eq!(preview.message(), error.message());
-    // A diagonal ramp is gentler per side edge: 12 over 5 steps each way.
-    let diagonal = ramp_of([10, 5], [15, 10], 0, (0, 12));
-    assert!(plan(&session, diagonal, true).is_ok());
+    // A diagonal ramp is gentler per side edge: 12 over 5 steps each way
+    // passes with radius 1, where 12 over 5 steps along x does not.
+    let diagonal = ramp_of([10, 5], [15, 10], 1, (0, 12));
+    let passed = plan(&session, diagonal, true).unwrap();
+    assert!(passed.len() > 10);
+    let straight = ramp_of([10, 5], [15, 5], 1, (0, 12));
+    assert_eq!(
+        plan(&session, straight, true),
+        Err(RefusalCode::TargetUnsupported)
+    );
 }
 
 #[test]
@@ -797,4 +804,114 @@ fn refusals_carry_their_codes_and_messages_and_leave_nothing_prepared() {
         "ramp changes no cell: 14 covered cells already at their ramp height, 0 in map chunks that do not exist (painting terrain there creates them)"
     );
     assert!(records.0.is_empty());
+}
+
+#[test]
+fn the_check_refuses_a_ramp_whose_tiles_touch_only_at_corners() {
+    let (_dir, mut session) = fixture_with(|root| {
+        set_heights(root, |_| 0);
+        movement(root, 1);
+    });
+    // Radius 0 on a diagonal: no side edge joins two of its tiles, so the
+    // check could pass any steepness. It is refused, in both directions.
+    for ramp in [
+        ramp_of([0, 0], [10, 10], 0, (0, 16)),
+        ramp_of([10, 10], [0, 0], 0, (16, 0)),
+        ramp_of([0, 0], [2, 4], 0, (0, 7)),
+        ramp_of([2, 4], [0, 0], 0, (7, 0)),
+        ramp_of([3, 3], [4, 4], 0, (0, 1)),
+    ] {
+        let error = session
+            .dry_run(action(&session, ramp, true), |_| ())
+            .unwrap_err();
+        assert_eq!(error.code(), RefusalCode::TargetUnsupported, "{ramp:?}");
+        assert_eq!(
+            error.message(),
+            "the walkable check refused: with radius 0 the ramp's tiles touch only at their corners, so no side step joins them and its slope cannot be checked; use a radius of at least 1",
+        );
+        // Without the check, the rule alone draws it.
+        assert!(plan(&session, ramp, false).is_ok(), "{ramp:?}");
+    }
+    // Radius 0 along an axis is one row or column: checked as usual.
+    assert!(plan(&session, ramp_of([0, 3], [10, 3], 0, (0, 10)), true).is_ok());
+    assert_eq!(
+        plan(&session, ramp_of([4, 0], [4, 5], 0, (0, 10)), true),
+        Err(RefusalCode::TargetUnsupported)
+    );
+    // Radius 1 on the same diagonal is checked: each side edge rises 0.8
+    // before rounding, so at most 1, and it passes under max_step 1.
+    assert!(plan(&session, ramp_of([0, 0], [10, 10], 1, (0, 16)), true).is_ok());
+}
+
+#[test]
+fn every_ramp_with_a_radius_of_one_or_more_is_four_connected() {
+    // Every pair of different ends in a 7 x 7 square, every radius from 1
+    // to 8, unclipped and clipped to that square: the tiles between the
+    // ends are 4-connected. With radius 0 they are exactly when the ends
+    // share a row or a column.
+    let open = [-100, -100, 200, 200];
+    let tight = [0, 0, 7, 7];
+    let ends: Vec<[i64; 2]> = (0..7).flat_map(|x| (0..7).map(move |y| [x, y])).collect();
+    let mut checked = 0;
+    for &from in &ends {
+        for &to in &ends {
+            if from == to {
+                continue;
+            }
+            let axis = Axis::new(from, to).unwrap();
+            let tiles = |radius: u16, bounds: [i64; 4]| -> Vec<[i64; 2]> {
+                corridor::corridor(&[from, to], radius, bounds)
+                    .unwrap()
+                    .into_iter()
+                    .filter(|&at| axis.spans(at))
+                    .collect()
+            };
+            for radius in 1..=8 {
+                for bounds in [open, tight] {
+                    assert!(
+                        corridor::connected(&tiles(radius, bounds)),
+                        "{from:?} {to:?} {radius} {bounds:?}"
+                    );
+                    checked += 1;
+                }
+            }
+            let straight = from[0] == to[0] || from[1] == to[1];
+            assert_eq!(
+                corridor::connected(&tiles(0, open)),
+                straight,
+                "{from:?} {to:?}"
+            );
+        }
+    }
+    assert_eq!(checked, 49 * 48 * 8 * 2);
+}
+
+#[test]
+fn the_covered_tiles_follow_the_recorded_direction_and_shared_heights_match() {
+    // (3, 3) to (2, 1) with radius 1 covers (1, 3) and not (4, 1); the
+    // reverse covers (4, 1) and not (1, 3). Every tile both cover gets the
+    // same height either way.
+    let (_dir, session) = fixture_with(|root| set_heights(root, |_| -9));
+    let forward: BTreeMap<[i64; 2], i32> =
+        plan(&session, ramp_of([3, 3], [2, 1], 1, (4, 0)), false)
+            .unwrap()
+            .into_iter()
+            .map(|(at, _, after)| (at, after))
+            .collect();
+    let backward: BTreeMap<[i64; 2], i32> =
+        plan(&session, ramp_of([2, 1], [3, 3], 1, (0, 4)), false)
+            .unwrap()
+            .into_iter()
+            .map(|(at, _, after)| (at, after))
+            .collect();
+    assert!(forward.contains_key(&[1, 3]) && !forward.contains_key(&[4, 1]));
+    assert!(backward.contains_key(&[4, 1]) && !backward.contains_key(&[1, 3]));
+    let mut shared = 0;
+    for (at, height) in &forward {
+        if let Some(other) = backward.get(at) {
+            assert_eq!(height, other, "{at:?}");
+            shared += 1;
+        }
+    }
+    assert!(shared >= 5, "{shared}");
 }

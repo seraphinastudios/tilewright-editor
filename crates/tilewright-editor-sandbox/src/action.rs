@@ -244,18 +244,15 @@ pub fn encode_action(action: &Action) -> Result<Value, ActionError> {
             check_walkable,
             expected,
         } => {
-            ramp_points(&tilewright_editor_ui::ramp::Ramp {
-                from: *from,
-                to: *to,
-                radius: *radius,
-                from_height: *from_height,
-                to_height: *to_height,
-            })?;
+            // In the decoder's order: the radius and heights, then the points.
+            let radius = ramp_radius(i64::from(*radius))?;
+            let from_height = ramp_height(i64::from(*from_height))?;
+            let to_height = ramp_height(i64::from(*to_height))?;
+            ramp_points(*from, *to)?;
             let mut value = json!({"kind": "ramp_heights", "plane": text(plane)?, "layer": layer,
                 "from": [integer(from[0])?, integer(from[1])?], "to": [integer(to[0])?, integer(to[1])?],
-                "radius": ramp_radius(i64::from(*radius))?,
-                "from_height": ramp_height(i64::from(*from_height))?,
-                "to_height": ramp_height(i64::from(*to_height))?, "expected": hex(expected)});
+                "radius": radius, "from_height": from_height, "to_height": to_height,
+                "expected": hex(expected)});
             if *check_walkable && let Value::Object(members) = &mut value {
                 members.insert("check_walkable".into(), Value::Bool(true));
             }
@@ -527,7 +524,7 @@ pub fn decode_action(value: &jsonc::Value) -> Result<Action, ActionError> {
                 from_height: ramp_height(fields.integer("from_height")?)?,
                 to_height: ramp_height(fields.integer("to_height")?)?,
             };
-            ramp_points(&ramp)?;
+            ramp_points(ramp.from, ramp.to)?;
             Action::RampHeights {
                 plane,
                 layer,
@@ -828,15 +825,15 @@ fn ramp_radius(radius: i64) -> Result<u16, ActionError> {
             ))
         })
 }
-/// The engine's rule for a ramp's points
-/// ([`tilewright_editor_ui::ramp::check`]): two different cells at most
+/// The engine's rule for a ramp's points (part of
+/// [`tilewright_editor_ui::ramp::check`]): two different cells at most
 /// [`limits::RAMP_STEPS`] steps apart. One point twice is not a ramp the
 /// engine could record, nor are two further apart than any view holds.
-fn ramp_points(ramp: &tilewright_editor_ui::ramp::Ramp) -> Result<(), ActionError> {
-    if ramp.from == ramp.to {
+fn ramp_points(from: [i64; 2], to: [i64; 2]) -> Result<(), ActionError> {
+    if from == to {
         return Err(invalid("a ramp's from and to are two different cells"));
     }
-    if tilewright_editor_ui::ramp::check(ramp).is_err() {
+    if tilewright_editor_ui::corridor::steps(from, to) > u128::from(limits::RAMP_STEPS) {
         return Err(invalid(format!(
             "a ramp's from and to are at most {} cells apart along x and along y",
             limits::RAMP_STEPS

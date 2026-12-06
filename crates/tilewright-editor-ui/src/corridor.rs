@@ -173,6 +173,34 @@ pub fn corridor(
     Ok(cells.into_iter().collect())
 }
 
+/// Whether `cells` are 4-connected: every cell reaches every other through
+/// side neighbours in `cells`. An empty set and a single cell are. The
+/// cells of a line that is not along an axis with radius 0 touch only at
+/// corners and are not; a corridor of radius 1 or more always is.
+#[must_use]
+pub fn connected(cells: &[[i64; 2]]) -> bool {
+    let all: BTreeSet<[i64; 2]> = cells.iter().copied().collect();
+    let Some(&start) = all.iter().next() else {
+        return true;
+    };
+    let mut reached = BTreeSet::from([start]);
+    let mut frontier = vec![start];
+    while let Some([x, y]) = frontier.pop() {
+        let sides = [
+            x.checked_sub(1).map(|x| [x, y]),
+            x.checked_add(1).map(|x| [x, y]),
+            y.checked_sub(1).map(|y| [x, y]),
+            y.checked_add(1).map(|y| [x, y]),
+        ];
+        for side in sides.into_iter().flatten() {
+            if all.contains(&side) && reached.insert(side) {
+                frontier.push(side);
+            }
+        }
+    }
+    reached.len() == all.len()
+}
+
 /// The radius rule: at most [`MAXIMUM_RADIUS`].
 ///
 /// # Errors
@@ -256,10 +284,12 @@ impl Axis {
     /// [`Self::position`] and `Δh = to_height − from_height`,
     /// `from_height + ⌊(2·Δh·s + L²) / (2·L²)⌋`, the exact height
     /// `from_height + Δh·s / L²` rounded to the nearest integer, an exact
-    /// half upward
-    /// (toward +∞). Rounding upward commutes with adding a whole number, so
-    /// the same slope drawn from the other end gives the same heights. The
-    /// result lies between the two end heights, so it is an `i32`.
+    /// half upward (toward +∞). Rounding upward commutes with adding a
+    /// whole number, so the slope drawn from the other end gives every cell
+    /// the same height. Which cells a corridor covers is not symmetric: the
+    /// line, and so the corridor, follows the recorded direction, and a
+    /// tile can be covered one way and not the other. The result lies
+    /// between the two end heights, so it is an `i32`.
     #[must_use]
     pub fn height(self, cell: [i64; 2], from_height: i32, to_height: i32) -> i32 {
         let rise = i128::from(to_height) - i128::from(from_height);
@@ -320,6 +350,16 @@ mod tests {
             corridor(&[], 0, open).unwrap_err().code(),
             RefusalCode::InputInvalid
         );
+    }
+
+    #[test]
+    fn connected_means_joined_through_side_neighbours() {
+        assert!(super::connected(&[]));
+        assert!(super::connected(&[[5, 5]]));
+        assert!(super::connected(&[[0, 0], [1, 0], [1, 1]]));
+        assert!(!super::connected(&[[0, 0], [1, 1]]));
+        assert!(!super::connected(&[[0, 0], [2, 0]]));
+        assert!(super::connected(&[[i64::MAX, 0], [i64::MAX - 1, 0]]));
     }
 
     #[test]

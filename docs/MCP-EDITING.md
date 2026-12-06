@@ -218,7 +218,9 @@ with an exact half upward ([ENGINE.md, Ramp](ENGINE.md#ramp),
 [ADR 0015](../decisions/0015-ramp.md)); its `check_walkable` (optional,
 `false` by default) refuses a ramp with a side edge between two of its
 tiles steeper than `max_step`, naming the steepest edge and how far apart
-the ends would have to be, and never changes a height to pass (it is not
+the ends would have to be, and a ramp whose tiles touch only at their
+corners (radius 0 on a line not along x or y, which has no side edge to
+check), and never changes a height to pass (it is not
 the clamp, and a ramp has no `walkable`); it is refused with
 target.unsupported when the profile has no `movement`; `objects` (of `place_objects`, a stamp) is 1 to 64 objects, each
 exactly a `proto` and an `offset` `[dx, dy]` of integers from -4,095 to
