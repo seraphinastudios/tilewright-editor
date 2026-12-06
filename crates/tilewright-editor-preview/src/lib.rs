@@ -10,6 +10,12 @@ use tilewright_scene::{SceneBundle, SceneLimits, Viewport};
 
 pub const RENDERER_COMPATIBILITY: &str = "scene-bundle-v3/0.7.3";
 
+/// The resource identity of the cell reference art the cell scene draws
+/// (`PreparedPreview::cell_scene`): the top of the range, above every
+/// catalog resource.
+pub const CELL_REFERENCE_RESOURCE: tilewright_scene::ResourceId =
+    tilewright_scene::ResourceId(u64::MAX);
+
 pub fn empty_scene(
     width: u32,
     height: u32,
@@ -42,6 +48,7 @@ mod catalog;
 pub mod loader;
 pub mod mark;
 mod prepare;
+mod transition;
 pub use bend::{BendLimit, LARGEST_ZOOM, bend_limit};
 pub use catalog::{
     AnchorGrant, EditArea, EditingCapabilities, FORMAT_1, FORMAT_2, HeightGrant, MAXIMUM_HEIGHT,
@@ -55,6 +62,9 @@ use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, fmt};
 use tilewright_render_world::Camera;
 use tilewright_scene::SemanticId;
+pub use transition::{
+    DerivedChange, StaleOverride, TerrainEdit, TransitionPreview, WhatIf, transition_preview,
+};
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum SelectionKey {

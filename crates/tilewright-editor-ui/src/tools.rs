@@ -284,6 +284,72 @@ pub fn terrain_label_variants(world: &World, choice: &TerrainChoice) -> Vec<(Str
     }
 }
 
+/// The ground grids whose Terrain palette has an Empty row: those whose
+/// `editing.terrain` entry grants erasing (`erase: true`,
+/// `decisions/0014-erase.md`), in the palette's grid order.
+pub fn erase_palette(catalog: &PreviewCatalog) -> Vec<&str> {
+    let editing = catalog.editing();
+    editing
+        .terrain
+        .keys()
+        .filter(|grid| editing.terrain_erase.contains(*grid))
+        .map(String::as_str)
+        .take(MAX_CHOICES)
+        .collect()
+}
+
+/// Whether ground grid `grid` is the terrain layer of `world`'s profile
+/// transitions: where matching by terrain applies
+/// (`decisions/0016-by-terrain.md`).
+pub fn is_terrain_layer(world: &World, grid: &str) -> bool {
+    terrain_layer(world) == Some(grid)
+}
+
+/// The ground grid that is the terrain layer of `world`'s profile
+/// transitions, if the profile has transitions.
+pub fn terrain_layer(world: &World) -> Option<&str> {
+    let profile = world.profile();
+    let transitions = profile.transitions.as_deref()?;
+    profile
+        .ground_layers
+        .get(transitions.terrain_layer())
+        .map(String::as_str)
+}
+
+/// Whether ground grid `grid` is one that `world`'s profile transitions
+/// draw into (and not their terrain layer): every value stored there is a
+/// hand-placed override, so erasing it clears the override.
+pub fn is_transition_output(world: &World, grid: &str) -> bool {
+    let profile = world.profile();
+    let Some(transitions) = profile.transitions.as_deref() else {
+        return false;
+    };
+    let Some(index) = profile.ground_layers.iter().position(|g| g == grid) else {
+        return false;
+    };
+    index != transitions.terrain_layer()
+        && transitions
+            .transitions()
+            .iter()
+            .any(|transition| transition.layer() == index)
+}
+
+/// The words of the Empty row of grid `grid`: "Clear override" on a grid
+/// transitions draw into ([`is_transition_output`]), else "Empty".
+pub fn erase_words(world: &World, grid: &str) -> &'static str {
+    if is_transition_output(world, grid) {
+        "Clear override"
+    } else {
+        "Empty"
+    }
+}
+
+/// The Terrain-mode palette row that erases grid `grid` in full: the grid,
+/// then [`erase_words`], as "floor / Empty" or "edge / Clear override".
+pub fn erase_label(world: &World, grid: &str) -> String {
+    format!("{grid} / {}", erase_words(world, grid))
+}
+
 /// The prototypes `editing.objects` lets the author place, sorted by
 /// prototype id. Only explicit grants appear.
 pub fn object_palette(catalog: &PreviewCatalog) -> Vec<&str> {
@@ -409,6 +475,14 @@ pub struct KeptDraft(Draft);
 pub struct ToolState {
     mode: ToolMode,
     terrain: Option<TerrainChoice>,
+    /// The grid whose Empty row is chosen: the brush, Fill, Replace and
+    /// Road erase it (`proto: null`). Exclusive with `terrain` and
+    /// `scatter`, like they are with each other.
+    erase: Option<String>,
+    /// The Match by terrain toggle of Terrain mode, kept across modes; on
+    /// by default. It applies only on the profile's transitions terrain
+    /// layer ([`ToolState::by_terrain_in`]).
+    match_terrain: MatchTerrain,
     placement: Option<String>,
     /// The catalog stamp Place mode puts down instead of the chosen
     /// prototype, while one is chosen; choosing a prototype ends it. Kept
@@ -467,6 +541,15 @@ pub struct ToolState {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct KeepWalkable(bool);
 impl Default for KeepWalkable {
+    fn default() -> Self {
+        Self(true)
+    }
+}
+
+/// The Match by terrain toggle: on unless turned off.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct MatchTerrain(bool);
+impl Default for MatchTerrain {
     fn default() -> Self {
         Self(true)
     }
@@ -588,6 +671,37 @@ impl ToolState {
     /// `movement`, without which there is no step to keep.
     pub fn walkable_in(&self, world: &World) -> bool {
         self.keep_walkable.0 && world.profile().movement.is_some()
+    }
+    /// The Match by terrain toggle as set, on by default. It applies only
+    /// on the profile's transitions terrain layer ([`Self::by_terrain_in`]).
+    pub fn match_terrain(&self) -> bool {
+        self.match_terrain.0
+    }
+    pub fn set_match_terrain(&mut self, on: bool) {
+        self.match_terrain = MatchTerrain(on);
+    }
+    /// The grid the chosen terrain value or Empty row writes, if one is
+    /// chosen: the grid Match by terrain is judged on. A scatter palette
+    /// has none: a scatter never matches by terrain.
+    pub fn terrain_grid(&self) -> Option<&str> {
+        self.terrain
+            .as_ref()
+            .map(|choice| choice.grid.as_str())
+            .or(self.erase.as_deref())
+    }
+    /// Whether Terrain mode offers the Match by terrain toggle in `world`:
+    /// the chosen terrain value or Empty row is of the profile's
+    /// transitions terrain layer.
+    pub fn match_terrain_offered(&self, world: &World) -> bool {
+        self.terrain_grid()
+            .is_some_and(|grid| is_terrain_layer(world, grid))
+    }
+    /// Whether a terrain edit of grid `grid` made now in `world` matches by
+    /// terrain (its action's `by_terrain`): the toggle is on and `grid` is
+    /// the profile's transitions terrain layer, without which there is no
+    /// terrain to match.
+    pub fn by_terrain_in(&self, world: &World, grid: &str) -> bool {
+        self.match_terrain.0 && is_terrain_layer(world, grid)
     }
     pub fn brush(&self) -> Brush {
         self.brush
@@ -1364,8 +1478,51 @@ impl ToolState {
             prototype: prototype.into(),
         });
         self.scatter = None;
+        self.erase = None;
         self.retire_road_of_other_grid(grid);
         Ok(())
+    }
+    /// The grid whose Empty row is chosen, if one is.
+    pub fn erase_choice(&self) -> Option<&str> {
+        self.erase.as_deref()
+    }
+    /// Choose grid `grid`'s Empty row: the brush, Fill, Replace and Road
+    /// then erase it (`proto: null`). The catalog must grant erasing there
+    /// ([`erase_palette`]). It replaces a chosen terrain or palette.
+    pub fn choose_erase(&mut self, catalog: &PreviewCatalog, grid: &str) -> Result<(), ToolError> {
+        if !erase_palette(catalog).contains(&grid) {
+            return Err(ToolError(
+                "The catalog does not grant erasing this grid (editing.terrain erase)",
+            ));
+        }
+        self.erase = Some(grid.to_owned());
+        self.terrain = None;
+        self.scatter = None;
+        self.retire_road_of_other_grid(grid);
+        Ok(())
+    }
+    /// What a terrain edit of `grid` writes: the chosen value (`Some`) or,
+    /// with the grid's Empty row chosen, the empty value (`None`). Refused
+    /// without a choice of that grid that the catalog still offers.
+    fn terrain_value(
+        &self,
+        catalog: &PreviewCatalog,
+        grid: &str,
+    ) -> Result<Option<String>, ToolError> {
+        if let Some(erase) = &self.erase {
+            if erase != grid || !erase_palette(catalog).contains(&grid) {
+                return Err(ToolError("Erasing is unavailable for this grid"));
+            }
+            return Ok(None);
+        }
+        let choice = self
+            .terrain
+            .as_ref()
+            .ok_or(ToolError("Choose an explicit terrain palette value"))?;
+        if choice.grid != grid || !terrain_palette(catalog).contains(choice) {
+            return Err(ToolError("Terrain choice is unavailable for this grid"));
+        }
+        Ok(Some(choice.prototype.clone()))
     }
     /// The catalog palette the brush scatters, when one is chosen.
     pub fn scatter_choice(&self) -> Option<&str> {
@@ -1384,6 +1541,7 @@ impl ToolState {
         };
         self.scatter = Some(name.to_owned());
         self.terrain = None;
+        self.erase = None;
         self.retire_road_of_other_grid(&palette.grid);
         Ok(())
     }
@@ -2025,10 +2183,9 @@ impl ToolState {
             .as_ref()
             .filter(|s| &s.key == cell)
             .ok_or(ToolError("Paint requires the current inspected cell"))?;
-        let choice = self
-            .terrain
-            .as_ref()
-            .ok_or(ToolError("Choose an explicit terrain palette value"))?;
+        if self.terrain.is_none() && self.erase.is_none() {
+            return Err(ToolError("Choose an explicit terrain palette value"));
+        }
         let SelectionKey::Cell {
             plane,
             layer,
@@ -2039,16 +2196,14 @@ impl ToolState {
         else {
             return Err(ToolError("Paint requires a cell"));
         };
-        if grid != &choice.grid || !terrain_palette(inspector.catalog).contains(choice) {
-            return Err(ToolError("Terrain choice is unavailable for this grid"));
-        }
+        let proto = self.terrain_value(inspector.catalog, grid)?;
         Ok(Action::Paint {
             plane: plane.clone(),
             layer: *layer,
             grid: grid.clone(),
             x: *x,
             y: *y,
-            proto: Some(choice.prototype.clone()),
+            proto,
             expected: stamp.revision,
         })
     }
@@ -2058,10 +2213,13 @@ impl ToolState {
     /// The fill or replace (by the rule) of the chosen terrain from plane
     /// cell `cell`, made for committed revision `expected`: what a click
     /// there prepares, and what the hover preview shows. Needs Terrain mode
-    /// with the Fill or Replace rule, a chosen terrain of `cell`'s grid that
-    /// the palette still offers, and editing not paused.
+    /// with the Fill or Replace rule, a chosen terrain (or Empty row) of
+    /// `cell`'s grid that the palette still offers, and editing not paused.
+    /// It matches by terrain when the Match by terrain toggle applies to
+    /// the grid in `world` ([`Self::by_terrain_in`]).
     pub fn fill_action(
         &self,
+        world: &World,
         catalog: &PreviewCatalog,
         cell: &SelectionKey,
         expected: [u8; 32],
@@ -2073,10 +2231,9 @@ impl ToolState {
                 "Fill and replace need Terrain mode's Fill or Replace rule",
             ));
         }
-        let choice = self
-            .terrain
-            .as_ref()
-            .ok_or(ToolError("Choose an explicit terrain palette value"))?;
+        if self.terrain.is_none() && self.erase.is_none() {
+            return Err(ToolError("Choose an explicit terrain palette value"));
+        }
         let SelectionKey::Cell {
             plane,
             layer,
@@ -2087,20 +2244,16 @@ impl ToolState {
         else {
             return Err(ToolError("Fill requires a cell"));
         };
-        if grid != &choice.grid || !terrain_palette(catalog).contains(choice) {
-            return Err(ToolError("Terrain choice is unavailable for this grid"));
-        }
+        let proto = self.terrain_value(catalog, grid)?;
         Ok(Action::FillTerrain {
             plane: plane.clone(),
             layer: *layer,
             grid: grid.clone(),
             x: *x,
             y: *y,
-            proto: Some(choice.prototype.clone()),
+            proto,
             contiguous: self.terrain_rule == TerrainRule::Fill,
-            // The desktop's by-terrain toggle is terrain tools pull
-            // request 5 (decisions/0016-by-terrain.md).
-            by_terrain: false,
+            by_terrain: self.by_terrain_in(world, grid),
             expected,
         })
     }
@@ -2175,6 +2328,7 @@ impl ToolState {
             generation,
             bounds,
         );
+        stroke.set_by_terrain(self.by_terrain_in(inspector.world, stroke.grid()));
         stroke.stamp([x, y]);
         self.stroke = Some(stroke);
         Ok(())
@@ -2472,8 +2626,8 @@ impl ToolState {
         }
         Ok(road.push([*x, *y]))
     }
-    /// The checks a brush press makes of the chosen terrain or palette,
-    /// for grid `grid`.
+    /// The checks a brush press makes of the chosen terrain, Empty row or
+    /// palette, for grid `grid`.
     fn check_road_grid(&self, catalog: &PreviewCatalog, grid: &str) -> Result<(), ToolError> {
         if let Some(name) = &self.scatter {
             return match catalog.editing().palettes.get(name) {
@@ -2481,13 +2635,7 @@ impl ToolState {
                 _ => Err(ToolError("The palette is unavailable for this grid")),
             };
         }
-        let choice = self
-            .terrain
-            .as_ref()
-            .ok_or(ToolError("Choose an explicit terrain palette value"))?;
-        if choice.grid != grid || !terrain_palette(catalog).contains(choice) {
-            return Err(ToolError("Terrain choice is unavailable for this grid"));
-        }
+        self.terrain_value(catalog, grid)?;
         Ok(())
     }
     /// Whether the road scatters but has no seed yet: the caller draws one
@@ -2502,41 +2650,50 @@ impl ToolState {
         }
     }
     /// The road's corridor as a stroke with the current brush and the
-    /// chosen terrain or palette, made for committed revision `expected`
-    /// and frame `generation`: what the preview shows and what finishing
-    /// prepares, from the same points by the same code. `None` without a
-    /// road; the refusal of a brush press without a usable choice.
+    /// chosen terrain, Empty row or palette, made for committed revision
+    /// `expected` and frame `generation`: what the preview shows and what
+    /// finishing prepares, from the same points by the same code. A
+    /// terrain road matches by terrain when the toggle applies to its grid
+    /// in `world` ([`Self::by_terrain_in`]); a scatter road never does.
+    /// `None` without a road; the refusal of a brush press without a
+    /// usable choice.
     pub fn road_stroke(
         &self,
+        world: &World,
         catalog: &PreviewCatalog,
         expected: [u8; 32],
         generation: u64,
     ) -> Option<Result<Stroke, ToolError>> {
         let road = self.road.as_ref()?;
-        let target =
-            self.check_road_grid(catalog, road.grid())
-                .and_then(|()| match &self.scatter {
-                    Some(palette) => Ok(StrokeTarget::Scatter {
-                        palette: palette.clone(),
-                        seed: road
-                            .seed()
-                            .ok_or(ToolError("The road's scatter seed could not be drawn"))?,
-                    }),
-                    None => Ok(StrokeTarget::Terrain(Some(
-                        self.terrain
-                            .as_ref()
-                            .map(|choice| choice.prototype.clone())
-                            .unwrap_or_default(),
-                    ))),
-                });
+        let target = match &self.scatter {
+            Some(palette) => self.check_road_grid(catalog, road.grid()).and_then(|()| {
+                Ok(StrokeTarget::Scatter {
+                    palette: palette.clone(),
+                    seed: road
+                        .seed()
+                        .ok_or(ToolError("The road's scatter seed could not be drawn"))?,
+                })
+            }),
+            None => self
+                .terrain_value(catalog, road.grid())
+                .map(StrokeTarget::Terrain),
+        };
         let (_, _, bounds) = catalog.view();
-        Some(target.map(|target| road.stroke(target, self.brush, expected, generation, bounds)))
+        Some(target.map(|target| {
+            let terrain = matches!(target, StrokeTarget::Terrain(_));
+            let mut stroke = road.stroke(target, self.brush, expected, generation, bounds);
+            if terrain {
+                stroke.set_by_terrain(self.by_terrain_in(world, road.grid()));
+            }
+            stroke
+        }))
     }
     /// The one paint or scatter action finishing the road prepares: the
     /// action of [`Self::road_stroke`]. A road needs two points. The road
     /// stays; the caller ends it once the action is prepared.
     pub fn road_action(
         &self,
+        world: &World,
         catalog: &PreviewCatalog,
         expected: [u8; 32],
         generation: u64,
@@ -2544,7 +2701,7 @@ impl ToolState {
     ) -> Result<Action, ToolError> {
         available(paused)?;
         let stroke = self
-            .road_stroke(catalog, expected, generation)
+            .road_stroke(world, catalog, expected, generation)
             .ok_or(ToolError("No road is being drawn"))??;
         if self
             .road

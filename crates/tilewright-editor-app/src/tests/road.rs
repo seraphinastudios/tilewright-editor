@@ -192,6 +192,7 @@ fn previews_what_enter_prepares(prepare: fn(&Path)) {
         let action = app
             .tools
             .road_action(
+                app.session.history().document().world(),
                 app.session.catalog(),
                 app.session.history().document().revision(),
                 app.view.frame_revision,
@@ -330,7 +331,7 @@ fn one_enter_builds_the_road_and_saves_it_at_once() {
     let label = app.status_label();
     assert_eq!(
         label,
-        "Road of sand: 2 points, 4 cells, 4 to change; Enter builds it, Backspace removes a point, Esc drops it."
+        "Road of sand by terrain: 2 points, 4 cells, 4 to change; Enter builds it, Backspace removes a point, Esc drops it."
     );
     assert_eq!(point_marks(&mut app), 2);
     press(&mut app, Keycode::Return).unwrap();
@@ -363,7 +364,9 @@ fn backspace_takes_one_point_and_esc_drops_the_road_and_does_nothing_else() {
     assert_eq!(points(&app), [[0, 0]]);
     let label = app.status_label();
     assert!(
-        label.starts_with("Road of sand: 1 point, 1 cell, 1 to change; click the next point"),
+        label.starts_with(
+            "Road of sand by terrain: 1 point, 1 cell, 1 to change; click the next point"
+        ),
         "{label}"
     );
     // One point is not a road: Enter prepares nothing and keeps it.
@@ -392,7 +395,10 @@ fn backspace_takes_one_point_and_esc_drops_the_road_and_does_nothing_else() {
     assert_eq!(app.status_label(), "Road dropped; nothing was prepared.");
     // The next road point clears those words.
     click(&mut app, [5, 5]).unwrap();
-    assert!(app.status_label().starts_with("Road of sand: 1 point"));
+    assert!(
+        app.status_label()
+            .starts_with("Road of sand by terrain: 1 point")
+    );
     press(&mut app, Keycode::Escape).unwrap();
     // A saved road fences nothing: the next click starts a new road, and
     // Esc drops that one and leaves the saved change as it is.
@@ -730,7 +736,10 @@ fn nothing_else_is_prepared_or_opened_while_a_road_is_drawn() {
     }
     // The road's own controls stay live; Enter still finishes it.
     assert_eq!(enabled(&mut app, &Control::BrushSize(1)), Some(true));
-    assert!(app.status_label().starts_with("Road of sand: 2 points"));
+    assert!(
+        app.status_label()
+            .starts_with("Road of sand by terrain: 2 points")
+    );
     press(&mut app, Keycode::Return).unwrap();
     assert_eq!(app.session.history().depths(), (1, 0));
     assert!(app.tools.road().is_none());
@@ -787,7 +796,10 @@ fn the_admitted_controls_leave_a_road_alone() {
         assert!(app.tools.draft_text().is_none(), "{control:?}");
         assert!(!app.tools.portal_picking(), "{control:?}");
     }
-    assert!(app.status_label().starts_with("Road of sand: 2 points"));
+    assert!(
+        app.status_label()
+            .starts_with("Road of sand by terrain: 2 points")
+    );
 }
 
 #[test]
@@ -897,6 +909,7 @@ fn a_frame_record_names_the_road_only_while_it_is_drawn() {
             "points": [[0, 2], [5, 2]],
             "brush": {"shape": "square", "width": 1},
             "proto": "sand",
+            "by_terrain": true,
             "cells": 6,
             "changes": 4,
             "first": [[0, 2], [1, 2], [2, 2], [3, 2]],
