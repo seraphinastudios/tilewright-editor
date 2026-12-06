@@ -64,9 +64,10 @@ pub(crate) fn terrain_of(transitions: &Transitions, value: Option<&str>) -> Opti
     value.and_then(|value| transitions.terrain_of(value))
 }
 
-/// The terrain a brush stroke or a fill writing `proto` keeps: the terrain whose
-/// first prototype `proto` is. `None` for a variant, a value in no
-/// terrain, and an erase, for which `by_terrain` changes nothing.
+/// The terrain a brush stroke or a fill writing `proto` keeps: the
+/// terrain whose first prototype `proto` is. `None` for a variant, a
+/// value in no terrain, and an erase, for which `by_terrain` changes
+/// nothing.
 pub(crate) fn kept_terrain(transitions: &Transitions, proto: Option<&str>) -> Option<usize> {
     let proto = proto?;
     let terrain = transitions.terrain_of(proto)?;
