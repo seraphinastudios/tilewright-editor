@@ -205,6 +205,7 @@ fn edits(expected: [u8; 32]) -> Vec<Action> {
             grid: "floor".into(),
             cells: vec![[0, 0], [1, 0]],
             proto: Some("sand".into()),
+            by_terrain: false,
             expected,
         },
         Action::FillTerrain {
@@ -215,6 +216,7 @@ fn edits(expected: [u8; 32]) -> Vec<Action> {
             y: 1,
             proto: Some("sand".into()),
             contiguous: true,
+            by_terrain: false,
             expected,
         },
         Action::ScatterTerrain {
@@ -603,6 +605,7 @@ fn refusals_carry_codes_by_meaning() {
         grid: "floor".into(),
         cells,
         proto: Some("sand".into()),
+        by_terrain: false,
         expected,
     };
     let cases: Vec<(Action, RefusalCode)> = vec![
@@ -833,6 +836,7 @@ fn granted_refusals(expected: [u8; 32]) -> Vec<(Action, RefusalCode)> {
                 y: 0,
                 proto: Some("sand".into()),
                 contiguous: true,
+                by_terrain: false,
                 expected,
             },
             RefusalCode::ScopeOutsideView,
@@ -846,6 +850,7 @@ fn granted_refusals(expected: [u8; 32]) -> Vec<(Action, RefusalCode)> {
                 y: 1,
                 proto: Some("stone".into()),
                 contiguous: false,
+                by_terrain: false,
                 expected,
             },
             RefusalCode::GrantMissing,
@@ -859,6 +864,7 @@ fn granted_refusals(expected: [u8; 32]) -> Vec<(Action, RefusalCode)> {
                 y: 0,
                 proto: Some("sand".into()),
                 contiguous: true,
+                by_terrain: false,
                 expected,
             },
             RefusalCode::ChangeNone,
@@ -872,6 +878,7 @@ fn granted_refusals(expected: [u8; 32]) -> Vec<(Action, RefusalCode)> {
                 y: 1,
                 proto: Some("sand".into()),
                 contiguous: true,
+                by_terrain: false,
                 expected,
             },
             RefusalCode::GrantMissing,

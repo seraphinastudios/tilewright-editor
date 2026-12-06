@@ -91,6 +91,7 @@ fn fill_action(session: &Session, at: [i64; 2], proto: &str, contiguous: bool) -
         y: at[1],
         proto: Some(proto.into()),
         contiguous,
+        by_terrain: false,
         expected: revision(session),
     }
 }
@@ -328,6 +329,7 @@ fn a_fill_is_the_stroke_planners_transaction_for_its_region() {
                 grid: "floor".into(),
                 cells: region.into_iter().collect(),
                 proto: Some(proto.into()),
+                by_terrain: false,
                 expected,
             },
         );
@@ -651,6 +653,7 @@ fn a_fill_of_cells_with_no_chunk_creates_the_chunk_as_a_stroke_does() {
         grid: "floor".into(),
         cells: changes.clone(),
         proto: Some("grass".into()),
+        by_terrain: false,
         expected: revision(&session),
     };
     let (stroked, files) = session
@@ -709,6 +712,7 @@ fn the_tool_builds_the_rules_fill_and_never_a_stroke_under_it() {
                 y: 3,
                 proto: Some("sand".into()),
                 contiguous,
+                by_terrain: false,
                 expected,
             })
         );

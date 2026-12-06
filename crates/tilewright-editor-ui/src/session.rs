@@ -79,13 +79,19 @@ pub enum Action {
     /// One brush gesture: every covered cell in one `terrain.set`. With
     /// `proto` `None` it erases them, where the catalog grants erasing on
     /// `grid`; cells already empty, or of chunks that do not exist, are
-    /// left out, so an erase never creates a chunk.
+    /// left out, so an erase never creates a chunk. With `by_terrain`,
+    /// on the terrain layer of the profile's transitions, a stroke that
+    /// writes a terrain's first prototype also leaves out the cells whose
+    /// value is already of that terrain, so their variants survive
+    /// ([`crate::by_terrain`]); for a variant, a value in no terrain or an
+    /// erase it changes nothing.
     PaintStroke {
         plane: String,
         layer: i32,
         grid: String,
         cells: Vec<[i64; 2]>,
         proto: Option<String>,
+        by_terrain: bool,
         expected: [u8; 32],
     },
     /// Fill (`contiguous`) or replace terrain from plane tile `x, y` of the
@@ -96,7 +102,13 @@ pub enum Action {
     /// of the view holding that value. Those cells then go through the brush
     /// stroke's planner: one `terrain.set` setting `proto`, each
     /// cell expecting its committed value, cells already holding `proto`
-    /// left out. `proto` `None` erases the region, as a stroke does.
+    /// left out. `proto` `None` erases the region, as a stroke does. With
+    /// `by_terrain`, on the terrain layer of the profile's transitions, a
+    /// start cell whose value belongs to a terrain matches every cell whose
+    /// value belongs to that terrain, variants included
+    /// ([`crate::by_terrain`]); any other start cell matches its raw value.
+    /// A fill writing a terrain's first prototype then leaves out the cells
+    /// already of that terrain, as a brush stroke does.
     FillTerrain {
         plane: String,
         layer: i32,
@@ -105,6 +117,7 @@ pub enum Action {
         y: i64,
         proto: Option<String>,
         contiguous: bool,
+        by_terrain: bool,
         expected: [u8; 32],
     },
     /// One scatter brush gesture: each covered cell of the active view on
@@ -961,6 +974,10 @@ impl Session {
     /// with its committed value, in stroke order. Dispatch of
     /// [`Action::PaintStroke`] and [`Session::stroke_changes`] both use this,
     /// so the live preview and the prepared transaction cannot differ.
+    /// With `by_terrain` the profile's transitions must govern `grid`
+    /// (refused with [`RefusalCode::InputInvalid`], after the stroke rule
+    /// and before the grant), and a stroke writing a terrain's first
+    /// prototype leaves out the cells already of that terrain.
     fn stroke_plan<'w>(
         &'w self,
         plane: &str,
@@ -968,9 +985,23 @@ impl Session {
         grid: &str,
         cells: &[[i64; 2]],
         proto: Option<&str>,
+        by_terrain: bool,
     ) -> Result<Vec<TerrainChange<'w>>, SessionError> {
         stroke_cells(cells)?;
-        let changes = self.terrain_changes(plane, layer, grid, cells, proto, true)?;
+        let kept = if by_terrain {
+            let transitions =
+                crate::by_terrain::transitions(self.history.document().world(), grid)?;
+            crate::by_terrain::kept_terrain(transitions, proto)
+                .map(|terrain| (transitions, terrain))
+        } else {
+            None
+        };
+        let mut changes = self.terrain_changes(plane, layer, grid, cells, proto, true)?;
+        if let Some((transitions, terrain)) = kept {
+            changes.retain(|&(_, before)| {
+                crate::by_terrain::terrain_of(transitions, before) != Some(terrain)
+            });
+        }
         if changes.is_empty() {
             return Err(refuse(
                 RefusalCode::ChangeNone,
@@ -1028,6 +1059,7 @@ impl Session {
                 stroke.grid(),
                 &cells,
                 proto.as_deref(),
+                stroke.by_terrain(),
             )?,
             crate::brush::StrokeTarget::Zone(zone) => {
                 self.zone_plan(stroke.plane(), stroke.layer(), &cells, zone.as_deref())?
@@ -1166,7 +1198,13 @@ impl Session {
     /// The start cell is checked first exactly as a one-cell paint is
     /// (grant, then view), so a fill is refused with the same codes; then
     /// the region ([`crate::fill::region`], from the committed World) goes
-    /// through the stroke rule and the stroke planner.
+    /// through the stroke rule and the stroke planner. With `by_terrain`
+    /// the profile's transitions must govern `grid` (refused with
+    /// [`RefusalCode::InputInvalid`] before the start cell is checked), the
+    /// region matches by terrain ([`crate::fill::matched_region`]), and a
+    /// fill writing a terrain's first prototype leaves out the cells
+    /// already of that terrain, as a brush stroke does.
+    #[allow(clippy::too_many_arguments)]
     fn fill_plan<'w>(
         &'w self,
         plane: &str,
@@ -1175,26 +1213,45 @@ impl Session {
         at: [i64; 2],
         proto: Option<&str>,
         contiguous: bool,
+        by_terrain: bool,
     ) -> Result<Vec<TerrainChange<'w>>, SessionError> {
+        let world = self.history.document().world();
+        let transitions = if by_terrain {
+            Some(crate::by_terrain::transitions(world, grid)?)
+        } else {
+            None
+        };
         self.terrain_changes(plane, layer, grid, &[at], proto, false)?;
-        let region = crate::fill::region(
-            self.history.document().world(),
+        let region = crate::fill::matched_region(
+            world,
             &self.catalog,
             plane,
             layer,
             grid,
             at,
             contiguous,
+            transitions,
         )?;
         // A view holds at most the stroke cap's cells, so this cannot
         // refuse a region of a view the catalog loaded; it is checked, not
         // assumed.
         stroke_cells(&region.cells)?;
-        let changes = self.terrain_changes(plane, layer, grid, &region.cells, proto, true)?;
+        let kept = transitions.and_then(|transitions| {
+            crate::by_terrain::kept_terrain(transitions, proto)
+                .map(|terrain| (transitions, terrain))
+        });
+        let mut changes = self.terrain_changes(plane, layer, grid, &region.cells, proto, true)?;
+        if let Some((transitions, terrain)) = kept {
+            changes.retain(|&(_, before)| {
+                crate::by_terrain::terrain_of(transitions, before) != Some(terrain)
+            });
+        }
         if changes.is_empty() {
             return Err(refuse(
                 RefusalCode::ChangeNone,
-                if proto.is_some() {
+                if kept.is_some() {
+                    "fill changes no cell: matching by terrain, every cell of the region already holds this terrain (its first prototype or a variant)"
+                } else if proto.is_some() {
                     "fill changes no cell: the region already has this terrain"
                 } else {
                     "erase changes no cell: the region already has no terrain on this grid"
@@ -1220,14 +1277,22 @@ impl Session {
             y,
             proto,
             contiguous,
+            by_terrain,
             expected,
         } = fill
         else {
             return Err(refuse(RefusalCode::InputInvalid, "not a fill action"));
         };
         self.previewable(*expected)?;
-        let changes =
-            self.fill_plan(plane, *layer, grid, [*x, *y], proto.as_deref(), *contiguous)?;
+        let changes = self.fill_plan(
+            plane,
+            *layer,
+            grid,
+            [*x, *y],
+            proto.as_deref(),
+            *contiguous,
+            *by_terrain,
+        )?;
         Ok(changes.into_iter().map(|(at, _)| at).collect())
     }
     /// The cells of one zone stroke whose `zone` cell `zone` changes, each
@@ -1834,10 +1899,11 @@ impl Session {
                 grid,
                 cells,
                 proto,
+                by_terrain,
                 expected,
             } => {
                 let cells = cell_operations(
-                    self.stroke_plan(&plane, layer, &grid, &cells, proto.as_deref())?,
+                    self.stroke_plan(&plane, layer, &grid, &cells, proto.as_deref(), by_terrain)?,
                     proto.as_deref(),
                 );
                 // One gesture is one operation, so notes, recovery, undo and
@@ -1852,10 +1918,19 @@ impl Session {
                 y,
                 proto,
                 contiguous,
+                by_terrain,
                 expected,
             } => {
                 let cells = cell_operations(
-                    self.fill_plan(&plane, layer, &grid, [x, y], proto.as_deref(), contiguous)?,
+                    self.fill_plan(
+                        &plane,
+                        layer,
+                        &grid,
+                        [x, y],
+                        proto.as_deref(),
+                        contiguous,
+                        by_terrain,
+                    )?,
                     proto.as_deref(),
                 );
                 // The same single operation as a brush stroke: replay of a

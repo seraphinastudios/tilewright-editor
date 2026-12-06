@@ -3,10 +3,11 @@
 
 //! The typed JSON form of the edit [`Action`]s: an object with a `kind`
 //! and exactly the members of that kind, each always present (`null` for
-//! an absent option), except a height edit's `walkable` and a ramp's
-//! `check_walkable`, which are written only as `true` and left out for
-//! `false` (so steps recorded before `walkable` existed keep their form,
-//! and each kind has one form). Revisions are 64 lowercase hexadecimal digits;
+//! an absent option), except a height edit's `walkable`, a ramp's
+//! `check_walkable` and a stroke's or fill's `by_terrain`, which are
+//! written only as `true` and left out for `false` (so steps recorded
+//! before each member existed keep their form, and each kind has one
+//! form). Revisions are 64 lowercase hexadecimal digits;
 //! coordinates and layers are integers within their types and the World
 //! format's integer range. Selection, history and reopen actions
 //! have no form: an agent sends only edits.
@@ -166,11 +167,14 @@ pub fn encode_action(action: &Action) -> Result<Value, ActionError> {
             grid,
             cells,
             proto,
+            by_terrain,
             expected,
-        } => {
+        } => true_member(
             json!({"kind": "paint_stroke", "plane": text(plane)?, "layer": layer, "grid": text(grid)?,
-            "cells": encode_cells(cells)?, "proto": optional(proto.as_deref())?, "expected": hex(expected)})
-        }
+            "cells": encode_cells(cells)?, "proto": optional(proto.as_deref())?, "expected": hex(expected)}),
+            "by_terrain",
+            *by_terrain,
+        ),
         Action::FillTerrain {
             plane,
             layer,
@@ -179,12 +183,15 @@ pub fn encode_action(action: &Action) -> Result<Value, ActionError> {
             y,
             proto,
             contiguous,
+            by_terrain,
             expected,
-        } => {
+        } => true_member(
             json!({"kind": "fill_terrain", "plane": text(plane)?, "layer": layer, "grid": text(grid)?,
             "x": integer(*x)?, "y": integer(*y)?, "proto": optional(proto.as_deref())?, "contiguous": contiguous,
-            "expected": hex(expected)})
-        }
+            "expected": hex(expected)}),
+            "by_terrain",
+            *by_terrain,
+        ),
         Action::ScatterTerrain {
             plane,
             layer,
@@ -250,14 +257,11 @@ pub fn encode_action(action: &Action) -> Result<Value, ActionError> {
             let from_height = ramp_height(i64::from(*from_height))?;
             let to_height = ramp_height(i64::from(*to_height))?;
             ramp_points(*from, *to)?;
-            let mut value = json!({"kind": "ramp_heights", "plane": text(plane)?, "layer": layer,
+            let value = json!({"kind": "ramp_heights", "plane": text(plane)?, "layer": layer,
                 "from": [integer(from[0])?, integer(from[1])?], "to": [integer(to[0])?, integer(to[1])?],
                 "radius": radius, "from_height": from_height, "to_height": to_height,
                 "expected": hex(expected)});
-            if *check_walkable && let Value::Object(members) = &mut value {
-                members.insert("check_walkable".into(), Value::Bool(true));
-            }
-            value
+            true_member(value, "check_walkable", *check_walkable)
         }
         Action::PaintZones {
             plane,
@@ -415,28 +419,32 @@ pub fn decode_action(value: &jsonc::Value) -> Result<Action, ActionError> {
         "set_portal" => &["uid", "target"],
         _ => return Err(invalid("unknown action kind")),
     };
-    // A height edit may also hold `walkable`, only as `true`.
-    let walkable = matches!(
-        kind,
-        "adjust_heights" | "flatten_heights" | "smooth_heights"
-    ) && value.get("walkable").is_some();
-    // A ramp may also hold `check_walkable`, only as `true`.
-    let check_walkable = kind == "ramp_heights" && value.get("check_walkable").is_some();
-    let common: &[&str] = if walkable {
-        &["kind", "expected", "walkable"]
-    } else if check_walkable {
-        &["kind", "expected", "check_walkable"]
-    } else {
-        &["kind", "expected"]
+    // A height edit may also hold `walkable`, a ramp `check_walkable`,
+    // and a stroke or a fill `by_terrain`, each only as `true`.
+    let optional_member = match kind {
+        "adjust_heights" | "flatten_heights" | "smooth_heights" => Some("walkable"),
+        "ramp_heights" => Some("check_walkable"),
+        "paint_stroke" | "fill_terrain" => Some("by_terrain"),
+        _ => None,
+    }
+    .filter(|name| value.get(name).is_some());
+    let common: &[&str] = match optional_member {
+        Some("walkable") => &["kind", "expected", "walkable"],
+        Some("check_walkable") => &["kind", "expected", "check_walkable"],
+        Some(_) => &["kind", "expected", "by_terrain"],
+        None => &["kind", "expected"],
     };
     let fields = Fields::of(value, members, common)?;
-    for (present, name) in [(walkable, "walkable"), (check_walkable, "check_walkable")] {
-        if present && !matches!(fields.get(name), jsonc::Value::Bool { value: true, .. }) {
-            return Err(invalid(format!(
-                "action member {name} is written only as true: leave it out for false"
-            )));
-        }
+    if let Some(name) = optional_member
+        && !matches!(fields.get(name), jsonc::Value::Bool { value: true, .. })
+    {
+        return Err(invalid(format!(
+            "action member {name} is written only as true: leave it out for false"
+        )));
     }
+    let walkable = optional_member == Some("walkable");
+    let check_walkable = optional_member == Some("check_walkable");
+    let by_terrain = optional_member == Some("by_terrain");
     let expected = fields.revision("expected")?;
     let action = match kind {
         "move" => Action::Move {
@@ -470,6 +478,7 @@ pub fn decode_action(value: &jsonc::Value) -> Result<Action, ActionError> {
             grid: fields.text("grid")?,
             cells: fields.cells("cells")?,
             proto: fields.optional("proto")?,
+            by_terrain,
             expected,
         },
         "fill_terrain" => Action::FillTerrain {
@@ -480,6 +489,7 @@ pub fn decode_action(value: &jsonc::Value) -> Result<Action, ActionError> {
             y: fields.integer("y")?,
             proto: fields.optional("proto")?,
             contiguous: fields.boolean("contiguous")?,
+            by_terrain,
             expected,
         },
         "scatter_terrain" => Action::ScatterTerrain {
@@ -620,9 +630,17 @@ pub fn decode_action(value: &jsonc::Value) -> Result<Action, ActionError> {
 /// A height edit's form with `"walkable": true` when it keeps the edit
 /// walkable; without the member otherwise, so a step recorded before the
 /// member existed keeps its exact form and meaning.
-fn walkable_member(mut value: Value, walkable: bool) -> Value {
-    if walkable && let Value::Object(members) = &mut value {
-        members.insert("walkable".into(), Value::Bool(true));
+fn walkable_member(value: Value, walkable: bool) -> Value {
+    true_member(value, "walkable", walkable)
+}
+
+/// `value` with member `name` written as `true` when `set`, and without it
+/// otherwise: the one form of an optional flag (`walkable`,
+/// `check_walkable`, `by_terrain`), so a step recorded before the member
+/// existed keeps its exact form and meaning.
+fn true_member(mut value: Value, name: &str, set: bool) -> Value {
+    if set && let Value::Object(members) = &mut value {
+        members.insert(name.into(), Value::Bool(true));
     }
     value
 }

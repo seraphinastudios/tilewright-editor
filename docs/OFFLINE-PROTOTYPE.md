@@ -540,6 +540,27 @@ sandbox runner and the MCP editing server take that form now. Terrain mode
 does not offer erasing yet: an Empty row ("Clear override" on a grid
 transitions draw into) is a later change.
 
+#### Matching by terrain
+
+A brush stroke, Fill or Replace matches raw values: repainting grass over
+a hand-placed `grass_tall` variant overwrites it, and a Fill of a grass
+field stops at its variants. The engine's `by_terrain` member matches the
+terrain instead ([ENGINE.md, By terrain](ENGINE.md#by-terrain),
+[ADR 0016](../decisions/0016-by-terrain.md)), on the profile's terrain
+layer only: a stroke of a terrain's first prototype leaves out the cells
+already of that terrain, so their variants survive, while a variant row
+still places its variant; a Fill or Replace from a cell of a terrain
+covers every cell of that terrain, variants included, and keeps the
+variants of the terrain it paints, so filling grass over grass changes
+nothing. Cells and start cells
+whose value is in no terrain are matched by their raw value, as before.
+The sandbox runner and the MCP editing server take the member now, for
+example `{"kind": "fill_terrain", "plane": "main", "layer": 0, "grid":
+"floor", "x": 0, "y": 0, "proto": "sand", "contiguous": true,
+"by_terrain": true}` with its `expected`. Terrain mode does not set it
+yet: a by-terrain toggle, on by default on the terrain layer, is a later
+change.
+
 ### Terrain drag brush
 
 In Terrain mode, choose an explicit palette value, then press on a cell and

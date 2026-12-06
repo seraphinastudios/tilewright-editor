@@ -163,11 +163,12 @@ made from, holds that art, and `render` sends its pixels to the client.
 for edits:
 `kind` and exactly that kind's members, every one present, `null` for an
 absent option, and `expected`, the sandbox revision it was made for
-(`state.revision`); a height edit may also hold `walkable`, and a ramp
-`check_walkable`. The input
+(`state.revision`); a height edit may also hold `walkable`, a ramp
+`check_walkable`, and a `paint_stroke` or `fill_terrain` `by_terrain`.
+The input
 schema says this as an `anyOf` with one choice per kind (22), each listing
-exactly its members as required (a height edit's `walkable` and a ramp's
-`check_walkable` are properties
+exactly its members as required (a height edit's `walkable`, a ramp's
+`check_walkable` and a stroke's or fill's `by_terrain` are properties
 but not required; the `proto` of `paint`, `paint_stroke` and
 `fill_terrain` is required and may be `null`), with `additionalProperties: false`, and at the action's root the list of kinds
 and the two members every kind has. It uses only keywords that draft-07
@@ -189,7 +190,23 @@ that do not exist, are left out, so an erase never creates a chunk; a
 chunk an erase leaves wholly empty is deleted, the edit's `warnings` say
 so, and `undo` restores it. On the terrain layer the warnings also count
 the erased tiles that still hold a hand-placed tile on a grid transitions
-draw into. A `place`'s `proto` is never `null`; `seed` (of `scatter_terrain`) is an integer from 0 to
+draw into. `by_terrain` (of `paint_stroke` and `fill_terrain`, optional,
+`false` by default) matches the terrain of the World profile's
+transitions rather than the raw value ([ENGINE.md, By
+terrain](ENGINE.md#by-terrain), [ADR
+0016](../decisions/0016-by-terrain.md)); the `catalog` tool's
+`terrain_palette` names each value's terrain and marks variants. A stroke
+whose `proto` is a terrain's first prototype leaves out cells already of
+that terrain, so their variants survive; with a variant, a value in no
+terrain or `null` it changes nothing. A fill or replace from a cell of a
+terrain covers every cell of that terrain, variants included; from an
+empty cell or a value in no terrain it matches the raw value. As for the
+stroke, a first prototype then leaves out the region's cells already of
+its terrain, so filling a terrain's region with its own first prototype
+is refused with change.none, while `null` erases the whole terrain
+region. It is refused with
+input.invalid when the profile has no transitions or `grid` is not their
+terrain layer. A `place`'s `proto` is never `null`; `seed` (of `scatter_terrain`) is an integer from 0 to
 4,294,967,295 and `palette` names one of the catalog's palettes (the
 neutral sample's is `speckle`), which the
 `catalog` tool lists under `palettes`, a paged list like the others (page it
@@ -241,8 +258,9 @@ number with no fraction (`3.0`, `1e3`), which JSON Schema's `integer`
 admits, to the integer it is, in `x`, `y`, `layer`, `seed`, `amount`, `kernel`, a flatten's `target`, a ramp's
 `radius`, `from_height`, `to_height`, `from` and `to`, the cells, a
 stamp object's `offset` and a location's `layer` and `at`, and drops a
-height edit's `"walkable": false` and a ramp's `"check_walkable": false`,
-which the Action JSON form writes by
+height edit's `"walkable": false`, a ramp's `"check_walkable": false` and
+a stroke's or fill's `"by_terrain": false`, which the Action JSON form
+writes by
 leaving them out, before decoding; a field `value` is never
 rewritten to an integer: `1.0` stays a number. A `set_field` value's member
 order, number spelling within its kind and string escapes are not kept:
@@ -445,6 +463,9 @@ process's standard output, the log), `schema.rs` (the `action` schema
 against the server, and what the schema cannot say; its evaluator knows
 no `oneOf` or `prefixItems`), `erase.rs` (an erase of each kind, its
 undo and the catalog's `erase`, and each refused without the grant),
+`by_terrain.rs` (a repaint that keeps a variant and a fill that covers
+it, `false` as the action without the member, undo and redo, and the
+refusals off the terrain layer and without transitions),
 `hostile.rs` (world-text marking, and random
 and mutated messages that each get exactly the replies the rules give).
 `crates/tilewright-editor-app/tests/mcp_sandbox.rs` runs the provisioner

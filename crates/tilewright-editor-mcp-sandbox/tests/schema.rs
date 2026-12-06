@@ -413,7 +413,9 @@ fn variations(base: &Value) -> Vec<Value> {
     ] {
         found.push(with("walkable", value.clone()));
         // `check_walkable`: the same, on a ramp only.
-        found.push(with("check_walkable", value));
+        found.push(with("check_walkable", value.clone()));
+        // `by_terrain`: the same, on a stroke or a fill only.
+        found.push(with("by_terrain", value));
     }
     found.push(json!([base]));
     found
@@ -524,5 +526,43 @@ fn the_schema_takes_a_null_proto_only_on_the_ground_kinds() {
         let mut missing = base.clone();
         missing.as_object_mut().unwrap().remove("proto");
         assert!(!matches(schema, &missing), "{kind}");
+    }
+}
+
+/// `by_terrain` (decisions/0016-by-terrain.md): an optional boolean on
+/// `paint_stroke` and `fill_terrain` only, never required; the kinds stay
+/// 22, and the server takes `false` as the action without it.
+#[test]
+fn the_schema_offers_by_terrain_on_the_stroke_and_the_fill_only() {
+    let layout = Layout::new(|_| {});
+    let mut client = layout.open(None);
+    let replies = client.session(&[request(1, "tools/list", json!({}))]);
+    let tools = replies[0].1["result"]["tools"].as_array().unwrap();
+    let edit = tools.iter().find(|tool| tool["name"] == "edit").unwrap();
+    let schema = &edit["inputSchema"]["properties"]["action"];
+    let choices = schema["anyOf"].as_array().unwrap();
+    assert_eq!(choices.len(), 22);
+    for choice in choices {
+        let kind = choice["properties"]["kind"]["const"].as_str().unwrap();
+        let offered = ["paint_stroke", "fill_terrain"].contains(&kind);
+        let member = &choice["properties"]["by_terrain"];
+        assert_eq!(!member.is_null(), offered, "{kind}");
+        if offered {
+            assert_eq!(member["type"], "boolean");
+            assert_eq!(member["default"], false);
+        }
+        let required = choice["required"].as_array().unwrap();
+        assert!(!required.contains(&json!("by_terrain")), "{kind}");
+    }
+    let revision = client.revision();
+    for base in bases(&revision) {
+        let kind = base["kind"].as_str().unwrap().to_owned();
+        let offered = ["paint_stroke", "fill_terrain"].contains(&kind.as_str());
+        for value in [json!(true), json!(false)] {
+            let mut action = base.clone();
+            action["by_terrain"] = value;
+            assert_eq!(matches(schema, &action), offered, "{kind}");
+            assert_eq!(server_takes(&mut client, &action), offered, "{kind}");
+        }
     }
 }

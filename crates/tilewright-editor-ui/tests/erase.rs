@@ -110,6 +110,7 @@ fn stroke(session: &Session, grid: &str, cells: &[[i64; 2]], proto: Option<&str>
         grid: grid.into(),
         cells: cells.to_vec(),
         proto: proto.map(str::to_owned),
+        by_terrain: false,
         expected: revision(session),
     }
 }
@@ -122,6 +123,7 @@ fn fill(session: &Session, at: [i64; 2], proto: Option<&str>, contiguous: bool) 
         y: at[1],
         proto: proto.map(str::to_owned),
         contiguous,
+        by_terrain: false,
         expected: revision(session),
     }
 }

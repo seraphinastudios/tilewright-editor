@@ -2098,6 +2098,9 @@ impl ToolState {
             y: *y,
             proto: Some(choice.prototype.clone()),
             contiguous: self.terrain_rule == TerrainRule::Fill,
+            // The desktop's by-terrain toggle is terrain tools pull
+            // request 5 (decisions/0016-by-terrain.md).
+            by_terrain: false,
             expected,
         })
     }
