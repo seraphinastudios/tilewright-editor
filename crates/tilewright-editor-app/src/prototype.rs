@@ -83,6 +83,8 @@ type Result<T> = std::result::Result<T, String>;
 mod capture_view;
 #[path = "favourites_view.rs"]
 mod favourites_view;
+#[path = "transition_view.rs"]
+mod transition_view;
 type UiRows = Vec<(String, Option<Control>, bool, bool)>;
 /// A sidebar row's swatch colour and the outline around it.
 type RowSwatch = (Option<[f32; 4]>, Option<[f32; 4]>);
@@ -594,6 +596,9 @@ struct Application {
     /// Whether the last saved change was an Undo, so the status line names
     /// Redo as what reverses it.
     undone: bool,
+    /// The result preview of a terrain edit on the transitions' terrain
+    /// layer: the derived tiles it changes, cached per plan.
+    transitions: transition_view::TransitionCache,
 }
 
 /// This command is intentionally a deployment seam, not arbitrary recovery-path
@@ -682,6 +687,7 @@ pub fn run(arguments: &[String]) -> Result<()> {
         shared_field: crate::shared_field::SharedField::new()?,
         roads: RoadMemory::default(),
         undone: false,
+        transitions: transition_view::TransitionCache::default(),
     };
     if let Some(root) = palettes_root {
         let personal = favourites_view::Personal::open(SourceRoot::new(&root))?;
@@ -2174,11 +2180,11 @@ impl Application {
                 "{rule} from ({x}, {y}) {proto}: {} cells to change; click to apply.{}",
                 cells.len(),
                 if self.preview_omitted {
-                    " Too many cells to preview."
+                    " Too many cells to preview.".to_owned()
                 } else if self.prepared.cell_slots().is_none() {
-                    " Preview unavailable for this view."
+                    " Preview unavailable for this view.".to_owned()
                 } else {
-                    ""
+                    self.transition_words()
                 }
             ),
             None => match self.hover.preview.as_ref().map(|preview| &preview.changes) {
@@ -4713,11 +4719,11 @@ impl Application {
                     ""
                 },
                 if self.preview_omitted {
-                    " Too many cells to preview."
+                    " Too many cells to preview.".to_owned()
                 } else if self.prepared.cell_slots().is_none() {
-                    " Preview unavailable for this view."
+                    " Preview unavailable for this view.".to_owned()
                 } else {
-                    ""
+                    self.transition_words()
                 }
             );
         }
@@ -5548,6 +5554,13 @@ impl Application {
         // are unchanged.
         if let (Some(preview), Some(record)) = (self.fill_frame(), frame_record.as_object_mut()) {
             record.insert("fill_preview".into(), preview);
+        }
+        // Only while a terrain edit's result preview shows, so other frames
+        // are unchanged.
+        if let (Some(preview), Some(record)) =
+            (self.transition_frame(), frame_record.as_object_mut())
+        {
+            record.insert("transition_preview".into(), preview);
         }
         // Only while a road is drawn, so other frames are unchanged.
         if let (Some(road), Some(record)) = (self.road_frame(), frame_record.as_object_mut()) {
@@ -8011,6 +8024,8 @@ fn cell_shape(app: &Application) -> crate::workspace_render::CellShape {
 struct ComposeCandidate<'a> {
     overlay: &'a [tilewright_scene::Quad],
     preview_omitted: bool,
+    /// Whether it leaves out a terrain edit's ghosts, keeping its marks.
+    ghosts_omitted: bool,
 }
 
 /// The overlays to compose a frame with, in the order they are tried: the
@@ -8021,16 +8036,49 @@ fn compose_candidates(overlay: &[tilewright_scene::Quad]) -> Vec<ComposeCandidat
     let whole = ComposeCandidate {
         overlay,
         preview_omitted: false,
+        ghosts_omitted: false,
     };
     let bare = ComposeCandidate {
         overlay: &[],
         preview_omitted: !overlay.is_empty(),
+        ghosts_omitted: false,
     };
     [whole]
         .into_iter()
         .filter(|candidate| !candidate.overlay.is_empty())
         .chain([bare])
         .collect()
+}
+
+/// [`compose_candidates`] with a terrain edit's ghosts: the person's
+/// overlays and the ghosts (`whole`), then the person's overlays alone
+/// (`marks`, which keep the edit's marks), then no overlay at all. Without
+/// ghosts, exactly [`compose_candidates`] of `marks`.
+fn ghosted_candidates<'a>(
+    whole: &'a [tilewright_scene::Quad],
+    marks: &'a [tilewright_scene::Quad],
+) -> Vec<ComposeCandidate<'a>> {
+    if whole.len() == marks.len() {
+        return compose_candidates(marks);
+    }
+    let mut candidates = vec![ComposeCandidate {
+        overlay: whole,
+        preview_omitted: false,
+        ghosts_omitted: false,
+    }];
+    if !marks.is_empty() {
+        candidates.push(ComposeCandidate {
+            overlay: marks,
+            preview_omitted: false,
+            ghosts_omitted: true,
+        });
+    }
+    candidates.push(ComposeCandidate {
+        overlay: &[],
+        preview_omitted: true,
+        ghosts_omitted: false,
+    });
+    candidates
 }
 
 /// Compose a frame with the first of `candidates` that fits, composing each
@@ -8040,7 +8088,26 @@ fn compose_candidates(overlay: &[tilewright_scene::Quad]) -> Vec<ComposeCandidat
 /// next; any other error is returned, and so is whatever the last (bare)
 /// candidate gives. Returns the presentation and whether the person's
 /// overlays were left out.
+#[cfg(all(test, target_os = "linux"))]
 fn compose_first_fitting(
+    candidates: &[ComposeCandidate<'_>],
+    compose: impl FnMut(
+        &[tilewright_scene::Quad],
+    ) -> std::result::Result<
+        crate::workspace_render::Presentation,
+        crate::workspace_render::CompositionError,
+    >,
+) -> std::result::Result<
+    (crate::workspace_render::Presentation, bool),
+    crate::workspace_render::CompositionError,
+> {
+    compose_fitting(candidates, compose)
+        .map(|(presentation, index)| (presentation, candidates[index].preview_omitted))
+}
+
+/// [`compose_first_fitting`], returning the index of the candidate that
+/// was composed.
+fn compose_fitting(
     candidates: &[ComposeCandidate<'_>],
     mut compose: impl FnMut(
         &[tilewright_scene::Quad],
@@ -8049,7 +8116,7 @@ fn compose_first_fitting(
         crate::workspace_render::CompositionError,
     >,
 ) -> std::result::Result<
-    (crate::workspace_render::Presentation, bool),
+    (crate::workspace_render::Presentation, usize),
     crate::workspace_render::CompositionError,
 > {
     debug_assert!(
@@ -8061,17 +8128,15 @@ fn compose_first_fitting(
     let Some((last, before)) = candidates.split_last() else {
         unreachable!("the candidates end with the bare frame");
     };
-    let flagged =
-        |candidate: &ComposeCandidate<'_>, presentation| (presentation, candidate.preview_omitted);
-    for candidate in before {
+    for (index, candidate) in before.iter().enumerate() {
         match compose(candidate.overlay) {
             Err(crate::workspace_render::CompositionError::Scene(
                 tilewright_scene::Error::LimitExceeded,
             )) => {}
-            result => return result.map(|presentation| flagged(candidate, presentation)),
+            result => return result.map(|presentation| (presentation, index)),
         }
     }
-    compose(last.overlay).map(|presentation| flagged(last, presentation))
+    compose(last.overlay).map(|presentation| (presentation, before.len()))
 }
 
 fn workspace_presentation(app: &mut Application) -> Result<crate::workspace_render::Presentation> {
@@ -8105,18 +8170,35 @@ fn workspace_presentation(app: &mut Application) -> Result<crate::workspace_rend
     ) {
         person.append(&mut stroke);
     }
-    // Road points, like sculpt marks, take the slot above the World.
+    // Road points, like sculpt marks, take the slot above the World; so do
+    // a terrain edit's change and override marks, under the badges.
+    let (marks, ghosts) = transition_view::transition_overlays(app);
     person.extend(road_point_marks(app));
+    person.extend(marks);
     person.extend(badge_overlay(app));
     person.extend(stroke);
+    // The edit's ghosts take their tiles' slots in the World's draw order,
+    // after every other copy in the same slot. A frame that cannot hold
+    // them keeps everything else, the marks included.
+    let whole: Vec<tilewright_scene::Quad> = if ghosts.is_empty() {
+        Vec::new()
+    } else {
+        person.iter().copied().chain(ghosts).collect()
+    };
     // The shared text field is compiled first, so the editor's frame is
     // fitted with room for its quads and its raster samples: near the
     // budget the preview gives way, as without it, instead of the frame
     // failing. The field is then composed under the editor's
     // whole limits as a backstop (`PreparedField::attach`).
     let field = prepare_shared_field(app)?;
-    let candidates = compose_candidates(&person);
-    let compose = |app: &mut Application, (quads, samples): (usize, u64)| {
+    let candidates = if whole.is_empty() {
+        compose_candidates(&person)
+    } else {
+        ghosted_candidates(&whole, &person)
+    };
+    // Composes the first fitting candidate from `start` on, and gives its
+    // index in `candidates`.
+    let compose = |app: &mut Application, (quads, samples): (usize, u64), start: usize| {
         let limits = tilewright_scene::SceneLimits {
             maximum_quads: app.frame_limits.maximum_quads.saturating_sub(quads),
             maximum_raster_samples: app
@@ -8125,7 +8207,7 @@ fn workspace_presentation(app: &mut Application) -> Result<crate::workspace_rend
                 .saturating_sub(samples),
             ..app.frame_limits
         };
-        compose_first_fitting(&candidates, |overlay| {
+        compose_fitting(&candidates[start..], |overlay| {
             crate::workspace_render::compose_with_overlay(
                 &mut app.text,
                 &app.ui,
@@ -8135,22 +8217,36 @@ fn workspace_presentation(app: &mut Application) -> Result<crate::workspace_rend
                 limits,
             )
         })
+        .map(|(presentation, index)| (presentation, start + index))
         .map_err(|error| error.to_string())
     };
     let reserved = shared_field_reservation(field.as_ref());
-    let (mut presentation, mut omitted) = compose(app, reserved)?;
+    let (mut presentation, mut fitted) = compose(app, reserved, 0)?;
     presentation.unsupported_runs += shared_field_unsupported(app, field.as_ref());
-    if app.unsupported_runs != presentation.unsupported_runs || app.preview_omitted != omitted {
+    // The toolbar's unsupported-text banner and the status line's preview
+    // words follow the composed candidate; the sidebar, and the field's row
+    // in it, do not. While they disagree, lay the interface out again and
+    // compose again with the same field and its reservation, never going
+    // back to a candidate an earlier pass gave up: longer words can push a
+    // frame on to the next candidate, never back, so this ends by the bare
+    // frame, and the status line always says what the frame shows.
+    for _ in 0..=candidates.len() {
+        let candidate = candidates[fitted];
+        if app.unsupported_runs == presentation.unsupported_runs
+            && app.preview_omitted == candidate.preview_omitted
+            && app.transitions.ghosts_omitted == candidate.ghosts_omitted
+        {
+            break;
+        }
         app.unsupported_runs = presentation.unsupported_runs;
-        app.preview_omitted = omitted;
+        app.preview_omitted = candidate.preview_omitted;
+        app.transitions.ghosts_omitted = candidate.ghosts_omitted;
         app.refresh_ui();
-        // The toolbar's unsupported-text banner and the status line's
-        // preview words change; the sidebar, and the field's row in it, do
-        // not. Compose again with the same field and its reservation.
-        (presentation, omitted) = compose(app, reserved)?;
+        (presentation, fitted) = compose(app, reserved, fitted)?;
         presentation.unsupported_runs += shared_field_unsupported(app, field.as_ref());
-        app.preview_omitted = omitted;
     }
+    app.preview_omitted = candidates[fitted].preview_omitted;
+    app.transitions.ghosts_omitted = candidates[fitted].ghosts_omitted;
     if let Some(field) = field {
         field.attach(&mut presentation, app.frame_limits)?;
     }

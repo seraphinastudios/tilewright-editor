@@ -42,6 +42,7 @@ prints the world's files and source bytes, then:
 | `catalog_load_ms` | `loader::load` of the catalog and its resources (median of 3) |
 | `scene_build_ms` | `prepare` of the catalog's 64 × 64 view: the World and cell-pick scenes (median of 9) |
 | `quads`, `cell_quads` | the World scene's and the cell-pick scene's quads |
+| `transition_{stroke,fill,view}_*` | the result preview of painting sand on a 3-row stroke across the view, a 32 × 32 fill and the whole view ([OFFLINE-PROTOTYPE.md](OFFLINE-PROTOTYPE.md#result-preview-of-terrain-edits)): the cells, the derived tiles that change, the what-if resolution and comparison (`resolve_ms`) and the ghosts' compile (`ghost_ms`, median of 9 each), and the ghost quads |
 | `peak_rss_mb` | the benchmark process's peak resident memory so far (`VmHWM`, Linux): run one size alone for its own |
 | `draw_submit_ms`, `draw_finish_ms` | with `TILEWRIGHT_BENCH_GPU`: the shared renderer's offscreen `draw` of the World scene, and `draw` plus `finish` (median of 9 after 5 warm-up frames; no UI or overlays) |
 

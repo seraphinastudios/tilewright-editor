@@ -102,6 +102,7 @@ fn application_with_source(prepare: impl FnOnce(&Path)) -> (tempfile::TempDir, A
         shared_field: crate::shared_field::SharedField::new().unwrap(),
         roads: tilewright_editor_ui::road::RoadMemory::default(),
         undone: false,
+        transitions: super::transition_view::TransitionCache::default(),
     };
     (temporary, app)
 }
@@ -1544,8 +1545,13 @@ const BRUSH_WINDOW: (u32, u32) = (1280, 800);
 /// A 1280x800 workspace whose full neutral view lies beside the panels, in
 /// Terrain mode with sand chosen and the current frame acknowledged.
 fn brush_application() -> (tempfile::TempDir, Application) {
+    brush_application_with(|_| {})
+}
+
+/// [`brush_application`] on the sample changed by `prepare`.
+fn brush_application_with(prepare: impl FnOnce(&Path)) -> (tempfile::TempDir, Application) {
     use crate::workspace_ui::{Control, WorkspaceUi};
-    let (temporary, mut app) = application();
+    let (temporary, mut app) = application_with_source(prepare);
     app.ui = WorkspaceUi::new(BRUSH_WINDOW, BRUSH_WINDOW);
     app.view.camera.width = BRUSH_WINDOW.0;
     app.view.camera.height = BRUSH_WINDOW.1;
@@ -2277,6 +2283,9 @@ mod view_window;
 
 #[path = "erase_rows.rs"]
 mod erase_rows;
+
+#[path = "transition_preview.rs"]
+mod transition_preview;
 
 fn decoded_png(path: &Path) -> (u32, u32, Vec<u8>) {
     let mut reader = png::Decoder::new(std::io::Cursor::new(fs::read(path).unwrap()))
