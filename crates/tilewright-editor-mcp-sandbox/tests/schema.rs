@@ -171,6 +171,7 @@ fn bases(revision: &str) -> Vec<Value> {
         json!({"kind": "flatten_heights", "plane": "main", "layer": 0, "cells": [[0, 0], [0, 1]], "target": -2}),
         json!({"kind": "smooth_heights", "plane": "main", "layer": 0, "cells": [[0, 0], [0, 1]], "kernel": 1}),
         json!({"kind": "ramp_heights", "plane": "main", "layer": 0, "from": [0, 0], "to": [5, 1], "radius": 1, "from_height": 0, "to_height": 4}),
+        json!({"kind": "cliff_heights", "plane": "main", "layer": 0, "from": [0, 0], "to": [5, 1], "radius": 1, "drop": "right", "top": 4, "bottom": -2}),
         json!({"kind": "paint_zones", "plane": "main", "layer": 0, "cells": [[0, 0]], "zone": null}),
         json!({"kind": "remove", "uid": "marker_1"}),
         json!({"kind": "place", "plane": "main", "layer": 0, "x": 1, "y": 1, "proto": "marker"}),
@@ -307,6 +308,38 @@ fn variations(base: &Value) -> Vec<Value> {
                 found.push(with(name, json!(1.0)));
                 found.push(with(name, json!(1.5)));
                 found.push(with(name, json!("1")));
+                found.push(with(name, Value::Null));
+            }
+            "drop" => {
+                for other in [
+                    json!("left"),
+                    json!("Left"),
+                    json!("up"),
+                    json!(1),
+                    json!(true),
+                ] {
+                    found.push(with(name, other));
+                }
+                found.push(with(name, Value::Null));
+            }
+            // Each kept above or below the other, which the schema cannot
+            // compare (see below).
+            "top" => {
+                for number in [4, 1024, 1025, -1025] {
+                    found.push(with(name, json!(number)));
+                }
+                found.push(with(name, json!(3.0)));
+                found.push(with(name, json!(7.5)));
+                found.push(with(name, json!("7")));
+                found.push(with(name, Value::Null));
+            }
+            "bottom" => {
+                for number in [-1024, -1025, 1025] {
+                    found.push(with(name, json!(number)));
+                }
+                found.push(with(name, json!(-2.0)));
+                found.push(with(name, json!(-0.5)));
+                found.push(with(name, json!("-2")));
                 found.push(with(name, Value::Null));
             }
             "from" | "to" => {
@@ -490,6 +523,20 @@ fn what_the_schema_cannot_express_the_server_still_refuses() {
         base(
             json!({"kind": "ramp_heights", "plane": "main", "layer": 0, "from": [0, 0], "to": [0, 4097], "radius": 0, "from_height": 0, "to_height": 1}),
         ),
+        // A cliff whose two points are one tile, or more than 4,096 apart,
+        // or whose top is not above its bottom.
+        base(
+            json!({"kind": "cliff_heights", "plane": "main", "layer": 0, "from": [2, 2], "to": [2, 2], "radius": 0, "drop": "left", "top": 1, "bottom": 0}),
+        ),
+        base(
+            json!({"kind": "cliff_heights", "plane": "main", "layer": 0, "from": [0, 0], "to": [4097, 0], "radius": 0, "drop": "left", "top": 1, "bottom": 0}),
+        ),
+        base(
+            json!({"kind": "cliff_heights", "plane": "main", "layer": 0, "from": [0, 0], "to": [3, 0], "radius": 0, "drop": "left", "top": 2, "bottom": 2}),
+        ),
+        base(
+            json!({"kind": "cliff_heights", "plane": "main", "layer": 0, "from": [0, 0], "to": [3, 0], "radius": 0, "drop": "right", "top": -5, "bottom": 2}),
+        ),
         // A stamp's prototype of 4,096 characters but more bytes.
         base(
             json!({"kind": "place_objects", "plane": "main", "layer": 0, "x": 1, "y": 1,
@@ -531,7 +578,7 @@ fn the_schema_takes_a_null_proto_only_on_the_ground_kinds() {
 
 /// `by_terrain` (decisions/0016-by-terrain.md): an optional boolean on
 /// `paint_stroke` and `fill_terrain` only, never required; the kinds stay
-/// 22, and the server takes `false` as the action without it.
+/// 23, and the server takes `false` as the action without it.
 #[test]
 fn the_schema_offers_by_terrain_on_the_stroke_and_the_fill_only() {
     let layout = Layout::new(|_| {});
@@ -541,7 +588,7 @@ fn the_schema_offers_by_terrain_on_the_stroke_and_the_fill_only() {
     let edit = tools.iter().find(|tool| tool["name"] == "edit").unwrap();
     let schema = &edit["inputSchema"]["properties"]["action"];
     let choices = schema["anyOf"].as_array().unwrap();
-    assert_eq!(choices.len(), 22);
+    assert_eq!(choices.len(), 23);
     for choice in choices {
         let kind = choice["properties"]["kind"]["const"].as_str().unwrap();
         let offered = ["paint_stroke", "fill_terrain"].contains(&kind);

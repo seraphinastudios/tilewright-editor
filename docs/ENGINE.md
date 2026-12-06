@@ -95,8 +95,8 @@ descriptor it reports back with `Session::set_recovery_descriptor`.
 Every edit action names its target by uid, plane, layer, grid and plane
 coordinates, never by the frame selection: `Move`, `SetField`, `Remove`
 and `SetPortal` by uid; `Paint`, `PaintStroke`, `FillTerrain`,
-`ScatterTerrain`, `AdjustHeights`, `FlattenHeights`, `RampHeights` (its two
-points), `PaintZones`, `Place` and
+`ScatterTerrain`, `AdjustHeights`, `FlattenHeights`, `RampHeights` and
+`CliffHeights` (their two points), `PaintZones`, `Place` and
 `PlaceObjects` (its anchor tile and each object's offset) by plane tile; zone and anchor actions by plane and id. `Select` and
 `ClearSelection` only change what the desktop app highlights; a published
 placement selects the new object.
@@ -630,7 +630,12 @@ changes nothing: every edge is a step.
 
 A [ramp](#ramp) has no `walkable`: its shape is its meaning, so it is
 checked and refused instead of clamped (`check_walkable`,
-[ADR 0015](../decisions/0015-ramp.md)).
+[ADR 0015](../decisions/0015-ramp.md)). A [cliff](#cliff) has neither:
+its drop is its meaning, and both would undo or refuse every cliff
+([ADR 0017](../decisions/0017-cliff.md)). Because the clamp holds the cells
+at a steep edge of the committed ground, a later flatten or smooth with
+`walkable` near or across a cliff grades the shelves around it and leaves
+every edge across the cliff's line at its full drop.
 
 ## Ramp
 
@@ -716,6 +721,75 @@ sum of both slopes, plus one slope step; the second ramp's check does not
 read those edges, which are its side walls. Across a window border the next ramp starts on the tile
 beside the previous end, in the next window, with whatever `from_height`
 is recorded; the edge across the border is not read by any height rule.
+
+## Cliff
+
+`CliffHeights { plane, layer, from, to, radius, drop, top, bottom,
+expected }` records a cliff as it was meant: its two points, the corridor
+radius around the straight line between them, the side that drops, and the
+heights of its two shelves, never sampled
+([ADR 0017](../decisions/0017-cliff.md)). It needs the catalog's
+`editing.heights` range, and the range must hold both heights. When it is
+prepared, the engine (`tilewright_editor_ui::cliff`, with the corridor and
+axis of `tilewright_editor_ui::corridor`, shared with the [ramp](#ramp)),
+in this order:
+
+1. checks the cliff's own input: `from` and `to` two different tiles
+   (input.invalid) at most 4,096 apart along x and along y, `radius` at
+   most 8, `top` and `bottom` each at most 1,024 either way (input.budget),
+   and `top` above `bottom` (input.invalid);
+2. refuses without the range, and for a height the range does not hold
+   (grant.missing, naming the height and the range; both before the view);
+3. when the profile has `movement`, refuses a drop (`top − bottom`) of at
+   most `movement.max_step` with target.unsupported ("that is a step; use
+   Flatten"); without `movement` any drop is drawn;
+4. refuses a point outside the active view (scope.outside_view);
+5. takes a ramp's cells for the same points and radius: the corridor (the
+   square of `2 × radius + 1` cells a side around every cell of the
+   Bresenham line, clipped to the view, refused whole past 4,096 cells and
+   never cut short) kept where `0 ≤ (c − from)·d ≤ L²`, so it stops at both
+   ends; then leaves out cells of chunks that do not exist;
+6. gives each cell its shelf: with `cross(c) = dx·(y − from_y) − dy·(x −
+   from_x)` in 128-bit integers, in plane coordinates with y growing
+   downward, a negative `cross` is on the left seen from `from` looking
+   toward `to` and a positive one on the right. Cells on the `drop` side
+   become `bottom`; every other cell, those on the line (`cross` 0)
+   included, becomes `top`. A height that would stack past 32 bits is
+   refused with target.unsupported;
+7. leaves out cells already at their height, and refuses with change.none
+   when no cell is left, counting the cells already at their height and
+   those in chunks that do not exist.
+
+| What | Rule (frozen for `cliff_heights`) |
+|---|---|
+| Cells | a ramp's: the corridor's cells with `0 ≤ (c − from)·d ≤ L²`, in the view and in chunks that exist |
+| Side | `cross(c) = dx·(y − from_y) − dy·(x − from_x)`: `< 0` left, `> 0` right, with y growing downward |
+| Height | `bottom` on the `drop` side; `top` elsewhere, the line included |
+| Walkable | none: no `walkable`, no `check_walkable`; a drop of at most `max_step` is refused as a step |
+| Arithmetic | 128-bit integers; nothing can overflow |
+
+For example, from (2, 1) to (6, 3), `d` = (4, 2): (3, 3) lies at `cross`
+6, right; (5, 1) at −6, left; (4, 2) at 0, on the line, so `top` whichever
+side drops. A cliff drawn toward growing x drops toward smaller y with
+`"left"` and toward growing y with `"right"`.
+
+The result is one `terrain.set` on the `height` grid in which each cell
+expects its committed height: one transaction, one undo step, undone by
+World's exact inverse. Every side edge between two covered cells on
+different sides of the line drops by exactly `top − bottom`, and every
+other side edge between two covered cells is level; the band's outer edges
+meet the ground wherever it lies. `Session::cliff_changes` answers which
+cells a cliff would change, from the same code, refused as its dispatch
+would be.
+
+A cliff continued straight on from another one's end, on the same line
+with the same `drop`, `top` and `bottom`, joins exactly: the side depends
+only on the line, so the two agree on the row across the joint, which the
+second leaves out as already at its height. Across a window border the
+next cliff starts on the tile beside the previous end, and on the same line
+the edge across the border is exact too. At a turn the tiles both cover
+take the second cliff's side, so within the radius of the joint the edge
+jogs: the first line's tiles on the second's low side drop.
 
 ## Stamps
 
