@@ -170,6 +170,28 @@ fn every_edit_kind_round_trips_exactly_with_edge_values() {
             walkable: true,
             expected: [0; 32],
         },
+        Action::RampHeights {
+            plane: odd.clone(),
+            layer: i32::MIN,
+            from: [MAX, -MAX],
+            to: [MAX - 4096, -MAX + 4096],
+            radius: limits::RAMP_RADIUS,
+            from_height: -limits::RAMP_HEIGHT,
+            to_height: limits::RAMP_HEIGHT,
+            check_walkable: true,
+            expected: [0xff; 32],
+        },
+        Action::RampHeights {
+            plane: "p".into(),
+            layer: i32::MAX,
+            from: [0, 0],
+            to: [0, -1],
+            radius: 0,
+            from_height: 0,
+            to_height: 0,
+            check_walkable: false,
+            expected: [0; 32],
+        },
         Action::PaintZones {
             plane: "p".into(),
             layer: 0,
@@ -490,6 +512,8 @@ fn reading_refuses_every_other_form() {
     assert_eq!(flatten["kind"], "flatten_heights");
     let smooth = encode_action(&edit(19, [3; 32])).unwrap();
     assert_eq!(smooth["kind"], "smooth_heights");
+    let ramp = encode_action(&edit(22, [3; 32])).unwrap();
+    assert_eq!(ramp["kind"], "ramp_heights");
     assert_eq!(smooth["kernel"], 1);
     let with = |base: &Value, key: &str, value: Value| {
         let mut changed = base.clone();
@@ -620,6 +644,44 @@ fn reading_refuses_every_other_form() {
         with(&smooth, "cells", json!([])),
         with(&smooth, "cells", json!([[1, 0], [0, 0]])),
         with(&smooth, "kind", json!("smooth")),
+        with(&ramp, "from", json!([0, 2, 1])),
+        with(&ramp, "from", json!([0])),
+        with(&ramp, "from", json!([0.0, 2])),
+        with(&ramp, "from", json!([0, 2.5])),
+        with(&ramp, "from", json!({"x": 0, "y": 2})),
+        with(&ramp, "from", json!(null)),
+        with(&ramp, "to", json!([0, 2])),
+        with(&ramp, "to", json!([4097, 2])),
+        with(&ramp, "to", json!([0, -4095])),
+        without(&ramp, "to"),
+        with(&ramp, "radius", json!(9)),
+        with(&ramp, "radius", json!(-1)),
+        with(&ramp, "radius", json!(65_536)),
+        with(&ramp, "radius", json!(1.0)),
+        with(&ramp, "radius", json!("1")),
+        with(&ramp, "radius", json!(null)),
+        without(&ramp, "radius"),
+        with(&ramp, "from_height", json!(1025)),
+        with(&ramp, "from_height", json!(-1025)),
+        with(&ramp, "to_height", json!(4_294_967_302_i64)),
+        with(&ramp, "to_height", json!(6.0)),
+        with(&ramp, "to_height", json!("6")),
+        with(&ramp, "to_height", json!(null)),
+        without(&ramp, "from_height"),
+        with(&ramp, "cells", json!([[0, 0]])),
+        with(&ramp, "grid", json!("height")),
+        with(&ramp, "kind", json!("ramp")),
+        // `check_walkable` is written only as true, and only on a ramp;
+        // a ramp has no `walkable`.
+        with(&ramp, "check_walkable", json!(false)),
+        with(&ramp, "check_walkable", json!(null)),
+        with(&ramp, "check_walkable", json!(1)),
+        with(&ramp, "check_walkable", json!("true")),
+        with(&ramp, "walkable", json!(true)),
+        with(&heights, "check_walkable", json!(true)),
+        with(&flatten, "check_walkable", json!(true)),
+        with(&good, "check_walkable", json!(true)),
+        without(&with_value(&ramp, "check_walkable", json!(true)), "radius"),
         // `walkable` is written only as true, and only on a height edit.
         with(&heights, "walkable", json!(false)),
         with(&flatten, "walkable", json!(false)),
@@ -893,10 +955,67 @@ fn walkable_is_written_only_when_true_and_old_steps_read_as_before() {
     }
 }
 
+#[test]
+fn check_walkable_is_written_only_when_true() {
+    let plain = edit(22, [7; 32]);
+    let text = encode_action(&plain).unwrap().to_string();
+    assert!(!text.contains("walkable"), "{text}");
+    assert_eq!(read(&text).unwrap(), plain);
+    let Action::RampHeights {
+        plane,
+        layer,
+        from,
+        to,
+        radius,
+        from_height,
+        to_height,
+        expected,
+        ..
+    } = plain
+    else {
+        panic!("not a ramp");
+    };
+    let checked = Action::RampHeights {
+        plane,
+        layer,
+        from,
+        to,
+        radius,
+        from_height,
+        to_height,
+        check_walkable: true,
+        expected,
+    };
+    let encoded = encode_action(&checked).unwrap();
+    assert_eq!(encoded["check_walkable"], json!(true));
+    let mut without: Value = encoded.clone();
+    without.as_object_mut().unwrap().remove("check_walkable");
+    assert_eq!(without.to_string(), text);
+    round_trip(&checked);
+    // A ramp the engine could never record has no form.
+    for (from, to) in [([1, 1], [1, 1]), ([0, 0], [4097, 0])] {
+        let bad = Action::RampHeights {
+            plane: "p".into(),
+            layer: 0,
+            from,
+            to,
+            radius: 0,
+            from_height: 0,
+            to_height: 1,
+            check_walkable: false,
+            expected: [0; 32],
+        };
+        assert_eq!(
+            encode_action(&bad).unwrap_err().code(),
+            RefusalCode::ActionInvalid
+        );
+    }
+}
+
 /// The edit actions of every kind, in an order in which each applies
 /// after the ones before it on the neutral fixture; the fill twice, once
 /// as a fill and once as a replace.
-const KINDS: usize = 22;
+const KINDS: usize = 23;
 #[allow(clippy::too_many_lines)]
 fn edit(kind: usize, expected: [u8; 32]) -> Action {
     let main = || String::from("main");
@@ -1057,6 +1176,18 @@ fn edit(kind: usize, expected: [u8; 32]) -> Action {
             x: 5,
             y: 3,
             objects: stamp_objects(),
+            expected,
+        },
+        // A ramp across the view, from 0 to 6.
+        22 => Action::RampHeights {
+            plane: main(),
+            layer: 0,
+            from: [0, 2],
+            to: [7, 3],
+            radius: 1,
+            from_height: 0,
+            to_height: 6,
+            check_walkable: false,
             expected,
         },
         // Flatten the view's top three rows to -2.

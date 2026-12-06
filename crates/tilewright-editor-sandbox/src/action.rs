@@ -3,9 +3,10 @@
 
 //! The typed JSON form of the edit [`Action`]s: an object with a `kind`
 //! and exactly the members of that kind, each always present (`null` for
-//! an absent option), except a height edit's `walkable`, which is written
-//! only as `true` and left out for `false` (so steps recorded before it
-//! existed keep their form). Revisions are 64 lowercase hexadecimal digits;
+//! an absent option), except a height edit's `walkable` and a ramp's
+//! `check_walkable`, which are written only as `true` and left out for
+//! `false` (so steps recorded before `walkable` existed keep their form,
+//! and each kind has one form). Revisions are 64 lowercase hexadecimal digits;
 //! coordinates and layers are integers within their types and the World
 //! format's integer range. Selection, history and reopen actions
 //! have no form: an agent sends only edits.
@@ -78,6 +79,14 @@ pub mod limits {
     pub const HEIGHT_AMOUNT: i32 = tilewright_editor_ui::sculpt::MAXIMUM_AMOUNT;
     /// The largest flatten `target` either way: the engine's own bound.
     pub const HEIGHT_TARGET: i32 = tilewright_editor_ui::sculpt::MAXIMUM_TARGET;
+    /// The largest ramp `radius`: the engine's own corridor bound.
+    pub const RAMP_RADIUS: u16 = tilewright_editor_ui::corridor::MAXIMUM_RADIUS;
+    /// The most steps between a ramp's `from` and `to` along either axis:
+    /// the engine's own line bound.
+    pub const RAMP_STEPS: u64 = tilewright_editor_ui::corridor::MAXIMUM_SEGMENT;
+    /// The largest ramp `from_height` or `to_height` either way: the
+    /// engine's own bound.
+    pub const RAMP_HEIGHT: i32 = tilewright_editor_ui::ramp::MAXIMUM_RAMP_HEIGHT;
     /// The only smooth `kernel` version: the engine's own.
     pub const SMOOTH_KERNEL: u32 = tilewright_editor_ui::sculpt::SMOOTH_KERNEL;
     /// Most bytes of a field value, encoded, and its deepest nesting: the
@@ -224,6 +233,34 @@ pub fn encode_action(action: &Action) -> Result<Value, ActionError> {
                 "cells": encode_cells(cells)?, "kernel": smooth_kernel(i64::from(*kernel))?, "expected": hex(expected)}),
             *walkable,
         ),
+        Action::RampHeights {
+            plane,
+            layer,
+            from,
+            to,
+            radius,
+            from_height,
+            to_height,
+            check_walkable,
+            expected,
+        } => {
+            ramp_points(&tilewright_editor_ui::ramp::Ramp {
+                from: *from,
+                to: *to,
+                radius: *radius,
+                from_height: *from_height,
+                to_height: *to_height,
+            })?;
+            let mut value = json!({"kind": "ramp_heights", "plane": text(plane)?, "layer": layer,
+                "from": [integer(from[0])?, integer(from[1])?], "to": [integer(to[0])?, integer(to[1])?],
+                "radius": ramp_radius(i64::from(*radius))?,
+                "from_height": ramp_height(i64::from(*from_height))?,
+                "to_height": ramp_height(i64::from(*to_height))?, "expected": hex(expected)});
+            if *check_walkable && let Value::Object(members) = &mut value {
+                members.insert("check_walkable".into(), Value::Bool(true));
+            }
+            value
+        }
         Action::PaintZones {
             plane,
             layer,
@@ -358,6 +395,15 @@ pub fn decode_action(value: &jsonc::Value) -> Result<Action, ActionError> {
         "adjust_heights" => &["plane", "layer", "cells", "amount"],
         "flatten_heights" => &["plane", "layer", "cells", "target"],
         "smooth_heights" => &["plane", "layer", "cells", "kernel"],
+        "ramp_heights" => &[
+            "plane",
+            "layer",
+            "from",
+            "to",
+            "radius",
+            "from_height",
+            "to_height",
+        ],
         "paint_zones" => &["plane", "layer", "cells", "zone"],
         "remove" => &["uid"],
         "place" => &["plane", "layer", "x", "y", "proto"],
@@ -376,21 +422,22 @@ pub fn decode_action(value: &jsonc::Value) -> Result<Action, ActionError> {
         kind,
         "adjust_heights" | "flatten_heights" | "smooth_heights"
     ) && value.get("walkable").is_some();
+    // A ramp may also hold `check_walkable`, only as `true`.
+    let check_walkable = kind == "ramp_heights" && value.get("check_walkable").is_some();
     let common: &[&str] = if walkable {
         &["kind", "expected", "walkable"]
+    } else if check_walkable {
+        &["kind", "expected", "check_walkable"]
     } else {
         &["kind", "expected"]
     };
     let fields = Fields::of(value, members, common)?;
-    if walkable
-        && !matches!(
-            fields.get("walkable"),
-            jsonc::Value::Bool { value: true, .. }
-        )
-    {
-        return Err(invalid(
-            "action member walkable is written only as true: leave it out for false",
-        ));
+    for (present, name) in [(walkable, "walkable"), (check_walkable, "check_walkable")] {
+        if present && !matches!(fields.get(name), jsonc::Value::Bool { value: true, .. }) {
+            return Err(invalid(format!(
+                "action member {name} is written only as true: leave it out for false"
+            )));
+        }
     }
     let expected = fields.revision("expected")?;
     let action = match kind {
@@ -470,6 +517,29 @@ pub fn decode_action(value: &jsonc::Value) -> Result<Action, ActionError> {
             walkable,
             expected,
         },
+        "ramp_heights" => {
+            let plane = fields.text("plane")?;
+            let layer = fields.layer("layer")?;
+            let ramp = tilewright_editor_ui::ramp::Ramp {
+                from: cell(fields.get("from"))?,
+                to: cell(fields.get("to"))?,
+                radius: ramp_radius(fields.integer("radius")?)?,
+                from_height: ramp_height(fields.integer("from_height")?)?,
+                to_height: ramp_height(fields.integer("to_height")?)?,
+            };
+            ramp_points(&ramp)?;
+            Action::RampHeights {
+                plane,
+                layer,
+                from: ramp.from,
+                to: ramp.to,
+                radius: ramp.radius,
+                from_height: ramp.from_height,
+                to_height: ramp.to_height,
+                check_walkable,
+                expected,
+            }
+        }
         "paint_zones" => Action::PaintZones {
             plane: fields.text("plane")?,
             layer: fields.layer("layer")?,
@@ -744,6 +814,44 @@ fn height_target(target: i64) -> Result<i32, ActionError> {
         .ok()
         .filter(|target| tilewright_editor_ui::sculpt::check_target(*target).is_ok())
         .ok_or_else(|| invalid("a flatten target is an integer from -1024 to 1024"))
+}
+/// A ramp's corridor radius: an integer from 0 to
+/// [`limits::RAMP_RADIUS`], the engine's rule.
+fn ramp_radius(radius: i64) -> Result<u16, ActionError> {
+    u16::try_from(radius)
+        .ok()
+        .filter(|radius| tilewright_editor_ui::corridor::check_radius(*radius).is_ok())
+        .ok_or_else(|| {
+            invalid(format!(
+                "a ramp radius is an integer from 0 to {}",
+                limits::RAMP_RADIUS
+            ))
+        })
+}
+/// The engine's rule for a ramp's points
+/// ([`tilewright_editor_ui::ramp::check`]): two different cells at most
+/// [`limits::RAMP_STEPS`] steps apart. One point twice is not a ramp the
+/// engine could record, nor are two further apart than any view holds.
+fn ramp_points(ramp: &tilewright_editor_ui::ramp::Ramp) -> Result<(), ActionError> {
+    if ramp.from == ramp.to {
+        return Err(invalid("a ramp's from and to are two different cells"));
+    }
+    if tilewright_editor_ui::ramp::check(ramp).is_err() {
+        return Err(invalid(format!(
+            "a ramp's from and to are at most {} cells apart along x and along y",
+            limits::RAMP_STEPS
+        )));
+    }
+    Ok(())
+}
+/// A ramp's end height: an integer at most [`limits::RAMP_HEIGHT`] either
+/// way, the engine's rule. Whether the catalog's range holds it is the
+/// engine's question, as for a flatten's target.
+fn ramp_height(height: i64) -> Result<i32, ActionError> {
+    i32::try_from(height)
+        .ok()
+        .filter(|height| tilewright_editor_ui::ramp::check_height(*height).is_ok())
+        .ok_or_else(|| invalid("a ramp end height is an integer from -1024 to 1024"))
 }
 /// A smooth's kernel version: [`limits::SMOOTH_KERNEL`], the only one this
 /// editor knows. Another version is a rule this editor cannot apply or

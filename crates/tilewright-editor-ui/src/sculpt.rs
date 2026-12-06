@@ -193,7 +193,7 @@ pub fn plan(
 ///
 /// # Errors
 /// [`RefusalCode::GrantMissing`] without it.
-fn granted(catalog: &PreviewCatalog) -> Result<HeightGrant, SessionError> {
+pub(crate) fn granted(catalog: &PreviewCatalog) -> Result<HeightGrant, SessionError> {
     catalog.editing().heights.ok_or_else(|| {
         refuse(
             RefusalCode::GrantMissing,
@@ -209,7 +209,7 @@ fn granted(catalog: &PreviewCatalog) -> Result<HeightGrant, SessionError> {
 /// # Errors
 /// [`RefusalCode::ScopeOutsideView`] for a cell outside the active view,
 /// [`RefusalCode::TargetUnknown`] for an unknown plane.
-fn located<'w>(
+pub(crate) fn located<'w>(
     world: &'w World,
     catalog: &PreviewCatalog,
     plane: &str,
@@ -235,7 +235,12 @@ fn located<'w>(
 
 /// Refuses a new height `after` of cell `[x, y]` that would stack past
 /// the 32-bit range on `layer` (`base + after`, as the preview draws it).
-fn stacks(base: i64, after: i32, [x, y]: [i64; 2], layer: i32) -> Result<(), SessionError> {
+pub(crate) fn stacks(
+    base: i64,
+    after: i32,
+    [x, y]: [i64; 2],
+    layer: i32,
+) -> Result<(), SessionError> {
     if i32::try_from(base + i64::from(after)).is_err() {
         return Err(refuse(
             RefusalCode::TargetUnsupported,

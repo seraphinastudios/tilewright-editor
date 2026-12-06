@@ -170,6 +170,7 @@ fn bases(revision: &str) -> Vec<Value> {
         json!({"kind": "adjust_heights", "plane": "main", "layer": 0, "cells": [[0, 0], [0, 1]], "amount": 8}),
         json!({"kind": "flatten_heights", "plane": "main", "layer": 0, "cells": [[0, 0], [0, 1]], "target": -2}),
         json!({"kind": "smooth_heights", "plane": "main", "layer": 0, "cells": [[0, 0], [0, 1]], "kernel": 1}),
+        json!({"kind": "ramp_heights", "plane": "main", "layer": 0, "from": [0, 0], "to": [5, 1], "radius": 1, "from_height": 0, "to_height": 4}),
         json!({"kind": "paint_zones", "plane": "main", "layer": 0, "cells": [[0, 0]], "zone": null}),
         json!({"kind": "remove", "uid": "marker_1"}),
         json!({"kind": "place", "plane": "main", "layer": 0, "x": 1, "y": 1, "proto": "marker"}),
@@ -308,6 +309,41 @@ fn variations(base: &Value) -> Vec<Value> {
                 found.push(with(name, json!("1")));
                 found.push(with(name, Value::Null));
             }
+            "from" | "to" => {
+                // Integral floats; not a pair of integers. Points too far
+                // apart or equal are the decoder's (see below).
+                for pair in [json!([1.0, 2]), json!([3, 2.0])] {
+                    found.push(with(name, pair));
+                }
+                for other in [
+                    json!([1]),
+                    json!([1, 2, 3]),
+                    json!(["1", 2]),
+                    json!([0.5, 1]),
+                    json!({"x": 1, "y": 2}),
+                    Value::Null,
+                ] {
+                    found.push(with(name, other));
+                }
+            }
+            "radius" => {
+                for number in [0, 8, 9, -1, 65_536] {
+                    found.push(with(name, json!(number)));
+                }
+                found.push(with(name, json!(1.0)));
+                found.push(with(name, json!(1.5)));
+                found.push(with(name, json!("1")));
+                found.push(with(name, Value::Null));
+            }
+            "from_height" | "to_height" => {
+                for number in [0, 1024, -1024, 1025, -1025] {
+                    found.push(with(name, json!(number)));
+                }
+                found.push(with(name, json!(-2.0)));
+                found.push(with(name, json!(7.5)));
+                found.push(with(name, json!("7")));
+                found.push(with(name, Value::Null));
+            }
             "value" => {
                 found.push(with(name, Value::Null));
                 found.push(with(name, json!("text")));
@@ -375,7 +411,9 @@ fn variations(base: &Value) -> Vec<Value> {
         json!(1),
         json!("true"),
     ] {
-        found.push(with("walkable", value));
+        found.push(with("walkable", value.clone()));
+        // `check_walkable`: the same, on a ramp only.
+        found.push(with("check_walkable", value));
     }
     found.push(json!([base]));
     found
@@ -443,6 +481,13 @@ fn what_the_schema_cannot_express_the_server_still_refuses() {
         base(json!({"kind": "remove", "uid": "\u{e9}".repeat(4096)})),
         // A field value past the engine's budget.
         base(json!({"kind": "set_field", "uid": "marker_1", "field": "label", "value": deep})),
+        // A ramp whose two points are one tile, or more than 4,096 apart.
+        base(
+            json!({"kind": "ramp_heights", "plane": "main", "layer": 0, "from": [2, 2], "to": [2, 2], "radius": 0, "from_height": 0, "to_height": 1}),
+        ),
+        base(
+            json!({"kind": "ramp_heights", "plane": "main", "layer": 0, "from": [0, 0], "to": [0, 4097], "radius": 0, "from_height": 0, "to_height": 1}),
+        ),
         // A stamp's prototype of 4,096 characters but more bytes.
         base(
             json!({"kind": "place_objects", "plane": "main", "layer": 0, "x": 1, "y": 1,
