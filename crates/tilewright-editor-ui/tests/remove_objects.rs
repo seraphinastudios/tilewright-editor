@@ -346,6 +346,46 @@ fn a_portal_removed_with_the_area_is_not_counted_as_targeting_it() {
         ),
         "{notes:?}"
     );
+    // The per-object warnings agree: gate_east goes too, so stone_1's tile
+    // is targeted by the anchor alone.
+    assert_eq!(
+        notes[1..],
+        [
+            "Uid gate_east is removed with the object; do not reuse it for other objects.",
+            "Warning: anchor arrival targets this object's tile (7, 3); it will still target that tile after the deletion.",
+            "Uid stone_1 is removed with the object; do not reuse it for other objects.",
+        ]
+    );
+}
+
+#[test]
+fn objects_with_nothing_to_say_are_not_counted_toward_the_eight() {
+    // Ten markers without a uid, inventory or dependents: the summary only,
+    // and no closing line with nothing described before it.
+    let plain: Vec<Value> = (0..10).map(|_| object(None, "marker", [8, 8])).collect();
+    let (_dir, mut session) = fixture_with(plain, |_| {});
+    let (_, notes) = {
+        let drawn = action(&session, &[[8, 8]], None);
+        dry(&mut session, drawn)
+    };
+    assert_eq!(notes, ["Removes 10 objects from 1 tile: 10 marker."]);
+    // A bush with inventory at the bottom of the stack, removed ninth
+    // after eight plain markers, is still described.
+    let mut objects = vec![object(None, "bush", [8, 8])];
+    objects[0]["inventory"] = json!([{"uid": "held_z", "proto": "marker"}]);
+    objects.extend((0..8).map(|_| object(None, "marker", [8, 8])));
+    let (_dir, mut session) = fixture_with(objects, |_| {});
+    let (_, notes) = {
+        let drawn = action(&session, &[[8, 8]], None);
+        dry(&mut session, drawn)
+    };
+    assert_eq!(
+        notes[1..],
+        [
+            "Warning: the bush at (8, 8) holds 1 inventory object; deleting it deletes them too.",
+            "Uid held_z is removed with the object; do not reuse it for other objects.",
+        ]
+    );
 }
 
 #[test]
@@ -445,6 +485,11 @@ fn refusals_come_in_the_stroke_view_grant_cap_change_order() {
         refused(&mut session, &[[9, 9]], Some(&["crate", "marker"])),
         RefusalCode::GrantMissing
     );
+    // The filter's order before each prototype's grant.
+    assert_eq!(
+        refused(&mut session, &[[9, 9]], Some(&["marker", "crate"])),
+        RefusalCode::InputInvalid
+    );
     // Over the cap: the cap, before anything else is looked at.
     assert_eq!(
         refused(&mut session, &[[9, 9]], None),
@@ -477,6 +522,21 @@ fn refusals_come_in_the_stroke_view_grant_cap_change_order() {
             refusal(&mut session, other).0,
             RefusalCode::ScopeOutsideView
         );
+    }
+}
+
+/// A catalog that grants no object prototype refuses before the filter's
+/// shape is looked at.
+#[test]
+fn no_object_grant_comes_before_the_filters_shape() {
+    let (_dir, mut session) = fixture_with(stacked(), |root| {
+        edit_json(root, "preview.jsonc", |catalog| {
+            catalog["editing"]["objects"] = json!([]);
+        });
+    });
+    for protos in [vec!["marker", "bush"], Vec::new()] {
+        let drawn = action(&session, &[[5, 5]], Some(&protos));
+        assert_eq!(refusal(&mut session, drawn).0, RefusalCode::GrantMissing);
     }
 }
 

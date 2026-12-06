@@ -21,7 +21,11 @@ const MAXIMUM_NAME_CHARS: usize = 64;
 /// before it on the same tile, as World carries them out in order. A
 /// tile+index removal after an `object.insert` or `object.move` in the
 /// same transaction is not described, since its index no longer names a
-/// committed object.
+/// committed object. A portal the transaction removes too (one of the
+/// objects or in one's inventory) is not listed as targeting a tile. At
+/// most [`MAXIMUM_DESCRIBED`] objects with something to say are described;
+/// objects with nothing to say (no uid, no inventory, nothing targeting
+/// their tile) neither count nor add the closing line.
 pub(crate) fn warnings(committed: &World, sealed: &str) -> Vec<String> {
     let limits = tilewright_jsonc::Limits::default();
     let Ok(document) = tilewright_jsonc::Document::parse(sealed.to_owned(), &limits) else {
@@ -34,11 +38,10 @@ pub(crate) fn warnings(committed: &World, sealed: &str) -> Vec<String> {
     else {
         return Vec::new();
     };
-    let mut lines = Vec::new();
-    let mut described = 0usize;
     // Per tile, the committed stack indices still present.
     let mut stacks: BTreeMap<(String, i32, [i64; 2]), Vec<usize>> = BTreeMap::new();
     let mut disturbed = false;
+    let mut targets = Vec::new();
     for operation in operations {
         let op = operation
             .get("op")
@@ -59,15 +62,33 @@ pub(crate) fn warnings(committed: &World, sealed: &str) -> Vec<String> {
         } else {
             tile_object(committed, operation, &mut stacks)
         };
-        let Some((object, name, place)) = target else {
+        if let Some(target) = target {
+            targets.push(target);
+        }
+    }
+    // Every object the transaction removes, inventories included.
+    let mut removed: Vec<&Object> = Vec::new();
+    for (object, _, _) in &targets {
+        let mut pending = vec![*object];
+        while let Some(entry) = pending.pop() {
+            removed.push(entry);
+            pending.extend(entry.inventory.iter());
+        }
+    }
+    let mut lines = Vec::new();
+    let mut described = 0usize;
+    for (object, name, place) in targets {
+        let mut said = Vec::new();
+        describe(committed, object, name, place, &removed, &mut said);
+        if said.is_empty() {
             continue;
-        };
+        }
         if described == MAXIMUM_DESCRIBED {
             lines.push("Further deletions are not described here.".into());
             break;
         }
         described += 1;
-        describe(committed, object, name, place, &mut lines);
+        lines.extend(said);
     }
     lines
 }
@@ -127,6 +148,7 @@ fn describe(
     object: &Object,
     name: String,
     place: Option<Place>,
+    removed: &[&Object],
     lines: &mut Vec<String>,
 ) {
     let (carried, mut uids) = inventory(object);
@@ -137,7 +159,7 @@ fn describe(
         ));
     }
     if let Some((plane, layer, at)) = place {
-        let dependents = dependents(world, object, &plane, layer, at);
+        let dependents = dependents(world, removed, &plane, layer, at);
         if !dependents.is_empty() {
             let listed = list(&dependents);
             let one = dependents.len() == 1;
@@ -212,8 +234,15 @@ fn tile(world: &World, uid: &str) -> Option<(String, i32, [i64; 2])> {
 }
 
 /// Portals anywhere and anchors of the object's plane whose target is the
-/// object's tile, the object itself excepted.
-fn dependents(world: &World, own: &Object, plane: &str, layer: i32, at: [i64; 2]) -> Vec<String> {
+/// object's tile, the objects the transaction removes (the object itself
+/// among them) excepted.
+fn dependents(
+    world: &World,
+    removed: &[&Object],
+    plane: &str,
+    layer: i32,
+    at: [i64; 2],
+) -> Vec<String> {
     let mut names = Vec::new();
     if let Some(home) = world.planes().get(plane) {
         for (id, anchor) in &home.anchors {
@@ -228,7 +257,7 @@ fn dependents(world: &World, own: &Object, plane: &str, layer: i32, at: [i64; 2]
                 let Some(portal) = &object.portal else {
                     continue;
                 };
-                if std::ptr::eq(object, own) {
+                if removed.iter().any(|gone| std::ptr::eq(*gone, object)) {
                     continue;
                 }
                 let target = match portal {
