@@ -739,9 +739,10 @@ in this order:
 
 1. checks the cliff's own input: `from` and `to` two different tiles
    (input.invalid) at most 4,096 apart along x and along y, `radius` at
-   most 8 (input.budget) and at least 1 (input.invalid: with 0 the covered
-   cells are the line's own, which along an axis or at 45° all lie on it,
-   so no shelf is drawn), `top` and `bottom` each at most 1,024 either way
+   most 8 (input.budget) and at least 1 (input.invalid: with 0 there are no
+   shelves, only the line's own cells, which along an axis or at 45° are
+   all `top` and on other lines form a one-cell staircase that drops across
+   the line only at scattered side edges), `top` and `bottom` each at most 1,024 either way
    (input.budget), and `top` above `bottom` (input.invalid);
 2. refuses without the range, and for a height the range does not hold
    (grant.missing, naming the height and the range; both before the view);
@@ -796,8 +797,10 @@ only for a line along x or y that crosses the border at a right angle. On
 any other line each cliff's cells end on a line square to it, which meets
 the border at an angle, so tiles near the border within the radius are
 covered by neither (from (0, 0) to (15, 15) and then (16, 16) to (31, 31),
-radius 1, leave (15, 16) and (16, 15) at their ground heights); they need a
-fill-in, such as a short cliff in each window that reaches the border. At a turn the tiles both cover
+radius 1, leave (15, 16) and (16, 15) at their ground heights). No cliff on
+that line from either window can cover them, so they must be set with
+another height tool, such as Flatten; how the desktop handles this is left
+to its Cliff tool. At a turn the tiles both cover
 take the second cliff's side, so within the radius of the joint the edge
 jogs: the first line's tiles on the second's low side drop.
 

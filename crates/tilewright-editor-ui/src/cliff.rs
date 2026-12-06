@@ -77,9 +77,10 @@ impl Side {
 }
 
 /// A cliff as recorded: its two points, the corridor radius around the
-/// line between them (from 1 to [`corridor::MAXIMUM_RADIUS`]: with 0 the
-/// covered cells are the line's own, which lie on it or touch it only at
-/// corners, so no shelf is drawn on either side), the side that drops,
+/// line between them (from 1 to [`corridor::MAXIMUM_RADIUS`]: with 0 there
+/// are no shelves, only the line's own cells, which along an axis or at
+/// 45° are all `top` and on other lines form a one-cell staircase that
+/// drops across the line only at scattered side edges), the side that drops,
 /// and the heights of its two shelves.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Cliff {
@@ -150,9 +151,10 @@ pub fn check(cliff: &Cliff) -> Result<Axis, SessionError> {
     })?;
     corridor::check_radius(cliff.radius)?;
     if cliff.radius == 0 {
-        // Radius 0 covers only the line's own cells: along an axis or at
-        // 45° every one lies on the line (top), and on other lines they
-        // touch across it only at corners, so no shelf is drawn.
+        // Radius 0 draws no shelves, only the line's own cells: along an
+        // axis or at 45° every one lies on the line (top), and on other
+        // lines they form a one-cell staircase that drops across the line
+        // only at scattered side edges.
         return Err(refuse(
             RefusalCode::InputInvalid,
             "a cliff needs a radius of at least 1 so both shelves are drawn",

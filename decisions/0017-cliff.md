@@ -46,11 +46,13 @@ the width, as for a ramp, but from 1 to 8 (see "Radius 0 is refused"). `drop` is
 
 ### Radius 0 is refused
 
-With radius 0 the covered cells would be the line's own Bresenham cells.
-Along an axis or at 45° every one of them lies exactly on the line, so all
-would become `top`: a ridge, not a cliff. On other lines they meet the
-line's other side only at corners or along it, so no shelf would be drawn
-across it. A cliff therefore needs a radius of at least 1, and radius 0 is
+With radius 0 there would be no shelves, only the line's own Bresenham
+cells. Along an axis or at 45° every one of them lies exactly on the line,
+so all would become `top`: a ridge, not a cliff. On other lines they form
+a one-cell staircase that drops across the line only at scattered side
+edges: on the golden line from (1, 1) to (9, 4), the side neighbours
+(3, 2) and (4, 2) lie at `cross` +2 and −1 and drop fully, but the
+staircase has no shelf on either side of the line. A cliff therefore needs a radius of at least 1, and radius 0 is
 refused with input.invalid ("a cliff needs a radius of at least 1 so both
 shelves are drawn"), after the radius's upper bound and before the
 heights. The MCP schema gives `radius` a minimum of 1, and the Action JSON
@@ -140,9 +142,13 @@ together with a picture of every height of a radius-1 cliff from (1, 1) to
   the border within the radius lie in neither slab and keep their ground
   heights. For example, in the window [0, 0, 16, 32] a cliff from (0, 0)
   to (15, 15) and in [16, 0, 16, 32] one from (16, 16) to (31, 31), both
-  radius 1, leave (15, 16) and (16, 15) uncovered; a test pins this. Such
-  a join needs a fill-in, for example a short cliff in each window, on the
-  same line with the same shelves, that reaches the border.
+  radius 1, leave (15, 16) and (16, 15) uncovered; a test pins this. No
+  cliff on that line can cover them from either window: a cliff whose
+  points lie in the west window covers only tiles at or before (15, 15)
+  along the axis, and (15, 16) lies half a step past it (the same holds
+  for (16, 15) in the east window). Those tiles keep their ground height
+  and must be set with another height tool, such as Flatten. How the
+  desktop's Cliff tool handles this is left to pull request 6.
 - **At a turn it is not exact.** The tiles both cliffs cover take the
   second cliff's side. Near the joint, within the radius, a tile on the
   first cliff's line (top) can lie on the second cliff's low side, so the

@@ -641,8 +641,9 @@ fn a_diagonal_cliff_continued_into_the_next_window_leaves_a_gap() {
     // From (0, 0) to (15, 15) in the window [0, 0, 16, 32], then from
     // (16, 16) to (31, 31) in [16, 0, 16, 32], both radius 1. Each slab
     // ends on a diagonal through its end, so (15, 16) and (16, 15), beside
-    // the border, lie in neither and keep their ground heights: the join
-    // needs a fill-in, as the ADR says.
+    // the border, lie in neither and keep their ground heights. No cliff
+    // on that line from either window can cover them; another height tool
+    // must set them, as the ADR says.
     let (dir, session) = fixture_with(|root| view(root, [0, 0, 16, 32]));
     let first = cliff_of([0, 0], [15, 15], 1, Side::Right, (9, -9));
     let west: BTreeMap<[i64; 2], i32> = plan(&session, first)
@@ -996,9 +997,10 @@ fn at_a_turn_the_second_cliff_takes_the_corner() {
 
 #[test]
 fn radius_zero_is_refused_because_it_draws_no_shelf() {
-    // With radius 0 the covered cells are the line's own. Along an axis or
-    // at 45° every one lies on the line, so all would become top: a ridge,
-    // not a cliff. On other lines they touch across it only at corners.
+    // With radius 0 there are no shelves, only the line's own cells. Along
+    // an axis or at 45° every one lies on the line, so all would become
+    // top: a ridge, not a cliff. On other lines they form a one-cell
+    // staircase that drops across the line only at scattered side edges.
     // Refused, through the dispatch and the preview alike, before the
     // grant, the step and the view are read.
     let (_dir, mut session) = fixture_with(|root| movement(root, 99));
