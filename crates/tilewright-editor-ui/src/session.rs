@@ -220,6 +220,33 @@ pub enum Action {
         check_walkable: bool,
         expected: [u8; 32],
     },
+    /// A cliff: two flat shelves at `top` and `bottom` on either side of
+    /// the straight line from plane tile `from` to `to`, both tiles of the
+    /// active view, over the corridor of `radius` around that line, in one
+    /// `terrain.set` on the grid `height` ([`crate::cliff::plan`]). The
+    /// cells are a ramp's with the same points and radius: the corridor
+    /// ([`crate::corridor::corridor`]) clipped to the view and to the cells
+    /// between the two ends, leaving out cells of chunks that do not exist.
+    /// Cells on the `drop` side of the line ([`crate::cliff::Side`], seen
+    /// from `from` looking toward `to` with plane y growing downward)
+    /// become `bottom`; the others, those on the line included, become
+    /// `top`; cells already at their height are left out, and every other
+    /// cell expects its committed height. Needs `editing.heights` holding
+    /// both heights, which are recorded, never sampled, with `top` above
+    /// `bottom`. A cliff has no `walkable` or `check_walkable`: with the
+    /// profile's movement limits, a drop of at most `max_step` is refused
+    /// as a step.
+    CliffHeights {
+        plane: String,
+        layer: i32,
+        from: [i64; 2],
+        to: [i64; 2],
+        radius: u16,
+        drop: crate::cliff::Side,
+        top: i32,
+        bottom: i32,
+        expected: [u8; 32],
+    },
     /// One zone brush gesture: every covered cell of the active view gets
     /// `zone`, or is emptied (`None`, the plane's default zone), in one
     /// `terrain.set` on the grid `zone`. Needs `editing.zones.paint`.
@@ -1151,6 +1178,33 @@ impl Session {
             check_walkable,
         )
     }
+    /// The cells a cliff would change if it were dispatched now, each with
+    /// its height before and after: exactly the cells of the `terrain.set`
+    /// that dispatching its [`Action::CliffHeights`] would prepare, in the
+    /// same order, computed by the same code ([`crate::cliff::plan`]). It
+    /// reads only the committed World in memory and prepares nothing. An
+    /// error means the dispatch would be refused too, including a cliff
+    /// that changes no cell, a step, a stale `expected` and a view outside
+    /// the edit area.
+    ///
+    /// # Errors
+    /// As a dispatch of the cliff would refuse it before publication.
+    pub fn cliff_changes(
+        &self,
+        plane: &str,
+        layer: i32,
+        cliff: &crate::cliff::Cliff,
+        expected: [u8; 32],
+    ) -> Result<Vec<crate::sculpt::HeightChange>, SessionError> {
+        self.previewable(expected)?;
+        crate::cliff::plan(
+            self.history.document().world(),
+            &self.catalog,
+            plane,
+            layer,
+            cliff,
+        )
+    }
     /// The cells of one scatter stroke that its `terrain.set` changes, each
     /// with its committed value and the value [`crate::scatter::value`]
     /// draws for it, in stroke order. Dispatch of [`Action::ScatterTerrain`]
@@ -2066,6 +2120,41 @@ impl Session {
                     &json!({"op":"terrain.set","plane":plane,"layer":layer,"grid":"height","cells":cells}),
                 )
             }
+            Action::CliffHeights {
+                plane,
+                layer,
+                from,
+                to,
+                radius,
+                drop,
+                top,
+                bottom,
+                expected,
+            } => {
+                let cliff = crate::cliff::Cliff {
+                    from,
+                    to,
+                    radius,
+                    drop,
+                    top,
+                    bottom,
+                };
+                let cells: Vec<Value> = crate::cliff::plan(
+                    self.history.document().world(),
+                    &self.catalog,
+                    &plane,
+                    layer,
+                    &cliff,
+                )?
+                .into_iter()
+                .map(|(at, before, after)| json!({"at":at,"value":after,"expect":before}))
+                .collect();
+                // One cliff, one operation, as for a ramp.
+                self.prepare(
+                    expected,
+                    &json!({"op":"terrain.set","plane":plane,"layer":layer,"grid":"height","cells":cells}),
+                )
+            }
             Action::PaintZones {
                 plane,
                 layer,
@@ -2388,6 +2477,7 @@ fn is_edit(action: &Action) -> bool {
         | Action::FlattenHeights { .. }
         | Action::SmoothHeights { .. }
         | Action::RampHeights { .. }
+        | Action::CliffHeights { .. }
         | Action::PaintZones { .. }
         | Action::Remove { .. }
         | Action::Place { .. }

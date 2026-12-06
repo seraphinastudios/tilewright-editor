@@ -88,6 +88,9 @@ pub mod limits {
     /// The largest ramp `from_height` or `to_height` either way: the
     /// engine's own bound.
     pub const RAMP_HEIGHT: i32 = tilewright_editor_ui::ramp::MAXIMUM_RAMP_HEIGHT;
+    /// The largest cliff `top` or `bottom` either way: the engine's own
+    /// bound. A cliff's `radius` and points share the ramp's bounds.
+    pub const CLIFF_HEIGHT: i32 = tilewright_editor_ui::cliff::MAXIMUM_CLIFF_HEIGHT;
     /// The only smooth `kernel` version: the engine's own.
     pub const SMOOTH_KERNEL: u32 = tilewright_editor_ui::sculpt::SMOOTH_KERNEL;
     /// Most bytes of a field value, encoded, and its deepest nesting: the
@@ -263,6 +266,30 @@ pub fn encode_action(action: &Action) -> Result<Value, ActionError> {
                 "expected": hex(expected)});
             true_member(value, "check_walkable", *check_walkable)
         }
+        Action::CliffHeights {
+            plane,
+            layer,
+            from,
+            to,
+            radius,
+            drop,
+            top,
+            bottom,
+            expected,
+        } => {
+            // In the decoder's order: the radius and heights, then the
+            // points, then the order of the heights; the plane and
+            // coordinates are checked after.
+            let radius = cliff_radius(i64::from(*radius))?;
+            let top_height = cliff_height(i64::from(*top))?;
+            let bottom_height = cliff_height(i64::from(*bottom))?;
+            cliff_points(*from, *to)?;
+            cliff_order(top_height, bottom_height)?;
+            json!({"kind": "cliff_heights", "plane": text(plane)?, "layer": layer,
+                "from": [integer(from[0])?, integer(from[1])?], "to": [integer(to[0])?, integer(to[1])?],
+                "radius": radius, "drop": drop.name(), "top": top_height, "bottom": bottom_height,
+                "expected": hex(expected)})
+        }
         Action::PaintZones {
             plane,
             layer,
@@ -406,6 +433,9 @@ pub fn decode_action(value: &jsonc::Value) -> Result<Action, ActionError> {
             "from_height",
             "to_height",
         ],
+        "cliff_heights" => &[
+            "plane", "layer", "from", "to", "radius", "drop", "top", "bottom",
+        ],
         "paint_zones" => &["plane", "layer", "cells", "zone"],
         "remove" => &["uid"],
         "place" => &["plane", "layer", "x", "y", "proto"],
@@ -545,6 +575,29 @@ pub fn decode_action(value: &jsonc::Value) -> Result<Action, ActionError> {
                 from_height: ramp.from_height,
                 to_height: ramp.to_height,
                 check_walkable,
+                expected,
+            }
+        }
+        "cliff_heights" => {
+            let plane = fields.text("plane")?;
+            let layer = fields.layer("layer")?;
+            let from = cell(fields.get("from"))?;
+            let to = cell(fields.get("to"))?;
+            let radius = cliff_radius(fields.integer("radius")?)?;
+            let drop = cliff_side(fields.get("drop"))?;
+            let top = cliff_height(fields.integer("top")?)?;
+            let bottom = cliff_height(fields.integer("bottom")?)?;
+            cliff_points(from, to)?;
+            cliff_order(top, bottom)?;
+            Action::CliffHeights {
+                plane,
+                layer,
+                from,
+                to,
+                radius,
+                drop,
+                top,
+                bottom,
                 expected,
             }
         }
@@ -868,6 +921,63 @@ fn ramp_height(height: i64) -> Result<i32, ActionError> {
         .ok()
         .filter(|height| tilewright_editor_ui::ramp::check_height(*height).is_ok())
         .ok_or_else(|| invalid("a ramp end height is an integer from -1024 to 1024"))
+}
+/// A cliff's corridor radius: an integer from 1 to
+/// [`limits::RAMP_RADIUS`], the engine's rule (radius 0 draws no shelf).
+fn cliff_radius(radius: i64) -> Result<u16, ActionError> {
+    u16::try_from(radius)
+        .ok()
+        .filter(|radius| {
+            *radius >= 1 && tilewright_editor_ui::corridor::check_radius(*radius).is_ok()
+        })
+        .ok_or_else(|| {
+            invalid(format!(
+                "a cliff radius is an integer from 1 to {}",
+                limits::RAMP_RADIUS
+            ))
+        })
+}
+/// A cliff's `drop`: the string `"left"` or `"right"`
+/// ([`tilewright_editor_ui::cliff::Side`]).
+fn cliff_side(value: &jsonc::Value) -> Result<tilewright_editor_ui::cliff::Side, ActionError> {
+    value
+        .as_str()
+        .and_then(tilewright_editor_ui::cliff::Side::named)
+        .ok_or_else(|| invalid("a cliff drop is \"left\" or \"right\""))
+}
+/// A cliff's `top` or `bottom`: an integer at most
+/// [`limits::CLIFF_HEIGHT`] either way, the engine's rule. Whether the
+/// catalog's range holds it is the engine's question.
+fn cliff_height(height: i64) -> Result<i32, ActionError> {
+    i32::try_from(height)
+        .ok()
+        .filter(|height| tilewright_editor_ui::cliff::check_height(*height).is_ok())
+        .ok_or_else(|| invalid("a cliff top or bottom is an integer from -1024 to 1024"))
+}
+/// The engine's rule for a cliff's points (part of
+/// [`tilewright_editor_ui::cliff::check`]): two different cells at most
+/// [`limits::RAMP_STEPS`] steps apart.
+fn cliff_points(from: [i64; 2], to: [i64; 2]) -> Result<(), ActionError> {
+    if from == to {
+        return Err(invalid("a cliff's from and to are two different cells"));
+    }
+    if tilewright_editor_ui::corridor::steps(from, to) > u128::from(limits::RAMP_STEPS) {
+        return Err(invalid(format!(
+            "a cliff's from and to are at most {} cells apart along x and along y",
+            limits::RAMP_STEPS
+        )));
+    }
+    Ok(())
+}
+/// The engine's rule for a cliff's heights: `top` above `bottom`. A cliff
+/// whose top is not above its bottom is not one the engine could record.
+fn cliff_order(top: i32, bottom: i32) -> Result<(), ActionError> {
+    if top <= bottom {
+        return Err(invalid(format!(
+            "a cliff's top is above its bottom: top {top} is not above bottom {bottom}"
+        )));
+    }
+    Ok(())
 }
 /// A smooth's kernel version: [`limits::SMOOTH_KERNEL`], the only one this
 /// editor knows. Another version is a rule this editor cannot apply or

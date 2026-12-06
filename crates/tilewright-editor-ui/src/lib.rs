@@ -149,6 +149,7 @@ pub mod anchors;
 pub mod brush;
 mod by_terrain;
 pub mod capture;
+pub mod cliff;
 pub mod corridor;
 mod erase;
 pub mod favourites;
