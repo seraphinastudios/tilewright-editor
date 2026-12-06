@@ -833,7 +833,8 @@ fn model(model: &'static str, draw: &'static str) -> impl FnOnce(&Path) {
             .filter(|&p| {
                 (inside || p != 0)
                     && match model {
-                        "corners" => p < 16,
+                        "none" => p == 0,
+                        "sides" | "corners" => p < 16,
                         _ => blob_produces(inside, p),
                     }
             })
@@ -868,10 +869,11 @@ fn model(model: &'static str, draw: &'static str) -> impl FnOnce(&Path) {
 }
 
 #[test]
-fn corner_and_blob_models_resolve_as_the_written_edit_does() {
+fn every_model_resolves_as_the_written_edit_does() {
     // Edits at chunk corners and boundaries, along diagonals, into a
-    // missing chunk, and an erase: the changed tiles reach the diagonal
-    // neighbours, never further.
+    // missing chunk, and an erase, for every model (`none` draws inside
+    // only): the changed tiles never reach past the one-tile ring, and with
+    // corners and blob they reach the diagonal neighbours.
     let edits: [(&[[i64; 2]], Option<&str>); 7] = [
         (&[[0, 0]], Some("sand")),
         (&[[-1, 0]], Some("sand")),
@@ -882,6 +884,9 @@ fn corner_and_blob_models_resolve_as_the_written_edit_does() {
         (&[[-1, 5], [0, 4]], Some("sand")),
     ];
     for (name, draw) in [
+        ("none", "inside"),
+        ("sides", "inside"),
+        ("sides", "outside"),
         ("corners", "inside"),
         ("corners", "outside"),
         ("blob", "inside"),
@@ -904,9 +909,12 @@ fn corner_and_blob_models_resolve_as_the_written_edit_does() {
                     .all(|&[x, y]| (change.at[0] - x).abs() == 1 && (change.at[1] - y).abs() == 1);
             }
         }
-        assert!(
-            diagonal,
-            "{name} {draw}: some change only diagonal to the edit"
-        );
+        // Only corners and blob read the diagonal neighbours.
+        if name == "corners" || name == "blob" {
+            assert!(
+                diagonal,
+                "{name} {draw}: some change only diagonal to the edit"
+            );
+        }
     }
 }

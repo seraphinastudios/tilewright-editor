@@ -795,7 +795,8 @@ tiles inside the view are resolved, and the two results are compared there.
 The overrides are judged by resolving those chunks once more with their
 stored tiles left out. Only the grids transitions draw into hold overrides:
 a tile on another ground grid (a hand-placed decoration) is never marked.
-Every model (`sides`, `corners`, `blob`, `none`, inside and outside) reads
+Every model (`none`, which draws inside only, and `sides`, `corners` and
+`blob`, inside and outside) reads
 only a tile's eight neighbours, which the tests check at chunk corners and
 along diagonals. The ghosts are compiled by the shared renderer from
 the prototypes' ready art with the frame's own camera, height field and

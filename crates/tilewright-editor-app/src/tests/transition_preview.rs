@@ -479,8 +479,9 @@ fn longer_status_words_never_leave_a_false_status_line() {
     // with its words, the frame falls to the bare one, and the status line
     // and the evidence say so, not that the tiles are marked.
     laid_out(&mut app, (false, false));
-    app.frame_limits.maximum_quads = marks_plain + reserved;
-    crate::prototype::workspace_presentation(&mut app).unwrap();
+    let limit = marks_plain + reserved;
+    app.frame_limits.maximum_quads = limit;
+    let shown = crate::prototype::workspace_presentation(&mut app).unwrap();
     assert!(app.preview_omitted);
     assert!(!app.transitions.ghosts_omitted);
     let status = app.status_label();
@@ -489,8 +490,16 @@ fn longer_status_words_never_leave_a_false_status_line() {
     let record = app.transition_frame().unwrap();
     assert_eq!(record["shown"], "none");
     assert_eq!(record["reason"], "scene limits");
+    // The presented frame itself is the bare one laid out with that line,
+    // not one whose status line still says the tiles are marked.
+    let (bare, _, laid) = laid_out(&mut app, (true, false));
+    assert_eq!(laid, status);
+    let bare = bare.last().unwrap().0.scene.quads().to_vec();
+    assert_eq!(shown.scene.quads(), bare.as_slice());
     // The next frame at the same limit is the same: the line is stable.
-    crate::prototype::workspace_presentation(&mut app).unwrap();
+    app.frame_limits.maximum_quads = limit;
+    let again = crate::prototype::workspace_presentation(&mut app).unwrap();
     assert!(app.preview_omitted);
     assert_eq!(app.status_label(), status);
+    assert_eq!(again.scene.quads(), bare.as_slice());
 }
