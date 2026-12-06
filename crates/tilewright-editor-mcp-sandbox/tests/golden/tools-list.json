@@ -913,9 +913,9 @@
                     },
                     "radius": {
                       "type": "integer",
-                      "minimum": 0,
+                      "minimum": 1,
                       "maximum": 8,
-                      "description": "The cliff's corridor: the square of 2 * radius + 1 tiles on a side centred on every tile of the straight tile line from from to to (0 is the line alone), clipped to the catalog's active view: tiles outside it are never written. Only its tiles between the two ends are set: with s the dot product of (tile - from) and (to - from) and L2 the squared distance from from to to, the tiles with 0 <= s <= L2, the same tiles a ramp with these points and radius sets. Corridor tiles past either end are left unchanged, so a cliff continued straight on from another one's end joins it exactly. Tiles of map chunks that do not exist are left out. A corridor of more than 4096 tiles is refused whole, never cut short."
+                      "description": "The cliff's corridor: the square of 2 * radius + 1 tiles on a side centred on every tile of the straight tile line from from to to, clipped to the catalog's active view: tiles outside it are never written. Only its tiles between the two ends are set: with s the dot product of (tile - from) and (to - from) and L2 the squared distance from from to to, the tiles with 0 <= s <= L2, the same tiles a ramp with these points and radius sets. Corridor tiles past either end are left unchanged, so a cliff continued straight on from another one's end joins it exactly. Tiles of map chunks that do not exist are left out. A corridor of more than 4096 tiles is refused whole, never cut short. At least 1: with 0 the tiles would be the line's own, which lie on it or touch across it only at corners, so no shelf would be drawn."
                     },
                     "drop": {
                       "enum": [

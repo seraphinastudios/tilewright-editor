@@ -240,8 +240,9 @@ the ends would have to be, and a ramp whose tiles touch only at their
 corners (radius 0 on a line not along x or y, which has no side edge to
 check), and never changes a height to pass (it is not
 the clamp, and a ramp has no `walkable`); it is refused with
-target.unsupported when the profile has no `movement`; `from`, `to` and
-`radius` of `cliff_heights` are as for a ramp, `drop` is `"left"` or
+target.unsupported when the profile has no `movement`; `from` and `to` of
+`cliff_heights` are as for a ramp, `radius` is an integer from 1 to 8 (with
+0 no shelf would be drawn), `drop` is `"left"` or
 `"right"`, and `top` and `bottom` are integers from -1,024 to 1,024 that the
 range must hold, `top` above `bottom`: the cliff sets the same tiles a ramp
 would, those on the `drop` side of the line (seen from `from` looking

@@ -10,6 +10,7 @@
 //! The rule is part of what a recorded `cliff_heights` step means, so it is
 //! frozen here for that kind. With the catalog's `editing.heights` range:
 //!
+//! - the radius is at least 1, so both shelves are drawn;
 //! - the cells are those of a ramp with the same points and radius: the
 //!   corridor of the two points with the recorded radius, clipped to the
 //!   active view ([`corridor::corridor`]), that lie between the two ends
@@ -76,9 +77,10 @@ impl Side {
 }
 
 /// A cliff as recorded: its two points, the corridor radius around the
-/// line between them (0 is one cell wide, at most
-/// [`corridor::MAXIMUM_RADIUS`]), the side that drops, and the heights of
-/// its two shelves.
+/// line between them (from 1 to [`corridor::MAXIMUM_RADIUS`]: with 0 the
+/// covered cells are the line's own, which lie on it or touch it only at
+/// corners, so no shelf is drawn on either side), the side that drops,
+/// and the heights of its two shelves.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Cliff {
     pub from: [i64; 2],
@@ -125,13 +127,15 @@ pub fn check_height(height: i32) -> Result<(), SessionError> {
 }
 
 /// The cliff's own input rules, which need no World: two different points
-/// at most [`corridor::MAXIMUM_SEGMENT`] steps apart, a radius at most
+/// at most [`corridor::MAXIMUM_SEGMENT`] steps apart, a radius from 1 to
 /// [`corridor::MAXIMUM_RADIUS`], two heights within
 /// [`MAXIMUM_CLIFF_HEIGHT`], and `top` above `bottom`. Its axis on success.
 ///
 /// # Errors
 /// In this order: [`RefusalCode::InputInvalid`] for one point twice;
-/// [`RefusalCode::InputBudget`] past any bound;
+/// [`RefusalCode::InputBudget`] for a line or radius past its bound;
+/// [`RefusalCode::InputInvalid`] for radius 0;
+/// [`RefusalCode::InputBudget`] for a height past its bound;
 /// [`RefusalCode::InputInvalid`] when `top` is not above `bottom`.
 pub fn check(cliff: &Cliff) -> Result<Axis, SessionError> {
     let axis = Axis::new(cliff.from, cliff.to).map_err(|error| {
@@ -145,6 +149,15 @@ pub fn check(cliff: &Cliff) -> Result<Axis, SessionError> {
         }
     })?;
     corridor::check_radius(cliff.radius)?;
+    if cliff.radius == 0 {
+        // Radius 0 covers only the line's own cells: along an axis or at
+        // 45° every one lies on the line (top), and on other lines they
+        // touch across it only at corners, so no shelf is drawn.
+        return Err(refuse(
+            RefusalCode::InputInvalid,
+            "a cliff needs a radius of at least 1 so both shelves are drawn",
+        ));
+    }
     check_height(cliff.top)?;
     check_height(cliff.bottom)?;
     if cliff.top <= cliff.bottom {

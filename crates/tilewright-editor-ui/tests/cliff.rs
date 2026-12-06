@@ -338,7 +338,7 @@ fn the_cliff_matches_the_reference_for_every_radius_and_direction() {
         ([5, 5], [6, 6]),
         ([4, 9], [12, 8]),
     ] {
-        for radius in 0..=8 {
+        for radius in 1..=8 {
             for drop in [Side::Left, Side::Right] {
                 let cliff = cliff_of(from, to, radius, drop, (9, -4));
                 let expected: Vec<HeightChange> = reference_cells(from, to, radius, bounds)
@@ -366,7 +366,7 @@ fn the_cliff_matches_the_reference_for_every_radius_and_direction() {
             }
         }
     }
-    assert_eq!(checked, 8 * 9 * 2);
+    assert_eq!(checked, 8 * 8 * 2);
 }
 
 #[test]
@@ -405,7 +405,7 @@ fn every_edge_across_the_line_drops_exactly_and_every_other_is_level() {
         ([12, 30], [13, 0]),
         ([8, 8], [9, 9]),
     ] {
-        for radius in 0..=8 {
+        for radius in 1..=8 {
             for drop in [Side::Left, Side::Right] {
                 let cliff = cliff_of(from, to, radius, drop, (13, -2));
                 let changed: BTreeMap<[i64; 2], i32> = plan(&session, cliff)
@@ -461,7 +461,7 @@ fn cells_outside_the_view_or_in_missing_chunks_are_left_out() {
     for (from, to) in [([-5, 29], [3, 31]), ([0, 29], [0, 34])] {
         let error = session
             .dry_run(
-                action(&session, cliff_of(from, to, 0, Side::Left, (1, 0))),
+                action(&session, cliff_of(from, to, 1, Side::Left, (1, 0))),
                 |_| (),
             )
             .unwrap_err();
@@ -474,14 +474,14 @@ fn cells_outside_the_view_or_in_missing_chunks_are_left_out() {
     // Only cells of missing chunks: nothing to change, and why.
     let error = session
         .dry_run(
-            action(&session, cliff_of([0, 32], [3, 33], 0, Side::Left, (4, 0))),
+            action(&session, cliff_of([0, 33], [3, 33], 1, Side::Left, (4, 0))),
             |_| (),
         )
         .unwrap_err();
     assert_eq!(error.code(), RefusalCode::ChangeNone);
     assert_eq!(
         error.message(),
-        "cliff changes no cell: 0 covered cells already at their cliff height, 4 in map chunks that do not exist (painting terrain there creates them)"
+        "cliff changes no cell: 0 covered cells already at their cliff height, 8 in map chunks that do not exist (painting terrain there creates them)"
     );
 }
 
@@ -608,10 +608,12 @@ fn a_continued_cliff_joins_the_previous_one_exactly() {
 }
 
 #[test]
-fn a_cliff_continued_into_the_next_window_joins_exactly() {
+fn a_cliff_along_x_continued_into_the_next_window_joins_exactly() {
     // Windows do not overlap: the next window's cliff starts on the tile
-    // beside the previous end, on the same line, with the same shelves.
-    // The edge across the window border is then exact too.
+    // beside the previous end, on the same line, with the same shelves. A
+    // line along x crosses the vertical border at a right angle, so each
+    // cliff's slab ends exactly at the border and every tile beside it is
+    // covered: the join is exact. (A diagonal leaves a gap; see below.)
     if !cfg!(target_os = "linux") {
         return;
     }
@@ -635,10 +637,47 @@ fn a_cliff_continued_into_the_next_window_joins_exactly() {
 }
 
 #[test]
-fn keep_walkable_nearby_leaves_the_cliff_intact() {
-    // ADR 0012's clamp holds the cells at a cliff's edge: a flatten with
-    // walkable across the cliff grades the shelves around the cells it
-    // holds and leaves every edge across the line at the full drop.
+fn a_diagonal_cliff_continued_into_the_next_window_leaves_a_gap() {
+    // From (0, 0) to (15, 15) in the window [0, 0, 16, 32], then from
+    // (16, 16) to (31, 31) in [16, 0, 16, 32], both radius 1. Each slab
+    // ends on a diagonal through its end, so (15, 16) and (16, 15), beside
+    // the border, lie in neither and keep their ground heights: the join
+    // needs a fill-in, as the ADR says.
+    let (dir, session) = fixture_with(|root| view(root, [0, 0, 16, 32]));
+    let first = cliff_of([0, 0], [15, 15], 1, Side::Right, (9, -9));
+    let west: BTreeMap<[i64; 2], i32> = plan(&session, first)
+        .unwrap()
+        .into_iter()
+        .map(|(at, _, after)| (at, after))
+        .collect();
+    view(dir.path(), [16, 0, 16, 32]);
+    let session = open(dir.path());
+    let second = cliff_of([16, 16], [31, 31], 1, Side::Right, (9, -9));
+    let east: BTreeMap<[i64; 2], i32> = plan(&session, second)
+        .unwrap()
+        .into_iter()
+        .map(|(at, _, after)| (at, after))
+        .collect();
+    for gap in [[15, 16], [16, 15]] {
+        assert!(
+            !west.contains_key(&gap) && !east.contains_key(&gap),
+            "{gap:?}"
+        );
+        assert!(!reference_cells([0, 0], [15, 15], 1, [0, 0, 16, 32]).contains(&gap));
+        assert!(!reference_cells([16, 16], [31, 31], 1, [16, 0, 16, 32]).contains(&gap));
+    }
+    // Their neighbours on the line are covered: the gap is just these.
+    assert_eq!(west.get(&[15, 15]), Some(&9));
+    assert_eq!(east.get(&[16, 16]), Some(&9));
+}
+
+#[test]
+fn a_walkable_flatten_in_a_narrow_band_keeps_the_cliff_beside_it() {
+    // A flatten with walkable in a band four tiles wide across a cliff: the
+    // unchanged cliff cells on both sides of the band anchor the clamp, so
+    // the cells at the cliff's edge are held and every edge across the line
+    // keeps the full drop. This is not true of every such edit; see
+    // `a_walkable_flatten_over_the_whole_cliff_grades_it_away`.
     if !cfg!(target_os = "linux") {
         return;
     }
@@ -705,7 +744,7 @@ fn the_grant_must_hold_both_heights_and_the_top_must_be_above_the_bottom() {
     ] {
         let error = session
             .dry_run(
-                action(&session, cliff_of([0, 0], [5, 0], 0, Side::Left, shelves)),
+                action(&session, cliff_of([0, 0], [5, 0], 1, Side::Left, shelves)),
                 |_| (),
             )
             .unwrap_err();
@@ -722,7 +761,7 @@ fn the_grant_must_hold_both_heights_and_the_top_must_be_above_the_bottom() {
     });
     let error = session
         .dry_run(
-            action(&session, cliff_of([0, 0], [500, 0], 0, Side::Left, (1, 0))),
+            action(&session, cliff_of([0, 0], [500, 0], 1, Side::Left, (1, 0))),
             |_| (),
         )
         .unwrap_err();
@@ -763,11 +802,11 @@ fn a_drop_within_max_step_is_refused_as_a_step_only_with_movement() {
     );
     // Checked after the range and before the view.
     assert_eq!(
-        plan(&session, cliff_of([0, 0], [100, 0], 0, Side::Left, (2, 0))),
+        plan(&session, cliff_of([0, 0], [100, 0], 1, Side::Left, (2, 0))),
         Err(RefusalCode::TargetUnsupported)
     );
     assert_eq!(
-        plan(&session, cliff_of([0, 0], [6, 0], 0, Side::Left, (20, 0))),
+        plan(&session, cliff_of([0, 0], [6, 0], 1, Side::Left, (20, 0))),
         Err(RefusalCode::GrantMissing)
     );
     // Without movement limits, any drop is a cliff.
@@ -843,12 +882,23 @@ fn refusals_carry_their_codes_and_messages_and_leave_nothing_prepared() {
             "a corridor radius is at most 8",
         ),
         (
+            cliff_of([0, 0], [4, 0], 0, Side::Left, (1, 0)),
+            RefusalCode::InputInvalid,
+            "a cliff needs a radius of at least 1 so both shelves are drawn",
+        ),
+        // The radius before the heights.
+        (
             cliff_of([0, 0], [4, 0], 0, Side::Left, (1025, 0)),
+            RefusalCode::InputInvalid,
+            "a cliff needs a radius of at least 1 so both shelves are drawn",
+        ),
+        (
+            cliff_of([0, 0], [4, 0], 1, Side::Left, (1025, 0)),
             RefusalCode::InputBudget,
             "a cliff top or bottom is a height from -1024 to 1024",
         ),
         (
-            cliff_of([0, 0], [4, 0], 0, Side::Left, (0, i32::MIN)),
+            cliff_of([0, 0], [4, 0], 1, Side::Left, (0, i32::MIN)),
             RefusalCode::InputBudget,
             "a cliff top or bottom is a height from -1024 to 1024",
         ),
@@ -858,7 +908,7 @@ fn refusals_carry_their_codes_and_messages_and_leave_nothing_prepared() {
             "the line from (0, 0) to (4097, 0) is longer than 4096 cells",
         ),
         (
-            cliff_of([0, 0], [32, 0], 0, Side::Left, (1, 0)),
+            cliff_of([0, 0], [32, 0], 1, Side::Left, (1, 0)),
             RefusalCode::ScopeOutsideView,
             "height editing is limited to the active view",
         ),
@@ -875,7 +925,7 @@ fn refusals_carry_their_codes_and_messages_and_leave_nothing_prepared() {
         assert!(session.history().pending().is_none());
     }
     // A stale revision, through the dispatch and the preview.
-    let mut stale = action(&session, cliff_of([0, 0], [4, 0], 0, Side::Left, (1, 0)));
+    let mut stale = action(&session, cliff_of([0, 0], [4, 0], 1, Side::Left, (1, 0)));
     if let Action::CliffHeights { expected, .. } = &mut stale {
         *expected = [9; 32];
     }
@@ -888,7 +938,7 @@ fn refusals_carry_their_codes_and_messages_and_leave_nothing_prepared() {
             .cliff_changes(
                 "main",
                 0,
-                &cliff_of([0, 0], [4, 0], 0, Side::Left, (1, 0)),
+                &cliff_of([0, 0], [4, 0], 1, Side::Left, (1, 0)),
                 [9; 32]
             )
             .unwrap_err()
@@ -941,5 +991,90 @@ fn at_a_turn_the_second_cliff_takes_the_corner() {
     assert_eq!((at(10, 9), at(11, 9)), (9, 9));
     for y in 10..=20 {
         assert_eq!((at(11, y), at(12, y)), (1, 9), "row {y}");
+    }
+}
+
+#[test]
+fn radius_zero_is_refused_because_it_draws_no_shelf() {
+    // With radius 0 the covered cells are the line's own. Along an axis or
+    // at 45° every one lies on the line, so all would become top: a ridge,
+    // not a cliff. On other lines they touch across it only at corners.
+    // Refused, through the dispatch and the preview alike, before the
+    // grant, the step and the view are read.
+    let (_dir, mut session) = fixture_with(|root| movement(root, 99));
+    for (from, to) in [
+        ([0, 5], [9, 5]),
+        ([2, 2], [9, 9]),
+        ([1, 1], [9, 4]),
+        ([0, 0], [0, 500]),
+    ] {
+        for drop in [Side::Left, Side::Right] {
+            let cliff = cliff_of(from, to, 0, drop, (40, 0));
+            let error = session
+                .dry_run(action(&session, cliff), |_| ())
+                .unwrap_err();
+            assert_eq!(
+                (error.code(), error.message()),
+                (
+                    RefusalCode::InputInvalid,
+                    "a cliff needs a radius of at least 1 so both shelves are drawn"
+                ),
+                "{cliff:?}"
+            );
+            let preview = session
+                .cliff_changes("main", 0, &cliff, revision(&session))
+                .unwrap_err();
+            assert_eq!(preview.message(), error.message());
+        }
+    }
+    // Radius 1 on the same lines draws both shelves.
+    let (_dir, session) = fixture_with(|root| set_heights(root, |_| 0));
+    for (from, to) in [([0, 5], [9, 5]), ([2, 2], [9, 9]), ([1, 1], [9, 4])] {
+        let changes = plan(&session, cliff_of(from, to, 1, Side::Right, (6, -6))).unwrap();
+        assert!(changes.iter().any(|&(_, _, after)| after == 6), "{from:?}");
+        assert!(changes.iter().any(|&(_, _, after)| after == -6), "{from:?}");
+    }
+}
+
+#[test]
+fn a_walkable_flatten_over_the_whole_cliff_grades_it_away() {
+    // The limit of the claim above (ADR 0017, "After a cliff"): the ADR
+    // 0012 clamp holds a cliff's edge only when unchanged tiles beside the
+    // edit anchor it or holding is the only way to meet the bounds. A
+    // flatten to 6 with walkable over every column of a cliff from 0 to 12
+    // under max_step 2 has no unchanged cliff cells beside it, and grades
+    // every edge across the line to level.
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    let (_dir, mut session) = fixture_with(|root| {
+        set_heights(root, |_| 0);
+        movement(root, 2);
+    });
+    let mut records = Records::default();
+    let cliff = cliff_of([0, 10], [31, 10], 3, Side::Right, (12, 0));
+    session
+        .dispatch(action(&session, cliff), &mut records)
+        .unwrap();
+    let band: Vec<[i64; 2]> = (0..32).flat_map(|x| (7..15).map(move |y| [x, y])).collect();
+    session
+        .dispatch(
+            Action::FlattenHeights {
+                plane: "main".into(),
+                layer: 0,
+                cells: band,
+                target: 6,
+                walkable: true,
+                expected: revision(&session),
+            },
+            &mut records,
+        )
+        .unwrap();
+    for x in 0..32 {
+        let (above, below) = (
+            height(session.world(), [x, 10]),
+            height(session.world(), [x, 11]),
+        );
+        assert_eq!(above, below, "column {x}: {above} over {below}");
     }
 }

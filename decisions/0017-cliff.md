@@ -37,12 +37,25 @@ desktop tool is pull request 6.
 expected }`, `cliff_heights` in the Action JSON form and the MCP `edit`
 tool (the 23rd kind). `from` and `to` are plane tiles of the active view,
 two different tiles at most 4,096 apart along x and along y. `radius` is
-the width, as for a ramp: 0 is the line alone, at most 8. `drop` is
+the width, as for a ramp, but from 1 to 8 (see "Radius 0 is refused"). `drop` is
 `"left"` or `"right"`. `top` and `bottom` are integers from -1,024 to
 1,024 that the granted range must hold, `top` above `bottom`. There is no
 `walkable` and no `check_walkable`.
 
 ## The rule (frozen for `cliff_heights`)
+
+### Radius 0 is refused
+
+With radius 0 the covered cells would be the line's own Bresenham cells.
+Along an axis or at 45° every one of them lies exactly on the line, so all
+would become `top`: a ridge, not a cliff. On other lines they meet the
+line's other side only at corners or along it, so no shelf would be drawn
+across it. A cliff therefore needs a radius of at least 1, and radius 0 is
+refused with input.invalid ("a cliff needs a radius of at least 1 so both
+shelves are drawn"), after the radius's upper bound and before the
+heights. The MCP schema gives `radius` a minimum of 1, and the Action JSON
+reader and writer refuse 0 with action.invalid ("a cliff radius is an
+integer from 1 to 8"). A ramp keeps radius 0.
 
 These are part of what a recorded cliff means; a different rule needs a
 new kind.
@@ -118,10 +131,18 @@ together with a picture of every height of a radius-1 cliff from (1, 1) to
   along an axis and along two diagonals.
 - **Across windows.** Windows do not overlap and an edit never crosses a
   window border ([ADR 0011](0011-view-window-and-edit-area.md)), so the
-  next window's cliff starts on the tile beside the previous end. On the
-  same line with the same shelves, the edge across the border is exact
-  too: both sides hold recorded heights, not sampled ones. A test checks
-  it.
+  next window's cliff starts on the tile beside the previous end. The join
+  is exact only for a line along x or y that crosses the border at a right
+  angle: each slab then ends exactly at the border, every tile beside it
+  is covered, and both sides hold recorded heights, not sampled ones. A
+  test checks it. On any other line each slab ends on a line square to the
+  cliff through its end, which meets the border at an angle, so tiles near
+  the border within the radius lie in neither slab and keep their ground
+  heights. For example, in the window [0, 0, 16, 32] a cliff from (0, 0)
+  to (15, 15) and in [16, 0, 16, 32] one from (16, 16) to (31, 31), both
+  radius 1, leave (15, 16) and (16, 15) uncovered; a test pins this. Such
+  a join needs a fill-in, for example a short cliff in each window, on the
+  same line with the same shelves, that reaches the border.
 - **At a turn it is not exact.** The tiles both cliffs cover take the
   second cliff's side. Near the joint, within the radius, a tile on the
   first cliff's line (top) can lie on the second cliff's low side, so the
@@ -159,16 +180,24 @@ The desktop's J toggle is left unchanged while Cliff is selected
 
 ## After a cliff: smoothing and flattening with J on
 
-The ADR 0012 clamp keeps cliffs: among cells it cannot bound, those at a
-steep edge of the committed ground are held at their height first, and two changed side
-neighbours whose clamped heights still differ by more than `max_step` are
-both held. So a later flatten or smooth with `walkable` near or across a
-cliff grades the shelves' outer edges toward the ground around them and
-leaves the cliff itself intact. A test flattens a band across a cliff of
-12 under a `max_step` of 2 with `walkable`, and every edge across the line
-still drops by 12. Without `walkable` the sculpt tools apply their own
-rules alone, so a smooth across a cliff smooths it away, as it would any
-other slope.
+The ADR 0012 clamp does not always keep a cliff. It holds the cells at a
+cliff's edge only when unchanged tiles beside the edit anchor them (the
+cliff's own cells left outside the edit bound the changed cells next to
+them), or when holding them is the only way to meet the bounds. Where that
+happens, a later flatten or smooth with `walkable` grades the shelves
+around the held cells and leaves those edges across the line at the full
+drop. A test flattens a band four tiles wide across a cliff of 12 under a
+`max_step` of 2 with `walkable`: the cliff's cells on both sides of the
+band stay unchanged, and every edge across the line still drops by 12.
+
+Where nothing anchors the edge, the clamp grades the cliff away like any
+other slope. A second test pins this limit: a cliff from (0, 10) to (31,
+10), radius 3, `top` 12 and `bottom` 0, on flat ground under a `max_step`
+of 2, then a flatten to 6 with `walkable` over every column of rows 7 to
+14. No cliff cell lies beside the edit, so every edge across the line ends
+level. The desktop should not tell people that J protects a cliff. Without
+`walkable` the sculpt tools apply their own rules alone, so a smooth
+across a cliff smooths it away too.
 
 ## Implementation decisions (this pull request, not the owner's)
 
@@ -184,9 +213,9 @@ them.
   into a height. No line, corridor or connectivity code is copied.
 - **No connectivity check.** The ramp refuses `check_walkable` on cells
   that touch only at corners, because its slope check needs side edges. A
-  cliff has no check, so radius 0 on a diagonal is drawn as a thin
-  staircase of top and bottom cells. The drop is still exact on every side
-  edge between two of its cells; a test checks every radius from 0 to 8.
+  cliff has no check; its radius of at least 1 always gives 4-connected
+  cells (ADR 0015). The drop is exact on every side edge between two of
+  its cells; a test checks every radius from 1 to 8.
 - **Wire form.** `from` and `to` are `[x, y]` pairs of World-range
   integers and `drop` a string. The reader checks, in member order, the
   points' form, the radius, the side, both heights' bounds, then that the
@@ -195,8 +224,9 @@ them.
   record such a cliff. The writer refuses the same values with the same
   messages, in the same order.
 - **Refusal order in the engine.** The cliff's own rules (input.invalid
-  for one tile twice; input.budget for the line, radius and heights;
-  input.invalid when `top` is not above `bottom`), the grant and both
+  for one tile twice; input.budget for the line and a radius past 8;
+  input.invalid for radius 0; input.budget for the heights; input.invalid
+  when `top` is not above `bottom`), the grant and both
   heights (grant.missing, naming the height and the range), the step
   (target.unsupported, after the range and before the view, where the
   ramp checks `movement`), both points in the active view

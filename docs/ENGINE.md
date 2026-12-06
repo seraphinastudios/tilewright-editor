@@ -632,10 +632,13 @@ A [ramp](#ramp) has no `walkable`: its shape is its meaning, so it is
 checked and refused instead of clamped (`check_walkable`,
 [ADR 0015](../decisions/0015-ramp.md)). A [cliff](#cliff) has neither:
 its drop is its meaning, and both would undo or refuse every cliff
-([ADR 0017](../decisions/0017-cliff.md)). Because the clamp holds the cells
-at a steep edge of the committed ground, a later flatten or smooth with
-`walkable` near or across a cliff grades the shelves around it and leaves
-every edge across the cliff's line at its full drop.
+([ADR 0017](../decisions/0017-cliff.md)). The clamp does not always keep a
+cliff: it holds the cells at a cliff's edge only when unchanged tiles
+beside the edit anchor them, or when holding them is the only way to meet
+the bounds. A flatten with `walkable` in a narrow band across a cliff,
+with the cliff's own cells unchanged on both sides of it, keeps the full
+drop; one over every column of a cliff, with nothing beside it to anchor
+the edge, grades the cliff away like any other slope.
 
 ## Ramp
 
@@ -736,8 +739,10 @@ in this order:
 
 1. checks the cliff's own input: `from` and `to` two different tiles
    (input.invalid) at most 4,096 apart along x and along y, `radius` at
-   most 8, `top` and `bottom` each at most 1,024 either way (input.budget),
-   and `top` above `bottom` (input.invalid);
+   most 8 (input.budget) and at least 1 (input.invalid: with 0 the covered
+   cells are the line's own, which along an axis or at 45° all lie on it,
+   so no shelf is drawn), `top` and `bottom` each at most 1,024 either way
+   (input.budget), and `top` above `bottom` (input.invalid);
 2. refuses without the range, and for a height the range does not hold
    (grant.missing, naming the height and the range; both before the view);
 3. when the profile has `movement`, refuses a drop (`top − bottom`) of at
@@ -762,7 +767,7 @@ in this order:
 
 | What | Rule (frozen for `cliff_heights`) |
 |---|---|
-| Cells | a ramp's: the corridor's cells with `0 ≤ (c − from)·d ≤ L²`, in the view and in chunks that exist |
+| Cells | a ramp's: the corridor's cells with `0 ≤ (c − from)·d ≤ L²`, in the view and in chunks that exist; radius 1 to 8 |
 | Side | `cross(c) = dx·(y − from_y) − dy·(x − from_x)`: `< 0` left, `> 0` right, with y growing downward |
 | Height | `bottom` on the `drop` side; `top` elsewhere, the line included |
 | Walkable | none: no `walkable`, no `check_walkable`; a drop of at most `max_step` is refused as a step |
@@ -786,8 +791,13 @@ A cliff continued straight on from another one's end, on the same line
 with the same `drop`, `top` and `bottom`, joins exactly: the side depends
 only on the line, so the two agree on the row across the joint, which the
 second leaves out as already at its height. Across a window border the
-next cliff starts on the tile beside the previous end, and on the same line
-the edge across the border is exact too. At a turn the tiles both cover
+next cliff starts on the tile beside the previous end. The join is exact
+only for a line along x or y that crosses the border at a right angle. On
+any other line each cliff's cells end on a line square to it, which meets
+the border at an angle, so tiles near the border within the radius are
+covered by neither (from (0, 0) to (15, 15) and then (16, 16) to (31, 31),
+radius 1, leave (15, 16) and (16, 15) at their ground heights); they need a
+fill-in, such as a short cliff in each window that reaches the border. At a turn the tiles both cover
 take the second cliff's side, so within the radius of the joint the edge
 jogs: the first line's tiles on the second's low side drop.
 

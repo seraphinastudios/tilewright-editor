@@ -212,7 +212,7 @@ fn every_edit_kind_round_trips_exactly_with_edge_values() {
             layer: i32::MAX,
             from: [0, 0],
             to: [1, 0],
-            radius: 0,
+            radius: 1,
             drop: Side::Right,
             top: 1,
             bottom: 0,
@@ -721,6 +721,7 @@ fn reading_refuses_every_other_form() {
         with(&cliff, "to", json!([4097, 4])),
         without(&cliff, "to"),
         with(&cliff, "radius", json!(9)),
+        with(&cliff, "radius", json!(0)),
         with(&cliff, "radius", json!(-1)),
         with(&cliff, "radius", json!(1.0)),
         with(&cliff, "radius", json!(null)),
@@ -1560,7 +1561,11 @@ fn a_cliff_has_one_form_and_names_each_fault() {
         ),
         (
             vec![("to", json!([0, 4])), ("radius", json!(9))],
-            "a cliff radius is an integer from 0 to 8",
+            "a cliff radius is an integer from 1 to 8",
+        ),
+        (
+            vec![("radius", json!(0)), ("top", json!(1025))],
+            "a cliff radius is an integer from 1 to 8",
         ),
         (
             vec![("drop", json!("up")), ("top", json!(1025))],
@@ -1587,7 +1592,7 @@ fn a_cliff_has_one_form_and_names_each_fault() {
         (
             [1, 1],
             [1, 1],
-            0,
+            1,
             1,
             0,
             "a cliff's from and to are two different cells",
@@ -1598,12 +1603,12 @@ fn a_cliff_has_one_form_and_names_each_fault() {
             9,
             1,
             0,
-            "a cliff radius is an integer from 0 to 8",
+            "a cliff radius is an integer from 1 to 8",
         ),
         (
             [1, 1],
             [1, 1],
-            0,
+            1,
             1025,
             0,
             "a cliff top or bottom is an integer from -1024 to 1024",
@@ -1611,7 +1616,7 @@ fn a_cliff_has_one_form_and_names_each_fault() {
         (
             [0, 0],
             [4097, 0],
-            0,
+            1,
             1,
             0,
             "a cliff's from and to are at most 4096 cells apart along x and along y",
@@ -1619,7 +1624,7 @@ fn a_cliff_has_one_form_and_names_each_fault() {
         (
             [1, 1],
             [1, 1],
-            0,
+            1,
             0,
             0,
             "a cliff's from and to are two different cells",
@@ -1627,10 +1632,18 @@ fn a_cliff_has_one_form_and_names_each_fault() {
         (
             [0, 0],
             [1, 0],
-            0,
+            1,
             0,
             0,
             "a cliff's top is above its bottom: top 0 is not above bottom 0",
+        ),
+        (
+            [1, 1],
+            [1, 1],
+            0,
+            1025,
+            0,
+            "a cliff radius is an integer from 1 to 8",
         ),
     ] {
         let bad = Action::CliffHeights {

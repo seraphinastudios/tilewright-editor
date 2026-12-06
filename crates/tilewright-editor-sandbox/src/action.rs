@@ -922,15 +922,17 @@ fn ramp_height(height: i64) -> Result<i32, ActionError> {
         .filter(|height| tilewright_editor_ui::ramp::check_height(*height).is_ok())
         .ok_or_else(|| invalid("a ramp end height is an integer from -1024 to 1024"))
 }
-/// A cliff's corridor radius: an integer from 0 to
-/// [`limits::RAMP_RADIUS`], the engine's corridor rule.
+/// A cliff's corridor radius: an integer from 1 to
+/// [`limits::RAMP_RADIUS`], the engine's rule (radius 0 draws no shelf).
 fn cliff_radius(radius: i64) -> Result<u16, ActionError> {
     u16::try_from(radius)
         .ok()
-        .filter(|radius| tilewright_editor_ui::corridor::check_radius(*radius).is_ok())
+        .filter(|radius| {
+            *radius >= 1 && tilewright_editor_ui::corridor::check_radius(*radius).is_ok()
+        })
         .ok_or_else(|| {
             invalid(format!(
-                "a cliff radius is an integer from 0 to {}",
+                "a cliff radius is an integer from 1 to {}",
                 limits::RAMP_RADIUS
             ))
         })

@@ -526,16 +526,16 @@ fn what_the_schema_cannot_express_the_server_still_refuses() {
         // A cliff whose two points are one tile, or more than 4,096 apart,
         // or whose top is not above its bottom.
         base(
-            json!({"kind": "cliff_heights", "plane": "main", "layer": 0, "from": [2, 2], "to": [2, 2], "radius": 0, "drop": "left", "top": 1, "bottom": 0}),
+            json!({"kind": "cliff_heights", "plane": "main", "layer": 0, "from": [2, 2], "to": [2, 2], "radius": 1, "drop": "left", "top": 1, "bottom": 0}),
         ),
         base(
-            json!({"kind": "cliff_heights", "plane": "main", "layer": 0, "from": [0, 0], "to": [4097, 0], "radius": 0, "drop": "left", "top": 1, "bottom": 0}),
+            json!({"kind": "cliff_heights", "plane": "main", "layer": 0, "from": [0, 0], "to": [4097, 0], "radius": 1, "drop": "left", "top": 1, "bottom": 0}),
         ),
         base(
-            json!({"kind": "cliff_heights", "plane": "main", "layer": 0, "from": [0, 0], "to": [3, 0], "radius": 0, "drop": "left", "top": 2, "bottom": 2}),
+            json!({"kind": "cliff_heights", "plane": "main", "layer": 0, "from": [0, 0], "to": [3, 0], "radius": 1, "drop": "left", "top": 2, "bottom": 2}),
         ),
         base(
-            json!({"kind": "cliff_heights", "plane": "main", "layer": 0, "from": [0, 0], "to": [3, 0], "radius": 0, "drop": "right", "top": -5, "bottom": 2}),
+            json!({"kind": "cliff_heights", "plane": "main", "layer": 0, "from": [0, 0], "to": [3, 0], "radius": 1, "drop": "right", "top": -5, "bottom": 2}),
         ),
         // A stamp's prototype of 4,096 characters but more bytes.
         base(

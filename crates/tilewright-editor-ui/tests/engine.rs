@@ -973,7 +973,7 @@ fn granted_refusals(expected: [u8; 32]) -> Vec<(Action, RefusalCode)> {
                 layer: 0,
                 from: [0, 0],
                 to: [0, 100],
-                radius: 0,
+                radius: 1,
                 drop: tilewright_editor_ui::cliff::Side::Left,
                 top: 2,
                 bottom: 0,

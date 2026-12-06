@@ -77,7 +77,7 @@ fn an_agent_draws_a_cliff_and_undoes_it() {
     // A drop of at most max_step 2 is a step.
     let step = client.edit(
         json!({"kind": "cliff_heights", "plane": "main", "layer": 0, "from": [0, 0], "to": [3, 0],
-        "radius": 0, "drop": "left", "top": 2, "bottom": 0}),
+        "radius": 1, "drop": "left", "top": 2, "bottom": 0}),
     );
     let refusal = step.refused("target.unsupported");
     assert!(
@@ -91,7 +91,7 @@ fn an_agent_draws_a_cliff_and_undoes_it() {
     // bottom, a side that is not one.
     let refused = |client: &mut common::Client<_>, changes: serde_json::Value, code: &str| {
         let mut action = json!({"kind": "cliff_heights", "plane": "main", "layer": 0, "from": [0, 0], "to": [3, 0],
-            "radius": 0, "drop": "left", "top": 6, "bottom": 0});
+            "radius": 1, "drop": "left", "top": 6, "bottom": 0});
         for (key, value) in changes.as_object().unwrap() {
             action[key] = value.clone();
         }
@@ -102,6 +102,7 @@ fn an_agent_draws_a_cliff_and_undoes_it() {
     refused(&mut client, json!({"to": [0, 0]}), "action.invalid");
     refused(&mut client, json!({"bottom": 6}), "action.invalid");
     refused(&mut client, json!({"drop": "down"}), "action.invalid");
+    refused(&mut client, json!({"radius": 0}), "action.invalid");
     // A cliff has neither walkable nor check_walkable, either value.
     for member in ["walkable", "check_walkable"] {
         for value in [true, false] {
@@ -122,7 +123,7 @@ fn without_movement_limits_any_drop_is_a_cliff() {
     let mut client = layout.open(None);
     client
         .edit(json!({"kind": "cliff_heights", "plane": "main", "layer": 0, "from": [0, 0], "to": [4, 0],
-            "radius": 0, "drop": "right", "top": 1, "bottom": 0}))
+            "radius": 1, "drop": "right", "top": 1, "bottom": 0}))
         .ok();
     assert_eq!(tile_height(&mut client, 2, 0), 1);
 }
