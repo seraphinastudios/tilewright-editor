@@ -1163,6 +1163,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "sdl3"
+version = "0.23.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d8c027bfc0fd205c8bde53b3f1d48d04fef9ed991c479909cc9b120d1d4f998f"
+dependencies = [
+ "bitflags",
+ "libc",
+ "sdl3-image-sys",
+ "sdl3-mixer-sys",
+ "sdl3-sys",
+ "sdl3-ttf-sys",
+]
+
+[[package]]
 name = "sdl3-image-src"
 version = "3.4.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1477,7 +1491,7 @@ version = "0.1.0"
 dependencies = [
  "png",
  "pollster",
- "sdl3",
+ "sdl3 0.23.0",
  "serde_json",
  "sha2",
  "tempfile",
@@ -1688,7 +1702,7 @@ version = "0.7.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ec8dab945da9288db94a68e0e9d7d1544caeb2d23b7123b2ec14ca73ff1097fe"
 dependencies = [
- "sdl3",
+ "sdl3 0.22.1",
  "tilewright-render-api",
  "tilewright-render-wgpu",
  "wgpu",
