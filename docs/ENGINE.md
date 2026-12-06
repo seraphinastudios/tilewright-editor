@@ -290,9 +290,10 @@ none. The rules are part of what a recorded step with the member means:
   `expect`.
 
 `ScatterTerrain`, and so a road painted with a scatter palette, does not
-take the member. The desktop does not set it yet; its toggle, on by default
-on the terrain layer, is terrain tools pull request 5. Over the Action JSON
-form and MCP it is opt-in ([docs/SANDBOX.md](SANDBOX.md)).
+take the member. The desktop sets it through its Match by terrain toggle
+(G), on by default on the terrain layer
+([OFFLINE-PROTOTYPE.md](OFFLINE-PROTOTYPE.md#matching-by-terrain)). Over
+the Action JSON form and MCP it is opt-in ([docs/SANDBOX.md](SANDBOX.md)).
 
 ## Scatter
 
