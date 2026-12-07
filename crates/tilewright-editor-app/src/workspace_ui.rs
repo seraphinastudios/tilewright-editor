@@ -106,6 +106,10 @@ pub enum Control {
     /// A row of Terrain mode's scatter palettes: the brush scatters this
     /// catalog palette (`editing.palettes`) instead of one terrain.
     ScatterPalette(String),
+    /// A row of Terrain mode's road styles, listed with the Road rule:
+    /// the Road rule draws this catalog road style (`editing.road_styles`)
+    /// as one `draw_road` instead of painting one terrain.
+    RoadStyle(String),
     /// A row of the Place palette: choose this prototype.
     PlacePalette(String),
     /// Place mode's Erase objects row: a press-drag then erases the

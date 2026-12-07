@@ -21,7 +21,7 @@ use tilewright_editor_recovery::{DurableRecovery, RecoveryLimits};
 use tilewright_editor_ui::brush::StrokeTarget;
 use tilewright_editor_ui::inspector::{self, SelectionSummary};
 use tilewright_editor_ui::line_stroke::{self, LineShape};
-use tilewright_editor_ui::road::{BuiltRoad, RoadGrade, RoadMemory};
+use tilewright_editor_ui::road::{BuiltRoad, RoadGrade, RoadMemory, StyledEnd};
 use tilewright_editor_ui::tools::{
     self, PortalStep, SculptTool, TerrainRule, ToolMode, ToolState, ZoneChoice,
 };
@@ -89,6 +89,8 @@ mod area_erase_view;
 mod capture_view;
 #[path = "favourites_view.rs"]
 mod favourites_view;
+#[path = "road_style_view.rs"]
+mod road_style_view;
 #[path = "transition_view.rs"]
 mod transition_view;
 type UiRows = Vec<(String, Option<Control>, bool, bool)>;
@@ -490,10 +492,14 @@ impl LinePreview {
 /// none), and the cells the engine's plan for that stroke changes (or its
 /// refusal). Computed from the same stroke [`ToolState::road_action`]
 /// finishes, so the preview is what Enter prepares.
+///
+/// With a road style chosen `styled` holds the styled road and its plan,
+/// `changes` the ground cells it paints, and `stroke` is unused.
 struct RoadPreview {
     points: Vec<[i64; 2]>,
     stroke: std::result::Result<tilewright_editor_ui::brush::Stroke, String>,
     changes: std::result::Result<Vec<[i64; 2]>, String>,
+    styled: Option<road_style_view::StyledPreview>,
 }
 
 /// What a click on the hovered cell would put down with the chosen stamp:
@@ -1942,9 +1948,22 @@ impl Application {
             .pick(self.view.frame_revision, x, y, true)
             .map_err(|error| error.to_string())?
             .ok_or(ROAD_OFF_VIEW)?;
-        self.tools
-            .add_road_point(self.session.catalog(), &cell, self.edit_paused()?)
-            .map_err(|error| error.to_string())?;
+        // A road begun on the end of the styled road just built continues
+        // it ([`StyledEnd`]).
+        let end = self
+            .roads
+            .styled_end(
+                self.session.history().document().revision(),
+                self.session.catalog().view(),
+            )
+            .cloned();
+        self.tools.add_road_point(
+            self.session.history().document().world(),
+            self.session.catalog(),
+            &cell,
+            self.edit_paused()?,
+            end.as_ref(),
+        )?;
         self.seed_road()?;
         self.notice = None;
         self.view_note = None;
@@ -1954,7 +1973,7 @@ impl Application {
 
     /// Draw the road's scatter seed when it scatters and has none yet.
     fn seed_road(&mut self) -> Result<()> {
-        if self.tools.road_needs_seed() {
+        if self.tools.road_needs_seed(self.session.catalog()) {
             let seed = self
                 .session
                 .draw_seed()
@@ -1970,24 +1989,24 @@ impl Application {
     /// the person can extend it, shorten it or drop it.
     fn finish_road(&mut self) -> Result<()> {
         self.refuse_while_paused()?;
-        let action = self
-            .tools
-            .road_action(
-                self.committed_world(),
-                self.session.catalog(),
-                self.session.history().document().revision(),
-                self.view.frame_revision,
-                self.edit_paused()?,
-            )
-            .map_err(|error| error.to_string())?;
+        let action = self.tools.road_action(
+            self.committed_world(),
+            self.session.catalog(),
+            self.session.history().document().revision(),
+            self.view.frame_revision,
+            self.edit_paused()?,
+        )?;
         // The road's cells are remembered for Grade road once this change
-        // is published ([`RoadMemory`]).
+        // is published ([`RoadMemory`]); a styled road's end, for a carve
+        // that continues it.
         if let Some(built) = self
             .tools
             .road()
             .and_then(|road| BuiltRoad::of(road, &action))
         {
             self.roads.stage(built);
+        } else if let Some(end) = StyledEnd::of(&action) {
+            self.roads.stage_styled(end);
         }
         let result = self.action(action);
         self.roads.unstage();
@@ -2064,6 +2083,17 @@ impl Application {
     /// What finishing the road would prepare now, or `None` without one.
     fn road_preview(&self) -> Option<RoadPreview> {
         let road = self.tools.road()?;
+        if let Some(styled) = self.styled_preview() {
+            return Some(RoadPreview {
+                points: road.points().to_vec(),
+                stroke: Err("a road style draws this road".into()),
+                changes: styled
+                    .plan
+                    .clone()
+                    .map(|plan| plan.map(|plan| plan.ground).unwrap_or_default()),
+                styled: Some(styled),
+            });
+        }
         let stroke = self
             .tools
             .road_stroke(
@@ -2084,6 +2114,7 @@ impl Application {
             points: road.points().to_vec(),
             stroke,
             changes,
+            styled: None,
         })
     }
 
@@ -2100,6 +2131,9 @@ impl Application {
         } else {
             format!("{count} points")
         };
+        if let Some(styled) = &preview.styled {
+            return Some(self.styled_status(styled, &points));
+        }
         let head = match &preview.stroke {
             Ok(stroke) => format!(
                 "Road {}{}: {points}, {} {}",
@@ -2144,6 +2178,11 @@ impl Application {
     /// points, the brush, what it covers and changes, or the refusal.
     fn road_frame(&self) -> Option<serde_json::Value> {
         let preview = self.road_preview()?;
+        if let Some(styled) = &preview.styled {
+            let mut record = serde_json::json!({"points": preview.points});
+            self.styled_frame(styled, &mut record);
+            return Some(record);
+        }
         let brush = self.tools.brush();
         let mut record = serde_json::json!({
             "points": preview.points,
@@ -2612,6 +2651,7 @@ impl Application {
                 }
             }
             self.scatter_rows(&mut rows, ready);
+            self.road_style_rows(&mut rows, ready);
             self.rule_rows(&mut rows);
             self.match_terrain_row(&mut rows);
             self.grade_rows(&mut rows);
@@ -2899,6 +2939,16 @@ impl Application {
             rows.push((WALKABLE_NOT_FOR_CLIFF_ROW.into(), None, false, false));
             return;
         }
+        // Nor for a road style without heights.
+        if self.walkable_not_for_style().is_some() {
+            rows.push((
+                road_style_view::WALKABLE_NOT_FOR_STYLE_ROW.into(),
+                None,
+                false,
+                false,
+            ));
+            return;
+        }
         if self.walkable_unavailable() {
             rows.push((WALKABLE_UNAVAILABLE_ROW.into(), None, false, false));
             return;
@@ -2940,6 +2990,9 @@ impl Application {
         }
         if self.cliff_chosen() {
             return Err(WALKABLE_NOT_FOR_CLIFF.into());
+        }
+        if let Some(reason) = self.walkable_not_for_style() {
+            return Err(reason);
         }
         if self.walkable_unavailable() {
             return Err(WALKABLE_UNAVAILABLE.into());
@@ -3938,16 +3991,24 @@ impl Application {
     }
 
     fn brush_rows(&self, rows: &mut UiRows) {
-        // Fill and replace use no brush: its rows stay, unavailable.
-        let brushing = !self.tools.filling();
+        // Fill and replace use no brush, and a road style draws its own
+        // width: the rows stay, unavailable.
+        let style = self.chosen_road_style();
+        let brushing = !self.tools.filling() && style.is_none();
         let brush = self.tools.brush();
         rows.push((
-            format!(
-                "Brush: {} {}x{}",
-                brush.shape.as_str(),
-                brush.diameter(),
-                brush.diameter()
-            ),
+            match style {
+                Some((name, style)) => {
+                    let width = u32::from(style.radius) * 2 + 1;
+                    format!("Brush: style {name}, square {width}x{width}")
+                }
+                None => format!(
+                    "Brush: {} {}x{}",
+                    brush.shape.as_str(),
+                    brush.diameter(),
+                    brush.diameter()
+                ),
+            },
             None,
             true,
             false,
@@ -5348,15 +5409,7 @@ impl Application {
             Control::Undo => self.action(Action::Undo),
             Control::Redo => self.action(Action::Redo),
             Control::Nudge(delta) => self.nudge(delta),
-            Control::BrushSize(delta) => {
-                self.tools
-                    .set_brush(self.tools.brush().resized(i32::from(delta)));
-                Ok(())
-            }
-            Control::BrushShape => {
-                self.tools.set_brush(self.tools.brush().toggled_shape());
-                Ok(())
-            }
+            Control::BrushSize(_) | Control::BrushShape => self.brush_control(&control),
             Control::TerrainRule(rule) => {
                 self.tools.set_terrain_rule(rule);
                 self.forget_hover();
@@ -5364,6 +5417,7 @@ impl Application {
             }
             Control::GradeRoad(grade) => self.grade_road(grade),
             Control::ScatterPalette(name) => self.choose_scatter_palette(&name),
+            Control::RoadStyle(name) => self.choose_road_style(&name),
             Control::FavouriteStar => self.favourite_control(&favourites_view::Change::Star),
             Control::FavouriteRaise => self.favourite_control(&favourites_view::Change::Raise),
             Control::FavouriteRemove(favourite) => {
@@ -5388,6 +5442,20 @@ impl Application {
             }
             Control::Coordinates | Control::Field(_) => self.draft_control(control),
         }
+    }
+
+    /// `[`, `]` and B, and their rows: resize or reshape the brush. Refused
+    /// while a road style is chosen, which draws its own width.
+    fn brush_control(&mut self, control: &Control) -> Result<()> {
+        if let Some(reason) = self.brush_held_by_style() {
+            return Err(reason);
+        }
+        let brush = self.tools.brush();
+        self.tools.set_brush(match control {
+            Control::BrushSize(delta) => brush.resized(i32::from(*delta)),
+            _ => brush.toggled_shape(),
+        });
+        Ok(())
     }
 
     /// After a terrain value or Empty row of `grid` is chosen: Terrain
@@ -7871,6 +7939,7 @@ fn road_allows(control: &Control) -> bool {
             | Control::Palette { .. }
             | Control::ErasePalette(_)
             | Control::ScatterPalette(_)
+            | Control::RoadStyle(_)
             | Control::FavouriteStar
             | Control::FavouriteRaise
             | Control::FavouriteRemove(_)
@@ -8248,6 +8317,11 @@ fn road_changes(app: &Application) -> Option<(RoadPreview, Vec<[i64; 2]>)> {
 /// terrain stroke's through the same overlay (a scatter road marks the
 /// cells whose drawn value differs, with the seed it records).
 fn road_overlay(app: &Application) -> Vec<tilewright_scene::Quad> {
+    if app.tools.road_style_choice().is_some() {
+        return road_style_view::styled_ground(app).map_or_else(Vec::new, |cells| {
+            crate::workspace_render::stroke_overlay(&app.prepared, &cells)
+        });
+    }
     let Some((preview, changes)) = road_changes(app) else {
         return Vec::new();
     };
@@ -8578,6 +8652,8 @@ fn workspace_presentation(app: &mut Application) -> Result<crate::workspace_rend
     // Road points, like sculpt marks, take the slot above the World; so do
     // a terrain edit's change and override marks, under the badges.
     let (marks, ghosts) = transition_view::transition_overlays(app);
+    // A styled road's height marks are Sculpt mode's, under its points.
+    person.extend(road_style_view::styled_height_marks(app));
     person.extend(road_point_marks(app));
     person.extend(marks);
     person.extend(badge_overlay(app));
