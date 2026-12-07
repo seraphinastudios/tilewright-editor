@@ -44,13 +44,13 @@ updates:
   # world release fails crates/tilewright-editor-document/tests/toolkit_version.rs
   # until TOOLKIT_VERSION and TOOLKIT_COMPATIBILITY in that crate's src/lib.rs
   # move. A renderer release fails cargo deny until the OFL exception for
-  # tilewright-render-ui in deny.toml moves (and tools/test_package_font_notice.py
-  # with it). Release packaging, not pull-request CI, checks VERSION in
-  # tools/package-font-notice.py and policy/font-notice.json (version and hashes),
-  # so move them even when CI is green. RENDERER_COMPATIBILITY in
-  # tilewright-editor-preview, the prototype's renderer version and its test, and
-  # the notices and provenance carry the version too, unchecked. Search the tree
-  # for the old version (git grep) and update each place.
+  # tilewright-render-ui in deny.toml moves, with
+  # tools/test_package_font_notice.py, and the package jobs until VERSION in
+  # tools/package-font-notice.py and policy/font-notice.json (version and hashes)
+  # move. RENDERER_COMPATIBILITY in tilewright-editor-preview, the prototype's
+  # renderer version and its test, and the notices and provenance carry the
+  # version too, unchecked. Search the tree for the old version (git grep) and
+  # update each place.
   #
   # sdl3 minors are ignored: the editor passes its sdl3 window to
   # tilewright-render-sdl3, so sdl3 must stay within the range that crate
