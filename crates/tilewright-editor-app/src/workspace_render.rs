@@ -316,6 +316,24 @@ pub fn sculpt_overlay(
     ringed_marks(prepared, cells, shape, SCULPT_MARK, SCULPT_MARK_SCALE)
 }
 
+/// The mark of a tile an area erase would remove objects from: red, where
+/// a sculpt mark is magenta and a road point amber, ringed and placed like
+/// a sculpt mark ([`sculpt_overlay`]), above every tile and object, so the
+/// objects that go never hide it. Area erases run only in Place mode, where
+/// no sculpt mark, road point or terrain edit mark shows.
+pub const REMOVAL_MARK: [f32; 4] = [0.9, 0.08, 0.08, 1.0];
+
+/// The marks of the tiles in `cells` that a running area erase would
+/// remove objects from ([`REMOVAL_MARK`]). Unpickable; they need no cell
+/// slots.
+pub fn removal_marks(
+    prepared: &PreparedPreview,
+    cells: &BTreeSet<[i64; 2]>,
+    shape: CellShape,
+) -> Vec<Quad> {
+    ringed_marks(prepared, cells, shape, REMOVAL_MARK, SCULPT_MARK_SCALE)
+}
+
 /// The mark of a point of the road being drawn: amber, where a sculpt
 /// mark is magenta; ringed and placed like one ([`sculpt_overlay`]).
 /// Sculpt marks show only in Sculpt mode and road points only in Terrain
