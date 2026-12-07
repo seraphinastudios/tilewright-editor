@@ -855,15 +855,22 @@ prepared, the engine (`tilewright_editor_ui::draw_road`, with
    ([ADR 0020](../decisions/0020-road-walls.md),
    `tilewright_editor_ui::walls`): the wall's tiles are the 4-connected
    line between consecutive points (each step one tile along x or along
-   y, along x when the straight line crosses a corner), the road's centre
-   line; each tile's sides mask is the sum of north 1 (y − 1), east 2
+   y, traced from the smaller point in `[x, y]` order so either direction
+   gives the same tiles, along x when the straight line crosses a corner),
+   the road's centre line, which a style with walls draws at a radius of
+   at least 1 (a recorded radius of 0 is input.invalid), so every wall
+   tile is a centre tile; each tile's sides mask is the sum of north 1 (y − 1), east 2
    (x + 1), south 4 (y + 1) and west 8 (x − 1) over its neighbours among
    the wall's tiles, and at the line's first and last tile also over
    neighbours that hold an existing piece of the style, wherever they are;
    a tile that already holds one of the style's pieces is skipped (it
    still counts for its neighbours); every other tile gets the table's
-   prototype for its mask, in increasing `[x, y]` order; more than 1,024
-   pieces is refused whole with input.budget, naming the count;
+   prototype for its mask, in increasing `[x, y]` order; an existing piece
+   of the style beside the first or last tile (not a wall tile) whose mask
+   the new wall changes becomes the style's piece for its new mask, in
+   place, when that is another prototype (owner, 2026-12-06), and no other
+   existing piece changes; more than 1,024 pieces placed and re-oriented
+   together is refused whole with input.budget, naming the counts;
 9. paints: each centre cell gets the centre's value, or the value its
    palette draws for the cell from the seed ([Scatter](#scatter)), and
    each bank cell likewise from the bank; a cell already holding its value
@@ -900,24 +907,29 @@ prepared, the engine (`tilewright_editor_ui::draw_road`, with
 | Check | with `check_walkable`: graded cells 4-connected, every side edge between two of them at most `max_step`; side walls exempt; nothing changed to pass |
 | Wall line | the 4-connected line between consecutive points: along x when `(2i + 1)·dy ≤ (2j + 1)·dx`, else along y |
 | Mask | north 1, east 2, south 4, west 8 over neighbouring wall tiles; at the two ends also over existing pieces of the style |
-| Skip | a wall tile holding one of the style's pieces gets none; existing pieces are never changed |
+| Skip | a wall tile holding one of the style's pieces gets none |
+| Re-orient | a piece of the style beside an end whose mask the wall changes: `set` of its `proto` (and render `layer` if the grant differs), uid, fields and inventory kept; no other existing piece changes |
 | Pieces | the table's prototype per mask, increasing `[x, y]`, each a placement's insert with a new uid |
-| Wall cap | 1,024 pieces, never truncated |
+| Wall cap | 1,024 pieces placed and re-oriented, never truncated |
 
 The result is one transaction: the ground `terrain.set` on the style's
 grid, then the `terrain.set` on `height`, each cell in increasing `[x, y]`
 order and expecting its committed value, either left out when it changes
 nothing, then one `object.insert` per wall piece, on top of its tile's
 stack with the grant's render layer and defaults and a uid drawn from the
-session's uid source after the revision check, as a stamp's are. Undo is
+session's uid source after the revision check, as a stamp's are, then
+the `set`s of the re-oriented pieces, addressed by tile and stack index.
+Undo is
 World's exact inverse, one step. No refusal code is new. The step origin
 keeps the pieces' uids in insertion order (`StepOrigin::placed_objects`),
 and the change's notes start with the occupied-tile warning for pieces
 landing on tiles that already hold another object, then a note counting
-skipped tiles. Replayed, a road with walls prepares the same bytes but
+re-oriented pieces (by tile; they are not among the placed uids) and one
+counting skipped tiles. Replayed, a road with walls prepares the same bytes but
 for the uids and the `result` digests of the files they are written into.
 `Session::draw_road_changes` answers what a road would change, its wall
-pieces included (tile, mask and prototype, no uid), from the same code,
+pieces included (tile, mask and prototype, no uid) and the pieces it
+re-orients, from the same code,
 refused as its dispatch would be; the desktop previews a road being drawn
 by appending the hovered point. Roads drawn without a style
 stay gestures of existing edits, graded by "Grade road".

@@ -18,10 +18,11 @@ the style.
 1. **Orientation by a sides mask** (north 1, east 2, south 4, west 8)
    over the road's own wall tiles, computed in the editor. The style's
    table maps each mask to a prototype. Existing walls are left
-   untouched, with the one exception in decision 2.
+   untouched, with the exceptions in decision 2 and decision 8.
 2. **Continuable.** At a road's two ends a piece also counts adjacent
    existing pieces of the same style, so a wall continued into the next
-   window joins it. Existing pieces are never replaced or rewritten.
+   window joins it. (Decision 8 later made one exception to "existing
+   pieces are never replaced or rewritten".)
 3. **The wall's line is 4-connected**, because Bresenham's diagonal steps
    leave tiles that touch only at a corner, which breaks the joins.
 4. **Generated uids**, one per piece from the session's uid source, as
@@ -34,13 +35,25 @@ the style.
 7. **Game-neutral.** Masks do not depend on the projection; the art is the
    project's.
 
+## Owner decision, 2026-12-06: re-orient the end piece
+
+8. **The one exception to "existing pieces are never rewritten".** At
+   each of the road's two ends, an existing piece of the style 4-adjacent
+   to the line's first or last tile whose mask the new wall changes is
+   replaced, in the same transaction, by the style's piece for its new
+   mask. It keeps its uid, and its inventory is not rewritten; undo
+   restores it as part of the road's one step. Every other existing piece
+   stays untouched. The reason: seamless walls when continued. Before
+   this, a continued wall joined the old one with its new end piece, but
+   the old end kept its end piece, so every joint showed a cap.
+
 ## The catalog member
 
 `walls` is an optional member of an `editing.road_styles` entry:
 
 ```json
 {"name": "stone_wall", "grid": "floor", "center": {"value": "stone_floor"},
- "radius": 0, "walls": {"pieces": {
+ "radius": 1, "walls": {"pieces": {
    "1": "wall_end", "2": "wall_end", "4": "wall_end", "8": "wall_end",
    "5": "wall_ns", "10": "wall_ew",
    "3": "wall_corner", "6": "wall_corner", "9": "wall_corner", "12": "wall_corner",
@@ -62,6 +75,16 @@ the style.
   before every prepare (grant.missing), as for the style's values.
 - `walls` has no other member. In particular there is no `placement`
   member (see "Where walls sit").
+- **A style with walls has a radius of at least 1**, and a road of such a
+  style that records a radius of 0 is refused with input.invalid. The
+  wall's 4-connected line takes a step along each axis where the
+  centre's Bresenham line takes one diagonal step, so at radius 0 the
+  extra tile of every diagonal step would carry a piece on ground the
+  road neither paints nor grades. At radius 1 every wall tile is a centre
+  tile: the line and the Bresenham line of the same two points are within
+  one tile of each other on every column (and row), whichever way either
+  is traced. A test checks this for every segment up to 15 tiles each way,
+  in both directions, and through the engine at radius 1 and 2.
 
 Every rule else of ADR 0019 holds: a style is still named, and a style
 changed in the catalog changes what a recorded step prepares. Under ADR
@@ -78,12 +101,16 @@ style without a bank.
 ## The rules (frozen for `draw_road`)
 
 **The wall's line.** Between each pair of consecutive points, the
-4-connected line from the first to the second (`walls::line`): with `dx`
-and `dy` the distances along each axis and `i`, `j` the steps taken so far
-along each, the next step is along x when `(2i + 1)·dy ≤ (2j + 1)·dx` and
-along y otherwise. The line steps along the axis whose next tile border
-the straight centre-to-centre line crosses first, and along x when it
-crosses a corner. It has `dx + dy + 1` tiles and never leaves the box of
+4-connected line between them (`walls::line`), traced from the canonical
+end, the smaller of the two in `[x, y]` order, and reversed when that is
+the second point, so the line from `a` to `b` and the line from `b` to `a`
+have the same tiles and a wall redrawn backwards lands on its own pieces
+(change.none). From the canonical end, with `dx` and `dy` the distances
+along each axis and `i`, `j` the steps taken so far along each, the next
+step is along x when `(2i + 1)·dy ≤ (2j + 1)·dx` and along y otherwise.
+The line steps along the axis whose next tile border the straight
+centre-to-centre line crosses first, and along x when it crosses a
+corner. It has `dx + dy + 1` tiles and never leaves the box of
 its two ends, so with both ends in the (rectangular) view, every tile is
 in the view. The road's wall line joins the segments' lines, each joint
 counted once (`walls::path`). The wall's tiles are the distinct tiles of
@@ -104,10 +131,27 @@ join across, as tiles of a tile wall do.
 also counts when its neighbour holds, as a top-level object, any of the
 style's pieces (any prototype of its table), wherever that tile is: in
 the view, or across a window border. Existing pieces count nowhere else.
-Nothing about them changes: a wall continued from another's end turns
-the new end piece toward the old one, and the old end keeps its own
-piece. Continuing on the old end tile itself skips it (next rule), and
-the new second tile joins it as any wall tile joins another.
+Continuing on the old end tile itself skips it (see Skipping), and the
+new second tile joins it as any wall tile joins another.
+
+**Re-orienting** (decision 8). For each tile 4-adjacent to the line's
+first or last tile that is not itself a wall tile and holds a piece of
+the style (the topmost one, if it holds several), wherever that tile is:
+its mask before is the sum of its sides whose neighbour holds a piece of
+the style; its mask after adds the sides whose neighbour is a wall tile of
+the new road. When the two differ and the table's prototype for the mask
+after is not the piece's prototype now, the piece is re-oriented: a `set`
+of its `proto` to that prototype (expecting the one it has), and a `set`
+of its render `layer` when the new prototype's grant names another,
+addressed by tile and stack index. No insert lands on its tile, so the
+address is exact. World's `set` changes only those members, so the
+object keeps its uid, its fields, its inventory and its place in the
+stack; this is the exact form of "replace it, keeping its uid and
+inventory". Its fields are the old piece's, not the new prototype's
+defaults: defaults are written only when an object is created. Pieces
+are re-oriented in increasing `[x, y]` order. Continuing on the old end
+tile itself (which is then a wall tile, skipped) does not re-orient that
+piece: decision 8 names pieces beside the ends.
 
 **Skipping.** A wall tile that already holds one of the style's pieces as
 a top-level object gets no new piece. It is still a wall tile, so it
@@ -120,9 +164,9 @@ grant's render layer and defaults, a new uid).
 
 **The transaction.** The ground `terrain.set`, then the height
 `terrain.set` (each left out when it changes nothing, as before), then
-one `object.insert` per piece in that order. The road is refused with
-change.none only when it changes no ground, no height and places no
-piece; the message then also says that all its wall tiles already hold a
+one `object.insert` per piece in that order, then the `set`s of the
+re-oriented pieces. The road is refused with change.none only when it
+changes no ground, no height, places no piece and re-orients none; the message then also says that all its wall tiles already hold a
 piece of the style. A style without walls prepares the same bytes as
 before this pull request.
 
@@ -131,7 +175,9 @@ before this pull request.
 Each piece gets a uid drawn from the session's uid source, unused in the
 World and among the road's own, in insertion order, exactly as
 `place_objects` draws a stamp's (ADR 0009). They are drawn after the plan
-and the revision check, so a refused road draws none. Pieces are then
+and the revision check, so a road refused before its revision check
+draws none, as for a stamp; a later refusal (by the uid source or by
+World) has used up its draws. Pieces are then
 removable one at a time with `remove` by uid, and with `remove_objects`
 by area.
 
@@ -149,7 +195,7 @@ already made for stamps.
 
 **On the road's centre line.** A walled style is a road whose line is
 the wall: a "stone wall" is a style with a narrow centre (a stone floor
-under the wall, radius 0) and walls. The alternative, walls along both
+under the wall, radius 1) and walls. The alternative, walls along both
 edges of the corridor, was weighed and not built:
 
 - the corridor's edge is the boundary of a union of squares along a
@@ -168,10 +214,13 @@ before it refuses a catalog that has it, under ADR 0004's rule.
 
 ## The cap
 
-**1,024 pieces per road**, refused whole with input.budget naming the
-count ("the road's wall would place 1056 pieces, more than the 1024 one
-road places; draw it as shorter roads"), never cut short. Skipped tiles
-do not count. A view of 4,096 tiles can hold a wall line of more than
+**1,024 pieces per road, placed and re-oriented together**, refused
+whole with input.budget naming the counts ("the road's wall would place
+1056 pieces and re-orient 0, more than the 1024 one road writes; draw it
+as shorter roads"), never cut short. Skipped tiles do not count.
+Re-oriented pieces count because that is simpler than a second bound, and
+they are at most six (three beside each end), each a `set` that reads and
+edits one chunk as an insert does. A view of 4,096 tiles can hold a wall line of more than
 4,096 tiles (a 4-connected line takes `dx + dy` steps where the road's
 line takes the larger of them), so the cap is reachable.
 
@@ -195,7 +244,7 @@ under it in the same transaction:
 
 | Chunk file before | After | Load options | Pieces | Least work | Of 4 GiB | Open and dry run |
 | ---: | ---: | --- | ---: | ---: | ---: | ---: |
-| 950,118 bytes | 1,040,597 bytes | the editor's (`prototype_load_options`, 1 MiB per document) | 1,024 | 2,044,723,200 bytes | 47.6 % | 4.0 s |
+| 950,118 bytes | 1,040,597 bytes | the editor's (`prototype_load_options`, 1 MiB per document) | 1,024 | 2,044,723,200 bytes | 47.6 % | 4.0 to 6.0 s |
 | 67,095,068 bytes | | World's defaults (64 MiB per document) | 4 | 768 MiB | 18.75 % | 3.8 s |
 | 67,094,708 bytes | | World's defaults | 8 | 1,280 MiB | 31.25 % | 4.7 s |
 | 67,093,988 bytes | | World's defaults | 16 | 2,304 MiB | 56.25 % | 7.0 s |
@@ -228,18 +277,19 @@ ADR 0019's order, with the wall's rules added; no refusal code is new.
 2. The style: no style of that name, and now also a wall piece the
    catalog no longer grants (grant.missing, naming the mask).
 3. The seed (input.invalid).
-4. `by_terrain` and `check_walkable` against the style and the profile.
+4. A radius of 0 recorded for a style with walls (input.invalid), then
+   `by_terrain` and `check_walkable` against the style and the profile.
 5. A point outside the active view (scope.outside_view).
 6. The heights (input.invalid, grant.missing).
 7. The corridor's cap (input.budget).
-8. **The wall's cap**: more than 1,024 pieces (input.budget, naming the
-   count).
+8. **The wall's cap**: more than 1,024 pieces placed and re-oriented
+   (input.budget, naming the counts).
 9. With `check_walkable`, graded cells that are not 4-connected
    (target.unsupported).
 10. A height that would stack past 32 bits (target.unsupported).
 11. With `check_walkable`, the slope (target.unsupported).
-12. Nothing to change: no ground cell, no height and no piece
-    (change.none).
+12. Nothing to change: no ground cell, no height, no piece placed and
+    none re-oriented (change.none).
 
 Then, as for every edit, a stale `expected` is revision.stale, a uid
 source that cannot supply unused uids is uid.unavailable, and World's
@@ -252,7 +302,12 @@ refusal of the prepared transaction is world.refused.
   already holds an object; each is added on top." It counts pieces whose
   tile holds a top-level object that is not one of the style's pieces
   (those tiles are skipped). It never refuses: the format stacks objects.
-- **A note for skipped tiles** follows it: "1 wall tile already holds a
+- **A note for re-oriented pieces** follows it (decision 8): "Re-orients 2
+  existing wall pieces of this style beside the wall's ends to join it,
+  keeping their uid, fields and inventory: (9, 6), (15, 6)." Re-oriented
+  pieces are listed apart from placed ones: they are not in
+  `applied.placed` or the step origin's uids.
+- **A note for skipped tiles** follows: "1 wall tile already holds a
   piece of this style and gets no new one."
 - Then the notes every insertion gets, at most eight described, as for a
   stamp.
@@ -264,7 +319,9 @@ refusal of the prepared transaction is world.refused.
   a stamp; it is `null` for a road that places no piece, as before.
 - A published road leaves the selection as it is, as a stamp does.
 - **The preview** (`Session::draw_road_changes`) now also returns the
-  pieces (tile, mask, prototype), the skipped and the occupied counts,
+  pieces (tile, mask, prototype), the re-oriented pieces (tile, stack
+  index, uid, prototype before and after, new mask), the skipped and the
+  occupied counts,
   from the same plan as the dispatch. Its pieces have no uids: they are
   drawn when the road is dispatched, as for a stamp.
 
@@ -284,16 +341,35 @@ them before the kind is released.
 - **An existing neighbour joins wherever it is**, outside the view too: the
   point of joining is a wall continued across a window border, and
   reading a neighbour changes nothing there.
-- **The cap counts placed pieces**, not wall tiles: skipped tiles cost
-  nothing in the transaction.
+- **The cap counts placed and re-oriented pieces**, not wall tiles:
+  skipped tiles cost nothing in the transaction.
+- **The canonical end of a segment** is the smaller point in `[x, y]`
+  order (review fix): without it, the x-first tie rule depended on the
+  drawing direction, and a diagonal redrawn backwards laid a second
+  staircase beside the first.
+- **A re-oriented piece keeps its fields**; the new prototype's defaults
+  are not written, since World's `set` changes only the members it names.
 - **Pieces in increasing `[x, y]` order**, as the ground and height cells
   are, rather than in line order.
 - **A ground and heights plan without walls is unchanged byte for byte**,
   so no recorded `draw_road` of a style without walls prepares anything
   different.
 
+## What remains: the apex of a V
+
+Where a road turns back on a diagonal, as at the apex of a V (`(10, 10)`,
+`(13, 13)`, `(16, 10)`), the first leg reaches the apex along y and the
+second leaves it along x (both traced from their smaller end), so the
+four tiles `(13, 12)`, `(14, 12)`, `(13, 13)` and `(14, 13)` are all wall
+tiles: a filled 2 × 2 block whose upper tiles get T masks (14) and whose
+lower ones get corners. This follows from judging masks by adjacency
+and is pinned by a test (`a_v_apex_is_a_pinned_two_by_two_block`). An
+art set reads it as a thickened joint. Avoiding it would take a rule that
+looks across segments (for example dropping a tile whose removal keeps
+the line 4-connected), which this pull request does not add.
+
 ## Not decided here
 
-Replacing or re-orienting existing pieces (owner decision 1 rules it out
-for now), clearing the corridor's objects before a road, walls along the
+Re-orienting existing pieces other than those beside the ends (decision
+8 allows only those), clearing the corridor's objects before a road, walls along the
 corridor's edges, and the desktop's style picker (pull request 11).

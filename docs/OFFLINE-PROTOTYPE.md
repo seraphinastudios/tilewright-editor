@@ -1140,10 +1140,12 @@ four sides join the next wall tile. `pieces` names a prototype for every
 sides mask from `"1"` to `"15"`, the sum of north 1, east 2, south 4 and
 west 8 (so `"10"` is a straight run east to west, `"5"` north to south,
 `"3"` a corner joining north and east, `"15"` a cross); every one needs an
-`editing.objects` grant, and several masks may name the same prototype:
+`editing.objects` grant, and several masks may name the same prototype.
+A style with walls needs a radius of at least 1, which keeps every piece
+on the road's painted centre:
 
 ```json
-{"name": "stone_wall", "grid": "floor", "center": {"value": "sand"}, "radius": 0,
+{"name": "stone_wall", "grid": "floor", "center": {"value": "sand"}, "radius": 1,
  "walls": {"pieces": {"1": "stone", "2": "stone", "3": "stone", "4": "stone",
    "5": "stone", "6": "stone", "7": "stone", "8": "stone", "9": "stone",
    "10": "stone", "11": "stone", "12": "stone", "13": "stone", "14": "stone",
@@ -1166,8 +1168,10 @@ recorded at the points, never raising it, so a river through a dip stays
 a dip. A style with walls places its pieces in the same change: tiles
 that already hold one of its pieces are skipped, so drawing the same wall
 again adds nothing, and a wall started beside the end of another of the
-same style turns its first piece to join it. Each piece gets its own uid
-and can be deleted alone.
+same style turns its first piece to join it and turns that wall's end
+piece to match, so the joint is seamless (the turned piece keeps its uid
+and contents, and undo turns it back). A wall drawn backwards covers the
+same tiles. Each new piece gets its own uid and can be deleted alone.
 The desktop's road style picker is not built yet; until it is, the Road
 rule above paints and grades as before.
 

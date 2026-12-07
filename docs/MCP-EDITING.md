@@ -293,11 +293,15 @@ same change then inserts one wall piece on every tile of the road's
 pieces, each the style's prototype for its sides mask (north 1, east 2,
 south 4, west 8 over the neighbouring wall tiles, and at the line's two
 ends over neighbouring existing pieces of the style too, so a continued
-wall joins), with a new uid: `applied.placed` lists them in insertion
+wall joins), with a new uid; an existing piece of the style beside either
+end whose sides the new wall changes is turned into the piece for its new
+mask, keeping its uid and contents (a note lists them by tile; they are
+not placed); the style's radius is at least 1, and a `radius` of 0 is
+input.invalid; `applied.placed` lists the new pieces in insertion
 order (tiles in increasing x, then y; `null` when no piece is placed),
 the first warning says how many land on tiles already holding another
 object, each piece is removable alone with `remove`, and more than 1,024
-pieces refuse the whole road with input.budget ([ENGINE.md, Draw
+pieces placed and turned refuse the whole road with input.budget ([ENGINE.md, Draw
 road](ENGINE.md#draw-road), [ADR 0019](../decisions/0019-draw-road.md),
 [ADR 0020](../decisions/0020-road-walls.md));
 `objects` (of `place_objects`, a stamp) is 1 to 64 objects, each
