@@ -222,7 +222,7 @@ fn every_edit_kind_round_trips_exactly_with_edge_values() {
             plane: odd.clone(),
             layer: i32::MIN,
             points: (0..256)
-                .map(|index| [MAX - 4096 * (index % 2), -MAX])
+                .map(|index| [MAX - 16 * (index % 2), -MAX])
                 .collect(),
             heights: Some(
                 (0..256)
@@ -1954,6 +1954,11 @@ fn a_road_has_one_form_and_names_each_fault() {
             "a road's consecutive points are at most 4096 cells apart along x and along y",
         ),
         (
+            vec![("points", json!([[0, 0], [1366, 0], [0, 0], [1366, 0]]))],
+            RefusalCode::ActionBudget,
+            "a road's line covers 4099 tiles over all its segments, more than 4096",
+        ),
+        (
             vec![("heights", json!({"a": 1})), ("radius", json!(9))],
             RefusalCode::ActionInvalid,
             "action member heights is an array of integers or null",
@@ -2050,6 +2055,11 @@ fn a_road_has_one_form_and_names_each_fault() {
             road(vec![[0, 0], [0, 4097]], None, None),
             RefusalCode::ActionInvalid,
             "a road's consecutive points are at most 4096 cells apart along x and along y",
+        ),
+        (
+            road(vec![[0, 0], [1366, 0], [0, 0], [1366, 0]], None, Some(9)),
+            RefusalCode::ActionBudget,
+            "a road's line covers 4099 tiles over all its segments, more than 4096",
         ),
         (
             road(vec![[0, 0], [MAX + 1, 0]], None, None),

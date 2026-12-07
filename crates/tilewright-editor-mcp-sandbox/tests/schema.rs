@@ -613,6 +613,10 @@ fn what_the_schema_cannot_express_the_server_still_refuses() {
         base(
             json!({"kind": "draw_road", "plane": "main", "layer": 0, "points": [[0, 0], [3, 0]], "heights": [0], "style": "cobble", "radius": null, "seed": null}),
         ),
+        // A road whose line covers more than 4,096 tiles over all segments.
+        base(
+            json!({"kind": "draw_road", "plane": "main", "layer": 0, "points": [[0, 0], [1366, 0], [0, 0], [1366, 0]], "heights": null, "style": "path", "radius": null, "seed": null}),
+        ),
         // A stamp's prototype of 4,096 characters but more bytes.
         base(
             json!({"kind": "place_objects", "plane": "main", "layer": 0, "x": 1, "y": 1,

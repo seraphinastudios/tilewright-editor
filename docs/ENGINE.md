@@ -828,10 +828,11 @@ prepared, the engine (`tilewright_editor_ui::draw_road`, with
 
 1. checks the road's own input: 2 to 256 points, no point twice in a row,
    heights one per point (input.invalid), more than 256 points, a segment
-   of more than 4,096 steps, a radius over 8, a height over 1,024 either
-   way (input.budget);
-2. refuses a style the catalog does not have, or one whose values,
-   palettes or heights it no longer grants (grant.missing);
+   of more than 4,096 steps, a line of more than 4,096 tiles over all
+   segments (`1 + Σ steps`, naming the count; it bounds the work of every
+   pass below), a radius over 8, a height over 1,024 either way
+   (input.budget);
+2. refuses a style the catalog does not have (grant.missing);
 3. refuses a missing seed for a style that uses a palette, and a seed for
    one that does not (input.invalid);
 4. with `by_terrain`, refuses a grid the profile's transitions do not

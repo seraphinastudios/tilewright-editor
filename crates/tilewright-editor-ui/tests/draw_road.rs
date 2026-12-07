@@ -743,6 +743,73 @@ fn the_roads_own_rules_come_first() {
     );
     let high = road("cobble", &[[0, 0], [4, 0]], Some(&[0, 1025]));
     assert_eq!(plan(&session, &high).unwrap_err(), RefusalCode::InputBudget);
+    // The line over all segments: 1 + 255 × 16 = 4,081 tiles pass this
+    // rule; 1 + 3 × 1,366 = 4,099 do not, and the count is named.
+    let long = road("path", &[[0, 0], [1366, 0], [0, 0], [1366, 0]], None);
+    let (code, message) = refusal(&session, &long);
+    assert_eq!(code, RefusalCode::InputBudget);
+    assert!(message.contains("covers 4099 tiles"), "{message}");
+    let zigzag: Vec<[i64; 2]> = (0..256).map(|i| [16 * (i % 2), 0]).collect();
+    assert!(plan(&session, &road("path", &zigzag, None)).is_ok());
+    // grade itself refuses heights that are not one per point.
+    assert_eq!(
+        draw_road::grade(&[[0, 0], [4, 0]], &[0], 1, [0, 0, 32, 32])
+            .unwrap_err()
+            .code(),
+        RefusalCode::InputInvalid
+    );
+    // A corridor without points is input.invalid before its radius.
+    assert_eq!(
+        corridor::corridor(&[], 9, [0, 0, 32, 32])
+            .unwrap_err()
+            .code(),
+        RefusalCode::InputInvalid
+    );
+}
+
+#[test]
+fn a_point_outside_the_view_is_refused_in_the_roads_own_words() {
+    let (_dir, session) = fixture();
+    for (style, heights) in [("path", None), ("cobble", Some(&[0, 0][..]))] {
+        let (code, message) = refusal(&session, &road(style, &[[2, 2], [40, 2]], heights));
+        assert_eq!(code, RefusalCode::ScopeOutsideView);
+        assert_eq!(
+            message,
+            "road refused: every point must be a tile of the active view"
+        );
+    }
+}
+
+#[test]
+fn the_most_work_a_road_can_ask_for_is_bounded() {
+    // A view of 4,096 x 1 tiles, a style of radius 8 with a bank 4 wide.
+    // 256 points zig-zagging across the whole width are refused at once,
+    // counted; 256 points zig-zagging 16 tiles (4,081 tiles of line) are
+    // planned, the most line a road may have.
+    let dir = fixture_dir(|root| {
+        edit_json(root, "preview.jsonc", |catalog| {
+            catalog["view"]["bounds"] = json!([0, 0, 4096, 1]);
+        });
+        styles(
+            root,
+            json!([{"name": "wide", "grid": "floor", "center": {"value": "sand"}, "radius": 8,
+                "bank": {"value": "stone", "width": 4}, "heights": "grade"}]),
+        );
+    });
+    let session = open(dir.path());
+    let across: Vec<[i64; 2]> = (0..256).map(|i| [4095 * (i % 2), 0]).collect();
+    let heights = vec![0; 256];
+    let started = std::time::Instant::now();
+    let (code, message) = refusal(&session, &road("wide", &across, Some(&heights)));
+    assert_eq!(code, RefusalCode::InputBudget);
+    assert!(message.contains("covers 1044226 tiles"), "{message}");
+    let zigzag: Vec<[i64; 2]> = (0..256).map(|i| [16 * (i % 2), 0]).collect();
+    let (ground, graded) = plan(&session, &road("wide", &zigzag, Some(&heights))).unwrap();
+    // One row: the centre x 0 to 24 (the line 0 to 16, radius 8, clipped
+    // at 0) and the bank x 25 to 28.
+    assert_eq!(ground.len(), 25 + 4);
+    assert!(graded.iter().all(|(_, _, after)| *after == 0));
+    assert!(started.elapsed() < std::time::Duration::from_secs(30));
 }
 
 /// A change to a road that fixes one refusal.
@@ -846,10 +913,10 @@ fn the_corridor_cap_refuses_whole_after_the_heights() {
 }
 
 #[test]
-fn a_style_whose_grants_are_gone_is_grant_missing() {
+fn a_style_the_catalog_does_not_have_is_grant_missing() {
+    // A catalog without styles: `cobble` is unknown. (A style whose grants
+    // are missing never loads; the catalog reader refuses it.)
     let (_dir, session) = fixture_with(|root| {
-        // `cobble` needs heights; without the grant the catalog refuses it,
-        // so a catalog without styles stands for it here.
         edit_json(root, "preview.jsonc", |catalog| {
             catalog["editing"]
                 .as_object_mut()

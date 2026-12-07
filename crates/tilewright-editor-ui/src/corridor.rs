@@ -137,6 +137,12 @@ pub fn corridor(
     radius: u16,
     bounds: [i64; 4],
 ) -> Result<Vec<[i64; 2]>, SessionError> {
+    if points.is_empty() {
+        return Err(refuse(
+            RefusalCode::InputInvalid,
+            "a corridor needs at least one point",
+        ));
+    }
     check_radius(radius)?;
     squares(points, radius, bounds)
 }

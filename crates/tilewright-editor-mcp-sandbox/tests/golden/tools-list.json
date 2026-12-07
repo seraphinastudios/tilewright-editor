@@ -988,7 +988,7 @@
                       },
                       "minItems": 2,
                       "maxItems": 256,
-                      "description": "The road's points: plane tiles [x, y] of the catalog's active view, 2 to 256, in drawing order, no tile twice in a row, consecutive tiles at most 4096 apart along x and along y. The centre is the square of 2 * radius + 1 tiles on a side centred on every tile of the straight tile line between consecutive points, clipped to the active view; the bank (when the style has one) is the ring of the style's bank width around it. More than 4096 tiles of centre and bank together refuse the whole road with input.budget, never cut short."
+                      "description": "The road's points: plane tiles [x, y] of the catalog's active view, 2 to 256, in drawing order, no tile twice in a row, consecutive tiles at most 4096 apart along x and along y, and a line of at most 4096 tiles over all segments, each joint counted once (past that, action.budget). The centre is the square of 2 * radius + 1 tiles on a side centred on every tile of the straight tile line between consecutive points, clipped to the active view; the bank (when the style has one) is the ring of the style's bank width around it. More than 4096 tiles of centre and bank together refuse the whole road with input.budget, never cut short."
                     },
                     "heights": {
                       "anyOf": [

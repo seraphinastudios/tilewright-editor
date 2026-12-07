@@ -53,6 +53,13 @@ use crate::{RefusalCode, SessionError};
 /// ([`crate::road::MAXIMUM_ROAD_POINTS`]).
 pub const MAXIMUM_ROAD_POINTS: usize = crate::road::MAXIMUM_ROAD_POINTS;
 
+/// Most tiles of a road's line: the Bresenham tiles of all its segments
+/// together, each joint counted once (`1 + Σ steps`). The longest
+/// straight line across a view of 4,096 tiles has 4,096, and the bound
+/// keeps every pass over the road's segments (the band and the grade)
+/// proportional to it, whatever the number of points.
+pub const MAXIMUM_ROAD_LINE_TILES: u128 = 4096;
+
 /// The largest height recorded at a point, either way: the catalog's
 /// [`tilewright_editor_preview::MAXIMUM_HEIGHT`], as a ramp's end heights.
 pub const MAXIMUM_ROAD_HEIGHT: i32 = crate::ramp::MAXIMUM_RAMP_HEIGHT;
@@ -88,13 +95,14 @@ pub struct RoadPlan<'a> {
 /// The road's own input rules, which need no World or catalog: 2 to
 /// [`MAXIMUM_ROAD_POINTS`] points, no point twice in a row, each segment
 /// at most [`corridor::MAXIMUM_SEGMENT`] steps, a radius at most
-/// [`corridor::MAXIMUM_RADIUS`], and heights, when recorded, one per
+/// [`corridor::MAXIMUM_RADIUS`], at most [`MAXIMUM_ROAD_LINE_TILES`]
+/// tiles of line over all segments, and heights, when recorded, one per
 /// point, each at most [`MAXIMUM_ROAD_HEIGHT`] either way.
 ///
 /// # Errors
 /// [`RefusalCode::InputInvalid`] for fewer than 2 points, a point twice
 /// in a row, or heights not one per point; [`RefusalCode::InputBudget`]
-/// past any bound.
+/// past any bound, the line's total naming its count.
 pub fn check(road: &StyledRoad) -> Result<(), SessionError> {
     if road.points.len() < 2 {
         return Err(refuse(
@@ -108,6 +116,7 @@ pub fn check(road: &StyledRoad) -> Result<(), SessionError> {
             &format!("a road has at most {MAXIMUM_ROAD_POINTS} points"),
         ));
     }
+    let mut tiles = 1u128;
     for pair in road.points.windows(2) {
         if pair[0] == pair[1] {
             return Err(refuse(
@@ -117,6 +126,15 @@ pub fn check(road: &StyledRoad) -> Result<(), SessionError> {
         }
         // The line's own bound: input.budget past it.
         Axis::new(pair[0], pair[1])?;
+        tiles += corridor::steps(pair[0], pair[1]);
+    }
+    if tiles > MAXIMUM_ROAD_LINE_TILES {
+        return Err(refuse(
+            RefusalCode::InputBudget,
+            &format!(
+                "the road's line covers {tiles} tiles over all its segments, more than {MAXIMUM_ROAD_LINE_TILES}; draw it as shorter roads"
+            ),
+        ));
     }
     if let Some(radius) = road.radius {
         corridor::check_radius(radius)?;
@@ -161,6 +179,9 @@ impl<'a> Paint<'a> {
 
 /// `paint` resolved against `catalog` on `grid`: a value granted there,
 /// or a palette of that grid all of whose values are granted there.
+/// Defensive: the catalog reader refuses a style whose grants are missing
+/// and is checked again before every prepare, so a loaded style always
+/// resolves.
 fn resolve<'a>(
     catalog: &'a PreviewCatalog,
     grid: &str,
@@ -243,8 +264,7 @@ fn style<'a>(catalog: &'a PreviewCatalog, name: &str) -> Result<Resolved<'a>, Se
 ///
 /// # Errors
 /// In this order: the road's own rules ([`check`]);
-/// [`RefusalCode::GrantMissing`] for an unknown style or one whose grants
-/// are missing; [`RefusalCode::InputInvalid`] for a seed the style needs
+/// [`RefusalCode::GrantMissing`] for an unknown style; [`RefusalCode::InputInvalid`] for a seed the style needs
 /// and the road lacks, or one it records for a style without a palette;
 /// with `by_terrain`, [`RefusalCode::InputInvalid`] when the profile's
 /// transitions do not govern the style's grid; with `check_walkable`,
@@ -306,6 +326,16 @@ pub fn plan<'a>(
     } else {
         None
     };
+    if !road
+        .points
+        .iter()
+        .all(|&[x, y]| catalog.tile_in_active_view(plane, layer, x, y))
+    {
+        return Err(refuse(
+            RefusalCode::ScopeOutsideView,
+            "road refused: every point must be a tile of the active view",
+        ));
+    }
     let (found, base) = located(world, catalog, plane, layer, &road.points)?;
     let heights = point_heights(road, &resolved)?;
     let radius = road.radius.unwrap_or(resolved.style.radius);
@@ -460,13 +490,20 @@ fn point_heights(
 /// first point and past the last are left out.
 ///
 /// # Errors
-/// As [`corridor::corridor`].
+/// [`RefusalCode::InputInvalid`] unless there is one height per point;
+/// otherwise as [`corridor::corridor`].
 pub fn grade(
     points: &[[i64; 2]],
     heights: &[i32],
     radius: u16,
     bounds: [i64; 4],
 ) -> Result<BTreeMap<[i64; 2], i32>, SessionError> {
+    if heights.len() != points.len() {
+        return Err(refuse(
+            RefusalCode::InputInvalid,
+            "a road records one height per point",
+        ));
+    }
     let last = points.len().saturating_sub(2);
     let mut spanned = BTreeMap::new();
     let mut cornered = BTreeMap::new();

@@ -323,7 +323,9 @@ Schema cannot say, the server still refuses, and a test holds each:
   along y;
 - a cliff's two points, likewise, and its `top` above its `bottom`;
 - a road's points: no tile twice in a row, consecutive tiles at most 4,096
-  apart along x and along y; and its `heights`, one per point;
+  apart along x and along y, and a line of at most 4,096 tiles over all
+  segments (`action.budget` past it, naming the count); and its
+  `heights`, one per point;
 - the order of an object filter's prototypes (increasing, as the engine
   requires);
 - a string's size in UTF-8 bytes: the bound is 4,096 bytes, and

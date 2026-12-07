@@ -92,7 +92,9 @@ check_walkable, by_terrain, expected }`, `draw_road` in the Action JSON
 form and the MCP `edit` tool (the 25th kind):
 
 - `points`: 2 to 256 plane tiles of the active view, no tile twice in a
-  row, consecutive tiles at most 4,096 apart along x and along y.
+  row, consecutive tiles at most 4,096 apart along x and along y, and a
+  line of at most 4,096 tiles over all segments (`1 + Σ steps`, each
+  joint counted once).
 - `heights`: one integer from -1,024 to 1,024 per point when the style has
   heights; `null` when it has none.
 - `style`: the name of an `editing.road_styles` entry.
@@ -181,10 +183,12 @@ No refusal code is new.
 
 1. The road's own rules: fewer than 2 points, a point twice in a row,
    heights not one per point (input.invalid); more than 256 points, a
-   segment over 4,096 steps, a radius over 8, a height over 1,024 either
-   way (input.budget).
-2. The style: no style of that name, or one whose values, palettes or
-   heights the catalog no longer grants (grant.missing).
+   segment over 4,096 steps, a line of more than 4,096 tiles over all
+   segments (naming the count), a radius over 8, a height over 1,024
+   either way (input.budget).
+2. The style: no style of that name (grant.missing). The catalog reader
+   refuses a style whose grants are missing, and the catalog is checked
+   again before every prepare, so a style the road names always has them.
 3. The seed: missing for a style that uses a palette, or given for one
    that does not (input.invalid).
 4. `by_terrain` on a grid the transitions do not govern (input.invalid);
@@ -224,6 +228,14 @@ them before the kind is released.
   ramp's are, so roads continue without rewriting each other.
 - **The carve target is checked at the points**, which bounds every cell's
   target, so the refusal never depends on the ground under the road.
+- **The line is bounded over the whole road**: at most 4,096 tiles,
+  `1 + Σ steps` over the segments. Each segment alone is bounded at 4,096
+  steps, but 256 points zig-zagging across a 4,096-tile view would have a
+  line of about a million tiles, and the band and the grade each stamp a
+  square on every line tile (about 2 s in a release build at radius 8 and
+  bank 2). With the bound the work is at most 4,096 squares of up to 25 ×
+  25 cells per pass, whatever the number of points, and the longest
+  straight line across any view still fits.
 - **A point twice in a row is refused**, as the desktop's road never
   records one, and a segment with no direction has no axis.
 - **Consecutive points, not distinct points**: a road may cross itself or

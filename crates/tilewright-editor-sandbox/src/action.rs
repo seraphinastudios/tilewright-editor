@@ -99,6 +99,9 @@ pub mod limits {
     pub const FILTER_PROTOS: usize = tilewright_editor_ui::remove_objects::MAXIMUM_FILTER_PROTOS;
     /// Most points of a `draw_road`: the engine's own bound.
     pub const ROAD_POINTS: usize = tilewright_editor_ui::draw_road::MAXIMUM_ROAD_POINTS;
+    /// Most tiles of a `draw_road`'s line over all its segments, each
+    /// joint counted once: the engine's own bound.
+    pub const ROAD_LINE_TILES: u128 = tilewright_editor_ui::draw_road::MAXIMUM_ROAD_LINE_TILES;
     /// The largest height a `draw_road` records at a point, either way:
     /// the engine's own bound.
     pub const ROAD_HEIGHT: i32 = tilewright_editor_ui::draw_road::MAXIMUM_ROAD_HEIGHT;
@@ -1164,7 +1167,8 @@ fn road_height(height: i64) -> Result<i32, ActionError> {
 /// The engine's rule for a road's points (part of
 /// [`tilewright_editor_ui::draw_road::check`]): at least two (more than
 /// [`limits::ROAD_POINTS`] is over a bound, checked first), no cell twice
-/// in a row, consecutive cells at most [`limits::RAMP_STEPS`] apart.
+/// in a row, consecutive cells at most [`limits::RAMP_STEPS`] apart, and
+/// at most [`limits::ROAD_LINE_TILES`] tiles of line in all (over a bound).
 fn road_points(points: &[[i64; 2]]) -> Result<(), ActionError> {
     if points.len() > limits::ROAD_POINTS {
         return Err(budget("a road has too many points"));
@@ -1172,17 +1176,25 @@ fn road_points(points: &[[i64; 2]]) -> Result<(), ActionError> {
     if points.len() < 2 {
         return Err(invalid("a road has at least two points"));
     }
+    let mut tiles = 1u128;
     for pair in points.windows(2) {
         if pair[0] == pair[1] {
             return Err(invalid("a road never has the same point twice in a row"));
         }
-        if tilewright_editor_ui::corridor::steps(pair[0], pair[1]) > u128::from(limits::RAMP_STEPS)
-        {
+        let steps = tilewright_editor_ui::corridor::steps(pair[0], pair[1]);
+        if steps > u128::from(limits::RAMP_STEPS) {
             return Err(invalid(format!(
                 "a road's consecutive points are at most {} cells apart along x and along y",
                 limits::RAMP_STEPS
             )));
         }
+        tiles += steps;
+    }
+    if tiles > limits::ROAD_LINE_TILES {
+        return Err(budget(format!(
+            "a road's line covers {tiles} tiles over all its segments, more than {}",
+            limits::ROAD_LINE_TILES
+        )));
     }
     Ok(())
 }
