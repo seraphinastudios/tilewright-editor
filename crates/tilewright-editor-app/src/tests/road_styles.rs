@@ -85,6 +85,17 @@ fn last_step(app: &Application) -> Action {
         .unwrap()
 }
 
+/// The heights of the last saved step, a `draw_road`.
+fn recorded_heights(app: &Application) -> Vec<i32> {
+    match last_step(app) {
+        Action::DrawRoad {
+            heights: Some(heights),
+            ..
+        } => heights,
+        other => panic!("not a draw_road with heights: {other:?}"),
+    }
+}
+
 /// The road the tools record now.
 fn recorded(app: &Application) -> StyledRoad {
     app.tools
@@ -263,6 +274,9 @@ fn previews_what_enter_saves(prepare: fn(&Path)) {
     press(&mut app, Keycode::J).unwrap();
     let mut lines = Lines(0x0a0d);
     let mut built = BTreeMap::<&str, usize>::new();
+    // The last point and recorded bed of the brook saved last, while it
+    // is the last change saved: what a brook begun there continues.
+    let mut last_brook: Option<([i64; 2], i32)> = None;
     for case in 0..15 {
         let style = ["lane", "brook", "trail"][case % 3];
         app.control(Control::RoadStyle(style.into())).unwrap();
@@ -295,8 +309,8 @@ fn previews_what_enter_saves(prepare: fn(&Path)) {
                     .map(|(index, &[x, y])| {
                         // A brook begun where the last one ended continues
                         // its bed.
-                        match app.tools.road().unwrap().continues() {
-                            Some(end) if index == 0 && end.style == "brook" => end.bed,
+                        match last_brook {
+                            Some((end, bed)) if index == 0 && end == [x, y] => bed,
                             _ => height(&app, x, y) - 2,
                         }
                     })
@@ -361,8 +375,14 @@ fn previews_what_enter_saves(prepare: fn(&Path)) {
             "case {case}"
         );
         *built.entry(style).or_default() += 1;
-        // Every other road is undone: one step puts the World back.
+        last_brook = (style == "brook").then(|| {
+            let heights = recorded_heights(&app);
+            (*clicked.last().unwrap(), *heights.last().unwrap())
+        });
+        // Every other road is undone: one step puts the World back, and
+        // forgets the brook's end.
         if case % 2 == 0 {
+            last_brook = None;
             press(&mut app, Keycode::Z).unwrap();
             assert_eq!(view_state(&app), before, "case {case}");
             assert_eq!(fs::read(temporary.path().join(MAIN)).unwrap(), written);
@@ -397,15 +417,19 @@ fn a_continued_brook_starts_on_the_bed_it_left() {
     assert_eq!(recorded(&app).heights, Some(vec![0, -3]));
     press(&mut app, Keycode::Return).unwrap();
     assert_eq!(height(&app, 4, 2), 0);
-    // From anywhere else, or with another style: the ground less depth.
+    // Clicking the second brook's end begins a road that continues it.
     click(&mut app, [4, 5]).unwrap();
     assert_eq!(
         app.tools.road().unwrap().continues().map(|end| end.bed),
         Some(-3)
     );
     press(&mut app, Keycode::Escape).unwrap();
-    // An Undo forgets the end: the joint's ground is read again.
+    // An Undo forgets the end: the same tile begins a road that continues
+    // nothing, and the first brook's joint reads its ground again.
     press(&mut app, Keycode::Z).unwrap();
+    click(&mut app, [4, 5]).unwrap();
+    assert!(app.tools.road().unwrap().continues().is_none());
+    press(&mut app, Keycode::Escape).unwrap();
     click(&mut app, [4, 2]).unwrap();
     click(&mut app, [7, 2]).unwrap();
     assert_eq!(recorded(&app).heights, Some(vec![-2, 3]));
