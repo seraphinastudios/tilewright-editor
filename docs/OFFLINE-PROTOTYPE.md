@@ -1,6 +1,6 @@
 # Offline editing prototype
 
-The prototype targets World 0.2.6 and renderer 0.7.3. Release builds require
+The prototype targets World 0.2.6 and renderer 0.8.0. Release builds require
 the exact published registry dependencies; local source candidates do not
 establish released-consumer acceptance. The generic
 editor opens ordinary World data and its strict `preview.jsonc` catalog. A
@@ -278,7 +278,7 @@ invalidate earlier masks.
 
 ### Shared text field
 
-Every text draft uses the shared text field of `tilewright-ui` 0.1.4, drawn
+Every text draft uses the shared text field of `tilewright-ui` 0.2.0, drawn
 by `tilewright-ui-render` with the editor's own text system and font pack. It
 is the editor's only text field: the editor's own field, which it replaced,
 has been removed. Neither the provision receipt nor the frame records name a
@@ -2690,7 +2690,7 @@ art as ATX1 files and the catalog entries. The editor has no image decoder
 and converts nothing. An ATX1 file is the four bytes `ATX1`, the width and
 the height as little-endian unsigned 32-bit integers, then `width × height`
 pixels of four bytes each (red, green, blue, alpha), tightly packed, row by
-row from the top, as the released `tilewright-render-resources` 0.7.3 crate
+row from the top, as the released `tilewright-render-resources` 0.8.0 crate
 defines the envelope. Width and height are at least 1. Alpha is straight,
 not premultiplied: both renderers blend the stored colour by its alpha
 (source over), and the values are used as stored, with no gamma conversion
