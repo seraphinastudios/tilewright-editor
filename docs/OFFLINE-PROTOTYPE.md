@@ -1135,7 +1135,7 @@ one of the catalog's [scatter palettes](#scatter-palettes) on the grid), a
 `"grade"` or `{"carve": depth}` with `depth` from 1 to 2,048, which need
 `editing.heights`. A carve road records its riverbed heights; the depth
 says how far below the ground a client puts a new bed (the desktop's
-style picker will sample the ground and subtract it), and the engine uses
+style picker samples the ground and subtracts it), and the engine uses
 it only to know that the style carves, lowering and never raising. A
 catalog holds at most 32 styles. A catalog that breaks any of these
 rules, or whose style has any other member (`walls` is reserved for wall
