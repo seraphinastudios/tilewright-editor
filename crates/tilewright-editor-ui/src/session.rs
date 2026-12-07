@@ -1264,7 +1264,7 @@ impl Session {
     /// the cells of the ground and `height` `terrain.set`s that
     /// dispatching its [`Action::DrawRoad`] would prepare, the wall pieces
     /// it would insert (tile, mask and prototype; their uids are drawn
-    /// only when it is dispatched) and the existing pieces beside its ends
+    /// only when it is dispatched) and the existing pieces at or beside its ends
     /// it would re-orient, in the same order, with how many wall tiles it
     /// skips and how many pieces land on occupied tiles, computed by the
     /// same code ([`crate::draw_road::plan`]). It
@@ -2481,10 +2481,11 @@ impl Session {
                 uid,
             ));
         }
-        // The existing pieces beside the ends, re-oriented in place
+        // The existing pieces at or beside the ends, re-oriented in place
         // (owner, 2026-12-06): a `set` of the prototype, and of the render
         // layer when the new piece's grant names another, addressed by
-        // tile and index (no insert lands on their tiles), so the object
+        // tile and index (no insert lands on their tiles, a skipped end tile
+        // included), so the object
         // keeps its uid, fields, inventory and place in its stack.
         for piece in &plan.walls.reoriented {
             let grant = self

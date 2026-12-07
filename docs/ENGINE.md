@@ -866,7 +866,8 @@ prepared, the engine (`tilewright_editor_ui::draw_road`, with
    a tile that already holds one of the style's pieces is skipped (it
    still counts for its neighbours); every other tile gets the table's
    prototype for its mask, in increasing `[x, y]` order; an existing piece
-   of the style beside the first or last tile (not a wall tile) whose mask
+   of the style at the first or last tile (then skipped) or beside one,
+   whose mask
    the new wall changes becomes the style's piece for its new mask, in
    place, when that is another prototype (owner, 2026-12-06), and no other
    existing piece changes; more than 1,024 pieces placed and re-oriented
@@ -908,7 +909,7 @@ prepared, the engine (`tilewright_editor_ui::draw_road`, with
 | Wall line | the 4-connected line between consecutive points: along x when `(2i + 1)·dy ≤ (2j + 1)·dx`, else along y |
 | Mask | north 1, east 2, south 4, west 8 over neighbouring wall tiles; at the two ends also over existing pieces of the style |
 | Skip | a wall tile holding one of the style's pieces gets none |
-| Re-orient | a piece of the style beside an end whose mask the wall changes: `set` of its `proto` (and render `layer` if the grant differs), uid, fields and inventory kept; no other existing piece changes |
+| Re-orient | a piece of the style at or beside an end whose mask the wall changes: `set` of its `proto` (and render `layer` if the grant differs), uid, fields and inventory kept; no other existing piece changes |
 | Pieces | the table's prototype per mask, increasing `[x, y]`, each a placement's insert with a new uid |
 | Wall cap | 1,024 pieces placed and re-oriented, never truncated |
 

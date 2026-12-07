@@ -25,8 +25,8 @@
 //!   joins it. Masks are plane directions only: they do not depend on the
 //!   projection.
 //! - **Re-orienting** (owner, 2026-12-06): an existing piece of the style
-//!   on a tile beside one of the line's two ends (and not a wall tile)
-//!   whose mask the new wall changes (its sides toward existing pieces,
+//!   on one of the line's two end tiles (which is then skipped) or on a
+//!   tile beside one, whose mask the new wall changes (its sides toward existing pieces,
 //!   before; and toward the new wall's tiles too, after) is turned into the
 //!   style's piece for its new mask, when that is another prototype, in
 //!   place: its uid, fields, inventory and place in its stack stay. No
@@ -180,7 +180,7 @@ pub struct WallPiece<'a> {
     pub proto: &'a str,
 }
 
-/// An existing piece of the style beside one of the wall's ends that the
+/// An existing piece of the style at or beside one of the wall's ends that the
 /// road re-orients (owner, 2026-12-06): the topmost of the style's pieces
 /// on tile `at`, at `index` among the tile's objects, with its uid (if it
 /// has one), its prototype and render layer now, and its new mask and the
@@ -197,7 +197,7 @@ pub struct Reoriented<'a> {
 }
 
 /// What a road's wall does: the pieces it places, in increasing `[x, y]`
-/// order; the existing pieces beside its ends it re-orients, in
+/// order; the existing pieces at or beside its ends it re-orients, in
 /// increasing `[x, y]` order; how many of its tiles already held one of
 /// the style's pieces (skipped); and how many pieces land on a tile that
 /// already holds another object (each is added on top).
@@ -351,9 +351,12 @@ pub fn plan<'a>(
             proto: table(mask)?,
         });
     }
-    // An existing piece beside an end: its mask before is its sides toward
-    // existing pieces, after also toward the new wall's tiles.
-    for &at in &beside {
+    // An existing piece at an end (a skipped wall tile) or beside one: its
+    // mask before is its sides toward existing pieces, after also toward
+    // the new wall's tiles.
+    let at_ends = ends.iter().copied().filter(|end| joins(*end));
+    let touching: BTreeSet<[i64; 2]> = beside.iter().copied().chain(at_ends).collect();
+    for &at in &touching {
         let Some(piece) = found.get(&at).and_then(|held| held.piece.clone()) else {
             continue;
         };
@@ -419,7 +422,7 @@ pub fn notes(plan: &WallPlan<'_>) -> Vec<String> {
             .map(|piece| format!("({}, {})", piece.at[0], piece.at[1]))
             .collect();
         lines.push(format!(
-            "Re-orients {count} existing wall piece{} of this style beside the wall's ends to join it, keeping {} uid, fields and inventory: {}.",
+            "Re-orients {count} existing wall piece{} of this style at or beside the wall's ends to join it, keeping {} uid, fields and inventory: {}.",
             if count == 1 { "" } else { "s" },
             if count == 1 { "its" } else { "their" },
             tiles.join(", ")

@@ -38,14 +38,22 @@ the style.
 ## Owner decision, 2026-12-06: re-orient the end piece
 
 8. **The one exception to "existing pieces are never rewritten".** At
-   each of the road's two ends, an existing piece of the style 4-adjacent
-   to the line's first or last tile whose mask the new wall changes is
-   replaced, in the same transaction, by the style's piece for its new
+   each of the road's two ends, an existing piece of the style at or
+   4-adjacent to the line's first or last tile whose mask the new wall
+   changes is replaced, in the same transaction, by the style's piece for its new
    mask. It keeps its uid, and its inventory is not rewritten; undo
    restores it as part of the road's one step. Every other existing piece
    stays untouched. The reason: seamless walls when continued. Before
    this, a continued wall joined the old one with its new end piece, but
    the old end kept its end piece, so every joint showed a cap.
+
+   "At or beside" (coordinator, 2026-12-06, reading the option the owner
+   chose: "the existing piece touching the new stroke's first or last
+   tile"): a wall continued within one view starts on the old end tile,
+   as ADR 0019 continues roads, so the old end piece is *at* the new
+   line's first tile, which is skipped. Covering only pieces beside the
+   ends would leave a cap at every such joint, against the decision's
+   goal of seamless continued walls.
 
 ## The catalog member
 
@@ -134,24 +142,25 @@ the view, or across a window border. Existing pieces count nowhere else.
 Continuing on the old end tile itself skips it (see Skipping), and the
 new second tile joins it as any wall tile joins another.
 
-**Re-orienting** (decision 8). For each tile 4-adjacent to the line's
-first or last tile that is not itself a wall tile and holds a piece of
-the style (the topmost one, if it holds several), wherever that tile is:
+**Re-orienting** (decision 8). For the line's first and last tile, when
+it holds a piece of the style (and so is skipped), and for each tile
+4-adjacent to either that is not itself a wall tile and holds one, taking
+the topmost piece if a tile holds several, wherever that tile is:
 its mask before is the sum of its sides whose neighbour holds a piece of
 the style; its mask after adds the sides whose neighbour is a wall tile of
 the new road. When the two differ and the table's prototype for the mask
 after is not the piece's prototype now, the piece is re-oriented: a `set`
 of its `proto` to that prototype (expecting the one it has), and a `set`
 of its render `layer` when the new prototype's grant names another,
-addressed by tile and stack index. No insert lands on its tile, so the
-address is exact. World's `set` changes only those members, so the
+addressed by tile and stack index. No insert lands on its tile (a
+skipped end tile gets none either), so the address is exact. World's `set` changes only those members, so the
 object keeps its uid, its fields, its inventory and its place in the
 stack; this is the exact form of "replace it, keeping its uid and
 inventory". Its fields are the old piece's, not the new prototype's
 defaults: defaults are written only when an object is created. Pieces
-are re-oriented in increasing `[x, y]` order. Continuing on the old end
-tile itself (which is then a wall tile, skipped) does not re-orient that
-piece: decision 8 names pieces beside the ends.
+are re-oriented in increasing `[x, y]` order. So a wall continued from
+the old end tile turns the old end piece into a run (or a corner) toward
+the new wall, and the joint has no cap.
 
 **Skipping.** A wall tile that already holds one of the style's pieces as
 a top-level object gets no new piece. It is still a wall tile, so it
@@ -219,7 +228,7 @@ whole with input.budget naming the counts ("the road's wall would place
 1056 pieces and re-orient 0, more than the 1024 one road writes; draw it
 as shorter roads"), never cut short. Skipped tiles do not count.
 Re-oriented pieces count because that is simpler than a second bound, and
-they are at most six (three beside each end), each a `set` that reads and
+they are at most eight (the end tile and three beside it, at each end), each a `set` that reads and
 edits one chunk as an insert does. A view of 4,096 tiles can hold a wall line of more than
 4,096 tiles (a 4-connected line takes `dx + dy` steps where the road's
 line takes the larger of them), so the cap is reachable.
@@ -303,7 +312,7 @@ refusal of the prepared transaction is world.refused.
   tile holds a top-level object that is not one of the style's pieces
   (those tiles are skipped). It never refuses: the format stacks objects.
 - **A note for re-oriented pieces** follows it (decision 8): "Re-orients 2
-  existing wall pieces of this style beside the wall's ends to join it,
+  existing wall pieces of this style at or beside the wall's ends to join it,
   keeping their uid, fields and inventory: (9, 6), (15, 6)." Re-oriented
   pieces are listed apart from placed ones: they are not in
   `applied.placed` or the step origin's uids.
@@ -370,6 +379,6 @@ the line 4-connected), which this pull request does not add.
 
 ## Not decided here
 
-Re-orienting existing pieces other than those beside the ends (decision
+Re-orienting existing pieces other than those at or beside the ends (decision
 8 allows only those), clearing the corridor's objects before a road, walls along the
 corridor's edges, and the desktop's style picker (pull request 11).

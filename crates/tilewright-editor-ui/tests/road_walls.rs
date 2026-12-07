@@ -985,7 +985,7 @@ fn re_oriented_pieces_keep_their_uid_and_inventory_and_undo_with_the_road() {
     assert_eq!(inserts(&sealed).len(), 5);
     assert_eq!(
         notes[0],
-        "Re-orients 2 existing wall pieces of this style beside the wall's ends to join it, keeping their uid, fields and inventory: (9, 6), (15, 6)."
+        "Re-orients 2 existing wall pieces of this style at or beside the wall's ends to join it, keeping their uid, fields and inventory: (9, 6), (15, 6)."
     );
     if !cfg!(target_os = "linux") {
         return;
@@ -1139,4 +1139,72 @@ fn a_v_apex_is_a_pinned_two_by_two_block() {
             ([14, 13], NORTH | WEST),
         ]
     );
+}
+
+#[test]
+fn a_wall_continued_from_the_old_end_tile_joins_without_an_end_cap() {
+    // An earlier wall from (6, 6) to (9, 6); the new one starts on its end.
+    let (_dir, session) = fixture_with(|root| {
+        with_pieces(
+            root,
+            &[
+                ("crate", [6, 6], false),
+                ("lamp", [7, 6], false),
+                ("lamp", [8, 6], false),
+                ("crate", [9, 6], true),
+            ],
+        );
+    });
+    let wall = road("wall", &[[9, 6], [13, 6]]);
+    let (pieces, skipped, _) = walls(&session, &wall).unwrap();
+    assert_eq!(skipped, 1);
+    assert_eq!(pieces[0], ([10, 6], EAST | WEST, "lamp".to_owned()));
+    assert_eq!(
+        reoriented(&session, &wall),
+        [(
+            [9, 6],
+            Some("piece_9_6".to_owned()),
+            "crate".to_owned(),
+            "lamp".to_owned(),
+            EAST | WEST
+        )]
+    );
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    // Drawn for real: the first road, then its continuation.
+    let (dir, mut session) = fixture();
+    session.set_uid_source(Box::new(SeededUidSource::new(11)));
+    let mut records = Records::default();
+    session
+        .dispatch(
+            action(&session, &road("wall", &[[6, 6], [9, 6]])),
+            &mut records,
+        )
+        .unwrap();
+    let end = stack(&session, [9, 6]);
+    assert_eq!(end.len(), 1);
+    assert_eq!(end[0].0, "crate");
+    let before = fs::read(dir.path().join(CHUNK)).unwrap();
+    session
+        .dispatch(
+            action(&session, &road("wall", &[[9, 6], [13, 6]])),
+            &mut records,
+        )
+        .unwrap();
+    // No end cap at the joint: the old end is now a run, with its uid.
+    assert_eq!(
+        stack(&session, [9, 6]),
+        [("lamp".to_owned(), end[0].1.clone())]
+    );
+    for x in 7..=12 {
+        assert_eq!(stack(&session, [x, 6])[0].0, "lamp", "({x}, 6)");
+    }
+    assert_eq!(stack(&session, [6, 6])[0].0, "crate");
+    assert_eq!(stack(&session, [13, 6])[0].0, "crate");
+    assert_eq!(session.history().depths(), (2, 0));
+    // One undo takes the continuation away and restores the end cap.
+    session.dispatch(Action::Undo, &mut records).unwrap();
+    assert_eq!(fs::read(dir.path().join(CHUNK)).unwrap(), before);
+    assert_eq!(stack(&session, [9, 6]), end);
 }
