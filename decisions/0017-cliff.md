@@ -249,9 +249,9 @@ them.
 
 ## Not decided here
 
-Polyline and jagged cliffs, and road carving (pull request 10). The desktop
-Cliff tool, its key and its handling of turns are settled by the amendment
-below.
+Polyline and jagged cliffs. Road carving (pull request 10) has since been
+decided in [ADR 0019](0019-draw-road.md). The desktop Cliff tool, its key
+and its handling of turns are settled by the amendment below.
 
 ## Amendment, 2026-12-06: the desktop Cliff tool (pull request 6)
 

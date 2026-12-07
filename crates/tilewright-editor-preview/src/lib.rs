@@ -53,8 +53,10 @@ pub use bend::{BendLimit, LARGEST_ZOOM, bend_limit};
 pub use catalog::{
     AnchorGrant, EditArea, EditingCapabilities, FORMAT_1, FORMAT_2, HeightGrant, MAXIMUM_HEIGHT,
     MAXIMUM_PALETTE_ENTRIES, MAXIMUM_PALETTE_NAME_BYTES, MAXIMUM_PALETTE_WEIGHT, MAXIMUM_PALETTES,
-    MAXIMUM_STAMP_MEMBER_OFFSET, MAXIMUM_STAMP_MEMBERS, MAXIMUM_STAMP_NAME_BYTES, MAXIMUM_STAMPS,
-    ObjectGrant, Palette, PreviewCatalog, Stamp, StampMember, ZoneGrant,
+    MAXIMUM_ROAD_BANK_WIDTH, MAXIMUM_ROAD_CARVE_DEPTH, MAXIMUM_ROAD_RADIUS,
+    MAXIMUM_ROAD_STYLE_NAME_BYTES, MAXIMUM_ROAD_STYLES, MAXIMUM_STAMP_MEMBER_OFFSET,
+    MAXIMUM_STAMP_MEMBERS, MAXIMUM_STAMP_NAME_BYTES, MAXIMUM_STAMPS, ObjectGrant, Palette,
+    PreviewCatalog, RoadBank, RoadHeights, RoadPaint, RoadStyle, Stamp, StampMember, ZoneGrant,
 };
 pub use loader::ReadyResources;
 pub use prepare::prepare;

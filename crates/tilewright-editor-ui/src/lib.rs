@@ -151,6 +151,7 @@ mod by_terrain;
 pub mod capture;
 pub mod cliff;
 pub mod corridor;
+pub mod draw_road;
 mod erase;
 pub mod favourites;
 pub mod field_input;
