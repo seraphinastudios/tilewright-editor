@@ -164,12 +164,13 @@ for edits:
 `kind` and exactly that kind's members, every one present, `null` for an
 absent option, and `expected`, the sandbox revision it was made for
 (`state.revision`); a height edit may also hold `walkable`, a ramp
-`check_walkable`, and a `paint_stroke` or `fill_terrain` `by_terrain`
-(a cliff holds neither `walkable` nor `check_walkable`).
+`check_walkable`, a `paint_stroke` or `fill_terrain` `by_terrain`, and a
+`draw_road` both `check_walkable` and `by_terrain` (a cliff holds neither
+`walkable` nor `check_walkable`).
 The input
-schema says this as an `anyOf` with one choice per kind (24), each listing
-exactly its members as required (a height edit's `walkable`, a ramp's
-`check_walkable` and a stroke's or fill's `by_terrain` are properties
+schema says this as an `anyOf` with one choice per kind (25), each listing
+exactly its members as required (a height edit's `walkable`, a ramp's or
+road's `check_walkable` and a stroke's, fill's or road's `by_terrain` are properties
 but not required; the `proto` of `paint`, `paint_stroke` and
 `fill_terrain` is required and may be `null`), with `additionalProperties: false`, and at the action's root the list of kinds
 and the two members every kind has. It uses only keywords that draft-07
@@ -265,7 +266,30 @@ catalog does not grant (a warning counts them), and refuses more than
 sums the removal up: the objects by prototype, the inventory deleted with
 them, the uids freed and any portal or anchor that targets a cleared tile
 ([ENGINE.md, Remove objects](ENGINE.md#remove-objects),
-[ADR 0018](../decisions/0018-remove-objects.md)); `objects` (of `place_objects`, a stamp) is 1 to 64 objects, each
+[ADR 0018](../decisions/0018-remove-objects.md)); `draw_road` draws a
+road style the catalog names (`style`; the `catalog` tool lists the
+styles under `road_styles`, only when the catalog has some) along
+`points`, 2 to 256 tiles of the active view with no tile twice in a row,
+as one change and one undo step: one `terrain.set` on the style's grid
+painting the centre (the corridor of `radius`, `null` for the style's,
+around the tile line between consecutive points) and the bank ring around
+it, then one on `height` grading or carving the centre between the
+`heights` recorded at the points (one per point when the style has
+heights, otherwise `null`; read them with the `tile` tool, and start a
+continued road at the height where the last one ended); for a carve
+style the heights are the riverbed itself: the centre is lowered to the
+bed where the ground is above it and never raised, and the style's carve
+depth only says how far below the ground to put a new bed (read the
+ground with the `tile` tool and subtract it; a continued river starts at
+the bed read at the joint); a height outside the range is refused with
+grant.missing, never clamped; `seed` is
+the palette draw's when the style's centre or bank uses a palette, and
+`null` otherwise; its `check_walkable` refuses a graded road with a side
+edge between two graded tiles steeper than `max_step` (the bank and the
+ground beside it are side walls), and its `by_terrain` keeps a tile's
+variant of the terrain it would paint ([ENGINE.md, Draw
+road](ENGINE.md#draw-road), [ADR 0019](../decisions/0019-draw-road.md));
+`objects` (of `place_objects`, a stamp) is 1 to 64 objects, each
 exactly a `proto` and an `offset` `[dx, dy]` of integers from -4,095 to
 4,095 from the anchor tile `x`, `y`, inserted in that order (64 objects
 with 128-byte prototypes at the widest offsets make a request of under 16
@@ -283,10 +307,12 @@ to agree (more than 300 cases). To make them agree, the server rewrites a
 number with no fraction (`3.0`, `1e3`), which JSON Schema's `integer`
 admits, to the integer it is, in `x`, `y`, `layer`, `seed`, `amount`, `kernel`, a flatten's `target`, a ramp's
 `radius`, `from_height`, `to_height`, `from` and `to`, a cliff's
-`radius`, `top`, `bottom`, `from` and `to`, the cells, a
+`radius`, `top`, `bottom`, `from` and `to`, a road's `points`, `heights`,
+`radius` and `seed`, the cells, a
 stamp object's `offset` and a location's `layer` and `at`, and drops a
-height edit's `"walkable": false`, a ramp's `"check_walkable": false` and
-a stroke's or fill's `"by_terrain": false`, which the Action JSON form
+height edit's `"walkable": false`, a ramp's or road's
+`"check_walkable": false` and a stroke's, fill's or road's
+`"by_terrain": false`, which the Action JSON form
 writes by
 leaving them out, before decoding; a field `value` is never
 rewritten to an integer: `1.0` stays a number. A `set_field` value's member
@@ -300,6 +326,10 @@ Schema cannot say, the server still refuses, and a test holds each:
 - a ramp's two points: two different tiles at most 4,096 apart along x and
   along y;
 - a cliff's two points, likewise, and its `top` above its `bottom`;
+- a road's points: no tile twice in a row, consecutive tiles at most 4,096
+  apart along x and along y, and a line of at most 4,096 tiles over all
+  segments (`action.budget` past it, naming the count); and its
+  `heights`, one per point;
 - the order of an object filter's prototypes (increasing, as the engine
   requires);
 - a string's size in UTF-8 bytes: the bound is 4,096 bytes, and
