@@ -39,6 +39,8 @@ pub enum Control {
     /// Sculpt mode and Grade road: turn Keep walkable on or off; offered
     /// only when the World profile has movement limits.
     KeepWalkable,
+    /// Sculpt mode's Cliff tool: switch the side the next cliff drops on.
+    CliffSide,
     /// A row of the zone palette: paint this zone, or the default zone.
     ZonePalette(tilewright_editor_ui::tools::ZoneChoice),
     /// Edit the chosen zone's display name in the text draft.
