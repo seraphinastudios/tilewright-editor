@@ -3,7 +3,9 @@
 
 //! Local input only; every edit leaves this module as a Session action.
 use crate::brush::{Brush, Stroke, StrokeTarget};
+use crate::cliff::Side;
 use crate::field_input::{FieldInput, SharedInput};
+use crate::line_stroke::{LineShape, LineStroke};
 use crate::road::{MAXIMUM_ROAD_POINTS, Road};
 use crate::text_input::{TextInputSnapshot, TextRevision, TextSelection};
 use crate::{
@@ -43,6 +45,10 @@ pub enum ToolMode {
 /// brush. Raise and lower are [`crate::sculpt`]'s `adjust_heights`;
 /// flatten is its `flatten_heights`, to the height under the press; smooth
 /// is its `smooth_heights`, with kernel [`crate::sculpt::SMOOTH_KERNEL`].
+/// Ramp and cliff take only the press and the release
+/// ([`crate::line_stroke`]): a ramp is a `ramp_heights` between the
+/// heights under them, a cliff a `cliff_heights` from the height under the
+/// press down to the height just across the line on the chosen side.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum SculptTool {
     #[default]
@@ -50,15 +56,26 @@ pub enum SculptTool {
     Lower,
     Flatten,
     Smooth,
+    Ramp,
+    Cliff,
 }
 impl SculptTool {
-    pub const ALL: [Self; 4] = [Self::Raise, Self::Lower, Self::Flatten, Self::Smooth];
+    pub const ALL: [Self; 6] = [
+        Self::Raise,
+        Self::Lower,
+        Self::Flatten,
+        Self::Smooth,
+        Self::Ramp,
+        Self::Cliff,
+    ];
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Raise => "raise",
             Self::Lower => "lower",
             Self::Flatten => "flatten",
             Self::Smooth => "smooth",
+            Self::Ramp => "ramp",
+            Self::Cliff => "cliff",
         }
     }
     /// The next tool in [`Self::ALL`], wrapping (what F and the pinned
@@ -69,14 +86,21 @@ impl SculptTool {
             Self::Raise => Self::Lower,
             Self::Lower => Self::Flatten,
             Self::Flatten => Self::Smooth,
-            Self::Smooth => Self::Raise,
+            Self::Smooth => Self::Ramp,
+            Self::Ramp => Self::Cliff,
+            Self::Cliff => Self::Raise,
         }
     }
-    /// Whether the step (1 or 8) applies: to raise and lower, not to
+    /// Whether the step (1 or 8) applies: to raise and lower; not to
     /// flatten, whose stroke sets one height, nor to smooth, whose kernel
-    /// has one fixed strength.
+    /// has one fixed strength, nor to a ramp or a cliff, whose two heights
+    /// are both sampled.
     pub const fn stepped(self) -> bool {
         matches!(self, Self::Raise | Self::Lower)
+    }
+    /// Whether a drag records only its two ends ([`crate::line_stroke`]).
+    pub const fn line(self) -> bool {
+        matches!(self, Self::Ramp | Self::Cliff)
     }
 }
 
@@ -505,6 +529,12 @@ pub struct ToolState {
     next_draft: u64,
     brush: Brush,
     stroke: Option<Stroke>,
+    /// The running Ramp or Cliff gesture of Sculpt mode; never together
+    /// with `stroke`.
+    line: Option<LineStroke>,
+    /// The side a cliff drops on, seen from the press looking toward the
+    /// release; kept across modes like the tool.
+    cliff_drop: CliffDrop,
     /// The catalog palette the brush scatters instead of one terrain; a
     /// terrain choice and a palette choice exclude each other.
     scatter: Option<String>,
@@ -543,6 +573,15 @@ struct KeepWalkable(bool);
 impl Default for KeepWalkable {
     fn default() -> Self {
         Self(true)
+    }
+}
+
+/// The low side of the next cliff: the left by default.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct CliffDrop(Side);
+impl Default for CliffDrop {
+    fn default() -> Self {
+        Self(Side::Left)
     }
 }
 
@@ -633,7 +672,13 @@ impl ToolState {
     pub fn sculpt_tool(&self) -> SculptTool {
         self.sculpt
     }
+    /// Choose Sculpt mode's tool. A running Ramp or Cliff gesture belongs
+    /// to the tool it began with, so choosing another ends it; a running
+    /// brush stroke keeps the target fixed at its press.
     pub fn set_sculpt_tool(&mut self, tool: SculptTool) {
+        if tool != self.sculpt {
+            self.line = None;
+        }
         self.sculpt = tool;
     }
     /// How far one stroke raises or lowers: one of [`SCULPT_STEPS`].
@@ -649,14 +694,29 @@ impl ToolState {
         Ok(())
     }
     /// The signed amount a raise or lower stroke records: the step,
-    /// negative to lower (and for flatten and smooth, which record a
-    /// target or a kernel instead, the step).
+    /// negative to lower (and for the other tools, which record a target,
+    /// a kernel or two heights instead, the step).
     pub fn sculpt_amount(&self) -> i32 {
         let step = i32::from(self.sculpt_step.0);
         match self.sculpt {
-            SculptTool::Raise | SculptTool::Flatten | SculptTool::Smooth => step,
+            SculptTool::Raise
+            | SculptTool::Flatten
+            | SculptTool::Smooth
+            | SculptTool::Ramp
+            | SculptTool::Cliff => step,
             SculptTool::Lower => -step,
         }
+    }
+    /// The side the next cliff drops on, seen from the press looking
+    /// toward the release ([`Side`]); the left by default.
+    pub fn cliff_drop(&self) -> Side {
+        self.cliff_drop.0
+    }
+    /// Switch the side the next cliff drops on (I). A running gesture
+    /// keeps the side it began with.
+    pub fn toggle_cliff_drop(&mut self) -> Side {
+        self.cliff_drop = CliffDrop(crate::line_stroke::other_side(self.cliff_drop.0));
+        self.cliff_drop.0
     }
     /// The Keep walkable toggle as set, on by default. It applies only
     /// where the profile has movement limits ([`Self::walkable_in`]).
@@ -718,6 +778,7 @@ impl ToolState {
     /// changes.
     pub fn set_terrain_rule(&mut self, rule: TerrainRule) {
         self.stroke = None;
+        self.line = None;
         if rule != self.terrain_rule {
             self.road = None;
         }
@@ -1950,12 +2011,14 @@ impl ToolState {
         }
     }
     /// Discard local input: the text draft, an open portal step and any
-    /// running brush stroke. The palette filter only loses focus; its
+    /// running brush stroke or Ramp or Cliff gesture. The palette filter
+    /// only loses focus; its
     /// committed text stays.
     pub fn cancel(&mut self) {
         self.retire_draft();
         self.portal = None;
         self.stroke = None;
+        self.line = None;
     }
     /// End the current draft. A focused filter keeps its committed text.
     /// A new draft or step also ends an open portal step.
@@ -2330,6 +2393,8 @@ impl ToolState {
         );
         stroke.set_by_terrain(self.by_terrain_in(inspector.world, stroke.grid()));
         stroke.stamp([x, y]);
+        // A brush stroke and a Ramp or Cliff gesture never run together.
+        self.line = None;
         self.stroke = Some(stroke);
         Ok(())
     }
@@ -2390,6 +2455,8 @@ impl ToolState {
             bounds,
         );
         stroke.stamp([*x, *y]);
+        // A brush stroke and a Ramp or Cliff gesture never run together.
+        self.line = None;
         self.stroke = Some(stroke);
         Ok(())
     }
@@ -2409,6 +2476,115 @@ impl ToolState {
         }
         self.begin_sculpt_stroke(inspector, cell, paused, Some(target))
     }
+    /// Begin a Ramp or Cliff gesture of Sculpt mode at the inspected
+    /// `cell`, with `height` the caller sampled there at the press from
+    /// the committed World ([`crate::line_stroke::sample`]): a ramp's start
+    /// height, or a cliff's top. A cliff's low side is the chosen one
+    /// ([`Self::cliff_drop`]), and its bottom is sampled once the line has
+    /// a direction ([`crate::line_stroke::LineStroke::far_height`]); a ramp
+    /// checks its slope when Keep walkable applies ([`Self::walkable_in`]).
+    /// The brush radius is the corridor's. All are fixed at the press.
+    pub fn begin_line_stroke(
+        &mut self,
+        inspector: &Inspector<'_>,
+        cell: &SelectionKey,
+        paused: bool,
+        height: i32,
+    ) -> Result<(), ToolError> {
+        available(paused)?;
+        if self.mode != ToolMode::Sculpt || !self.sculpt.line() {
+            return Err(ToolError(
+                "Ramp and Cliff gestures are Sculpt mode's Ramp and Cliff tools",
+            ));
+        }
+        if inspector.catalog.editing().heights.is_none() {
+            return Err(ToolError(
+                "The catalog does not allow editing heights (editing.heights)",
+            ));
+        }
+        let stamp = inspector
+            .stamp
+            .as_ref()
+            .filter(|s| &s.key == cell)
+            .ok_or(ToolError("Sculpting requires the current inspected cell"))?;
+        let SelectionKey::Cell {
+            plane,
+            layer,
+            grid,
+            x,
+            y,
+        } = cell
+        else {
+            return Err(ToolError("Sculpting requires a cell"));
+        };
+        let shape = if self.sculpt == SculptTool::Ramp {
+            LineShape::Ramp {
+                from_height: height,
+                check_walkable: self.walkable_in(inspector.world),
+            }
+        } else {
+            LineShape::Cliff {
+                top: height,
+                drop: self.cliff_drop.0,
+            }
+        };
+        self.retire_draft();
+        self.stroke = None;
+        self.line = Some(LineStroke::begin(
+            plane.clone(),
+            *layer,
+            grid.clone(),
+            shape,
+            [*x, *y],
+            self.brush.radius,
+            stamp.revision,
+            stamp.generation,
+        ));
+        Ok(())
+    }
+    /// The running Ramp or Cliff gesture, if any.
+    pub fn line_stroke(&self) -> Option<&LineStroke> {
+        self.line.as_ref()
+    }
+    /// Whether a drag gesture runs: a brush stroke or a Ramp or Cliff
+    /// gesture. While one does, it owns the pointer and the keyboard.
+    pub fn stroking(&self) -> bool {
+        self.stroke.is_some() || self.line.is_some()
+    }
+    /// The frame whose cell mask supplies the running gesture's samples.
+    pub fn stroke_generation(&self) -> Option<u64> {
+        self.stroke
+            .as_ref()
+            .map(Stroke::generation)
+            .or_else(|| self.line.as_ref().map(LineStroke::generation))
+    }
+    /// End a Ramp or Cliff gesture: its one action, with the ramp's end
+    /// height or the cliff's bottom sampled now from `world`, the
+    /// committed World; `None` when no such gesture was running. The
+    /// gesture ends either way.
+    ///
+    /// # Errors
+    /// A changed frame, a pause, a release on the pressed tile, or the
+    /// sample's refusal, in words.
+    pub fn finish_line_stroke(
+        &mut self,
+        world: &World,
+        catalog: &PreviewCatalog,
+        generation: u64,
+        paused: bool,
+    ) -> Result<Option<Action>, String> {
+        let Some(line) = self.line.take() else {
+            return Ok(None);
+        };
+        if line.generation() != generation {
+            return Err("View changed during the brush stroke; nothing was prepared".into());
+        }
+        available(paused).map_err(|error| error.to_string())?;
+        if line.is_point() {
+            return Err(line.point_refusal().into());
+        }
+        line.action(world, catalog).map(Some)
+    }
     /// A sculpt stroke samples the ground cell mask like a terrain stroke;
     /// its release raises or lowers the covered cells' heights by
     /// [`Self::sculpt_amount`], fixed at the press, flattens them to
@@ -2426,6 +2602,11 @@ impl ToolState {
             (SculptTool::Flatten, Some(target)) => StrokeTarget::Flatten { target },
             (SculptTool::Flatten, None) => {
                 return Err(ToolError("Flatten samples its target at the press"));
+            }
+            (SculptTool::Ramp | SculptTool::Cliff, _) => {
+                return Err(ToolError(
+                    "Ramp and Cliff sample their heights at the press",
+                ));
             }
             (SculptTool::Smooth, _) => StrokeTarget::Smooth {
                 kernel: crate::sculpt::SMOOTH_KERNEL,
@@ -2468,6 +2649,8 @@ impl ToolState {
         );
         stroke.set_walkable(self.walkable_in(inspector.world));
         stroke.stamp([*x, *y]);
+        // A brush stroke and a Ramp or Cliff gesture never run together.
+        self.line = None;
         self.stroke = Some(stroke);
         Ok(())
     }
@@ -2522,6 +2705,8 @@ impl ToolState {
         );
         self.retire_draft();
         stroke.stamp([*x, *y]);
+        // A brush stroke and a Ramp or Cliff gesture never run together.
+        self.line = None;
         self.stroke = Some(stroke);
         Ok(())
     }
@@ -2532,6 +2717,29 @@ impl ToolState {
         cell: &SelectionKey,
         generation: u64,
     ) -> Result<usize, ToolError> {
+        if let Some(line) = self.line.as_mut() {
+            if line.generation() != generation {
+                self.line = None;
+                return Err(ToolError(
+                    "View changed during the brush stroke; nothing was prepared",
+                ));
+            }
+            let SelectionKey::Cell {
+                plane,
+                layer,
+                grid,
+                x,
+                y,
+            } = cell
+            else {
+                return Err(ToolError("Brush sample is not a terrain cell"));
+            };
+            if plane != line.plane() || *layer != line.layer() || grid != line.grid() {
+                return Err(ToolError("Brush sample is outside the stroke's grid"));
+            }
+            line.reach([*x, *y]);
+            return Ok(0);
+        }
         let stroke = self.stroke.as_mut().ok_or(ToolError("No brush stroke"))?;
         if stroke.generation() != generation {
             self.stroke = None;
@@ -2572,9 +2780,11 @@ impl ToolState {
         available(paused)?;
         stroke.into_action().map(Some)
     }
-    /// Abandon a running stroke without preparing anything.
+    /// Abandon a running stroke or Ramp or Cliff gesture without preparing
+    /// anything.
     pub fn cancel_stroke(&mut self) -> bool {
-        self.stroke.take().is_some()
+        let line = self.line.take().is_some();
+        self.stroke.take().is_some() || line
     }
 }
 
