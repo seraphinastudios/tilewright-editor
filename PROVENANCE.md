@@ -122,9 +122,11 @@ archive SHA-256
 `4b06b1ad8e10a140b2b7008ae147769eb498c3d57877d55ecb12d868922bf001` and
 `5776edd91f5cb8aa928c0e9449fecc3758cd30f810206d7e074b02a9ccbd4824`, which
 match the crates.io index and the `SHA256SUMS` of the
-[v0.11.0 release](https://github.com/seraphinastudios/tilewright-ui/releases/tag/v0.11.0)
-(the source release that carries crate version 0.2.0), source revision
-`355b18d3cca529d1d257514c6f4db0d1c6dea425`. They are
+[v0.11.0 release](https://github.com/seraphinastudios/tilewright-ui/releases/tag/v0.11.0),
+source revision `355b18d3cca529d1d257514c6f4db0d1c6dea425`: v0.11.0 is the
+release whose archives crates.io serves. The later v0.12.0 release also lists
+`*-0.2.0.crate` assets, but their hashes differ and they are not the published
+bytes. They are
 dependencies, not reused source: no file of them is copied into this
 repository. Their text editing was itself adapted from this repository's
 `text_input.rs` `TextInput` (the editor's own text field, since removed; their
