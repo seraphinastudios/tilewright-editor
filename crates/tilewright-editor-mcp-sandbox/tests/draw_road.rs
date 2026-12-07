@@ -272,3 +272,35 @@ fn a_walled_road_reports_its_pieces_and_each_is_removable() {
         "{refusal}"
     );
 }
+
+/// The largest wall a road places, 1,024 pieces, fits in one reply: every
+/// uid is listed in `applied.placed`.
+#[test]
+fn the_largest_wall_reports_every_uid_in_one_reply() {
+    let layout = Layout::new(|world| {
+        edit_json(world, "preview.jsonc", |catalog| {
+            catalog["view"]["bounds"] = json!([0, 0, 32, 32]);
+            catalog["editing"]["road_styles"] = json!([
+                {"name": "fence", "grid": "floor", "center": {"value": "sand"}, "radius": 0,
+                    "walls": {"pieces": fence_pieces()}},
+            ]);
+        });
+    });
+    let mut client = layout.open(None);
+    let points: Vec<Value> = (0..32)
+        .flat_map(|y| {
+            if y % 2 == 0 {
+                [json!([0, y]), json!([31, y])]
+            } else {
+                [json!([31, y]), json!([0, y])]
+            }
+        })
+        .collect();
+    let road = json!({"kind": "draw_road", "plane": "main", "layer": 0,
+        "points": points, "heights": null, "style": "fence", "radius": null, "seed": null});
+    let edited = client.edit(road);
+    let published = edited.ok();
+    let placed = published["applied"]["placed"].as_array().unwrap();
+    assert_eq!(placed.len(), 1024);
+    assert_eq!(published["state"]["undo"], 1);
+}
