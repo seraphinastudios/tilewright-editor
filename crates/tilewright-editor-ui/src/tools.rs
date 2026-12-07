@@ -3029,7 +3029,7 @@ impl ToolState {
     /// the Road rule, editing not paused, and a chosen terrain, palette or
     /// road style of the tile's grid, refused as a brush press is without
     /// one. The tile's committed height in `world` is sampled now, as a
-    /// ramp samples its ends ([`crate::line_stroke::sample`]); with a road
+    /// ramp samples its ends; with a road
     /// style that has heights a point whose height would be refused
     /// ([`Road::height`]) is not added, and the refusal says why. A road
     /// begun on the last point of `end`, the styled road this desktop last
@@ -3065,14 +3065,10 @@ impl ToolState {
         }
         self.check_road_grid(catalog, grid)?;
         let at = [*x, *y];
-        let sample = crate::line_stroke::sample(
-            world,
-            catalog,
-            plane,
-            *layer,
-            at,
-            crate::line_stroke::Sample::RoadPoint,
-        );
+        let sample = world
+            .planes()
+            .get(plane.as_str())
+            .and_then(|found| crate::heights::cell_height(found, *layer, at[0], at[1]));
         let Some(road) = &mut self.road else {
             let road = Road::begin(plane.clone(), *layer, grid.clone(), at, sample, end);
             Self::check_point_height(&road, catalog, self.road_style.as_ref())?;

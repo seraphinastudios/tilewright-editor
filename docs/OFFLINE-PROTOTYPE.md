@@ -1185,14 +1185,16 @@ What the step records:
   from the committed World when the point is clicked, as the Ramp tool
   samples its ends. A grade records the ground at the point. A carve
   records the riverbed: the ground less the style's `carve` depth. A click
-  on a tile with no map chunk, or whose ground is outside the granted
-  range, adds no point and is refused in the Ramp tool's words ("Road
-  needs a point with ground: tile (34, 3) has no map chunk.", "Road
-  refused: tile (6, 0) has height 20, outside the granted range -8 to 8;
-  click on a tile inside it."), and so is a carve whose bed would fall
-  below the range ("Road refused: the bed under tile (7, 5) would be at
-  height -9, its ground -7 less style brook's depth 2, below the granted
-  range -8 to 8; click a tile whose ground is at least -6."). Points
+  on a tile with no map chunk adds no point and is refused in the Ramp
+  tool's words ("Road needs a point with ground: tile (34, 3) has no map
+  chunk."), and so is, for a grade, a ground outside the granted range
+  ("Road refused: tile (6, 0) has height 20, outside the granted range -8
+  to 8; click on a tile inside it.") and, for a carve, a bed outside it
+  ("Road refused: the bed under tile (7, 5) would be at height -9, its
+  ground -7 less style brook's depth 2, outside the granted range -8 to
+  8; click a tile whose ground is from -6 to 10."). A carve checks only
+  the bed, as the engine does: ground 9 with a depth of 2 is a bed of 7,
+  inside the range. Points
   clicked for a plain road keep their samples, so choosing a style with
   heights for them gives the same refusal after "Enter prepares nothing:".
   A style without heights records `heights: null`, and any tile of the

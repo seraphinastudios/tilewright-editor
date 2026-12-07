@@ -432,10 +432,11 @@ fn a_continued_brook_starts_on_the_bed_it_left() {
 #[test]
 fn a_click_whose_height_would_be_refused_adds_no_point() {
     let (_temporary, mut app) = style_application("brook", |_| {});
+    // A carve checks its bed: 20 less 2 is 18, outside.
     let refused = click(&mut app, [6, 0]).unwrap_err();
     assert_eq!(
         refused,
-        "Road refused: tile (6, 0) has height 20, outside the granted range -8 to 8; click on a tile inside it."
+        "Road refused: the bed under tile (6, 0) would be at height 18, its ground 20 less style brook's depth 2, outside the granted range -8 to 8; click a tile whose ground is from -6 to 10."
     );
     assert!(app.tools.road().is_none());
     click(&mut app, [0, 0]).unwrap();

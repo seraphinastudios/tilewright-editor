@@ -274,9 +274,6 @@ pub enum Sample {
     CliffTop,
     /// A cliff's bottom, just across the line ([`across`]).
     CliffLow,
-    /// A point of a road drawn with a road style that has heights, at its
-    /// click ([`crate::road`]).
-    RoadPoint,
 }
 
 /// The committed height of plane tile `[x, y]` of `layer` in `world`, for
@@ -303,7 +300,6 @@ pub fn sample(
         Sample::RampEnd => ("Ramp", "an end tile", "end"),
         Sample::CliffTop => ("Cliff", "a starting tile", "start"),
         Sample::CliffLow => ("Cliff", "ground just across the line", ""),
-        Sample::RoadPoint => ("Road", "a point", "click"),
     };
     let height = world
         .planes()

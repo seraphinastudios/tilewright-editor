@@ -63,11 +63,10 @@ pub struct Road {
     layer: i32,
     grid: String,
     points: Vec<[i64; 2]>,
-    /// The committed height of each point's tile when it was clicked
-    /// ([`crate::line_stroke::sample`]), or the words of why there is
-    /// none (no chunk, outside the granted range, no height grant). Only a
-    /// road style with heights reads them.
-    samples: Vec<Result<i32, String>>,
+    /// The committed height of each point's tile when it was clicked;
+    /// `None` where it has no map chunk. Only a road style with heights
+    /// reads them.
+    samples: Vec<Option<i32>>,
     /// The end of the styled road this desktop last published, when this
     /// road began on its last point: a carve of the same style starts on
     /// its recorded bed.
@@ -88,7 +87,7 @@ impl Road {
         layer: i32,
         grid: String,
         at: [i64; 2],
-        sample: Result<i32, String>,
+        sample: Option<i32>,
         end: Option<&StyledEnd>,
     ) -> Self {
         let continues = end
@@ -131,7 +130,7 @@ impl Road {
     /// Add `at` after the last point, with its tile's committed height as
     /// sampled now. A click on the last point adds nothing, so Backspace
     /// always takes away something visible.
-    pub(crate) fn push(&mut self, at: [i64; 2], sample: Result<i32, String>) -> bool {
+    pub(crate) fn push(&mut self, at: [i64; 2], sample: Option<i32>) -> bool {
         if self.points.last() == Some(&at) {
             return false;
         }
@@ -151,8 +150,9 @@ impl Road {
     /// or, on the first point of a road that continues a carve of the same
     /// style ([`Self::continues`]), that road's recorded bed. `None` for a
     /// style without heights. Refused in the Ramp tool's words for a point
-    /// with no map chunk or a ground outside `grant`, and for a bed outside
-    /// it.
+    /// with no map chunk; for a grade, when the ground is outside `grant`;
+    /// for a carve, only when the bed is, as the engine checks only the
+    /// recorded heights.
     ///
     /// # Errors
     /// The refusal's words.
@@ -185,18 +185,27 @@ impl Road {
             }
             return Ok(Some(end.bed));
         }
-        let ground = self.samples[index].clone()?;
+        let ground = self.samples[index].ok_or_else(|| {
+            format!("Road needs a point with ground: tile ({x}, {y}) has no map chunk.")
+        })?;
         let Some(depth) = depth else {
+            if !grant.contains(ground) {
+                return Err(format!(
+                    "Road refused: tile ({x}, {y}) has height {ground}, outside the granted range {} to {}; click on a tile inside it.",
+                    grant.min, grant.max
+                ));
+            }
             return Ok(Some(ground));
         };
         let bed = i64::from(ground) - i64::from(depth);
         match i32::try_from(bed) {
             Ok(bed) if grant.contains(bed) => Ok(Some(bed)),
             _ => Err(format!(
-                "Road refused: the bed under tile ({x}, {y}) would be at height {bed}, its ground {ground} less style {name}'s depth {depth}, below the granted range {} to {}; click a tile whose ground is at least {}.",
+                "Road refused: the bed under tile ({x}, {y}) would be at height {bed}, its ground {ground} less style {name}'s depth {depth}, outside the granted range {} to {}; click a tile whose ground is from {} to {}.",
                 grant.min,
                 grant.max,
-                i64::from(grant.min) + i64::from(depth)
+                i64::from(grant.min) + i64::from(depth),
+                i64::from(grant.max) + i64::from(depth)
             )),
         }
     }
@@ -579,9 +588,9 @@ mod tests {
     use crate::brush::{Brush, BrushShape, MAXIMUM_STROKE_CELLS, StrokeTarget};
 
     fn line(points: &[[i64; 2]]) -> Road {
-        let mut road = Road::begin("main".into(), 0, "floor".into(), points[0], Ok(0), None);
+        let mut road = Road::begin("main".into(), 0, "floor".into(), points[0], Some(0), None);
         for &point in &points[1..] {
-            road.push(point, Ok(0));
+            road.push(point, Some(0));
         }
         road
     }
@@ -670,8 +679,8 @@ mod tests {
     #[test]
     fn a_repeated_point_adds_nothing_and_the_last_pop_ends_the_road() {
         let mut road = line(&[[1, 1]]);
-        assert!(!road.push([1, 1], Ok(0)));
-        assert!(road.push([2, 1], Ok(0)));
+        assert!(!road.push([1, 1], Some(0)));
+        assert!(road.push([2, 1], Some(0)));
         assert_eq!(road.points(), [[1, 1], [2, 1]]);
         assert!(road.pop());
         assert!(!road.pop());
@@ -841,11 +850,32 @@ mod tests {
             point: [3, 1],
             bed: -2,
         };
-        let road = Road::begin("main".into(), 0, "floor".into(), [3, 1], Ok(5), Some(&end));
+        let road = Road::begin(
+            "main".into(),
+            0,
+            "floor".into(),
+            [3, 1],
+            Some(5),
+            Some(&end),
+        );
         assert_eq!(road.continues(), Some(&end));
-        let elsewhere = Road::begin("main".into(), 0, "floor".into(), [3, 2], Ok(5), Some(&end));
+        let elsewhere = Road::begin(
+            "main".into(),
+            0,
+            "floor".into(),
+            [3, 2],
+            Some(5),
+            Some(&end),
+        );
         assert!(elsewhere.continues().is_none());
-        let other = Road::begin("main".into(), 1, "floor".into(), [3, 1], Ok(5), Some(&end));
+        let other = Road::begin(
+            "main".into(),
+            1,
+            "floor".into(),
+            [3, 1],
+            Some(5),
+            Some(&end),
+        );
         assert!(other.continues().is_none());
     }
 }

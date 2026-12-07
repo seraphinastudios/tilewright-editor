@@ -42,11 +42,13 @@ fn edit_json(root: &Path, path: &str, change: impl FnOnce(&mut Value)) {
 }
 
 /// The ground height of plane cell `[x, y]` of chunk `0_0`: from -6 to 6,
-/// except (5, 5) at 20, outside the range, and (6, 6) at -14, whose bed
+/// except (5, 5) at 20, outside the range, (8, 8) at 18, outside it with
+/// a bed of 15 inside it under a carve of 3, and (6, 6) at -14, whose bed
 /// under a carve of 3 is below it.
 fn ground([x, y]: [i64; 2]) -> i32 {
     match [x, y] {
         [5, 5] => 20,
+        [8, 8] => 18,
         [6, 6] => -14,
         _ => i32::try_from((x * 5 + y * 3) % 13).unwrap() - 6,
     }
@@ -319,21 +321,34 @@ fn a_point_whose_height_would_be_refused_is_not_added() {
     );
     assert!(tools.road().is_none());
     click(&mut tools, &session, [1, 1], None).unwrap();
+    // A carve checks only the bed, as the engine does: ground 20 gives a
+    // bed of 17, outside, and ground -14 one of -17, outside too.
+    assert_eq!(
+        click(&mut tools, &session, [5, 5], None).unwrap_err(),
+        "Road refused: the bed under tile (5, 5) would be at height 17, its ground 20 less style canal's depth 3, outside the granted range -16 to 16; click a tile whose ground is from -13 to 19."
+    );
+    assert_eq!(
+        click(&mut tools, &session, [6, 6], None).unwrap_err(),
+        "Road refused: the bed under tile (6, 6) would be at height -17, its ground -14 less style canal's depth 3, outside the granted range -16 to 16; click a tile whose ground is from -13 to 19."
+    );
+    assert_eq!(tools.road().unwrap().points(), [[1, 1]]);
+    // Ground 18 is outside the range, but its bed, 15, is inside.
+    assert!(click(&mut tools, &session, [8, 8], None).unwrap());
+    assert_eq!(
+        recorded(&finish(&tools, &session).unwrap()).0,
+        Some(vec![ground([1, 1]) - 3, 15])
+    );
+    assert!(tools.pop_road_point());
+    // A grade checks the ground: 20 and 18 refuse in the Ramp tool's
+    // words, and -14 is a height like any.
+    tools
+        .choose_road_style(session.catalog(), "cobble")
+        .unwrap();
     assert_eq!(
         click(&mut tools, &session, [5, 5], None).unwrap_err(),
         "Road refused: tile (5, 5) has height 20, outside the granted range -16 to 16; click on a tile inside it."
     );
-    assert_eq!(
-        click(&mut tools, &session, [6, 6], None).unwrap_err(),
-        "Road refused: the bed under tile (6, 6) would be at height -17, its ground -14 less style canal's depth 3, below the granted range -16 to 16; click a tile whose ground is at least -13."
-    );
-    assert_eq!(tools.road().unwrap().points(), [[1, 1]]);
-    // A grade takes the same ground: no chunk and out of range refuse,
-    // and -14 is a height like any.
-    tools
-        .choose_road_style(session.catalog(), "cobble")
-        .unwrap();
-    assert!(click(&mut tools, &session, [5, 5], None).is_err());
+    assert!(click(&mut tools, &session, [8, 8], None).is_err());
     assert!(click(&mut tools, &session, [6, 6], None).unwrap());
     // One point prepares nothing.
     let mut one = road_tools();
