@@ -147,3 +147,34 @@ fn tile_reports_generated_and_extreme_heights() {
     let report = parsed("tile", &root, &["main", "0", "40", "0"]);
     assert_eq!(report["height"], Value::Null);
 }
+
+/// `catalog --json` lists the grids an edit may erase (`erase`) and
+/// `overview --json` marks their terrain grant, only when the catalog
+/// grants erasing (decisions/0014-erase.md); every other report is
+/// unchanged, as are the text forms' other lines.
+#[test]
+fn catalog_and_overview_report_the_erase_grant_only_when_granted() {
+    let (_plain_directory, plain) = sample(|_| {});
+    let (_directory, root) = sample(|root| {
+        edit_json(root, "preview.jsonc", |catalog| {
+            catalog["editing"]["terrain"][0]["erase"] = json!(true);
+        });
+    });
+    let before = parsed("catalog", &plain, &[]);
+    assert!(before.get("erase").is_none());
+    let after = parsed("catalog", &root, &[]);
+    assert_eq!(after["erase"], json!(["floor"]));
+    let mut without = after.clone();
+    without.as_object_mut().unwrap().remove("erase");
+    assert_eq!(without, before);
+    let overview = parsed("overview", &root, &[]);
+    let grant = &overview["catalog"]["grants"]["terrain"][0];
+    assert_eq!(grant["grid"], "floor");
+    assert_eq!(grant["erase"], json!(true));
+    let plain_overview = parsed("overview", &plain, &[]);
+    assert!(
+        plain_overview["catalog"]["grants"]["terrain"][0]
+            .get("erase")
+            .is_none()
+    );
+}

@@ -61,6 +61,19 @@ pub(crate) const GRADE_NO_ROAD_ROW: &str = "Grading: no road since last edit";
 /// then.
 pub(crate) const WALKABLE_UNAVAILABLE: &str = "Keep walkable needs movement limits in the World profile (movement.max_step): without them there is no step to keep.";
 pub(crate) const WALKABLE_UNAVAILABLE_ROW: &str = "Keep walkable: no movement";
+/// Why Match by terrain (G) is refused outside Terrain mode.
+pub(crate) const MATCH_TERRAIN_MODE: &str = "Match by terrain is Terrain mode's: press T first.";
+/// Why Match by terrain (G) is refused when the World profile has no
+/// terrain transitions.
+pub(crate) const MATCH_TERRAIN_NO_TRANSITIONS: &str = "Match by terrain needs terrain transitions in the World profile (transitions): without them there is no terrain to match.";
+
+/// Why Match by terrain (G) is refused when the chosen terrain is not of
+/// the terrain layer, grid `layer`, or no terrain value is chosen.
+pub(crate) fn match_terrain_elsewhere(layer: &str) -> String {
+    format!(
+        "Match by terrain applies only on the terrain layer, grid {layer}: choose a terrain value or Empty row of {layer} first."
+    )
+}
 const ROAD_OFF_VIEW: &str =
     "Road points are tiles of the view: no tile under the pointer, so no point was added.";
 
@@ -70,6 +83,8 @@ type Result<T> = std::result::Result<T, String>;
 mod capture_view;
 #[path = "favourites_view.rs"]
 mod favourites_view;
+#[path = "transition_view.rs"]
+mod transition_view;
 type UiRows = Vec<(String, Option<Control>, bool, bool)>;
 /// A sidebar row's swatch colour and the outline around it.
 type RowSwatch = (Option<[f32; 4]>, Option<[f32; 4]>);
@@ -581,6 +596,9 @@ struct Application {
     /// Whether the last saved change was an Undo, so the status line names
     /// Redo as what reverses it.
     undone: bool,
+    /// The result preview of a terrain edit on the transitions' terrain
+    /// layer: the derived tiles it changes, cached per plan.
+    transitions: transition_view::TransitionCache,
 }
 
 /// This command is intentionally a deployment seam, not arbitrary recovery-path
@@ -669,6 +687,7 @@ pub fn run(arguments: &[String]) -> Result<()> {
         shared_field: crate::shared_field::SharedField::new()?,
         roads: RoadMemory::default(),
         undone: false,
+        transitions: transition_view::TransitionCache::default(),
     };
     if let Some(root) = palettes_root {
         let personal = favourites_view::Personal::open(SourceRoot::new(&root))?;
@@ -1506,6 +1525,7 @@ impl Application {
         Some(
             self.tools
                 .fill_action(
+                    self.committed_world(),
                     self.session.catalog(),
                     cell,
                     self.session.history().document().revision(),
@@ -1755,6 +1775,7 @@ impl Application {
         let action = self
             .tools
             .fill_action(
+                self.committed_world(),
                 self.session.catalog(),
                 &cell,
                 self.session.history().document().revision(),
@@ -1814,6 +1835,7 @@ impl Application {
         let action = self
             .tools
             .road_action(
+                self.committed_world(),
                 self.session.catalog(),
                 self.session.history().document().revision(),
                 self.view.frame_revision,
@@ -1907,6 +1929,7 @@ impl Application {
         let stroke = self
             .tools
             .road_stroke(
+                self.committed_world(),
                 self.session.catalog(),
                 self.session.history().document().revision(),
                 self.view.frame_revision,
@@ -1941,8 +1964,9 @@ impl Application {
         };
         let head = match &preview.stroke {
             Ok(stroke) => format!(
-                "Road {}: {points}, {} {}",
-                road_target_words(stroke.target()),
+                "Road {}{}: {points}, {} {}",
+                road_target_words(self.session.world(), stroke.grid(), stroke.target()),
+                by_terrain_words(stroke.by_terrain()),
                 stroke.len(),
                 if stroke.len() == 1 { "cell" } else { "cells" }
             ),
@@ -1993,7 +2017,12 @@ impl Application {
                     record["palette"] = terminal_field(palette).into();
                     record["seed"] = (*seed).into();
                 }
-                StrokeTarget::Terrain(proto) => record["proto"] = terminal_field(proto).into(),
+                StrokeTarget::Terrain(proto) => {
+                    record["proto"] = proto.as_deref().map(terminal_field).into();
+                    if stroke.by_terrain() {
+                        record["by_terrain"] = true.into();
+                    }
+                }
                 _ => {}
             }
             record["cells"] = stroke.len().into();
@@ -2129,31 +2158,38 @@ impl Application {
             Err(reason) => return Some(reason),
         };
         let Action::FillTerrain {
+            grid,
             x,
             y,
             proto,
             contiguous,
+            by_terrain,
             ..
         } = &action
         else {
             return None;
         };
         let rule = if *contiguous { "Fill" } else { "Replace" };
+        let proto = format!(
+            "{}{}",
+            terrain_words(self.session.world(), grid, proto.as_deref()),
+            by_terrain_words(*by_terrain)
+        );
         Some(match self.fill_changes() {
             Some(cells) => format!(
-                "{rule} from ({x}, {y}) with {proto}: {} cells to change; click to apply.{}",
+                "{rule} from ({x}, {y}) {proto}: {} cells to change; click to apply.{}",
                 cells.len(),
                 if self.preview_omitted {
-                    " Too many cells to preview."
+                    " Too many cells to preview.".to_owned()
                 } else if self.prepared.cell_slots().is_none() {
-                    " Preview unavailable for this view."
+                    " Preview unavailable for this view.".to_owned()
                 } else {
-                    ""
+                    self.transition_words()
                 }
             ),
             None => match self.hover.preview.as_ref().map(|preview| &preview.changes) {
                 Some(Err(reason)) => format!("{rule} from ({x}, {y}) refused: {reason}"),
-                _ => format!("{rule} from ({x}, {y}) with {proto}"),
+                _ => format!("{rule} from ({x}, {y}) {proto}"),
             },
         })
     }
@@ -2362,11 +2398,21 @@ impl Application {
             self.brush_rows(&mut rows);
             self.favourite_rows(&mut rows, &mut fits, ready);
             rows.push(("Terrain palette".into(), None, true, false));
-            for choice in tools::terrain_palette(self.session.catalog()) {
-                self.terrain_row(&mut rows, &mut fits, choice, ready);
+            // Each grid's values, then its Empty row when the catalog
+            // grants erasing it, as the zone palette ends with Default.
+            let erasable = tools::erase_palette(self.session.catalog());
+            let palette = tools::terrain_palette(self.session.catalog());
+            for (index, choice) in palette.iter().enumerate() {
+                let grid = choice.grid.clone();
+                self.terrain_row(&mut rows, &mut fits, choice.clone(), ready);
+                let last = palette.get(index + 1).is_none_or(|next| next.grid != grid);
+                if last && erasable.contains(&grid.as_str()) {
+                    self.erase_row(&mut rows, &mut fits, &grid, ready);
+                }
             }
             self.scatter_rows(&mut rows, ready);
             self.rule_rows(&mut rows);
+            self.match_terrain_row(&mut rows);
             self.grade_rows(&mut rows);
         }
         if mode == ToolMode::Place {
@@ -2409,6 +2455,77 @@ impl Application {
             ready,
             active,
         ));
+    }
+
+    /// The Empty row of grid `grid` ("Clear override" on a grid
+    /// transitions draw into), after the grid's values: the brush, Fill,
+    /// Replace and Road then erase it. The grid is fitted later, so the
+    /// words stay readable.
+    fn erase_row(
+        &self,
+        rows: &mut UiRows,
+        fits: &mut Vec<(usize, IdText)>,
+        grid: &str,
+        ready: bool,
+    ) {
+        let words = tools::erase_words(self.session.world(), grid);
+        fits.push((
+            rows.len(),
+            IdText::Id {
+                id: grid.into(),
+                variants: vec![
+                    (String::new(), format!(" / {words}")),
+                    (format!("{words}: "), String::new()),
+                ],
+            },
+        ));
+        rows.push((
+            tools::erase_label(self.session.world(), grid),
+            Some(Control::ErasePalette(grid.to_owned())),
+            ready,
+            self.tools.erase_choice() == Some(grid),
+        ));
+    }
+
+    /// Terrain mode's Match by terrain toggle, after the rules: on or off,
+    /// laid out only when the chosen terrain or Empty row is of the
+    /// profile's transitions terrain layer, where it applies.
+    fn match_terrain_row(&self, rows: &mut UiRows) {
+        if !self.tools.match_terrain_offered(self.committed_world()) {
+            return;
+        }
+        let on = self.tools.match_terrain();
+        rows.push((
+            format!("Match by terrain: {}  G", if on { "on" } else { "off" }),
+            Some(Control::MatchTerrain),
+            true,
+            on,
+        ));
+    }
+
+    /// Match by terrain's control and key: turn it on or off. Refused,
+    /// saying why, outside Terrain mode, without terrain transitions, or
+    /// when it does not apply to the chosen terrain (naming the grid it
+    /// applies to).
+    fn toggle_match_terrain(&mut self) -> Result<()> {
+        if self.tools.mode() != ToolMode::Terrain {
+            return Err(MATCH_TERRAIN_MODE.into());
+        }
+        let Some(layer) = tools::terrain_layer(self.committed_world()) else {
+            return Err(MATCH_TERRAIN_NO_TRANSITIONS.into());
+        };
+        if !self.tools.match_terrain_offered(self.committed_world()) {
+            return Err(match_terrain_elsewhere(layer));
+        }
+        // The hover stays: the fill preview is worked out again for the
+        // action the toggle now makes.
+        self.tools.set_match_terrain(!self.tools.match_terrain());
+        Ok(())
+    }
+
+    /// The committed World: what a change made now is prepared against.
+    fn committed_world(&self) -> &tilewright_source::World {
+        self.session.history().document().world()
     }
 
     /// Outside Zone mode, the zone overlay toggle sits between the
@@ -4567,8 +4684,11 @@ impl Application {
         }
         if let Some(stroke) = self.tools.stroke() {
             let changes = self.stroke_plan(stroke).map_or(0, |cells| cells.len());
+            let world = self.session.world();
             let target = match stroke.target() {
-                StrokeTarget::Terrain(proto) => format!("with {proto}"),
+                StrokeTarget::Terrain(proto) => {
+                    terrain_words(world, stroke.grid(), proto.as_deref())
+                }
                 StrokeTarget::Zone(Some(zone)) => format!("into zone {zone}"),
                 StrokeTarget::Zone(None) => "back to the default zone".into(),
                 StrokeTarget::Scatter { palette, seed } => {
@@ -4579,20 +4699,31 @@ impl Application {
                 StrokeTarget::Flatten { target } => format!("to {target}"),
                 StrokeTarget::Smooth { .. } => "smooth".into(),
             };
+            // An erase says so first: "Erasing 9 cells", "Clearing
+            // overrides on 9 cells".
+            let by = by_terrain_words(stroke.by_terrain());
+            let head = match stroke.target() {
+                StrokeTarget::Terrain(None)
+                    if tools::is_transition_output(world, stroke.grid()) =>
+                {
+                    format!("Clearing overrides on {} cells{by}", stroke.len())
+                }
+                StrokeTarget::Terrain(None) => format!("Erasing {} cells{by}", stroke.len()),
+                _ => format!("Painting {} cells {target}{by}", stroke.len()),
+            };
             return format!(
-                "Painting {} cells {target}, {changes} to change; release to apply.{}{}",
-                stroke.len(),
+                "{head}, {changes} to change; release to apply.{}{}",
                 if stroke.capped() {
                     " Brush limit reached."
                 } else {
                     ""
                 },
                 if self.preview_omitted {
-                    " Too many cells to preview."
+                    " Too many cells to preview.".to_owned()
                 } else if self.prepared.cell_slots().is_none() {
-                    " Preview unavailable for this view."
+                    " Preview unavailable for this view.".to_owned()
                 } else {
-                    ""
+                    self.transition_words()
                 }
             );
         }
@@ -4880,6 +5011,7 @@ impl Application {
                 Ok(())
             }
             Control::KeepWalkable => self.toggle_keep_walkable(),
+            Control::MatchTerrain => self.toggle_match_terrain(),
             Control::ZoneOverlay
             | Control::ZonePalette(_)
             | Control::ZoneName
@@ -4942,11 +5074,13 @@ impl Application {
                 self.tools
                     .choose_terrain(self.session.catalog(), &grid, &prototype)
                     .map_err(|error| error.to_string())?;
-                if self.view.grid.as_deref() != Some(grid.as_str()) {
-                    self.view.grid = Some(grid);
-                    self.action(Action::ClearSelection)?;
-                }
-                Ok(())
+                self.view_terrain_grid(grid)
+            }
+            Control::ErasePalette(grid) => {
+                self.tools
+                    .choose_erase(self.session.catalog(), &grid)
+                    .map_err(|error| error.to_string())?;
+                self.view_terrain_grid(grid)
             }
             Control::EditDraft => Ok(()),
             Control::CancelDraft => {
@@ -4955,6 +5089,17 @@ impl Application {
             }
             Control::Coordinates | Control::Field(_) => self.draft_control(control),
         }
+    }
+
+    /// After a terrain value or Empty row of `grid` is chosen: Terrain
+    /// mode picks cells of that grid's mask, so another grid clears the
+    /// selection.
+    fn view_terrain_grid(&mut self, grid: String) -> Result<()> {
+        if self.view.grid.as_deref() != Some(grid.as_str()) {
+            self.view.grid = Some(grid);
+            self.action(Action::ClearSelection)?;
+        }
+        Ok(())
     }
 
     /// Apply the open draft (Enter, Apply, or a press elsewhere): its
@@ -5410,6 +5555,13 @@ impl Application {
         if let (Some(preview), Some(record)) = (self.fill_frame(), frame_record.as_object_mut()) {
             record.insert("fill_preview".into(), preview);
         }
+        // Only while a terrain edit's result preview shows, so other frames
+        // are unchanged.
+        if let (Some(preview), Some(record)) =
+            (self.transition_frame(), frame_record.as_object_mut())
+        {
+            record.insert("transition_preview".into(), preview);
+        }
         // Only while a road is drawn, so other frames are unchanged.
         if let (Some(road), Some(record)) = (self.road_frame(), frame_record.as_object_mut()) {
             record.insert("road".into(), road);
@@ -5451,6 +5603,7 @@ impl Application {
             y,
             proto,
             contiguous,
+            by_terrain,
             ..
         })) = self.hovered_fill()
         else {
@@ -5459,8 +5612,12 @@ impl Application {
         let mut record = serde_json::json!({
             "rule": if contiguous { "fill" } else { "replace" },
             "at": [x, y],
-            "proto": terminal_field(&proto),
+            "proto": proto.as_deref().map(terminal_field),
         });
+        // Only when matching by terrain, as the action records it.
+        if by_terrain {
+            record["by_terrain"] = true.into();
+        }
         match (
             self.fill_changes(),
             self.hover.preview.as_ref().map(|p| &p.changes),
@@ -7274,6 +7431,7 @@ fn native_key(app: &mut Application, key: Keycode) -> Result<()> {
         Keycode::J if matches!(app.tools.mode(), ToolMode::Sculpt | ToolMode::Terrain) => {
             app.control(Control::KeepWalkable)
         }
+        Keycode::G if app.tools.mode() == ToolMode::Terrain => app.control(Control::MatchTerrain),
         Keycode::_1 if app.tools.mode() == ToolMode::Sculpt => app.control(Control::SculptStep(1)),
         Keycode::_8 if app.tools.mode() == ToolMode::Sculpt => app.control(Control::SculptStep(8)),
         Keycode::Slash | Keycode::KpDivide if app.tools.mode() == ToolMode::Place => {
@@ -7387,12 +7545,14 @@ fn road_allows(control: &Control) -> bool {
             | Control::SculptTool(_)
             | Control::SculptStep(_)
             | Control::KeepWalkable
+            | Control::MatchTerrain
             | Control::ZoneOverlay
             | Control::HeightOverlay
             | Control::BrushSize(_)
             | Control::BrushShape
             | Control::TerrainRule(_)
             | Control::Palette { .. }
+            | Control::ErasePalette(_)
             | Control::ScatterPalette(_)
             | Control::FavouriteStar
             | Control::FavouriteRaise
@@ -7559,11 +7719,34 @@ fn native_present(
 
 /// What a road lays, for its status line: `of sand`, or `from palette
 /// speckle (seed 7)`.
-fn road_target_words(target: &StrokeTarget) -> String {
+fn road_target_words(
+    world: &tilewright_source::World,
+    grid: &str,
+    target: &StrokeTarget,
+) -> String {
     match target {
         StrokeTarget::Scatter { palette, seed } => format!("from palette {palette} (seed {seed})"),
-        StrokeTarget::Terrain(proto) => format!("of {proto}"),
+        StrokeTarget::Terrain(Some(proto)) => format!("of {proto}"),
+        StrokeTarget::Terrain(None) => terrain_words(world, grid, None),
         _ => String::new(),
+    }
+}
+
+/// What a status line adds after what a stroke, fill or road writes while
+/// it matches by terrain: ` by terrain`, else nothing, so the line reads as
+/// before where Match by terrain is off or does not apply.
+fn by_terrain_words(by_terrain: bool) -> &'static str {
+    if by_terrain { " by terrain" } else { "" }
+}
+
+/// What a terrain stroke or fill of grid `grid` writes, for its status
+/// line: `with sand`; for the empty value `erasing`, or `clearing
+/// overrides` on a grid transitions draw into, as its Empty row says.
+fn terrain_words(world: &tilewright_source::World, grid: &str, proto: Option<&str>) -> String {
+    match proto {
+        Some(proto) => format!("with {proto}"),
+        None if tools::is_transition_output(world, grid) => "clearing overrides".into(),
+        None => "erasing".into(),
     }
 }
 
@@ -7841,6 +8024,8 @@ fn cell_shape(app: &Application) -> crate::workspace_render::CellShape {
 struct ComposeCandidate<'a> {
     overlay: &'a [tilewright_scene::Quad],
     preview_omitted: bool,
+    /// Whether it leaves out a terrain edit's ghosts, keeping its marks.
+    ghosts_omitted: bool,
 }
 
 /// The overlays to compose a frame with, in the order they are tried: the
@@ -7851,16 +8036,49 @@ fn compose_candidates(overlay: &[tilewright_scene::Quad]) -> Vec<ComposeCandidat
     let whole = ComposeCandidate {
         overlay,
         preview_omitted: false,
+        ghosts_omitted: false,
     };
     let bare = ComposeCandidate {
         overlay: &[],
         preview_omitted: !overlay.is_empty(),
+        ghosts_omitted: false,
     };
     [whole]
         .into_iter()
         .filter(|candidate| !candidate.overlay.is_empty())
         .chain([bare])
         .collect()
+}
+
+/// [`compose_candidates`] with a terrain edit's ghosts: the person's
+/// overlays and the ghosts (`whole`), then the person's overlays alone
+/// (`marks`, which keep the edit's marks), then no overlay at all. Without
+/// ghosts, exactly [`compose_candidates`] of `marks`.
+fn ghosted_candidates<'a>(
+    whole: &'a [tilewright_scene::Quad],
+    marks: &'a [tilewright_scene::Quad],
+) -> Vec<ComposeCandidate<'a>> {
+    if whole.len() == marks.len() {
+        return compose_candidates(marks);
+    }
+    let mut candidates = vec![ComposeCandidate {
+        overlay: whole,
+        preview_omitted: false,
+        ghosts_omitted: false,
+    }];
+    if !marks.is_empty() {
+        candidates.push(ComposeCandidate {
+            overlay: marks,
+            preview_omitted: false,
+            ghosts_omitted: true,
+        });
+    }
+    candidates.push(ComposeCandidate {
+        overlay: &[],
+        preview_omitted: true,
+        ghosts_omitted: false,
+    });
+    candidates
 }
 
 /// Compose a frame with the first of `candidates` that fits, composing each
@@ -7870,7 +8088,26 @@ fn compose_candidates(overlay: &[tilewright_scene::Quad]) -> Vec<ComposeCandidat
 /// next; any other error is returned, and so is whatever the last (bare)
 /// candidate gives. Returns the presentation and whether the person's
 /// overlays were left out.
+#[cfg(all(test, target_os = "linux"))]
 fn compose_first_fitting(
+    candidates: &[ComposeCandidate<'_>],
+    compose: impl FnMut(
+        &[tilewright_scene::Quad],
+    ) -> std::result::Result<
+        crate::workspace_render::Presentation,
+        crate::workspace_render::CompositionError,
+    >,
+) -> std::result::Result<
+    (crate::workspace_render::Presentation, bool),
+    crate::workspace_render::CompositionError,
+> {
+    compose_fitting(candidates, compose)
+        .map(|(presentation, index)| (presentation, candidates[index].preview_omitted))
+}
+
+/// [`compose_first_fitting`], returning the index of the candidate that
+/// was composed.
+fn compose_fitting(
     candidates: &[ComposeCandidate<'_>],
     mut compose: impl FnMut(
         &[tilewright_scene::Quad],
@@ -7879,7 +8116,7 @@ fn compose_first_fitting(
         crate::workspace_render::CompositionError,
     >,
 ) -> std::result::Result<
-    (crate::workspace_render::Presentation, bool),
+    (crate::workspace_render::Presentation, usize),
     crate::workspace_render::CompositionError,
 > {
     debug_assert!(
@@ -7891,17 +8128,15 @@ fn compose_first_fitting(
     let Some((last, before)) = candidates.split_last() else {
         unreachable!("the candidates end with the bare frame");
     };
-    let flagged =
-        |candidate: &ComposeCandidate<'_>, presentation| (presentation, candidate.preview_omitted);
-    for candidate in before {
+    for (index, candidate) in before.iter().enumerate() {
         match compose(candidate.overlay) {
             Err(crate::workspace_render::CompositionError::Scene(
                 tilewright_scene::Error::LimitExceeded,
             )) => {}
-            result => return result.map(|presentation| flagged(candidate, presentation)),
+            result => return result.map(|presentation| (presentation, index)),
         }
     }
-    compose(last.overlay).map(|presentation| flagged(last, presentation))
+    compose(last.overlay).map(|presentation| (presentation, before.len()))
 }
 
 fn workspace_presentation(app: &mut Application) -> Result<crate::workspace_render::Presentation> {
@@ -7935,18 +8170,35 @@ fn workspace_presentation(app: &mut Application) -> Result<crate::workspace_rend
     ) {
         person.append(&mut stroke);
     }
-    // Road points, like sculpt marks, take the slot above the World.
+    // Road points, like sculpt marks, take the slot above the World; so do
+    // a terrain edit's change and override marks, under the badges.
+    let (marks, ghosts) = transition_view::transition_overlays(app);
     person.extend(road_point_marks(app));
+    person.extend(marks);
     person.extend(badge_overlay(app));
     person.extend(stroke);
+    // The edit's ghosts take their tiles' slots in the World's draw order,
+    // after every other copy in the same slot. A frame that cannot hold
+    // them keeps everything else, the marks included.
+    let whole: Vec<tilewright_scene::Quad> = if ghosts.is_empty() {
+        Vec::new()
+    } else {
+        person.iter().copied().chain(ghosts).collect()
+    };
     // The shared text field is compiled first, so the editor's frame is
     // fitted with room for its quads and its raster samples: near the
     // budget the preview gives way, as without it, instead of the frame
     // failing. The field is then composed under the editor's
     // whole limits as a backstop (`PreparedField::attach`).
     let field = prepare_shared_field(app)?;
-    let candidates = compose_candidates(&person);
-    let compose = |app: &mut Application, (quads, samples): (usize, u64)| {
+    let candidates = if whole.is_empty() {
+        compose_candidates(&person)
+    } else {
+        ghosted_candidates(&whole, &person)
+    };
+    // Composes the first fitting candidate from `start` on, and gives its
+    // index in `candidates`.
+    let compose = |app: &mut Application, (quads, samples): (usize, u64), start: usize| {
         let limits = tilewright_scene::SceneLimits {
             maximum_quads: app.frame_limits.maximum_quads.saturating_sub(quads),
             maximum_raster_samples: app
@@ -7955,7 +8207,7 @@ fn workspace_presentation(app: &mut Application) -> Result<crate::workspace_rend
                 .saturating_sub(samples),
             ..app.frame_limits
         };
-        compose_first_fitting(&candidates, |overlay| {
+        compose_fitting(&candidates[start..], |overlay| {
             crate::workspace_render::compose_with_overlay(
                 &mut app.text,
                 &app.ui,
@@ -7965,22 +8217,36 @@ fn workspace_presentation(app: &mut Application) -> Result<crate::workspace_rend
                 limits,
             )
         })
+        .map(|(presentation, index)| (presentation, start + index))
         .map_err(|error| error.to_string())
     };
     let reserved = shared_field_reservation(field.as_ref());
-    let (mut presentation, mut omitted) = compose(app, reserved)?;
+    let (mut presentation, mut fitted) = compose(app, reserved, 0)?;
     presentation.unsupported_runs += shared_field_unsupported(app, field.as_ref());
-    if app.unsupported_runs != presentation.unsupported_runs || app.preview_omitted != omitted {
+    // The toolbar's unsupported-text banner and the status line's preview
+    // words follow the composed candidate; the sidebar, and the field's row
+    // in it, do not. While they disagree, lay the interface out again and
+    // compose again with the same field and its reservation, never going
+    // back to a candidate an earlier pass gave up: longer words can push a
+    // frame on to the next candidate, never back, so this ends by the bare
+    // frame, and the status line always says what the frame shows.
+    for _ in 0..=candidates.len() {
+        let candidate = candidates[fitted];
+        if app.unsupported_runs == presentation.unsupported_runs
+            && app.preview_omitted == candidate.preview_omitted
+            && app.transitions.ghosts_omitted == candidate.ghosts_omitted
+        {
+            break;
+        }
         app.unsupported_runs = presentation.unsupported_runs;
-        app.preview_omitted = omitted;
+        app.preview_omitted = candidate.preview_omitted;
+        app.transitions.ghosts_omitted = candidate.ghosts_omitted;
         app.refresh_ui();
-        // The toolbar's unsupported-text banner and the status line's
-        // preview words change; the sidebar, and the field's row in it, do
-        // not. Compose again with the same field and its reservation.
-        (presentation, omitted) = compose(app, reserved)?;
+        (presentation, fitted) = compose(app, reserved, fitted)?;
         presentation.unsupported_runs += shared_field_unsupported(app, field.as_ref());
-        app.preview_omitted = omitted;
     }
+    app.preview_omitted = candidates[fitted].preview_omitted;
+    app.transitions.ghosts_omitted = candidates[fitted].ghosts_omitted;
     if let Some(field) = field {
         field.attach(&mut presentation, app.frame_limits)?;
     }

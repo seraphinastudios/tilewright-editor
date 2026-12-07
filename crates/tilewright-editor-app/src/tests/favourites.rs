@@ -25,7 +25,7 @@ fn sand() -> TerrainChoice {
 
 /// Makes the session's private `palettes/` directory under `root` holding
 /// `bytes` as the helper copies them.
-fn palettes_directory(root: &Path, bytes: &[u8]) -> std::path::PathBuf {
+pub(super) fn palettes_directory(root: &Path, bytes: &[u8]) -> std::path::PathBuf {
     let directory = root.join("palettes");
     fs::create_dir(&directory).unwrap();
     fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).unwrap();

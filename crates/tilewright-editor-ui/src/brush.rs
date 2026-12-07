@@ -127,8 +127,9 @@ pub fn segment(from: [i64; 2], to: [i64; 2]) -> Vec<[i64; 2]> {
 /// What a stroke paints into each covered cell.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum StrokeTarget {
-    /// This prototype, in the ground grid the stroke samples.
-    Terrain(String),
+    /// This prototype, in the ground grid the stroke samples, or `None` to
+    /// erase the cells (no terrain), where the catalog grants erasing.
+    Terrain(Option<String>),
     /// This zone in the `zone` grid, or `None` to empty the cells so they
     /// take the plane's default zone again.
     Zone(Option<String>),
@@ -170,6 +171,10 @@ pub struct Stroke {
     /// ([`crate::walkable`]): its action's `walkable`. Fixed at the press;
     /// other strokes ignore it.
     walkable: bool,
+    /// Whether a terrain stroke's release matches by terrain
+    /// ([`crate::by_terrain`]): its action's `by_terrain`. Fixed at the
+    /// press; other strokes ignore it.
+    by_terrain: bool,
 }
 impl Stroke {
     #[allow(clippy::too_many_arguments)]
@@ -196,6 +201,7 @@ impl Stroke {
             cells: BTreeSet::new(),
             capped: false,
             walkable: false,
+            by_terrain: false,
         }
     }
     /// Make a height stroke keep its edit walkable.
@@ -206,6 +212,17 @@ impl Stroke {
     /// `walkable` of its action.
     pub fn walkable(&self) -> bool {
         self.walkable
+    }
+    /// Make a terrain stroke match by terrain: a stroke that writes a
+    /// terrain's first prototype leaves out the cells already of that
+    /// terrain, so their variants survive.
+    pub fn set_by_terrain(&mut self, by_terrain: bool) {
+        self.by_terrain = by_terrain;
+    }
+    /// Whether a terrain stroke's release matches by terrain: the
+    /// `by_terrain` of its action.
+    pub fn by_terrain(&self) -> bool {
+        self.by_terrain
     }
     fn in_bounds(&self, [x, y]: [i64; 2]) -> bool {
         let [min_x, min_y, width, height] = self.bounds;
@@ -290,6 +307,7 @@ impl Stroke {
                 grid: self.grid,
                 cells,
                 proto,
+                by_terrain: self.by_terrain,
                 expected: self.expected,
             },
             StrokeTarget::Scatter { palette, seed } => Action::ScatterTerrain {
@@ -345,7 +363,7 @@ mod tests {
             "main".into(),
             0,
             "floor".into(),
-            StrokeTarget::Terrain("sand".into()),
+            StrokeTarget::Terrain(Some("sand".into())),
             Brush {
                 shape: BrushShape::Square,
                 radius,

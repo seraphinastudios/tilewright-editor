@@ -94,6 +94,13 @@ pub enum Control {
         grid: String,
         prototype: String,
     },
+    /// The Empty row of this grid in Terrain mode's palette ("Clear
+    /// override" on a grid transitions draw into): the brush, Fill,
+    /// Replace and Road erase it.
+    ErasePalette(String),
+    /// Terrain mode: turn Match by terrain on or off; offered only when
+    /// the chosen terrain is of the profile's transitions terrain layer.
+    MatchTerrain,
     /// A row of Terrain mode's scatter palettes: the brush scatters this
     /// catalog palette (`editing.palettes`) instead of one terrain.
     ScatterPalette(String),

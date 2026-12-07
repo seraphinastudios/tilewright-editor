@@ -11,6 +11,11 @@ use tilewright_source::World;
 pub struct EditingCapabilities {
     pub movable_uids: BTreeSet<String>,
     pub terrain: BTreeMap<String, BTreeSet<String>>,
+    /// The ground grids whose `editing.terrain` entry has `erase: true`:
+    /// the editor may write the empty value (no terrain) there, in the
+    /// active view, as well as the entry's `values`. Every grid named here
+    /// is a key of `terrain`. Absent or `false`, a grid cannot be erased.
+    pub terrain_erase: BTreeSet<String>,
     pub fields: BTreeSet<(String, String)>,
     /// Optional `editing.objects`: one grant per prototype. Each lets the
     /// author delete, move and edit the named fields of objects of that
@@ -757,8 +762,14 @@ fn editing_specs(
         }
     }
     for t in array(member(e, "terrain")?)? {
-        closed(t, &["grid", "values"])?;
+        closed_optional(t, &["grid", "values"], &["erase"])?;
         let grid = identifier(member(t, "grid")?)?;
+        let erase = match t.get("erase") {
+            None => false,
+            Some(erase) => erase
+                .as_bool()
+                .ok_or_else(|| failure("terrain erase must be true or false"))?,
+        };
         if !world.profile().ground_layers.contains(&grid) {
             return Err(failure("unknown editable grid"));
         }
@@ -769,9 +780,13 @@ fn editing_specs(
                 return Err(failure("invalid or duplicate terrain capability"));
             }
         }
-        if values.is_empty() || editing.terrain.insert(grid, values).is_some() {
+        if values.is_empty() || editing.terrain.contains_key(&grid) {
             return Err(failure("duplicate or empty terrain capability"));
         }
+        if erase {
+            editing.terrain_erase.insert(grid.clone());
+        }
+        editing.terrain.insert(grid, values);
     }
     for f in array(member(e, "fields")?)? {
         closed(f, &["uid", "field"])?;

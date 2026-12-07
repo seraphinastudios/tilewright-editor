@@ -3,9 +3,11 @@
 
 //! The typed JSON form of the edit [`Action`]s: an object with a `kind`
 //! and exactly the members of that kind, each always present (`null` for
-//! an absent option), except a height edit's `walkable`, which is written
-//! only as `true` and left out for `false` (so steps recorded before it
-//! existed keep their form). Revisions are 64 lowercase hexadecimal digits;
+//! an absent option), except a height edit's `walkable`, a ramp's
+//! `check_walkable` and a stroke's or fill's `by_terrain`, which are
+//! written only as `true` and left out for `false` (so steps recorded
+//! before each member existed keep their form, and each kind has one
+//! form). Revisions are 64 lowercase hexadecimal digits;
 //! coordinates and layers are integers within their types and the World
 //! format's integer range. Selection, history and reopen actions
 //! have no form: an agent sends only edits.
@@ -78,6 +80,22 @@ pub mod limits {
     pub const HEIGHT_AMOUNT: i32 = tilewright_editor_ui::sculpt::MAXIMUM_AMOUNT;
     /// The largest flatten `target` either way: the engine's own bound.
     pub const HEIGHT_TARGET: i32 = tilewright_editor_ui::sculpt::MAXIMUM_TARGET;
+    /// The largest ramp `radius`: the engine's own corridor bound.
+    pub const RAMP_RADIUS: u16 = tilewright_editor_ui::corridor::MAXIMUM_RADIUS;
+    /// The most steps between a ramp's `from` and `to` along either axis:
+    /// the engine's own line bound.
+    pub const RAMP_STEPS: u64 = tilewright_editor_ui::corridor::MAXIMUM_SEGMENT;
+    /// The largest ramp `from_height` or `to_height` either way: the
+    /// engine's own bound.
+    pub const RAMP_HEIGHT: i32 = tilewright_editor_ui::ramp::MAXIMUM_RAMP_HEIGHT;
+    /// The largest cliff `top` or `bottom` either way: the engine's own
+    /// bound. A cliff's `radius` and points share the ramp's bounds.
+    pub const CLIFF_HEIGHT: i32 = tilewright_editor_ui::cliff::MAXIMUM_CLIFF_HEIGHT;
+    /// Most objects one `remove_objects` removes: the engine's own bound.
+    pub const REMOVED_OBJECTS: usize =
+        tilewright_editor_ui::remove_objects::MAXIMUM_REMOVED_OBJECTS;
+    /// Most prototypes in a `remove_objects` filter: the engine's own bound.
+    pub const FILTER_PROTOS: usize = tilewright_editor_ui::remove_objects::MAXIMUM_FILTER_PROTOS;
     /// The only smooth `kernel` version: the engine's own.
     pub const SMOOTH_KERNEL: u32 = tilewright_editor_ui::sculpt::SMOOTH_KERNEL;
     /// Most bytes of a field value, encoded, and its deepest nesting: the
@@ -150,18 +168,21 @@ pub fn encode_action(action: &Action) -> Result<Value, ActionError> {
             proto,
             expected,
         } => json!({"kind": "paint", "plane": text(plane)?, "layer": layer, "grid": text(grid)?,
-            "x": integer(*x)?, "y": integer(*y)?, "proto": text(proto)?, "expected": hex(expected)}),
+            "x": integer(*x)?, "y": integer(*y)?, "proto": optional(proto.as_deref())?, "expected": hex(expected)}),
         Action::PaintStroke {
             plane,
             layer,
             grid,
             cells,
             proto,
+            by_terrain,
             expected,
-        } => {
+        } => true_member(
             json!({"kind": "paint_stroke", "plane": text(plane)?, "layer": layer, "grid": text(grid)?,
-            "cells": encode_cells(cells)?, "proto": text(proto)?, "expected": hex(expected)})
-        }
+            "cells": encode_cells(cells)?, "proto": optional(proto.as_deref())?, "expected": hex(expected)}),
+            "by_terrain",
+            *by_terrain,
+        ),
         Action::FillTerrain {
             plane,
             layer,
@@ -170,12 +191,15 @@ pub fn encode_action(action: &Action) -> Result<Value, ActionError> {
             y,
             proto,
             contiguous,
+            by_terrain,
             expected,
-        } => {
+        } => true_member(
             json!({"kind": "fill_terrain", "plane": text(plane)?, "layer": layer, "grid": text(grid)?,
-            "x": integer(*x)?, "y": integer(*y)?, "proto": text(proto)?, "contiguous": contiguous,
-            "expected": hex(expected)})
-        }
+            "x": integer(*x)?, "y": integer(*y)?, "proto": optional(proto.as_deref())?, "contiguous": contiguous,
+            "expected": hex(expected)}),
+            "by_terrain",
+            *by_terrain,
+        ),
         Action::ScatterTerrain {
             plane,
             layer,
@@ -224,6 +248,53 @@ pub fn encode_action(action: &Action) -> Result<Value, ActionError> {
                 "cells": encode_cells(cells)?, "kernel": smooth_kernel(i64::from(*kernel))?, "expected": hex(expected)}),
             *walkable,
         ),
+        Action::RampHeights {
+            plane,
+            layer,
+            from,
+            to,
+            radius,
+            from_height,
+            to_height,
+            check_walkable,
+            expected,
+        } => {
+            // The radius and heights before the points, as the decoder checks
+            // them; the plane and coordinates are checked after.
+            let radius = ramp_radius(i64::from(*radius))?;
+            let from_height = ramp_height(i64::from(*from_height))?;
+            let to_height = ramp_height(i64::from(*to_height))?;
+            ramp_points(*from, *to)?;
+            let value = json!({"kind": "ramp_heights", "plane": text(plane)?, "layer": layer,
+                "from": [integer(from[0])?, integer(from[1])?], "to": [integer(to[0])?, integer(to[1])?],
+                "radius": radius, "from_height": from_height, "to_height": to_height,
+                "expected": hex(expected)});
+            true_member(value, "check_walkable", *check_walkable)
+        }
+        Action::CliffHeights {
+            plane,
+            layer,
+            from,
+            to,
+            radius,
+            drop,
+            top,
+            bottom,
+            expected,
+        } => {
+            // In the decoder's order: the radius and heights, then the
+            // points, then the order of the heights; the plane and
+            // coordinates are checked after.
+            let radius = cliff_radius(i64::from(*radius))?;
+            let top_height = cliff_height(i64::from(*top))?;
+            let bottom_height = cliff_height(i64::from(*bottom))?;
+            cliff_points(*from, *to)?;
+            cliff_order(top_height, bottom_height)?;
+            json!({"kind": "cliff_heights", "plane": text(plane)?, "layer": layer,
+                "from": [integer(from[0])?, integer(from[1])?], "to": [integer(to[0])?, integer(to[1])?],
+                "radius": radius, "drop": drop.name(), "top": top_height, "bottom": bottom_height,
+                "expected": hex(expected)})
+        }
         Action::PaintZones {
             plane,
             layer,
@@ -235,6 +306,15 @@ pub fn encode_action(action: &Action) -> Result<Value, ActionError> {
         Action::Remove { uid, expected } => {
             json!({"kind": "remove", "uid": text(uid)?, "expected": hex(expected)})
         }
+        Action::RemoveObjects {
+            plane,
+            layer,
+            cells,
+            protos,
+            expected,
+        } => json!({"kind": "remove_objects", "plane": text(plane)?, "layer": layer,
+            "cells": encode_cells(cells)?, "protos": encode_filter(protos.as_deref())?,
+            "expected": hex(expected)}),
         Action::Place {
             plane,
             layer,
@@ -358,8 +438,21 @@ pub fn decode_action(value: &jsonc::Value) -> Result<Action, ActionError> {
         "adjust_heights" => &["plane", "layer", "cells", "amount"],
         "flatten_heights" => &["plane", "layer", "cells", "target"],
         "smooth_heights" => &["plane", "layer", "cells", "kernel"],
+        "ramp_heights" => &[
+            "plane",
+            "layer",
+            "from",
+            "to",
+            "radius",
+            "from_height",
+            "to_height",
+        ],
+        "cliff_heights" => &[
+            "plane", "layer", "from", "to", "radius", "drop", "top", "bottom",
+        ],
         "paint_zones" => &["plane", "layer", "cells", "zone"],
         "remove" => &["uid"],
+        "remove_objects" => &["plane", "layer", "cells", "protos"],
         "place" => &["plane", "layer", "x", "y", "proto"],
         "place_objects" => &["plane", "layer", "x", "y", "objects"],
         "rename_zone" => &["plane", "zone", "name"],
@@ -371,27 +464,32 @@ pub fn decode_action(value: &jsonc::Value) -> Result<Action, ActionError> {
         "set_portal" => &["uid", "target"],
         _ => return Err(invalid("unknown action kind")),
     };
-    // A height edit may also hold `walkable`, only as `true`.
-    let walkable = matches!(
-        kind,
-        "adjust_heights" | "flatten_heights" | "smooth_heights"
-    ) && value.get("walkable").is_some();
-    let common: &[&str] = if walkable {
-        &["kind", "expected", "walkable"]
-    } else {
-        &["kind", "expected"]
+    // A height edit may also hold `walkable`, a ramp `check_walkable`,
+    // and a stroke or a fill `by_terrain`, each only as `true`.
+    let optional_member = match kind {
+        "adjust_heights" | "flatten_heights" | "smooth_heights" => Some("walkable"),
+        "ramp_heights" => Some("check_walkable"),
+        "paint_stroke" | "fill_terrain" => Some("by_terrain"),
+        _ => None,
+    }
+    .filter(|name| value.get(name).is_some());
+    let common: &[&str] = match optional_member {
+        Some("walkable") => &["kind", "expected", "walkable"],
+        Some("check_walkable") => &["kind", "expected", "check_walkable"],
+        Some(_) => &["kind", "expected", "by_terrain"],
+        None => &["kind", "expected"],
     };
     let fields = Fields::of(value, members, common)?;
-    if walkable
-        && !matches!(
-            fields.get("walkable"),
-            jsonc::Value::Bool { value: true, .. }
-        )
+    if let Some(name) = optional_member
+        && !matches!(fields.get(name), jsonc::Value::Bool { value: true, .. })
     {
-        return Err(invalid(
-            "action member walkable is written only as true: leave it out for false",
-        ));
+        return Err(invalid(format!(
+            "action member {name} is written only as true: leave it out for false"
+        )));
     }
+    let walkable = optional_member == Some("walkable");
+    let check_walkable = optional_member == Some("check_walkable");
+    let by_terrain = optional_member == Some("by_terrain");
     let expected = fields.revision("expected")?;
     let action = match kind {
         "move" => Action::Move {
@@ -416,7 +514,7 @@ pub fn decode_action(value: &jsonc::Value) -> Result<Action, ActionError> {
             grid: fields.text("grid")?,
             x: fields.integer("x")?,
             y: fields.integer("y")?,
-            proto: fields.text("proto")?,
+            proto: fields.optional("proto")?,
             expected,
         },
         "paint_stroke" => Action::PaintStroke {
@@ -424,7 +522,8 @@ pub fn decode_action(value: &jsonc::Value) -> Result<Action, ActionError> {
             layer: fields.layer("layer")?,
             grid: fields.text("grid")?,
             cells: fields.cells("cells")?,
-            proto: fields.text("proto")?,
+            proto: fields.optional("proto")?,
+            by_terrain,
             expected,
         },
         "fill_terrain" => Action::FillTerrain {
@@ -433,8 +532,9 @@ pub fn decode_action(value: &jsonc::Value) -> Result<Action, ActionError> {
             grid: fields.text("grid")?,
             x: fields.integer("x")?,
             y: fields.integer("y")?,
-            proto: fields.text("proto")?,
+            proto: fields.optional("proto")?,
             contiguous: fields.boolean("contiguous")?,
+            by_terrain,
             expected,
         },
         "scatter_terrain" => Action::ScatterTerrain {
@@ -470,6 +570,52 @@ pub fn decode_action(value: &jsonc::Value) -> Result<Action, ActionError> {
             walkable,
             expected,
         },
+        "ramp_heights" => {
+            let plane = fields.text("plane")?;
+            let layer = fields.layer("layer")?;
+            let ramp = tilewright_editor_ui::ramp::Ramp {
+                from: cell(fields.get("from"))?,
+                to: cell(fields.get("to"))?,
+                radius: ramp_radius(fields.integer("radius")?)?,
+                from_height: ramp_height(fields.integer("from_height")?)?,
+                to_height: ramp_height(fields.integer("to_height")?)?,
+            };
+            ramp_points(ramp.from, ramp.to)?;
+            Action::RampHeights {
+                plane,
+                layer,
+                from: ramp.from,
+                to: ramp.to,
+                radius: ramp.radius,
+                from_height: ramp.from_height,
+                to_height: ramp.to_height,
+                check_walkable,
+                expected,
+            }
+        }
+        "cliff_heights" => {
+            let plane = fields.text("plane")?;
+            let layer = fields.layer("layer")?;
+            let from = cell(fields.get("from"))?;
+            let to = cell(fields.get("to"))?;
+            let radius = cliff_radius(fields.integer("radius")?)?;
+            let drop = cliff_side(fields.get("drop"))?;
+            let top = cliff_height(fields.integer("top")?)?;
+            let bottom = cliff_height(fields.integer("bottom")?)?;
+            cliff_points(from, to)?;
+            cliff_order(top, bottom)?;
+            Action::CliffHeights {
+                plane,
+                layer,
+                from,
+                to,
+                radius,
+                drop,
+                top,
+                bottom,
+                expected,
+            }
+        }
         "paint_zones" => Action::PaintZones {
             plane: fields.text("plane")?,
             layer: fields.layer("layer")?,
@@ -479,6 +625,13 @@ pub fn decode_action(value: &jsonc::Value) -> Result<Action, ActionError> {
         },
         "remove" => Action::Remove {
             uid: fields.text("uid")?,
+            expected,
+        },
+        "remove_objects" => Action::RemoveObjects {
+            plane: fields.text("plane")?,
+            layer: fields.layer("layer")?,
+            cells: fields.cells("cells")?,
+            protos: fields.filter("protos")?,
             expected,
         },
         "place" => Action::Place {
@@ -552,9 +705,17 @@ pub fn decode_action(value: &jsonc::Value) -> Result<Action, ActionError> {
 /// A height edit's form with `"walkable": true` when it keeps the edit
 /// walkable; without the member otherwise, so a step recorded before the
 /// member existed keeps its exact form and meaning.
-fn walkable_member(mut value: Value, walkable: bool) -> Value {
-    if walkable && let Value::Object(members) = &mut value {
-        members.insert("walkable".into(), Value::Bool(true));
+fn walkable_member(value: Value, walkable: bool) -> Value {
+    true_member(value, "walkable", walkable)
+}
+
+/// `value` with member `name` written as `true` when `set`, and without it
+/// otherwise: the one form of an optional flag (`walkable`,
+/// `check_walkable`, `by_terrain`), so a step recorded before the member
+/// existed keeps its exact form and meaning.
+fn true_member(mut value: Value, name: &str, set: bool) -> Value {
+    if set && let Value::Object(members) = &mut value {
+        members.insert(name.into(), Value::Bool(true));
     }
     value
 }
@@ -680,6 +841,32 @@ impl<'v> Fields<'v> {
         stamp_objects(&objects)?;
         Ok(objects)
     }
+    /// An object filter: `null`, or an array of 1 to
+    /// [`limits::FILTER_PROTOS`] prototype strings, distinct and in
+    /// increasing order, the engine's rule.
+    fn filter(&self, key: &str) -> Result<Option<Vec<String>>, ActionError> {
+        let value = self.get(key);
+        if matches!(value, jsonc::Value::Null { .. }) {
+            return Ok(None);
+        }
+        let items = value.as_array().ok_or_else(|| {
+            invalid(format!(
+                "action member {key} is an array of prototypes or null"
+            ))
+        })?;
+        filter_count(items.len())?;
+        let protos = items
+            .iter()
+            .map(|item| {
+                item.as_str()
+                    .ok_or_else(|| invalid("an object filter's prototypes are strings"))
+                    .and_then(text)
+                    .map(str::to_owned)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        filter_order(&protos)?;
+        Ok(Some(protos))
+    }
     fn cells(&self, key: &str) -> Result<Vec<[i64; 2]>, ActionError> {
         let items = self
             .get(key)
@@ -745,6 +932,101 @@ fn height_target(target: i64) -> Result<i32, ActionError> {
         .filter(|target| tilewright_editor_ui::sculpt::check_target(*target).is_ok())
         .ok_or_else(|| invalid("a flatten target is an integer from -1024 to 1024"))
 }
+/// A ramp's corridor radius: an integer from 0 to
+/// [`limits::RAMP_RADIUS`], the engine's rule.
+fn ramp_radius(radius: i64) -> Result<u16, ActionError> {
+    u16::try_from(radius)
+        .ok()
+        .filter(|radius| tilewright_editor_ui::corridor::check_radius(*radius).is_ok())
+        .ok_or_else(|| {
+            invalid(format!(
+                "a ramp radius is an integer from 0 to {}",
+                limits::RAMP_RADIUS
+            ))
+        })
+}
+/// The engine's rule for a ramp's points (part of
+/// [`tilewright_editor_ui::ramp::check`]): two different cells at most
+/// [`limits::RAMP_STEPS`] steps apart. One point twice is not a ramp the
+/// engine could record, nor are two further apart than any view holds.
+fn ramp_points(from: [i64; 2], to: [i64; 2]) -> Result<(), ActionError> {
+    if from == to {
+        return Err(invalid("a ramp's from and to are two different cells"));
+    }
+    if tilewright_editor_ui::corridor::steps(from, to) > u128::from(limits::RAMP_STEPS) {
+        return Err(invalid(format!(
+            "a ramp's from and to are at most {} cells apart along x and along y",
+            limits::RAMP_STEPS
+        )));
+    }
+    Ok(())
+}
+/// A ramp's end height: an integer at most [`limits::RAMP_HEIGHT`] either
+/// way, the engine's rule. Whether the catalog's range holds it is the
+/// engine's question, as for a flatten's target.
+fn ramp_height(height: i64) -> Result<i32, ActionError> {
+    i32::try_from(height)
+        .ok()
+        .filter(|height| tilewright_editor_ui::ramp::check_height(*height).is_ok())
+        .ok_or_else(|| invalid("a ramp end height is an integer from -1024 to 1024"))
+}
+/// A cliff's corridor radius: an integer from 1 to
+/// [`limits::RAMP_RADIUS`], the engine's rule (radius 0 draws no shelf).
+fn cliff_radius(radius: i64) -> Result<u16, ActionError> {
+    u16::try_from(radius)
+        .ok()
+        .filter(|radius| {
+            *radius >= 1 && tilewright_editor_ui::corridor::check_radius(*radius).is_ok()
+        })
+        .ok_or_else(|| {
+            invalid(format!(
+                "a cliff radius is an integer from 1 to {}",
+                limits::RAMP_RADIUS
+            ))
+        })
+}
+/// A cliff's `drop`: the string `"left"` or `"right"`
+/// ([`tilewright_editor_ui::cliff::Side`]).
+fn cliff_side(value: &jsonc::Value) -> Result<tilewright_editor_ui::cliff::Side, ActionError> {
+    value
+        .as_str()
+        .and_then(tilewright_editor_ui::cliff::Side::named)
+        .ok_or_else(|| invalid("a cliff drop is \"left\" or \"right\""))
+}
+/// A cliff's `top` or `bottom`: an integer at most
+/// [`limits::CLIFF_HEIGHT`] either way, the engine's rule. Whether the
+/// catalog's range holds it is the engine's question.
+fn cliff_height(height: i64) -> Result<i32, ActionError> {
+    i32::try_from(height)
+        .ok()
+        .filter(|height| tilewright_editor_ui::cliff::check_height(*height).is_ok())
+        .ok_or_else(|| invalid("a cliff top or bottom is an integer from -1024 to 1024"))
+}
+/// The engine's rule for a cliff's points (part of
+/// [`tilewright_editor_ui::cliff::check`]): two different cells at most
+/// [`limits::RAMP_STEPS`] steps apart.
+fn cliff_points(from: [i64; 2], to: [i64; 2]) -> Result<(), ActionError> {
+    if from == to {
+        return Err(invalid("a cliff's from and to are two different cells"));
+    }
+    if tilewright_editor_ui::corridor::steps(from, to) > u128::from(limits::RAMP_STEPS) {
+        return Err(invalid(format!(
+            "a cliff's from and to are at most {} cells apart along x and along y",
+            limits::RAMP_STEPS
+        )));
+    }
+    Ok(())
+}
+/// The engine's rule for a cliff's heights: `top` above `bottom`. A cliff
+/// whose top is not above its bottom is not one the engine could record.
+fn cliff_order(top: i32, bottom: i32) -> Result<(), ActionError> {
+    if top <= bottom {
+        return Err(invalid(format!(
+            "a cliff's top is above its bottom: top {top} is not above bottom {bottom}"
+        )));
+    }
+    Ok(())
+}
 /// A smooth's kernel version: [`limits::SMOOTH_KERNEL`], the only one this
 /// editor knows. Another version is a rule this editor cannot apply or
 /// show, so an action holding one is refused, as an unknown action kind
@@ -809,6 +1091,46 @@ fn encode_objects(objects: &[StampObject]) -> Result<Value, ActionError> {
         })
         .collect::<Result<Vec<_>, _>>()
         .map(Value::Array)
+}
+/// The engine's rule for an object filter's size
+/// ([`tilewright_editor_ui::remove_objects::check_filter`]): 1 to
+/// [`limits::FILTER_PROTOS`] prototypes. Too many is over a bound; none is
+/// not a filter (`null` is every granted prototype).
+fn filter_count(count: usize) -> Result<(), ActionError> {
+    if count > limits::FILTER_PROTOS {
+        return Err(budget(format!(
+            "an object filter names at most {} prototypes",
+            limits::FILTER_PROTOS
+        )));
+    }
+    if count == 0 {
+        return Err(invalid(
+            "an object filter names at least one prototype; null is every granted prototype",
+        ));
+    }
+    Ok(())
+}
+/// The engine's rule for an object filter's order: distinct and in
+/// increasing order.
+fn filter_order(protos: &[String]) -> Result<(), ActionError> {
+    if !protos.windows(2).all(|pair| pair[0] < pair[1]) {
+        return Err(invalid(
+            "an object filter's prototypes are distinct and in increasing order",
+        ));
+    }
+    Ok(())
+}
+fn encode_filter(protos: Option<&[String]>) -> Result<Value, ActionError> {
+    let Some(protos) = protos else {
+        return Ok(Value::Null);
+    };
+    filter_count(protos.len())?;
+    let items = protos
+        .iter()
+        .map(|proto| text(proto).map(Value::from))
+        .collect::<Result<Vec<_>, _>>()?;
+    filter_order(protos)?;
+    Ok(Value::Array(items))
 }
 fn encode_cells(cells: &[[i64; 2]]) -> Result<Value, ActionError> {
     stroke_cells(cells)?;

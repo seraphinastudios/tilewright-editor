@@ -378,7 +378,7 @@ fn the_tint_and_legend_follow_each_saved_change_undo_and_redo() {
             grid: "floor".into(),
             x: 33,
             y: 1,
-            proto: "sand".into(),
+            proto: Some("sand".into()),
             expected,
         })
     };

@@ -163,10 +163,15 @@ made from, holds that art, and `render` sends its pixels to the client.
 for edits:
 `kind` and exactly that kind's members, every one present, `null` for an
 absent option, and `expected`, the sandbox revision it was made for
-(`state.revision`); a height edit may also hold `walkable`. The input
-schema says this as an `anyOf` with one choice per kind (21), each listing
-exactly its members as required (a height edit's `walkable` is a property
-but not required), with `additionalProperties: false`, and at the action's root the list of kinds
+(`state.revision`); a height edit may also hold `walkable`, a ramp
+`check_walkable`, and a `paint_stroke` or `fill_terrain` `by_terrain`
+(a cliff holds neither `walkable` nor `check_walkable`).
+The input
+schema says this as an `anyOf` with one choice per kind (24), each listing
+exactly its members as required (a height edit's `walkable`, a ramp's
+`check_walkable` and a stroke's or fill's `by_terrain` are properties
+but not required; the `proto` of `paint`, `paint_stroke` and
+`fill_terrain` is required and may be `null`), with `additionalProperties: false`, and at the action's root the list of kinds
 and the two members every kind has. It uses only keywords that draft-07
 and 2020-12 read alike: `anyOf` rather than `oneOf` (the kinds' consts
 already exclude each other, and more hosts take `anyOf`), and a cell or a
@@ -175,7 +180,34 @@ location's `at` as `items` with `minItems` and `maxItems` 2 rather than
 and hold no NUL; `x`, `y` and a cell's coordinates are integers of
 magnitude at most 2^53 − 1; `layer` is a 32-bit integer; `cells` holds 1 to
 4,096 distinct `[x, y]` pairs; `contiguous` (of `fill_terrain`) is a
-boolean; `seed` (of `scatter_terrain`) is an integer from 0 to
+boolean; `proto` (of `paint`, `paint_stroke` and `fill_terrain`) is a
+terrain value the catalog grants on `grid`, or `null` to erase: the cells
+then hold no terrain on that grid ([ENGINE.md, Erase](ENGINE.md#erase),
+[ADR 0014](../decisions/0014-erase.md)). Erasing needs the grid's erase
+grant, which the `catalog` tool lists under `erase` (a member present only
+when some grid grants it); without it the edit is refused with
+`grant.missing`. Cells already without terrain, and cells of map chunks
+that do not exist, are left out, so an erase never creates a chunk; a
+chunk an erase leaves wholly empty is deleted, the edit's `warnings` say
+so, and `undo` restores it. On the terrain layer the warnings also count
+the erased tiles that still hold a hand-placed tile on a grid transitions
+draw into. `by_terrain` (of `paint_stroke` and `fill_terrain`, optional,
+`false` by default) matches the terrain of the World profile's
+transitions rather than the raw value ([ENGINE.md, By
+terrain](ENGINE.md#by-terrain), [ADR
+0016](../decisions/0016-by-terrain.md)); the `catalog` tool's
+`terrain_palette` names each value's terrain and marks variants. A stroke
+whose `proto` is a terrain's first prototype leaves out cells already of
+that terrain, so their variants survive; with a variant, a value in no
+terrain or `null` it changes nothing. A fill or replace from a cell of a
+terrain covers every cell of that terrain, variants included; from an
+empty cell or a value in no terrain it matches the raw value. As for the
+stroke, a first prototype then leaves out the region's cells already of
+its terrain, so filling a terrain's region with its own first prototype
+is refused with change.none, while `null` erases the whole terrain
+region. It is refused with
+input.invalid when the profile has no transitions or `grid` is not their
+terrain layer. A `place`'s `proto` is never `null`; `seed` (of `scatter_terrain`) is an integer from 0 to
 4,294,967,295 and `palette` names one of the catalog's palettes (the
 neutral sample's is `speckle`), which the
 `catalog` tool lists under `palettes`, a paged list like the others (page it
@@ -194,7 +226,46 @@ clamped so that every side step it makes within the catalog's active view
 is at most `max_step`, and a cell that cannot be is held at its height
 ([ENGINE.md, Keep walkable](ENGINE.md#keep-walkable)); it is refused with
 target.unsupported when the profile has no `movement`, and the edit's
-`warnings` say how the clamp changed the result; `objects` (of `place_objects`, a stamp) is 1 to 64 objects, each
+`warnings` say how the clamp changed the result; `from` and `to` (of
+`ramp_heights`) are tiles `[x, y]` of the active view, `radius` is an
+integer from 0 to 8, and `from_height` and `to_height` are integers from
+-1,024 to 1,024 that the range must hold: the ramp sets the corridor of
+`radius` around the tile line from `from` to `to`, between its ends, to an
+even slope between the two heights, rounded to the nearest whole number
+with an exact half upward ([ENGINE.md, Ramp](ENGINE.md#ramp),
+[ADR 0015](../decisions/0015-ramp.md)); its `check_walkable` (optional,
+`false` by default) refuses a ramp with a side edge between two of its
+tiles steeper than `max_step`, naming the steepest edge and how far apart
+the ends would have to be, and a ramp whose tiles are not all joined
+through side neighbours (radius 0 on a line not along x or y, which steps
+diagonally at least once, so a side step cannot cross every hop and the
+rise across such a hop cannot be checked), and never changes a height to pass (it is not
+the clamp, and a ramp has no `walkable`); it is refused with
+target.unsupported when the profile has no `movement`; `from` and `to` of
+`cliff_heights` are as for a ramp, `radius` is an integer from 1 to 8 (with
+0 there would be no shelves, only the line's own tiles), `drop` is `"left"` or
+`"right"`, and `top` and `bottom` are integers from -1,024 to 1,024 that the
+range must hold, `top` above `bottom`: the cliff sets the same tiles a ramp
+would, those on the `drop` side of the line (seen from `from` looking
+toward `to`, with y growing downward: `dx·(y − from_y) − dy·(x − from_x)`
+negative is left, positive right) to `bottom` and the others, the line
+included, to `top`, so every edge across the line drops by exactly `top −
+bottom` ([ENGINE.md, Cliff](ENGINE.md#cliff),
+[ADR 0017](../decisions/0017-cliff.md)); a cliff has no `walkable` or
+`check_walkable`, and when the profile has `movement` a drop of at most
+`max_step` is refused with target.unsupported as a step; `protos` of
+`remove_objects` is `null` (every prototype the catalog's `editing.objects`
+grants) or 1 to 64 granted prototypes, distinct and in increasing byte
+order: the action removes every granted top-level object on its `cells`
+that the filter holds, objects with and without a uid alike, with its
+inventory, as one change and one undo step (tile by tile in the order of
+`cells`, each tile from the top of its stack down), leaves the objects the
+catalog does not grant (a warning counts them), and refuses more than
+1,024 objects whole with input.budget, naming the count; its first warning
+sums the removal up: the objects by prototype, the inventory deleted with
+them, the uids freed and any portal or anchor that targets a cleared tile
+([ENGINE.md, Remove objects](ENGINE.md#remove-objects),
+[ADR 0018](../decisions/0018-remove-objects.md)); `objects` (of `place_objects`, a stamp) is 1 to 64 objects, each
 exactly a `proto` and an `offset` `[dx, dy]` of integers from -4,095 to
 4,095 from the anchor tile `x`, `y`, inserted in that order (64 objects
 with 128-byte prototypes at the widest offsets make a request of under 16
@@ -210,10 +281,14 @@ crate's decoder, as the runner does. A test evaluates the schema sent in
 each member missing, an extra member and an unknown kind, and requires them
 to agree (more than 300 cases). To make them agree, the server rewrites a
 number with no fraction (`3.0`, `1e3`), which JSON Schema's `integer`
-admits, to the integer it is, in `x`, `y`, `layer`, `seed`, `amount`, `kernel`, a flatten's `target`, the cells, a
+admits, to the integer it is, in `x`, `y`, `layer`, `seed`, `amount`, `kernel`, a flatten's `target`, a ramp's
+`radius`, `from_height`, `to_height`, `from` and `to`, a cliff's
+`radius`, `top`, `bottom`, `from` and `to`, the cells, a
 stamp object's `offset` and a location's `layer` and `at`, and drops a
-height edit's `"walkable": false`, which the Action JSON form writes by
-leaving it out, before decoding; a field `value` is never
+height edit's `"walkable": false`, a ramp's `"check_walkable": false` and
+a stroke's or fill's `"by_terrain": false`, which the Action JSON form
+writes by
+leaving them out, before decoding; a field `value` is never
 rewritten to an integer: `1.0` stays a number. A `set_field` value's member
 order, number spelling within its kind and string escapes are not kept:
 the new value is written as `serde_json` encodes it, object keys sorted,
@@ -222,6 +297,11 @@ so `{"b": 1, "a": 2.50}` is written `{"a":2.5,"b":1}` and `"é\/"` as
 Schema cannot say, the server still refuses, and a test holds each:
 
 - the order of a stroke's cells (increasing, as the engine requires);
+- a ramp's two points: two different tiles at most 4,096 apart along x and
+  along y;
+- a cliff's two points, likewise, and its `top` above its `bottom`;
+- the order of an object filter's prototypes (increasing, as the engine
+  requires);
 - a string's size in UTF-8 bytes: the bound is 4,096 bytes, and
   `maxLength` counts characters, so a string of 4,096 characters beyond
   ASCII is refused with `action.budget`;
@@ -411,7 +491,12 @@ undos, cursors going stale, arguments refused, an edit of a large file
 (past the size limit the removed review once had), the recovery latch and a blocked session against goldens, the readers' depth limits against the runner's, nothing on the
 process's standard output, the log), `schema.rs` (the `action` schema
 against the server, and what the schema cannot say; its evaluator knows
-no `oneOf` or `prefixItems`), `hostile.rs` (world-text marking, and random
+no `oneOf` or `prefixItems`), `erase.rs` (an erase of each kind, its
+undo and the catalog's `erase`, and each refused without the grant),
+`by_terrain.rs` (a repaint that keeps a variant and a fill that covers
+it, `false` as the action without the member, undo and redo, and the
+refusals off the terrain layer and without transitions),
+`hostile.rs` (world-text marking, and random
 and mutated messages that each get exactly the replies the rules give).
 `crates/tilewright-editor-app/tests/mcp_sandbox.rs` runs the provisioner
 with `--mcp` and the binary, edits with undo and redo, observes and

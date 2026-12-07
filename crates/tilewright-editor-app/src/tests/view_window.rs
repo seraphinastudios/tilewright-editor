@@ -28,7 +28,7 @@ fn paint(app: &mut Application, x: i64, y: i64) -> Result<(), String> {
         grid: "floor".into(),
         x,
         y,
-        proto: "sand".into(),
+        proto: Some("sand".into()),
         expected,
     })
 }
@@ -298,7 +298,8 @@ fn a_held_pan_at_the_window_edge_says_why() {
         ))
     ));
     assert!(
-        app.status_label().starts_with("Road of sand: 2 points"),
+        app.status_label()
+            .starts_with("Road of sand by terrain: 2 points"),
         "{}",
         app.status_label()
     );

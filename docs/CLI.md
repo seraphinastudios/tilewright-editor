@@ -132,7 +132,9 @@ other worlds are unchanged. Every report with a `catalog` member has it:
   do not fit in 64 bits), and `catalog`:
   the view (plane, layer, bounds), presentation, how many view tiles have a
   zone and how many each zone holds, prototype and resource counts, and
-  `grants`: per-uid moves and fields, terrain grids and values,
+  `grants`: per-uid moves and fields, terrain grids and values (with
+  `erase: true` on a grid that grants erasing, and no such member
+  otherwise),
   per-prototype object entries (layer, fields, default field names,
   portal), and the zone and anchor flags.
   `profile.movement` is `{"max_step": N, "fall_unit": N}`, the profile's
@@ -170,7 +172,9 @@ other worlds are unchanged. Every report with a `catalog` member has it:
   palette in `editing.palettes` (not for an empty list), `palettes` (name, grid and `entries`, each a value and
   its weight), and, only when the catalog has `editing.heights`, `heights`
   (`min` and `max`, the range of heights the editor may write; `--match`
-  does not filter it). `--match TEXT` keeps entries whose id (a palette's name)
+  does not filter it), and, only when some `editing.terrain` entry has
+  `erase: true`, `erase` (the grids an edit may erase, writing no terrain,
+  [ADR 0014](../decisions/0014-erase.md); `--match` does not filter it). `--match TEXT` keeps entries whose id (a palette's name)
   contains `TEXT`, ignoring case, exactly as the desktop Place palette
   filter does; it takes at most 64 bytes.
 - `tilewright.editor-lint/1`: `counts` by severity and `findings`, each with a

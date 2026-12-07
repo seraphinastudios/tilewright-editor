@@ -95,7 +95,8 @@ descriptor it reports back with `Session::set_recovery_descriptor`.
 Every edit action names its target by uid, plane, layer, grid and plane
 coordinates, never by the frame selection: `Move`, `SetField`, `Remove`
 and `SetPortal` by uid; `Paint`, `PaintStroke`, `FillTerrain`,
-`ScatterTerrain`, `AdjustHeights`, `FlattenHeights`, `PaintZones`, `Place` and
+`ScatterTerrain`, `AdjustHeights`, `FlattenHeights`, `RampHeights` and
+`CliffHeights` (their two points), `PaintZones`, `RemoveObjects`, `Place` and
 `PlaceObjects` (its anchor tile and each object's offset) by plane tile; zone and anchor actions by plane and id. `Select` and
 `ClearSelection` only change what the desktop app highlights; a published
 placement selects the new object.
@@ -149,8 +150,8 @@ as `{"a":2,"b":1}`, while `2` stays `2`.
 
 ## Fill and replace
 
-`FillTerrain { plane, layer, grid, x, y, proto, contiguous, expected }`
-records a fill as it was meant, not its cells. When it is prepared, the
+`FillTerrain { plane, layer, grid, x, y, proto, contiguous, by_terrain,
+expected }` records a fill as it was meant, not its cells. When it is prepared, the
 engine works the cells out from the committed World
 (`tilewright_editor_ui::fill::region`):
 
@@ -190,6 +191,109 @@ can cover other cells, and then it prepares another change.
 `Session::fill_changes` answers, for a `FillTerrain`, the cells dispatching
 it would change now, from the same code; it prepares nothing. The desktop's
 hover preview uses it.
+
+With `by_terrain`, the region matches the start cell's terrain rather
+than its raw value ([By terrain](#by-terrain)).
+
+A fill or replace whose `proto` is `None` erases its region
+([Erase](#erase)). The region is worked out exactly as above, from the
+start cell's value, so an erase from an empty start cell covers only empty
+cells and changes nothing.
+
+## Erase
+
+`Paint`, `PaintStroke` and `FillTerrain` take `proto: Option<String>`.
+`None` writes the empty value, no terrain, into ground grid `grid`
+([ADR 0014](../decisions/0014-erase.md)). A road finishes as a
+`PaintStroke`, so with no terrain it erases along its corridor. Nothing
+else about the kinds changes: a `Some` value is planned and refused
+exactly as before.
+
+- **The grant.** Erasing needs the grid's own flag in the catalog,
+  `editing.terrain[].erase: true` (`EditingCapabilities::terrain_erase`);
+  `false` or absent grants nothing, and a value in `values` never grants
+  erasing. An erase without the flag is refused with grant.missing,
+  checked before the view as for a value; outside the view with
+  scope.outside_view; a stale revision with revision.stale. No refusal
+  code is new.
+- **The plan.** The same planner as a value: one `terrain.set` in which
+  each cell is `"value": null` and expects its committed value. Cells that
+  already hold no terrain on the grid, and cells of chunks that do not
+  exist, are always left out, for a one-cell `Paint` too, so an erase
+  never writes into, and so never creates, a chunk. An erase that changes
+  no cell is refused with change.none. `Session::stroke_changes` and
+  `Session::fill_changes` answer for an erase from the same code, so the
+  preview and the prepared transaction cannot differ, and a recorded erase
+  prepared again on the same World gives the same transaction byte for
+  byte.
+- **One grid.** An erase changes only its own grid. On the terrain layer of
+  the profile's transitions it removes the painted terrain; on a grid
+  transitions draw into it removes the hand-placed tile there ("Clear
+  override"), so the transition's tile shows again. An erased terrain tile
+  draws no edges: World's resolver skips a tile with no terrain for both
+  inside and outside transitions.
+- **Chunks.** World deletes a chunk a change leaves wholly empty: no terrain
+  on any grid, every height 0, no zones and no objects. An erase usually
+  leaves its chunk, since heights, zones or objects remain. Undo restores a
+  deleted chunk exactly, as it restores every erased value.
+- **Notes** (`Session::notes`, never refusals), read over the active view
+  of the committed and the prepared World: after an erase on the
+  transitions' terrain layer, one per grid transitions draw into, counting
+  the erased tiles that still hold a hand-placed tile there, which stays
+  drawn ("Erase: 2 erased tiles of terrain layer floor still hold
+  hand-placed tiles on grid edge, which stay drawn; erase them on edge to
+  clear them."; when the catalog does not grant erase on that grid, the
+  note says instead that clearing them needs that grant); and after any erase that deletes chunks, how many
+  ("Deletes 1 map chunk the erase leaves wholly empty (no terrain, every
+  height 0, no zones and no objects); Undo restores it.").
+
+## By terrain
+
+`PaintStroke` and `FillTerrain` take `by_terrain: bool`: match a terrain
+rather than a raw value ([ADR 0016](../decisions/0016-by-terrain.md)).
+`false` is the kind as it always was. A value's terrain is the terrain of
+the profile's transitions whose `protos` hold it (World FORMAT.md, section
+13); the empty value and a stray prototype, one no terrain holds, have
+none. The rules are part of what a recorded step with the member means:
+
+- **Brush.** When `proto` is a terrain's first prototype, covered cells
+  whose value is already of that terrain are left out, so their variants
+  survive; every other cell is planned as without the member. When `proto`
+  is a variant, a value in no terrain or `None` (an erase), the member
+  changes nothing for the stroke: a variant row still places its variant,
+  and a brush erase erases variants too.
+- **Fill and replace.** When the start cell's value has terrain `T`, the
+  region ([Fill and replace](#fill-and-replace)) matches every cell whose
+  value has terrain `T`, variants included, so a fill closes the holes
+  variants left and a replace reaches them. A start cell with no terrain,
+  or with a stray prototype, matches its raw value as without the member.
+  The region then goes through the stroke planner, which leaves out cells
+  already holding `proto`, and the brush's rule: when `proto` is a
+  terrain's first prototype, the region's cells already of that terrain
+  are left out, so their variants survive. Filling `T`'s own region with
+  `T`'s first prototype therefore changes nothing and is refused with
+  change.none ("every cell of the region already holds this terrain").
+  With a variant, a value in no terrain or `None` nothing more is left
+  out, so a fill or replace erase erases the whole terrain region,
+  variants included.
+- **Refusals.** The member is refused with input.invalid when the profile
+  has no transitions or `grid` is not their terrain layer: for a stroke
+  after the stroke rule and before the grant and the view, for a fill
+  before its start cell. No refusal code is new.
+- **The same code.** `Session::stroke_changes` (with
+  `Stroke::set_by_terrain`, fixed at the press) and `Session::fill_changes`
+  plan with the dispatch's code, so the preview and the prepared
+  transaction cannot differ. A recorded step prepared again on the same
+  World gives the same transaction byte for byte. The transitions document
+  is part of the World: a step prepared after it changed may match other
+  cells, and is then reported as diverged or refused by its per-cell
+  `expect`.
+
+`ScatterTerrain`, and so a road painted with a scatter palette, does not
+take the member. The desktop sets it through its Match by terrain toggle
+(G), on by default on the terrain layer
+([OFFLINE-PROTOTYPE.md](OFFLINE-PROTOTYPE.md#matching-by-terrain)). Over
+the Action JSON form and MCP it is opt-in ([docs/SANDBOX.md](SANDBOX.md)).
 
 ## Scatter
 
@@ -525,6 +629,185 @@ not choose), and one that empties a chunk removes them. The change's notes
 most 2): 5 cells eased, 1 cell held at its height."). `walkable` with a `max_step` of 4,294,967,295
 changes nothing: every edge is a step.
 
+A [ramp](#ramp) has no `walkable`: its shape is its meaning, so it is
+checked and refused instead of clamped (`check_walkable`,
+[ADR 0015](../decisions/0015-ramp.md)). A [cliff](#cliff) has neither:
+its drop is its meaning, and both would undo or refuse every cliff
+([ADR 0017](../decisions/0017-cliff.md)). The clamp does not always keep a
+cliff: it holds the cells at a cliff's edge only when unchanged tiles
+beside the edit anchor them, or when holding them is the only way to meet
+the bounds. A flatten with `walkable` in a narrow band across a cliff,
+with the cliff's own cells unchanged on both sides of it, keeps the full
+drop; one over every column of a cliff, with nothing beside it to anchor
+the edge, grades the cliff away like any other slope.
+
+## Ramp
+
+`RampHeights { plane, layer, from, to, radius, from_height, to_height,
+check_walkable, expected }` records a ramp as it was meant: its two points,
+the corridor radius around the line between them, and the heights at its
+two ends, not the heights it writes
+([ADR 0015](../decisions/0015-ramp.md)). The end heights are recorded,
+never sampled (the desktop will read them from the tiles clicked). It needs
+the catalog's `editing.heights` range, and the range must hold both end
+heights. When it is prepared, the engine (`tilewright_editor_ui::ramp`,
+with the corridor and axis of `tilewright_editor_ui::corridor`), in this
+order:
+
+1. checks the ramp's own input: `from` and `to` two different tiles
+   (input.invalid) at most 4,096 apart along x and along y, `radius` at
+   most 8, each end height at most 1,024 either way (input.budget);
+2. refuses without the range, and for an end height the range does not
+   hold (grant.missing, naming the height and the range; both before the
+   view);
+3. with `check_walkable`, refuses without `movement` in the profile
+   (target.unsupported, as for `walkable`);
+4. refuses a point outside the active view (scope.outside_view);
+5. builds the corridor: the square of `(2 × radius + 1)` cells a side
+   centred on every cell of the line from `from` to `to` (the Bresenham
+   line, both ends included, the line the desktop's strokes draw), clipped
+   to the active view; more than 4,096 cells in the view is refused whole
+   with input.budget, never cut short;
+6. keeps the corridor's cells that lie between the two ends: with `d = to
+   − from`, `L² = d·d` and `t = (c − from)·d` in 128-bit integers, the
+   cells with `0 ≤ t ≤ L²` (the squares past each end are left out, so a
+   ramp continued from another's end never rewrites it); with
+   `check_walkable`, refuses with target.unsupported cells that are not
+   4-connected (radius 0 on a line that is not along an axis, which steps
+   diagonally at least once: a side step cannot cross such a hop, so the
+   rise across it has no side edge to check, though other hops may share a
+   side, as (0, 0) and (1, 0) do on the line from (0, 0) to (3, 1); the
+   message asks for a radius of at least 1, which always gives 4-connected
+   cells);
+   then leaves out cells of chunks that do not exist;
+7. gives each cell `from_height + ⌊(2 × Δh × t + L²) / (2 × L²)⌋`, `Δh =
+   to_height − from_height`: the exact height along the axis rounded to the
+   nearest integer, an exact half upward, so every row across the ramp is
+   level, and the same ramp drawn from the other end gives the same height
+   at every tile both directions cover (the covered tiles follow the
+   recorded direction, since the line does: (3, 3) to (2, 1) with radius 1
+   covers (1, 3) and not (4, 1), and the reverse covers (4, 1) and not
+   (1, 3));
+   a height that would stack past 32 bits is refused with
+   target.unsupported;
+8. with `check_walkable`, refuses with target.unsupported a ramp with a
+   side edge between two of its cells (step 6's cells, also those already
+   at their height) that rises more than `movement.max_step`, naming the
+   steepest edge, its rise, and how far apart the ends would have to be to
+   pass (`⌈|Δh| / max_step⌉` tiles along x or y, which always passes);
+   edges to tiles outside the ramp, its side walls, are not checked, and a
+   ramp that passes is written exactly as without the check;
+9. leaves out cells already at their height, and refuses with change.none
+   when no cell is left, counting the cells already at their height and
+   those in chunks that do not exist.
+
+| What | Rule (frozen for `ramp_heights`) |
+|---|---|
+| Line | Bresenham from `from` to `to`, both included; at most 4,096 steps |
+| Corridor | square of `2r + 1` around each line cell, clipped to the view, at most 4,096 cells, never truncated |
+| Cells | the corridor's cells with `0 ≤ (c − from)·d ≤ L²`, in chunks that exist |
+| Height | `from_height + ⌊(2·Δh·t + L²) / (2·L²)⌋`: nearest, an exact half upward |
+| Check | with `check_walkable`: the cells 4-connected, and every side edge between two of them at most `max_step`, or refused; side walls exempt; nothing changed to pass |
+| Arithmetic | 128-bit integers; nothing can overflow |
+
+The result is one `terrain.set` on the `height` grid in which each cell
+expects its committed height, as for a raise: one transaction, one undo
+step, undone by World's exact inverse. No refusal code is new. Every
+height lies between the two recorded end heights, so in the range: nothing
+is clamped and nothing outside the view or the corridor is read, and the
+same ramp prepares the same transaction under any range that holds both
+end heights. `Session::ramp_changes` answers which cells a ramp would
+change, from the same code, refused as its dispatch would be.
+
+A ramp continued from another one's end, with `from_height` read at that
+tile, joins without a step: straight on, every row across the join keeps
+its slope. At a turn it is not exact: the corner tiles both ramps cover
+take the second ramp's heights, and the step from such a tile to its
+neighbour covered only by the first can reach about the radius times the
+sum of both slopes, plus one slope step; the second ramp's check does not
+read those edges, which are its side walls. Across a window border the next ramp starts on the tile
+beside the previous end, in the next window, with whatever `from_height`
+is recorded; the edge across the border is not read by any height rule.
+
+## Cliff
+
+`CliffHeights { plane, layer, from, to, radius, drop, top, bottom,
+expected }` records a cliff as it was meant: its two points, the corridor
+radius around the straight line between them, the side that drops, and the
+heights of its two shelves, never sampled
+([ADR 0017](../decisions/0017-cliff.md)). It needs the catalog's
+`editing.heights` range, and the range must hold both heights. When it is
+prepared, the engine (`tilewright_editor_ui::cliff`, with the corridor and
+axis of `tilewright_editor_ui::corridor`, shared with the [ramp](#ramp)),
+in this order:
+
+1. checks the cliff's own input: `from` and `to` two different tiles
+   (input.invalid) at most 4,096 apart along x and along y, `radius` at
+   most 8 (input.budget) and at least 1 (input.invalid: with 0 there are no
+   shelves, only the line's own cells, which along an axis or at 45° are
+   all `top` and on other lines form a one-cell staircase that drops across
+   the line only at scattered side edges), `top` and `bottom` each at most 1,024 either way
+   (input.budget), and `top` above `bottom` (input.invalid);
+2. refuses without the range, and for a height the range does not hold
+   (grant.missing, naming the height and the range; both before the view);
+3. when the profile has `movement`, refuses a drop (`top − bottom`) of at
+   most `movement.max_step` with target.unsupported ("that is a step; use
+   Flatten"); without `movement` any drop is drawn;
+4. refuses a point outside the active view (scope.outside_view);
+5. takes a ramp's cells for the same points and radius: the corridor (the
+   square of `2 × radius + 1` cells a side around every cell of the
+   Bresenham line, clipped to the view, refused whole past 4,096 cells and
+   never cut short) kept where `0 ≤ (c − from)·d ≤ L²`, so it stops at both
+   ends; then leaves out cells of chunks that do not exist;
+6. gives each cell its shelf: with `cross(c) = dx·(y − from_y) − dy·(x −
+   from_x)` in 128-bit integers, in plane coordinates with y growing
+   downward, a negative `cross` is on the left seen from `from` looking
+   toward `to` and a positive one on the right. Cells on the `drop` side
+   become `bottom`; every other cell, those on the line (`cross` 0)
+   included, becomes `top`. A height that would stack past 32 bits is
+   refused with target.unsupported;
+7. leaves out cells already at their height, and refuses with change.none
+   when no cell is left, counting the cells already at their height and
+   those in chunks that do not exist.
+
+| What | Rule (frozen for `cliff_heights`) |
+|---|---|
+| Cells | a ramp's: the corridor's cells with `0 ≤ (c − from)·d ≤ L²`, in the view and in chunks that exist; radius 1 to 8 |
+| Side | `cross(c) = dx·(y − from_y) − dy·(x − from_x)`: `< 0` left, `> 0` right, with y growing downward |
+| Height | `bottom` on the `drop` side; `top` elsewhere, the line included |
+| Walkable | none: no `walkable`, no `check_walkable`; a drop of at most `max_step` is refused as a step |
+| Arithmetic | 128-bit integers; nothing can overflow |
+
+For example, from (2, 1) to (6, 3), `d` = (4, 2): (3, 3) lies at `cross`
+6, right; (5, 1) at −6, left; (4, 2) at 0, on the line, so `top` whichever
+side drops. A cliff drawn toward growing x drops toward smaller y with
+`"left"` and toward growing y with `"right"`.
+
+The result is one `terrain.set` on the `height` grid in which each cell
+expects its committed height: one transaction, one undo step, undone by
+World's exact inverse. Every side edge between two covered cells on
+different sides of the line drops by exactly `top − bottom`, and every
+other side edge between two covered cells is level; the band's outer edges
+meet the ground wherever it lies. `Session::cliff_changes` answers which
+cells a cliff would change, from the same code, refused as its dispatch
+would be.
+
+A cliff continued straight on from another one's end, on the same line
+with the same `drop`, `top` and `bottom`, joins exactly: the side depends
+only on the line, so the two agree on the row across the joint, which the
+second leaves out as already at its height. Across a window border the
+next cliff starts on the tile beside the previous end. The join is exact
+only for a line along x or y that crosses the border at a right angle. On
+any other line each cliff's cells end on a line square to it, which meets
+the border at an angle, so tiles near the border within the radius are
+covered by neither (from (0, 0) to (15, 15) and then (16, 16) to (31, 31),
+radius 1, leave (15, 16) and (16, 15) at their ground heights). No cliff on
+that line from either window can cover them, so they must be set with
+another height tool, such as Flatten; how the desktop handles this is left
+to its Cliff tool. At a turn the tiles both cover
+take the second cliff's side, so within the radius of the joint the edge
+jogs: the first line's tiles on the second's low side drop.
+
 ## Stamps
 
 `PlaceObjects { plane, layer, x, y, objects, expected }` places a stamp:
@@ -579,6 +862,66 @@ list: Place mode turns and mirrors a stamp's offsets with R and M
 (`tilewright_editor_ui::stamps`, [the prototype guide](OFFLINE-PROTOTYPE.md#stamps))
 and records the final offsets, so the engine still has no transform.
 
+## Remove objects
+
+`RemoveObjects { plane, layer, cells, protos, expected }` removes every
+granted object on the covered tiles in one change
+([ADR 0018](../decisions/0018-remove-objects.md)). `cells` are a brush
+stroke's; `protos` is `None` for every granted prototype or a filter of
+prototypes. When it is prepared, the engine
+(`tilewright_editor_ui::remove_objects` and the session), in this order:
+
+1. checks the cells by the stroke rule: 1 to 4,096 (input.budget), distinct
+   and increasing (input.invalid);
+2. refuses, with scope.outside_view, a cell outside the active view (its
+   plane, spatial layer and bounds);
+3. refuses, with grant.missing, a catalog whose `editing.objects` grants no
+   prototype; checks the filter, 1 to 64 prototypes (`MAXIMUM_FILTER_PROTOS`,
+   input.budget) distinct and increasing (input.invalid); and refuses, with
+   grant.missing, a filter prototype the catalog does not grant, naming its
+   position;
+4. collects, cell by cell in order and on each tile from the top of its
+   stack down (descending stack index among the tile's top-level objects),
+   every object whose prototype is granted and in the filter; objects the
+   catalog does not grant stay and are counted. Cells of chunks that do
+   not exist hold nothing;
+5. refuses more than 1,024 objects (`MAXIMUM_REMOVED_OBJECTS`) whole with
+   input.budget, naming the count, never cutting the list short; then
+   refuses an empty list with change.none, saying how many ungranted
+   objects stay;
+6. refuses a stale revision with revision.stale;
+7. prepares one transaction of one `object.remove` per object, in that
+   order, each addressed by `plane`, `layer`, `at` and `index` and
+   expecting `{proto}`, or `{proto, uid}` for an object with a uid. World
+   carries the operations out in order, and removing the top of a stack
+   first keeps each lower object's index, so every index is the object's
+   index in the committed World. Objects without a uid are removed alike.
+
+No refusal code is new. The rule is frozen for `remove_objects`. Undo is
+World's exact inverse: every object, inventory included, back at its
+index, byte for byte, in one step. The cap is measured against World's
+4 GiB work limit with chunk files at the editor's 1 MiB per-document load
+bound: a full 1,024 removals from one such chunk take 46.9 % of it (ADR
+0018, "The cap").
+
+`Session::remove_objects_changes(plane, layer, cells, protos, expected)`
+returns what the dispatch would remove (the removals in order, each its
+tile, index, prototype and uid, and the count of ungranted objects that
+stay) from the same code, reading only the committed World; its refusals
+are the dispatch's.
+
+The change's notes start with a summary: "Removes 5 objects from 3 tiles:
+2 bush, 2 marker, 1 stone. 3 inventory objects are deleted with them.
+Freed uids held_a, held_b, low_marker, 2 more; do not reuse them for other
+objects. Warning: anchor arrival, portal gate_east target a cleared tile;
+they will still target those tiles after the removal." Then, when objects
+stay, "1 object on the covered tiles is not granted by the catalog and
+stays." Then the per-object warnings every removal has, for at most 8
+objects; a removal by tile and index is described like one by uid, and an
+object without a uid is named by its prototype and tile ("the bush at
+(5, 5)"). Like a stamp's warning, the summary is given when the removal is
+dispatched, not on its Undo or Redo.
+
 ## Refusal codes
 
 Every `SessionError` carries a stable `RefusalCode` (`code()`, and
@@ -593,7 +936,7 @@ Messages are for people and may be reworded; codes are stable.
 | `source.invalid` | The source cannot be read, is not UTF-8, does not parse or load, or lacks a document the action needs. |
 | `catalog.refused` | The editor catalog or its resources no longer verify. |
 | `selection.stale` | A selection names a stale frame or an unknown semantic key. |
-| `grant.missing` | The catalog does not grant this edit. |
+| `grant.missing` | The catalog does not grant this edit, for example an erase on a grid without `erase: true`. |
 | `scope.outside_view` | The target is outside the active view, or for zone management and anchor deletion outside the view's plane. |
 | `target.unknown` | The named object, plane, zone, anchor, grid or field does not exist. |
 | `target.exists` | A new id is already used. |
