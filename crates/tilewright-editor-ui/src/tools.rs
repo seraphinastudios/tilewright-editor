@@ -5,9 +5,10 @@
 use crate::area_erase::AreaErase;
 use crate::brush::{Brush, Stroke, StrokeTarget};
 use crate::cliff::Side;
+use crate::draw_road::StyledRoad;
 use crate::field_input::{FieldInput, SharedInput};
 use crate::line_stroke::{LineShape, LineStroke};
-use crate::road::{MAXIMUM_ROAD_POINTS, Road};
+use crate::road::{MAXIMUM_ROAD_POINTS, Road, StyledEnd};
 use crate::text_input::{TextInputSnapshot, TextRevision, TextSelection};
 use crate::{
     Action, SelectionKey,
@@ -550,6 +551,10 @@ pub struct ToolState {
     scatter: Option<String>,
     /// What a press does in Terrain mode; kept across modes like the brush.
     terrain_rule: TerrainRule,
+    /// The road style the Road rule draws instead of the chosen terrain or
+    /// palette (`editing.road_styles`): its name and grid. Exclusive with
+    /// `terrain`, `scatter` and `erase`; another rule ends it.
+    road_style: Option<RoadStyleChoice>,
     /// The road being drawn with the Road rule. A rebuilt frame keeps it
     /// (its points are tiles, not pixels); a mode or rule change, or a
     /// terrain or palette of another grid, ends it.
@@ -575,6 +580,13 @@ pub struct ToolState {
     /// The Keep walkable toggle of Sculpt mode and Grade road, kept across
     /// modes; on by default.
     keep_walkable: KeepWalkable,
+}
+
+/// A chosen road style: its name and the ground grid it paints.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RoadStyleChoice {
+    pub name: String,
+    pub grid: String,
 }
 
 /// The Keep walkable toggle: on unless turned off.
@@ -646,6 +658,14 @@ impl fmt::Display for ToolError {
     }
 }
 impl std::error::Error for ToolError {}
+impl From<ToolError> for String {
+    fn from(error: ToolError) -> Self {
+        error.0.to_owned()
+    }
+}
+
+/// Why Enter prepares nothing for a road of one point.
+pub const ROAD_NEEDS_TWO: &str = "A road needs two points: click the next one, or Esc to drop it";
 
 impl ToolState {
     pub fn mode(&self) -> ToolMode {
@@ -750,14 +770,17 @@ impl ToolState {
     pub fn set_match_terrain(&mut self, on: bool) {
         self.match_terrain = MatchTerrain(on);
     }
-    /// The grid the chosen terrain value or Empty row writes, if one is
-    /// chosen: the grid Match by terrain is judged on. A scatter palette
-    /// has none: a scatter never matches by terrain.
+    /// The grid the chosen terrain value, Empty row or road style writes,
+    /// if one is chosen: the grid Match by terrain is judged on. A scatter
+    /// palette has none: a scatter never matches by terrain. A road style
+    /// does, palette or not: `draw_road` takes `by_terrain` whatever it
+    /// paints.
     pub fn terrain_grid(&self) -> Option<&str> {
         self.terrain
             .as_ref()
             .map(|choice| choice.grid.as_str())
             .or(self.erase.as_deref())
+            .or(self.road_style.as_ref().map(|style| style.grid.as_str()))
     }
     /// Whether Terrain mode offers the Match by terrain toggle in `world`:
     /// the chosen terrain value or Empty row is of the profile's
@@ -791,6 +814,11 @@ impl ToolState {
         self.line = None;
         if rule != self.terrain_rule {
             self.road = None;
+        }
+        // A road style is the Road rule's own: its row is listed only
+        // there, so no other rule keeps it chosen out of sight.
+        if rule != TerrainRule::Road {
+            self.road_style = None;
         }
         self.terrain_rule = rule;
     }
@@ -1550,6 +1578,7 @@ impl ToolState {
         });
         self.scatter = None;
         self.erase = None;
+        self.road_style = None;
         self.retire_road_of_other_grid(grid);
         Ok(())
     }
@@ -1569,6 +1598,7 @@ impl ToolState {
         self.erase = Some(grid.to_owned());
         self.terrain = None;
         self.scatter = None;
+        self.road_style = None;
         self.retire_road_of_other_grid(grid);
         Ok(())
     }
@@ -1613,7 +1643,46 @@ impl ToolState {
         self.scatter = Some(name.to_owned());
         self.terrain = None;
         self.erase = None;
+        self.road_style = None;
         self.retire_road_of_other_grid(&palette.grid);
+        Ok(())
+    }
+    /// The road style the Road rule draws, when one is chosen.
+    pub fn road_style_choice(&self) -> Option<&RoadStyleChoice> {
+        self.road_style.as_ref()
+    }
+    /// Whether a road drawn now is a styled road: the Road rule with a
+    /// road style chosen.
+    pub fn styled_road_rule(&self) -> bool {
+        self.drawing_road() && self.road_style.is_some()
+    }
+    /// Choose catalog road style `name` (`editing.road_styles`) for the
+    /// Road rule to draw, in place of the chosen terrain, Empty row or
+    /// palette: finishing a road then prepares one
+    /// [`Action::DrawRoad`]. Only with the Road rule. A road being drawn
+    /// keeps its points when the style is of its grid, as for a terrain or
+    /// palette, and ends otherwise.
+    pub fn choose_road_style(
+        &mut self,
+        catalog: &PreviewCatalog,
+        name: &str,
+    ) -> Result<(), ToolError> {
+        if !self.drawing_road() {
+            return Err(ToolError(
+                "Road styles draw with Terrain mode's Road rule: press F until the rule row says Road",
+            ));
+        }
+        let Some(style) = catalog.editing().road_styles.get(name) else {
+            return Err(ToolError("The catalog has no road style of this name"));
+        };
+        self.road_style = Some(RoadStyleChoice {
+            name: name.to_owned(),
+            grid: style.grid.clone(),
+        });
+        self.terrain = None;
+        self.scatter = None;
+        self.erase = None;
+        self.retire_road_of_other_grid(&style.grid);
         Ok(())
     }
     pub fn placement_choice(&self) -> Option<&str> {
@@ -2957,18 +3026,29 @@ impl ToolState {
     }
     /// Add plane tile `cell` of the active view as the road's next point,
     /// beginning a road with it when none is drawn. Needs Terrain mode with
-    /// the Road rule, editing not paused, and a chosen terrain or palette of
-    /// the tile's grid, refused as a brush press is without one. Returns
-    /// whether a point was added: a click on the last point adds none.
+    /// the Road rule, editing not paused, and a chosen terrain, palette or
+    /// road style of the tile's grid, refused as a brush press is without
+    /// one. The tile's committed height in `world` is sampled now, as a
+    /// ramp samples its ends; with a road
+    /// style that has heights a point whose height would be refused
+    /// ([`Road::height`]) is not added, and the refusal says why. A road
+    /// begun on the last point of `end`, the styled road this desktop last
+    /// published, continues it. Returns whether a point was added: a click
+    /// on the last point adds none.
+    ///
+    /// # Errors
+    /// The refusal's words.
     pub fn add_road_point(
         &mut self,
+        world: &World,
         catalog: &PreviewCatalog,
         cell: &SelectionKey,
         paused: bool,
-    ) -> Result<bool, ToolError> {
+        end: Option<&StyledEnd>,
+    ) -> Result<bool, String> {
         available(paused)?;
         if !self.drawing_road() {
-            return Err(ToolError("Road points need Terrain mode's Road rule"));
+            return Err("Road points need Terrain mode's Road rule".into());
         }
         let SelectionKey::Cell {
             plane,
@@ -2978,29 +3058,70 @@ impl ToolState {
             y,
         } = cell
         else {
-            return Err(ToolError("Road points are tiles of the view"));
+            return Err("Road points are tiles of the view".into());
         };
         if !catalog.tile_in_active_view(plane, *layer, *x, *y) {
-            return Err(ToolError("Road points are tiles of the view"));
+            return Err("Road points are tiles of the view".into());
         }
         self.check_road_grid(catalog, grid)?;
+        let at = [*x, *y];
+        let sample = world
+            .planes()
+            .get(plane.as_str())
+            .and_then(|found| crate::heights::cell_height(found, *layer, at[0], at[1]));
         let Some(road) = &mut self.road else {
-            self.road = Some(Road::begin(plane.clone(), *layer, grid.clone(), [*x, *y]));
+            let road = Road::begin(plane.clone(), *layer, grid.clone(), at, sample, end);
+            Self::check_point_height(&road, catalog, self.road_style.as_ref())?;
+            self.road = Some(road);
             return Ok(true);
         };
         if road.plane() != plane || road.layer() != *layer || road.grid() != grid {
-            return Err(ToolError(
-                "Road points must be tiles of the road's own grid",
-            ));
+            return Err("Road points must be tiles of the road's own grid".into());
         }
-        if road.points().len() >= MAXIMUM_ROAD_POINTS && road.points().last() != Some(&[*x, *y]) {
-            return Err(ToolError("A road has at most 256 points"));
+        if road.points().last() == Some(&at) {
+            return Ok(false);
         }
-        Ok(road.push([*x, *y]))
+        if road.points().len() >= MAXIMUM_ROAD_POINTS {
+            return Err("A road has at most 256 points".into());
+        }
+        let mut longer = road.clone();
+        longer.push(at, sample);
+        Self::check_point_height(&longer, catalog, self.road_style.as_ref())?;
+        *road = longer;
+        Ok(true)
+    }
+    /// With a road style that has heights: refuse `road`'s last point when
+    /// its height would be refused ([`Road::height`]).
+    fn check_point_height(
+        road: &Road,
+        catalog: &PreviewCatalog,
+        style: Option<&RoadStyleChoice>,
+    ) -> Result<(), String> {
+        let Some(style) = style else {
+            return Ok(());
+        };
+        let found = catalog
+            .editing()
+            .road_styles
+            .get(&style.name)
+            .ok_or("The catalog has no road style of this name")?;
+        road.height(
+            road.points().len() - 1,
+            &style.name,
+            found,
+            catalog.editing().heights,
+        )?;
+        Ok(())
     }
     /// The checks a brush press makes of the chosen terrain, Empty row or
-    /// palette, for grid `grid`.
+    /// palette, for grid `grid`, and of a chosen road style.
     fn check_road_grid(&self, catalog: &PreviewCatalog, grid: &str) -> Result<(), ToolError> {
+        if let Some(style) = &self.road_style {
+            return match catalog.editing().road_styles.get(&style.name) {
+                Some(found) if found.grid == grid => Ok(()),
+                _ => Err(ToolError("The road style is unavailable for this grid")),
+            };
+        }
         if let Some(name) = &self.scatter {
             return match catalog.editing().palettes.get(name) {
                 Some(palette) if palette.grid == grid => Ok(()),
@@ -3010,10 +3131,20 @@ impl ToolState {
         self.terrain_value(catalog, grid)?;
         Ok(())
     }
-    /// Whether the road scatters but has no seed yet: the caller draws one
-    /// from the session's random source and gives it to [`Self::seed_road`].
-    pub fn road_needs_seed(&self) -> bool {
-        self.scatter.is_some() && self.road.as_ref().is_some_and(|road| road.seed().is_none())
+    /// Whether the road draws from a palette but has no seed yet: a
+    /// scatter road, or a road style whose centre or bank is a palette.
+    /// The caller draws one from the session's random source and gives it
+    /// to [`Self::seed_road`].
+    pub fn road_needs_seed(&self, catalog: &PreviewCatalog) -> bool {
+        let palette = self.scatter.is_some()
+            || self.road_style.as_ref().is_some_and(|style| {
+                catalog
+                    .editing()
+                    .road_styles
+                    .get(&style.name)
+                    .is_some_and(crate::road::draws_palette)
+            });
+        palette && self.road.as_ref().is_some_and(|road| road.seed().is_none())
     }
     /// Give the road its scatter seed; a road keeps the first one it gets.
     pub fn seed_road(&mut self, seed: u32) {
@@ -3027,7 +3158,8 @@ impl ToolState {
     /// finishing prepares, from the same points by the same code. A
     /// terrain road matches by terrain when the toggle applies to its grid
     /// in `world` ([`Self::by_terrain_in`]); a scatter road never does.
-    /// `None` without a road; the refusal of a brush press without a
+    /// `None` without a road, or with a road style chosen
+    /// ([`Self::styled_road`]); the refusal of a brush press without a
     /// usable choice.
     pub fn road_stroke(
         &self,
@@ -3036,6 +3168,9 @@ impl ToolState {
         expected: [u8; 32],
         generation: u64,
     ) -> Option<Result<Stroke, ToolError>> {
+        if self.road_style.is_some() {
+            return None;
+        }
         let road = self.road.as_ref()?;
         let target = match &self.scatter {
             Some(palette) => self.check_road_grid(catalog, road.grid()).and_then(|()| {
@@ -3060,9 +3195,67 @@ impl ToolState {
             stroke
         }))
     }
-    /// The one paint or scatter action finishing the road prepares: the
-    /// action of [`Self::road_stroke`]. A road needs two points. The road
-    /// stays; the caller ends it once the action is prepared.
+    /// The styled road the road being drawn records with the chosen road
+    /// style: its points; their heights ([`Road::heights`]) for a style
+    /// with heights; the style by name; the style's own radius (`null`:
+    /// the brush keys do not change a style's width); the road's seed when
+    /// the style draws from a palette; the slope check when the style has
+    /// heights and Keep walkable applies in `world`
+    /// ([`Self::walkable_in`]); and matching by terrain when it applies to
+    /// the style's grid ([`Self::by_terrain_in`]). What the preview asks
+    /// the engine about and what finishing records, from the same points.
+    /// `None` without a road or a road style.
+    pub fn styled_road(
+        &self,
+        world: &World,
+        catalog: &PreviewCatalog,
+    ) -> Option<Result<StyledRoad, String>> {
+        let choice = self.road_style.as_ref()?;
+        let road = self.road.as_ref()?;
+        Some(self.styled_road_of(road, choice, world, catalog))
+    }
+    fn styled_road_of(
+        &self,
+        road: &Road,
+        choice: &RoadStyleChoice,
+        world: &World,
+        catalog: &PreviewCatalog,
+    ) -> Result<StyledRoad, String> {
+        {
+            let style = catalog
+                .editing()
+                .road_styles
+                .get(&choice.name)
+                .filter(|style| style.grid == road.grid())
+                .ok_or("The road style is unavailable for this grid")?;
+            let heights = road.heights(&choice.name, style, catalog.editing().heights)?;
+            let seed = if crate::road::draws_palette(style) {
+                Some(
+                    road.seed()
+                        .ok_or("The road's scatter seed could not be drawn")?,
+                )
+            } else {
+                None
+            };
+            Ok(StyledRoad {
+                points: road.points().to_vec(),
+                check_walkable: heights.is_some() && self.walkable_in(world),
+                heights,
+                style: choice.name.clone(),
+                radius: None,
+                seed,
+                by_terrain: self.by_terrain_in(world, &style.grid),
+            })
+        }
+    }
+    /// The one action finishing the road prepares: the paint or scatter
+    /// action of [`Self::road_stroke`], or with a road style the
+    /// [`Action::DrawRoad`] of [`Self::styled_road`]. A road needs two
+    /// points. The road stays; the caller ends it once the action is
+    /// prepared.
+    ///
+    /// # Errors
+    /// The refusal's words.
     pub fn road_action(
         &self,
         world: &World,
@@ -3070,21 +3263,34 @@ impl ToolState {
         expected: [u8; 32],
         generation: u64,
         paused: bool,
-    ) -> Result<Action, ToolError> {
+    ) -> Result<Action, String> {
         available(paused)?;
+        let road = self.road.as_ref().ok_or("No road is being drawn")?;
+        if let Some(styled) = self.styled_road(world, catalog) {
+            let styled = styled?;
+            if road.points().len() < 2 {
+                return Err(ROAD_NEEDS_TWO.into());
+            }
+            return Ok(Action::DrawRoad {
+                plane: road.plane().to_owned(),
+                layer: road.layer(),
+                points: styled.points,
+                heights: styled.heights,
+                style: styled.style,
+                radius: styled.radius,
+                seed: styled.seed,
+                check_walkable: styled.check_walkable,
+                by_terrain: styled.by_terrain,
+                expected,
+            });
+        }
         let stroke = self
             .road_stroke(world, catalog, expected, generation)
-            .ok_or(ToolError("No road is being drawn"))??;
-        if self
-            .road
-            .as_ref()
-            .is_some_and(|road| road.points().len() < 2)
-        {
-            return Err(ToolError(
-                "A road needs two points: click the next one, or Esc to drop it",
-            ));
+            .ok_or("No road is being drawn")??;
+        if road.points().len() < 2 {
+            return Err(ROAD_NEEDS_TWO.into());
         }
-        stroke.into_action()
+        Ok(stroke.into_action()?)
     }
     /// Take away the road's last point. Returns whether a road is left: the
     /// last point taken away ends it.

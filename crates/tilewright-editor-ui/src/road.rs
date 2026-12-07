@@ -18,7 +18,19 @@
 //! [`Action::FlattenHeights`] or [`Action::SmoothHeights`] over exactly
 //! those cells, as a second Undo step. Nothing new is
 //! recorded for that either.
-use tilewright_editor_preview::PreviewCatalog;
+//!
+//! With a road style chosen (`editing.road_styles`,
+//! `decisions/0019-draw-road.md`) the same clicked points become one
+//! [`Action::DrawRoad`] instead, which records the points themselves and,
+//! for a style with heights, one height per point ([`Road::heights`]):
+//! the committed ground at the point, sampled when it was clicked, for a
+//! grade; that ground less the style's depth, the riverbed, for a carve,
+//! except that a carve begun on the last point of the carve of the same
+//! style this desktop just published ([`StyledEnd`]) starts on that
+//! road's recorded bed, so a continued river joins without a step.
+use tilewright_editor_preview::{
+    HeightGrant, PreviewCatalog, RoadBank, RoadHeights, RoadPaint, RoadStyle,
+};
 use tilewright_source::World;
 
 use crate::Action;
@@ -28,14 +40,37 @@ use crate::brush::{Brush, Stroke, StrokeTarget};
 /// cells, so this only bounds a person clicking on and on.
 pub const MAXIMUM_ROAD_POINTS: usize = 256;
 
+/// Whether road style `style` draws from a palette, in its centre or its
+/// bank: a road drawn with it records a seed.
+#[must_use]
+pub fn draws_palette(style: &RoadStyle) -> bool {
+    matches!(style.center, RoadPaint::Palette(_))
+        || matches!(
+            style.bank,
+            Some(RoadBank {
+                paint: RoadPaint::Palette(_),
+                ..
+            })
+        )
+}
+
 /// A road being drawn: the tiles clicked, in click order, of one grid of
-/// one plane layer, and the scatter seed it keeps once one is drawn.
+/// one plane layer, the committed height sampled at each when it was
+/// clicked, and the scatter seed it keeps once one is drawn.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Road {
     plane: String,
     layer: i32,
     grid: String,
     points: Vec<[i64; 2]>,
+    /// The committed height of each point's tile when it was clicked;
+    /// `None` where it has no map chunk. Only a road style with heights
+    /// reads them.
+    samples: Vec<Option<i32>>,
+    /// The end of the styled road this desktop last published, when this
+    /// road began on its last point: a carve of the same style starts on
+    /// its recorded bed.
+    continues: Option<StyledEnd>,
     /// The scatter seed drawn for this road: at its first point when a
     /// palette is chosen, else when one is chosen while it is drawn. It is
     /// kept for the rest of the road, so the preview draws the values
@@ -44,12 +79,27 @@ pub struct Road {
 }
 
 impl Road {
-    pub(crate) fn begin(plane: String, layer: i32, grid: String, at: [i64; 2]) -> Self {
+    /// A road beginning at `at`, whose tile's committed height is
+    /// `sample`. It continues `end` when it begins on `end`'s last point,
+    /// in its plane and layer.
+    pub(crate) fn begin(
+        plane: String,
+        layer: i32,
+        grid: String,
+        at: [i64; 2],
+        sample: Option<i32>,
+        end: Option<&StyledEnd>,
+    ) -> Self {
+        let continues = end
+            .filter(|end| end.plane == plane && end.layer == layer && end.point == at)
+            .cloned();
         Self {
             plane,
             layer,
             grid,
             points: vec![at],
+            samples: vec![sample],
+            continues,
             seed: None,
         }
     }
@@ -69,22 +119,110 @@ impl Road {
     pub fn seed(&self) -> Option<u32> {
         self.seed
     }
+    /// The styled road this one continues, when it began on that road's
+    /// last point.
+    pub fn continues(&self) -> Option<&StyledEnd> {
+        self.continues.as_ref()
+    }
     pub(crate) fn set_seed(&mut self, seed: u32) {
         self.seed.get_or_insert(seed);
     }
-    /// Add `at` after the last point. A click on the last point adds
-    /// nothing, so Backspace always takes away something visible.
-    pub(crate) fn push(&mut self, at: [i64; 2]) -> bool {
+    /// Add `at` after the last point, with its tile's committed height as
+    /// sampled now. A click on the last point adds nothing, so Backspace
+    /// always takes away something visible.
+    pub(crate) fn push(&mut self, at: [i64; 2], sample: Option<i32>) -> bool {
         if self.points.last() == Some(&at) {
             return false;
         }
         self.points.push(at);
+        self.samples.push(sample);
         true
     }
     /// Take away the last point; `false` when it was the only one.
     pub(crate) fn pop(&mut self) -> bool {
         self.points.pop();
+        self.samples.pop();
         !self.points.is_empty()
+    }
+    /// The height a road drawn with style `name` records at point
+    /// `index`: for a grade, the ground sampled when the point was
+    /// clicked; for a carve, the bed, that ground less the style's depth,
+    /// or, on the first point of a road that continues a carve of the same
+    /// style ([`Self::continues`]), that road's recorded bed. `None` for a
+    /// style without heights. Refused in the Ramp tool's words for a point
+    /// with no map chunk; for a grade, when the ground is outside `grant`;
+    /// for a carve, only when the bed is, as the engine checks only the
+    /// recorded heights.
+    ///
+    /// # Errors
+    /// The refusal's words.
+    pub fn height(
+        &self,
+        index: usize,
+        name: &str,
+        style: &RoadStyle,
+        grant: Option<HeightGrant>,
+    ) -> Result<Option<i32>, String> {
+        let depth = match style.heights {
+            RoadHeights::None => return Ok(None),
+            RoadHeights::Grade => None,
+            RoadHeights::Carve(depth) => Some(depth),
+        };
+        let grant = grant.ok_or_else(|| {
+            format!(
+                "Road style {name} changes heights, and the catalog grants none (editing.heights)."
+            )
+        })?;
+        let [x, y] = self.points[index];
+        if let (Some(_), 0, Some(end)) = (depth, index, &self.continues)
+            && end.style == name
+        {
+            if !grant.contains(end.bed) {
+                return Err(format!(
+                    "Road refused: the riverbed this road continues at ({x}, {y}) is at height {}, outside the granted range {} to {}; start somewhere else.",
+                    end.bed, grant.min, grant.max
+                ));
+            }
+            return Ok(Some(end.bed));
+        }
+        let ground = self.samples[index].ok_or_else(|| {
+            format!("Road needs a point with ground: tile ({x}, {y}) has no map chunk.")
+        })?;
+        let Some(depth) = depth else {
+            if !grant.contains(ground) {
+                return Err(format!(
+                    "Road refused: tile ({x}, {y}) has height {ground}, outside the granted range {} to {}; click on a tile inside it.",
+                    grant.min, grant.max
+                ));
+            }
+            return Ok(Some(ground));
+        };
+        let bed = i64::from(ground) - i64::from(depth);
+        match i32::try_from(bed) {
+            Ok(bed) if grant.contains(bed) => Ok(Some(bed)),
+            _ => Err(format!(
+                "Road refused: the bed under tile ({x}, {y}) would be at height {bed}, its ground {ground} less style {name}'s depth {depth}, outside the granted range {} to {}; click a tile whose ground is from {} to {}.",
+                grant.min,
+                grant.max,
+                i64::from(grant.min) + i64::from(depth),
+                i64::from(grant.max) + i64::from(depth)
+            )),
+        }
+    }
+    /// The heights a road drawn with style `name` records, one per point
+    /// ([`Self::height`]); `None` for a style without heights.
+    ///
+    /// # Errors
+    /// The first refused point's words, in click order.
+    pub fn heights(
+        &self,
+        name: &str,
+        style: &RoadStyle,
+        grant: Option<HeightGrant>,
+    ) -> Result<Option<Vec<i32>>, String> {
+        (0..self.points.len())
+            .map(|index| self.height(index, name, style, grant))
+            .collect()
     }
     /// The corridor as a stroke: `brush` stamped at every point in click
     /// order by [`Stroke::stamp`], which also stamps along the line from the
@@ -268,6 +406,53 @@ impl BuiltRoad {
     }
 }
 
+/// The end of a styled road whose [`Action::DrawRoad`] recorded heights:
+/// its plane and layer, its style, its last point and the height it
+/// recorded there (for a carve, the bed). A road of the same style begun
+/// on that point continues it ([`Road::height`]).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StyledEnd {
+    pub plane: String,
+    pub layer: i32,
+    pub style: String,
+    pub point: [i64; 2],
+    pub bed: i32,
+}
+
+impl StyledEnd {
+    /// The end of `action` when it is a [`Action::DrawRoad`] with
+    /// recorded heights; `None` for any other action.
+    #[must_use]
+    pub fn of(action: &Action) -> Option<Self> {
+        let Action::DrawRoad {
+            plane,
+            layer,
+            points,
+            heights: Some(heights),
+            style,
+            ..
+        } = action
+        else {
+            return None;
+        };
+        Some(Self {
+            plane: plane.clone(),
+            layer: *layer,
+            style: style.clone(),
+            point: *points.last()?,
+            bed: *heights.last()?,
+        })
+    }
+}
+
+/// What [`RoadMemory`] remembers: a plain road's cells, which Grade road
+/// covers, or a styled road's end, which a carve continues.
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum Remembered {
+    Built(BuiltRoad),
+    Styled(StyledEnd),
+}
+
 /// The committed World revision and the active view (plane, layer,
 /// bounds) a remembered road's cells belong to.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -291,10 +476,15 @@ struct Anchor {
 /// which only checks that the files still hold the committed World, keeps
 /// it, and a change of the World or catalog on disk pauses or blocks every
 /// edit, grades included.
+///
+/// A styled road ([`Action::DrawRoad`]) is remembered the same way, by
+/// its end ([`StyledEnd`]) rather than its cells: it has no Grade road
+/// (its style grades or carves it), and only its end is ever read, to
+/// continue a carve without a step.
 #[derive(Clone, Debug, Default)]
 pub struct RoadMemory {
-    staged: Option<BuiltRoad>,
-    published: Option<(BuiltRoad, Anchor)>,
+    staged: Option<Remembered>,
+    published: Option<(Remembered, Anchor)>,
 }
 
 /// What one dispatch did, for [`RoadMemory::settle`].
@@ -314,7 +504,12 @@ impl RoadMemory {
     /// [`Self::settle`] consumes it whatever the dispatch does, and
     /// [`Self::unstage`] drops it when no dispatch follows.
     pub fn stage(&mut self, road: BuiltRoad) {
-        self.staged = Some(road);
+        self.staged = Some(Remembered::Built(road));
+    }
+    /// Name the styled road ending at `end` as the origin of the change the
+    /// next dispatch publishes, as [`Self::stage`] does for a plain road.
+    pub fn stage_styled(&mut self, end: StyledEnd) {
+        self.staged = Some(Remembered::Styled(end));
     }
     /// Drop a staged road that no dispatch consumed.
     pub fn unstage(&mut self) {
@@ -351,6 +546,25 @@ impl RoadMemory {
     /// `view`: the committed World's and the active view's now.
     #[must_use]
     pub fn road(&self, revision: [u8; 32], view: (&str, i32, [i64; 4])) -> Option<&BuiltRoad> {
+        match self.remembered(revision, view)? {
+            Remembered::Built(road) => Some(road),
+            Remembered::Styled(_) => None,
+        }
+    }
+    /// The end of the remembered styled road, when its revision and view
+    /// are `revision` and `view`, as for [`Self::road`].
+    #[must_use]
+    pub fn styled_end(
+        &self,
+        revision: [u8; 32],
+        view: (&str, i32, [i64; 4]),
+    ) -> Option<&StyledEnd> {
+        match self.remembered(revision, view)? {
+            Remembered::Styled(end) => Some(end),
+            Remembered::Built(_) => None,
+        }
+    }
+    fn remembered(&self, revision: [u8; 32], view: (&str, i32, [i64; 4])) -> Option<&Remembered> {
         self.published
             .as_ref()
             .filter(|(_, anchor)| anchor.holds(revision, view))
@@ -369,14 +583,14 @@ impl Anchor {
 
 #[cfg(test)]
 mod tests {
-    use super::{BuiltRoad, Road, RoadMemory, Settled};
+    use super::{BuiltRoad, Road, RoadMemory, Settled, StyledEnd};
     use crate::Action;
     use crate::brush::{Brush, BrushShape, MAXIMUM_STROKE_CELLS, StrokeTarget};
 
     fn line(points: &[[i64; 2]]) -> Road {
-        let mut road = Road::begin("main".into(), 0, "floor".into(), points[0]);
+        let mut road = Road::begin("main".into(), 0, "floor".into(), points[0], Some(0), None);
         for &point in &points[1..] {
-            road.push(point);
+            road.push(point, Some(0));
         }
         road
     }
@@ -465,8 +679,8 @@ mod tests {
     #[test]
     fn a_repeated_point_adds_nothing_and_the_last_pop_ends_the_road() {
         let mut road = line(&[[1, 1]]);
-        assert!(!road.push([1, 1]));
-        assert!(road.push([2, 1]));
+        assert!(!road.push([1, 1], Some(0)));
+        assert!(road.push([2, 1], Some(0)));
         assert_eq!(road.points(), [[1, 1], [2, 1]]);
         assert!(road.pop());
         assert!(!road.pop());
@@ -591,5 +805,77 @@ mod tests {
             ..settled(3, 3)
         });
         assert!(memory.road([3; 32], VIEW).is_none());
+    }
+
+    #[test]
+    fn a_styled_end_is_remembered_like_a_road_and_never_graded() {
+        let end = StyledEnd {
+            plane: "main".into(),
+            layer: 0,
+            style: "river".into(),
+            point: [3, 1],
+            bed: -2,
+        };
+        let mut memory = RoadMemory::default();
+        memory.stage_styled(end.clone());
+        memory.settle(settled(1, 2));
+        assert_eq!(memory.styled_end([2; 32], VIEW), Some(&end));
+        // It is no road to grade, and a plain road replaces it.
+        assert!(memory.road([2; 32], VIEW).is_none());
+        let road = built(&[[0, 1], [3, 1]]);
+        publish(&mut memory, Some(road.clone()), 2, 3);
+        assert!(memory.styled_end([3; 32], VIEW).is_none());
+        assert_eq!(memory.road([3; 32], VIEW), Some(&road));
+        // Anything else published, an Undo among them, forgets it.
+        memory.stage_styled(end.clone());
+        memory.settle(settled(3, 4));
+        publish(&mut memory, None, 4, 3);
+        assert!(memory.styled_end([3; 32], VIEW).is_none());
+        assert!(memory.styled_end([4; 32], VIEW).is_none());
+        // A refused dispatch keeps it; another view hides it.
+        memory.stage_styled(end.clone());
+        memory.settle(settled(3, 5));
+        memory.stage_styled(end.clone());
+        memory.settle(settled(5, 5));
+        assert_eq!(memory.styled_end([5; 32], VIEW), Some(&end));
+        assert!(memory.styled_end([5; 32], ("main", 1, VIEW.2)).is_none());
+    }
+
+    #[test]
+    fn a_continued_road_reads_the_end_only_on_its_first_point_of_the_same_layer() {
+        let end = StyledEnd {
+            plane: "main".into(),
+            layer: 0,
+            style: "river".into(),
+            point: [3, 1],
+            bed: -2,
+        };
+        let road = Road::begin(
+            "main".into(),
+            0,
+            "floor".into(),
+            [3, 1],
+            Some(5),
+            Some(&end),
+        );
+        assert_eq!(road.continues(), Some(&end));
+        let elsewhere = Road::begin(
+            "main".into(),
+            0,
+            "floor".into(),
+            [3, 2],
+            Some(5),
+            Some(&end),
+        );
+        assert!(elsewhere.continues().is_none());
+        let other = Road::begin(
+            "main".into(),
+            1,
+            "floor".into(),
+            [3, 1],
+            Some(5),
+            Some(&end),
+        );
+        assert!(other.continues().is_none());
     }
 }

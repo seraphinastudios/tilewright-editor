@@ -929,7 +929,9 @@ the clicks decides which cells). The width and shape are the
 brush's (`[`, `]` and `B`; odd widths 1 to 17, square or disc; the disc
 keeps a diagonal road as wide as a straight one); the corridor is clipped
 to the view and capped at 4,096 cells, as a stroke is. The road lays the
-chosen terrain value, or scatters the chosen palette. A press never starts
+chosen terrain value, or scatters the chosen palette; with a
+[road style](#drawing-a-road-style) chosen it draws that style as one
+`draw_road` instead. A press never starts
 a drag stroke with this rule. With an [Empty row](#erasing-ground)
 chosen the road erases along its path instead.
 
@@ -943,8 +945,9 @@ Keys while a road is drawn, before the global keys:
   road.
 - **Esc** drops the road and does nothing else: nothing is saved or undone
   and the mode stays.
-- `[`, `]` and `B` change the corridor, and the preview follows; H, O, pans
-  and zooms keep the points, which are tiles, not pixels.
+- `[`, `]` and `B` change the corridor, and the preview follows (not while
+  a road style is chosen: a style draws its own width); H, O, pans and
+  zooms keep the points, which are tiles, not pixels.
 - F (another rule), a key or button of another mode, and a terrain or
   palette of another grid end the road, and the status line says so ("Road
   dropped: the rule changed; nothing was prepared.", and likewise for the
@@ -994,7 +997,8 @@ seed changes; the status line names it ("Road from palette speckle (seed
 1234): ..."). Finishing draws no seed.
 
 What is recorded is the ordinary edit: its cells, terrain or palette and
-seed, never the points. Undo and Redo treat a road as the one
+seed, never the points (a road drawn with a road style records its points;
+see [Drawing a road style](#drawing-a-road-style)). Undo and Redo treat a road as the one
 paint or scatter it is, one step each; grading it is a second edit of its
 own ([Grading a road](#grading-a-road)).
 
@@ -1131,7 +1135,7 @@ one of the catalog's [scatter palettes](#scatter-palettes) on the grid), a
 `"grade"` or `{"carve": depth}` with `depth` from 1 to 2,048, which need
 `editing.heights`. A carve road records its riverbed heights; the depth
 says how far below the ground a client puts a new bed (the desktop's
-style picker will sample the ground and subtract it), and the engine uses
+style picker samples the ground and subtracts it), and the engine uses
 it only to know that the style carves, lowering and never raising. A
 catalog holds at most 32 styles.
 
@@ -1175,8 +1179,148 @@ turns that wall's end piece to match, so the joint is seamless (the
 turned piece keeps its uid and contents, and undo turns it back); at a
 window border the old end piece, outside the view, keeps its end cap. A wall drawn backwards covers the
 same tiles. Each new piece gets its own uid and can be deleted alone.
-The desktop's road style picker is not built yet; until it is, the Road
-rule above paints and grades as before.
+In the desktop a style is drawn with the Road rule
+([Drawing a road style](#drawing-a-road-style)).
+
+##### Drawing a road style
+
+While Terrain mode's Road rule is chosen and the catalog has
+`road_styles`, the sidebar lists them right after the Road rule's row,
+one row per style in name order ("Road style: river"), so choosing or
+leaving the Road rule, or choosing a style, does not move the rule rows,
+as choosing a terrain row does not. As elsewhere, a starred favourite's
+Move up row, a cleared selection or the scroll stopping at the end of a
+long list can still shift rows. Choosing one makes the
+road's points a styled road: Enter records one `draw_road` instead of a
+`paint_stroke` or `scatter_terrain`, saved at once and undone in one step.
+Choosing a terrain value, Empty row or scatter palette goes back to a
+plain road, and a road being drawn keeps its points either way when the
+grid stays the same (a style of another grid ends it, as a terrain of
+another grid does). The style is the Road rule's own: F to another rule
+ends it with the road. No letter key chooses a style; there is none free.
+Styles cannot be favourites: while one is chosen the star row reads
+"Star: a road style is chosen", laid out disabled. Enter, Backspace, Esc
+and the road fence work as for any road ([Roads](#roads)).
+
+What the step records:
+
+- **Points**: the clicked tiles, in click order.
+- **Radius**: `null`, the style's own. A style's corridor is always
+  square, so while a style is chosen the brush rows read "Brush: style
+  river, square 3x3" and are laid out disabled, and `[`, `]` and `B`
+  leave the brush as it is and are refused with "Road style river draws
+  its own width, square 3x3: [, ] and B shape the brush for terrain and
+  palette roads." The brush comes back as it was with a terrain or
+  palette.
+- **Heights**, for a style with heights: each point's height is sampled
+  from the committed World when the point is clicked, as the Ramp tool
+  samples its ends. A grade records the ground at the point. A carve
+  records the riverbed: the ground less the style's `carve` depth. A click
+  on a tile with no map chunk adds no point and is refused in the Ramp
+  tool's words ("Road needs a point with ground: tile (34, 3) has no map
+  chunk."), and so is, for a grade, a ground outside the granted range
+  ("Road refused: tile (6, 0) has height 20, outside the granted range -8
+  to 8; click on a tile inside it.") and, for a carve, a bed outside it
+  ("Road refused: the bed under tile (7, 5) would be at height -9, its
+  ground -7 less style brook's depth 2, outside the granted range -8 to
+  8; click a tile whose ground is from -6 to 10."). A carve checks only
+  the bed, as the engine does: ground 9 with a depth of 2 is a bed of 7,
+  inside the range. Points
+  clicked for a plain road keep their samples, so choosing a style with
+  heights for them gives the same refusal after "Enter prepares nothing:".
+  A style without heights records `heights: null`, and any tile of the
+  view is a point.
+- **A continued carve.** When the first point of a carve is the last point
+  of the styled road this desktop just saved, and that road had the same
+  style, the first height is that road's recorded bed, not the ground
+  less the depth (which there is the bed already), so a river continued
+  from its end joins without a step. "Just saved" means as Grade road's
+  remembered road does: the last change saved, in the same view, with no
+  other change, Undo or Redo since. A carve continued from anywhere else
+  (another session, an older road, across a window border) starts at the
+  ground less the depth like any carve, which at an old bed is a step
+  down by the depth; start such a road beside the end instead, or grade
+  the joint afterwards.
+- **Seed**: a style whose centre or bank is a palette draws its seed once,
+  at the first point (or when the style is chosen while a road is drawn),
+  as a scattered road does; other styles record `seed: null`.
+- **Keep walkable** (J) records `check_walkable: true` for a style with
+  heights while it is on and the profile has movement limits; the engine
+  then refuses a road whose graded slope cannot be walked, rather than
+  changing it. For a style without heights the row reads "Keep walkable:
+  not for this style", J is refused saying so, and the toggle stays as it
+  is.
+- **Match by terrain** (G) records `by_terrain: true` while it is on and
+  the style's grid is the terrain layer, as for a paint, whether the style
+  paints a value or a palette.
+
+A styled road is not remembered for [Grade road](#grading-a-road): its
+style grades or carves it, so after one is saved the Grade road rows read
+"Grading: no road since last edit".
+
+While a styled road is drawn the preview is the engine's own plan for the
+step Enter saves (`Session::draw_road_changes`, the code the dispatch
+runs): the ground cells it would paint are marked white at 45 %, as a
+stroke's, the cells whose height it would change get Sculpt mode's ringed
+magenta marks, and the points keep their amber marks above both. For a
+style with walls, each tile the road places a wall piece on gets a
+smaller green ringed mark and each existing piece of the style it turns
+to join the new wall a blue one, over the points. The status line names
+the style and counts what it changes, for example "Road style
+river (seed 1234) by terrain: 2 points, 12 ground cells and 6 heights to change; Enter
+builds it, Backspace removes a point, Esc drops it." (", kept walkable"
+follows "by terrain" while the slope check is recorded). A style with
+walls adds its pieces: "... 6 ground cells, 0 heights, 3 wall pieces and
+1 turned piece to change; Enter builds it, ...", then, when there are
+any, "1 wall tile already holds a piece of the style." (those tiles are
+skipped) and "1 piece goes on top of other objects.". With one point it
+reads "Road style river: 1 point; click the next point, ...". When
+finishing would change nothing, or be refused (by the engine or by a
+point's height), nothing is marked and the line gives the reason after
+"Enter prepares nothing:". There is no line from the last point to the
+pointer. The frame evidence's `road` member gives the points, `style`,
+the recorded `heights`, `"radius": null`, `seed`, `check_walkable` and
+`by_terrain` when recorded, and the counts `ground` and `height_changes`
+with the first cells of each (`first`, `first_heights`), and for a style
+with walls `wall_pieces`, `turned_pieces`, `skipped_wall_tiles`,
+`occupied_tiles`, the first pieces' tiles (`first_pieces`) and the turned
+pieces' tiles (`turned`), or `refused`.
+
+To try it by hand on a copy (the sample has no styles or heights grant):
+
+1. Copy `crates/tilewright-editor-testkit/fixtures/prototype-neutral` to a
+   directory of your own. In the copy's `preview.jsonc`, inside
+   `"editing"`, add the range `"heights": {"min": -8, "max": 8}` and
+
+   ```json
+   "road_styles": [
+     {"name": "river", "grid": "floor", "center": {"value": "sand"}, "radius": 0,
+      "bank": {"palette": "speckle", "width": 1}, "heights": {"carve": 2}},
+     {"name": "lane", "grid": "floor", "center": {"value": "sand"}, "radius": 1,
+      "heights": "grade"}
+   ]
+   ```
+
+   and give its `planes/main/layers/0/0_0.jsonc` a height grid of 32 rows
+   of 32 numbers `x - y`, as in the [Heights](#heights) hand test.
+   Provision it as above.
+2. Press T, press F until the rule row says Road, and choose "Road style:
+   river". Press `]`: the brush stays and the status line says the style
+   draws its own width.
+3. Click (0,1) and (5,1): amber marks on both, white marks on the sand and
+   speckle cells the river paints, magenta marks on the six centre tiles
+   whose height it lowers, and the status line names the river and its
+   seed and counts 6 heights (the ground cells depend on the seed: the
+   bank's speckle draws grass on some cells that are grass already).
+4. Press Enter: the river is saved. Press H: the inspector on (3,1) reads
+   "Height: 0" (its ground was 2, the bed runs from -3 to 2).
+5. Click (5,1) and (5,4), then Enter: the second river starts on the
+   first one's bed, 2, not 0 (the ground there now, less 2), so (5,1)
+   still reads "Height: 2" and there is no step at the joint.
+6. Press Z: one step takes the second river away, bank, bed and all. Z
+   again takes the first.
+7. Choose "Road style: lane", click (0,4) and (6,4) and press Enter: a
+   3-wide sand road, graded from -4 to 2 along its length.
 
 ### Deleting objects
 
@@ -2849,8 +2993,9 @@ and a one-cell brush it clicks (0,1), (3,1) and (3,5) (`road-preview`,
 whose JSON has a `road` member with the points, the brush, the terrain,
 `"by_terrain": true` while matching by terrain, the covered and
 changed cells, or, while editing is paused, `refused` with the pause's
-words in place of the changed cells) and presses Enter, which builds it
-(`road`, `road-built`);
+words in place of the changed cells; a styled road's member is described
+in [Drawing a road style](#drawing-a-road-style)) and presses Enter, which
+builds it (`road`, `road-built`);
 the rule and the brush are restored. The sample grants no height range, so the
 demonstration does not sculpt ([Sculpt mode](#sculpt-mode)) or grade the road
 ([Grading a road](#grading-a-road)). It is a

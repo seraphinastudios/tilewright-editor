@@ -877,7 +877,13 @@ fn the_257th_point_is_refused() {
     for index in 0..256 {
         assert!(
             app.tools
-                .add_road_point(app.session.catalog(), &cell(index % 2), false)
+                .add_road_point(
+                    app.session.history().document().world(),
+                    app.session.catalog(),
+                    &cell(index % 2),
+                    false,
+                    None,
+                )
                 .unwrap()
         );
     }

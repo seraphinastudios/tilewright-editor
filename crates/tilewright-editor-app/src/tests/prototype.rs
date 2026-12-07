@@ -94,6 +94,7 @@ fn application_with_source(prepare: impl FnOnce(&Path)) -> (tempfile::TempDir, A
         hover: super::Hover::default(),
         stroke_plans: std::cell::RefCell::new(Vec::new()),
         erase_plans: super::area_erase_view::ErasePlans::default(),
+        styled_plans: super::road_style_view::StyledPlans::default(),
         prepared_scenes: 1,
         preview_omitted: false,
         zone_view: None,
@@ -2275,6 +2276,9 @@ mod road;
 
 #[path = "road_grade.rs"]
 mod road_grade;
+
+#[path = "road_styles.rs"]
+mod road_styles;
 
 #[path = "walkable_mode.rs"]
 mod walkable_mode;

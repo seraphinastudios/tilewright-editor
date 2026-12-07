@@ -299,7 +299,7 @@ fn editing_grants(catalog: &PreviewCatalog, proto: &str) -> bool {
 /// `layer`: what dispatching an
 /// [`Action::DrawRoad`](crate::Action::DrawRoad) prepares, and what a
 /// preview of it shows. A preview of a road still being drawn passes the
-/// points so far with the hovered point appended.
+/// points clicked so far.
 ///
 /// # Errors
 /// In this order: the road's own rules ([`check`]);

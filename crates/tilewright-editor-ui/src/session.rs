@@ -1269,8 +1269,8 @@ impl Session {
     /// skips and how many pieces land on occupied tiles, computed by the
     /// same code ([`crate::draw_road::plan`]). It
     /// reads only the committed World in memory and prepares nothing. The
-    /// desktop previews a road being drawn by passing its points with the
-    /// hovered point appended. An error means the dispatch would be
+    /// desktop previews a road being drawn by passing the points clicked
+    /// so far. An error means the dispatch would be
     /// refused too, including a road that changes nothing, a stale
     /// `expected` and a view outside the edit area.
     ///

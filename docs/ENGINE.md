@@ -933,7 +933,8 @@ for the uids and the `result` digests of the files they are written into.
 pieces included (tile, mask and prototype, no uid) and the pieces it
 re-orients, from the same code,
 refused as its dispatch would be; the desktop previews a road being drawn
-by appending the hovered point. Roads drawn without a style
+from the points clicked so far, with no line to the pointer. Roads drawn
+without a style
 stay gestures of existing edits, graded by "Grade road".
 
 ## Stamps

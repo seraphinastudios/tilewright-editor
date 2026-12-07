@@ -57,6 +57,9 @@ pub(super) const STAMP_CHOSEN: &str = "Star: a stamp is chosen";
 /// The star row in Terrain mode while an Empty row is chosen: erasing is
 /// not a value, so it cannot be a favourite.
 pub(super) const ERASE_CHOSEN: &str = "Star: erasing is chosen";
+/// The star row in Terrain mode while a road style is chosen: styles are
+/// not favourites.
+pub(super) const STYLE_CHOSEN: &str = "Star: a road style is chosen";
 
 /// The name of the session's `index`th written-back file.
 pub(super) fn saved_name(index: u32) -> String {
@@ -294,6 +297,12 @@ impl Application {
         self.tools.mode() == ToolMode::Place && self.tools.stamp_chosen()
     }
 
+    /// Whether Terrain mode has a road style chosen, which is no value to
+    /// star.
+    fn style_hides_choice(&self) -> bool {
+        self.tools.mode() == ToolMode::Terrain && self.tools.road_style_choice().is_some()
+    }
+
     /// Stars or unstars the chosen value, moves it up, or removes an
     /// ungranted favourite, and writes the lists back. A refusal leaves the
     /// lists as they were.
@@ -321,6 +330,9 @@ impl Application {
                         .into()
                 } else if self.erase_hides_choice() {
                     "erasing cannot be a favourite; choose a terrain value or palette first".into()
+                } else if self.style_hides_choice() {
+                    "road styles cannot be favourites; choose a terrain value or palette first"
+                        .into()
                 } else {
                     "choose a value first".into()
                 }));
@@ -421,6 +433,8 @@ impl Application {
                 STAMP_CHOSEN
             } else if self.erase_hides_choice() {
                 ERASE_CHOSEN
+            } else if self.style_hides_choice() {
+                STYLE_CHOSEN
             } else if starred.is_some() {
                 UNSTAR
             } else {
