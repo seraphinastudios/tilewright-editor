@@ -648,7 +648,8 @@ check_walkable, expected }` records a ramp as it was meant: its two points,
 the corridor radius around the line between them, and the heights at its
 two ends, not the heights it writes
 ([ADR 0015](../decisions/0015-ramp.md)). The end heights are recorded,
-never sampled (the desktop will read them from the tiles clicked). It needs
+never sampled (how the desktop fills them is in
+[OFFLINE-PROTOTYPE.md](OFFLINE-PROTOTYPE.md#sculpt-mode), Sculpt mode). It needs
 the catalog's `editing.heights` range, and the range must hold both end
 heights. When it is prepared, the engine (`tilewright_editor_ui::ramp`,
 with the corridor and axis of `tilewright_editor_ui::corridor`), in this
@@ -803,8 +804,10 @@ the border at an angle, so tiles near the border within the radius are
 covered by neither (from (0, 0) to (15, 15) and then (16, 16) to (31, 31),
 radius 1, leave (15, 16) and (16, 15) at their ground heights). No cliff on
 that line from either window can cover them, so they must be set with
-another height tool, such as Flatten; how the desktop handles this is left
-to its Cliff tool. At a turn the tiles both cover
+another height tool, such as Flatten. How the desktop's Cliff tool
+chooses its heights is in
+[OFFLINE-PROTOTYPE.md](OFFLINE-PROTOTYPE.md#sculpt-mode), Sculpt mode. At a
+turn the tiles both cover
 take the second cliff's side, so within the radius of the joint the edge
 jogs: the first line's tiles on the second's low side drop.
 
