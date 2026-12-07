@@ -269,7 +269,7 @@ impl Application {
                         .scatter_choice()
                         .map(|name| Favourite::Scatter(name.to_owned()))
                 }),
-            ToolMode::Place if self.tools.stamp_chosen() => None,
+            ToolMode::Place if self.tools.stamp_chosen() || self.tools.erasing_objects() => None,
             ToolMode::Place => self
                 .tools
                 .placement_choice()
@@ -278,10 +278,14 @@ impl Application {
         }
     }
 
-    /// Whether Terrain mode has an Empty row chosen, which is no value to
-    /// star.
+    /// Whether Terrain mode has an Empty row chosen, or Place mode its
+    /// Erase objects row, which is no value to star.
     fn erase_hides_choice(&self) -> bool {
-        self.tools.mode() == ToolMode::Terrain && self.tools.erase_choice().is_some()
+        match self.tools.mode() {
+            ToolMode::Terrain => self.tools.erase_choice().is_some(),
+            ToolMode::Place => self.tools.erasing_objects(),
+            _ => false,
+        }
     }
 
     /// Whether Place mode's chosen prototype is hidden by a chosen stamp
@@ -401,7 +405,17 @@ impl Application {
             }
         }
         let chosen = self.chosen_favourite();
-        let starred = chosen.as_ref().and_then(|chosen| lists.position(chosen));
+        // While Erase objects is chosen the prototype under it keeps its
+        // place in the list, so the Move up row stays laid out (disabled)
+        // and the rows below keep their place.
+        let underlying = if self.tools.mode() == ToolMode::Place && self.tools.erasing_objects() {
+            self.tools
+                .placement_choice()
+                .map(|name| Favourite::Object(name.to_owned()))
+        } else {
+            chosen.clone()
+        };
+        let starred = underlying.as_ref().and_then(|value| lists.position(value));
         rows.push((
             if self.stamp_hides_choice() {
                 STAMP_CHOSEN
@@ -415,10 +429,15 @@ impl Application {
             .into(),
             Some(Control::FavouriteStar),
             chosen.is_some(),
-            starred.is_some(),
+            chosen.is_some() && starred.is_some(),
         ));
         if starred.is_some_and(|index| index > 0) {
-            rows.push((RAISE.into(), Some(Control::FavouriteRaise), true, false));
+            rows.push((
+                RAISE.into(),
+                Some(Control::FavouriteRaise),
+                chosen.is_some(),
+                false,
+            ));
         }
         // The helper copies the newest saved file back when the editor ends.
         if personal.saves() > 0 {
