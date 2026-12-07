@@ -35,19 +35,22 @@ updates:
   # The first-party crates are pinned with "=" and move together: the renderer
   # crates (tilewright-render-* and tilewright-scene) come from one renderer
   # release, and the world crates (tilewright-edit, tilewright-jsonc,
-  # tilewright-source) from one world release. tilewright-ui and
-  # tilewright-ui-render pin the renderer exactly, so a renderer release resolves
-  # only once a tilewright-ui release built on it is out; if a run fails on that,
-  # add a temporary ignore for the newer renderer versions.
+  # tilewright-source) from one world release. tilewright-ui-render pins the
+  # renderer exactly, so a renderer release compiles only once a tilewright-ui
+  # release built on it is out; if a run fails on that, add a temporary ignore for
+  # the newer renderer versions.
   #
   # Both sets need hand edits, pushed to the monthly pull request's branch. A
   # world release fails crates/tilewright-editor-document/tests/toolkit_version.rs
   # until TOOLKIT_VERSION and TOOLKIT_COMPATIBILITY in that crate's src/lib.rs
-  # move. A renderer release fails tools/package-font-notice.py until its VERSION
-  # and policy/font-notice.json (version and hashes) move; RENDERER_COMPATIBILITY
-  # in tilewright-editor-preview, the prototype's renderer version and the notices
-  # and provenance carry the version too. Search the tree for the old version (git
-  # grep) and update each place.
+  # move. A renderer release fails cargo deny until the OFL exception for
+  # tilewright-render-ui in deny.toml moves (and tools/test_package_font_notice.py
+  # with it). Release packaging, not pull-request CI, checks VERSION in
+  # tools/package-font-notice.py and policy/font-notice.json (version and hashes),
+  # so move them even when CI is green. RENDERER_COMPATIBILITY in
+  # tilewright-editor-preview, the prototype's renderer version and its test, and
+  # the notices and provenance carry the version too, unchecked. Search the tree
+  # for the old version (git grep) and update each place.
   #
   # sdl3 minors are ignored: the editor passes its sdl3 window to
   # tilewright-render-sdl3, so sdl3 must stay within the range that crate
