@@ -1137,3 +1137,38 @@ fn a_continued_carve_joins_the_previous_bed_without_a_step() {
     assert_eq!(row, vec![5; 21]);
     assert_eq!(session.history().depths(), (2, 0));
 }
+
+#[test]
+fn a_road_that_changes_nothing_says_why_in_its_styles_words() {
+    // Grass ground at 4 and two grass styles: one carves, one grades.
+    let (_dir, session) = fixture_with(|root| {
+        set_heights(root, |_| 4);
+        styles(
+            root,
+            json!([
+                {"name": "ditch", "grid": "floor", "center": {"value": "grass"}, "radius": 1,
+                    "heights": {"carve": 3}},
+                {"name": "lawn", "grid": "floor", "center": {"value": "grass"}, "radius": 1,
+                    "heights": "grade"},
+            ]),
+        );
+    });
+    // A bed at or above the ground carves nothing.
+    for bed in [4, 6] {
+        let (code, message) = refusal(
+            &session,
+            &road("ditch", &[[2, 8], [12, 8]], Some(&[bed, bed])),
+        );
+        assert_eq!(code, RefusalCode::ChangeNone);
+        assert!(
+            message.contains("33 carved cells are already at or below the bed"),
+            "{message}"
+        );
+    }
+    let (code, message) = refusal(&session, &road("lawn", &[[2, 8], [12, 8]], Some(&[4, 4])));
+    assert_eq!(code, RefusalCode::ChangeNone);
+    assert!(
+        message.contains("33 graded cells are already at their height"),
+        "{message}"
+    );
+}

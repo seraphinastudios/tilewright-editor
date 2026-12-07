@@ -173,9 +173,10 @@ by the same rule, and each graded cell becomes `min(height, bed)`:
 lowered to the bed where the ground is above it, and left as it is where
 it is at or below it. A carve never raises a cell, so a river drawn
 through a dip stays a dip, and on sloping ground it follows the bed's
-slope instead of ending in a cliff. The depth plays no part. Cells already at their height, and cells of chunks that do not
-exist, are left out (a height is the ground's; a chunk the painting
-creates gets no heights in the same step). The bank's heights are never
+slope instead of ending in a cliff. The depth plays no part. Cells
+already at their height, and cells of chunks that do not exist, are left
+out (a height is the ground's; a chunk the painting creates gets no
+heights in the same step). The bank's heights are never
 touched: the edges from the centre to the bank are the road's side walls.
 
 **The slope check.** With `check_walkable`, the graded cells (before cells
@@ -275,9 +276,9 @@ committed height as its first height (read with the `tile` tool, or by
 the desktop), joins without a step. For a carve that height is the bed
 the last road left there, which the new road records as its own first
 bed height, so the bed continues level or on its slope (decision 8). The
-shared
-point gets exactly that height, the new road leaves out the cells behind
-its start, and straight on every row across the joint keeps its slope. At
+shared point gets exactly that height, the new road leaves out the cells
+behind its start, and straight on every row across the joint keeps its
+slope. At
 a turn the tiles both roads cover take the second road's heights, as for
 ramps. Across a window border the next road starts on the tile beside the
 previous end; the edge across the border is read by no height rule.

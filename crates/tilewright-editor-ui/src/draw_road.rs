@@ -421,10 +421,16 @@ pub fn plan<'a>(
             .collect();
     }
     if ground.is_empty() && changes.is_empty() {
+        // Under a carve, a cell is left out at or below the bed.
+        let settled = if matches!(resolved.style.heights, RoadHeights::Carve(_)) {
+            "carved cells are already at or below the bed"
+        } else {
+            "graded cells are already at their height"
+        };
         return Err(refuse(
             RefusalCode::ChangeNone,
             &format!(
-                "road changes nothing: every covered cell already holds its value, {there} graded cells are already at their height and {missing} in map chunks that do not exist"
+                "road changes nothing: every covered cell already holds its value, {there} {settled} and {missing} in map chunks that do not exist"
             ),
         ));
     }

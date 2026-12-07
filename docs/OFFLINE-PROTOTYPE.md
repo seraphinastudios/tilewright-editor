@@ -1130,9 +1130,10 @@ one of the catalog's [scatter palettes](#scatter-palettes) on the grid), a
 `editing.heights`. A carve road records its riverbed heights; the depth
 says how far below the ground a client puts a new bed (the desktop's
 style picker will sample the ground and subtract it), and the engine uses
-it only to know that the style carves, lowering and never raising. A catalog holds at most 32 styles. A catalog that
-breaks any of these rules, or whose style has any other member (`walls`
-is reserved for wall pieces, which a later editor adds), does not load.
+it only to know that the style carves, lowering and never raising. A
+catalog holds at most 32 styles. A catalog that breaks any of these
+rules, or whose style has any other member (`walls` is reserved for wall
+pieces, which a later editor adds), does not load.
 The member is the same in catalog formats 1 and 2; a catalog without it
 loads and behaves exactly as before, and an editor from before road
 styles refuses a catalog that has it. The `catalog` command and MCP tool
