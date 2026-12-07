@@ -264,7 +264,8 @@ them before the kind is released.
 - **Preview.** `Session::draw_road_changes` answers what a road would
   change, from the same planning function as the dispatch, refused as a
   dispatch would be. The desktop previews a road being drawn by passing
-  its points with the hovered point appended (and a height for it).
+  the points clicked so far, with the heights sampled at them; there is
+  no line to the pointer (pull request 11).
 - **Versioning (ADR 0004).** A new kind: an editor from before it refuses
   a `draw_road` action with action.invalid ("unknown action kind"), and a
   catalog with `road_styles` with "unknown or missing catalog key".
