@@ -78,7 +78,7 @@ fn proto_of(mask: u8) -> &'static str {
 /// `0_0`), every tile's floor grass and height 0, `grass` and `sand`
 /// granted on `floor`, the range -16 to 16, and three styles:
 ///
-/// - `wall`: centre sand, radius 0, walls [`pieces`];
+/// - `wall`: centre sand, radius 1, walls [`pieces`];
 /// - `graded_wall`: as `wall`, with a grade;
 /// - `lane`: centre sand, radius 0, no walls.
 ///
@@ -93,9 +93,9 @@ fn fixture_dir(configure: impl FnOnce(&Path)) -> tempfile::TempDir {
         catalog["editing"]["terrain"] = json!([{"grid": "floor", "values": ["grass", "sand"]}]);
         catalog["editing"]["heights"] = json!({"min": -16, "max": 16});
         catalog["editing"]["road_styles"] = json!([
-            {"name": "wall", "grid": "floor", "center": {"value": "sand"}, "radius": 0,
+            {"name": "wall", "grid": "floor", "center": {"value": "sand"}, "radius": 1,
                 "walls": {"pieces": pieces()}},
-            {"name": "graded_wall", "grid": "floor", "center": {"value": "sand"}, "radius": 0,
+            {"name": "graded_wall", "grid": "floor", "center": {"value": "sand"}, "radius": 1,
                 "heights": "grade", "walls": {"pieces": pieces()}},
             {"name": "lane", "grid": "floor", "center": {"value": "sand"}, "radius": 0},
         ]);
@@ -114,6 +114,21 @@ fn fixture_with(configure: impl FnOnce(&Path)) -> (tempfile::TempDir, Session) {
 }
 fn fixture() -> (tempfile::TempDir, Session) {
     fixture_with(|_| {})
+}
+/// Pieces appended to chunk `0_0`, each `(proto, plane tile, held)`, with
+/// the uid `piece_<x>_<y>` and, when `held`, one inventory marker.
+fn with_pieces(root: &Path, pieces: &[(&str, [i64; 2], bool)]) {
+    edit_json(root, CHUNK, |chunk| {
+        let list = chunk["objects"].as_array_mut().unwrap();
+        for (proto, at, held) in pieces {
+            let mut object = json!({"uid": format!("piece_{}_{}", at[0], at[1]), "at": at,
+                "proto": proto, "layer": "item"});
+            if *held {
+                object["inventory"] = json!([{"proto": "marker", "layer": "item"}]);
+            }
+            list.push(object);
+        }
+    });
 }
 /// Objects appended to chunk `0_0`, each `(proto, plane tile)`.
 fn with_objects(root: &Path, objects: &[(&str, [i64; 2])]) {
@@ -317,17 +332,11 @@ fn a_diagonal_wall_is_a_four_connected_staircase() {
             ([13, 13], NORTH, "crate".to_owned()),
         ]
     );
-    // The centre is still the road's Bresenham corridor: the wall is its
-    // own line, not the painted cells.
-    let plan = draw_road::plan(
-        session.history().document().world(),
-        session.catalog(),
-        "main",
-        0,
-        &road("wall", &[[10, 10], [13, 13]]),
-    )
-    .unwrap();
-    assert_eq!(plan.ground.len(), 4);
+    // Drawn backwards it is the same staircase.
+    let back = walls(&session, &road("wall", &[[13, 13], [10, 10]]))
+        .unwrap()
+        .0;
+    assert_eq!(back, pieces);
 }
 
 #[test]
@@ -372,7 +381,10 @@ fn tiles_holding_a_piece_are_skipped_and_other_objects_are_warned_about() {
         with_objects(root, &[("crate", [10, 20]), ("lamp", [11, 20])]);
         edit_json(root, CHUNK, |chunk| {
             let mut rows = vec!["g".repeat(32); 32];
-            rows[20] = format!("{}ss{}", "g".repeat(10), "g".repeat(20));
+            // The radius-1 centre of (10, 20) to (11, 20).
+            for row in &mut rows[19..=21] {
+                *row = format!("{}ssss{}", "g".repeat(9), "g".repeat(19));
+            }
             chunk["terrain"]["floor"] = json!({"palette": {"g": "grass", "s": "sand"},
                 "rows": rows});
         });
@@ -385,17 +397,57 @@ fn tiles_holding_a_piece_are_skipped_and_other_objects_are_warned_about() {
     );
 }
 
+/// A re-oriented piece: tile, uid, prototype before and after, mask.
+type Turned = ([i64; 2], Option<String>, String, String, u8);
+/// The re-oriented pieces of `road`'s plan.
+fn reoriented(session: &Session, road: &StyledRoad) -> Vec<Turned> {
+    draw_road::plan(
+        session.history().document().world(),
+        session.catalog(),
+        "main",
+        0,
+        road,
+    )
+    .unwrap()
+    .walls
+    .reoriented
+    .into_iter()
+    .map(|piece| {
+        (
+            piece.at,
+            piece.uid,
+            piece.from,
+            piece.to.to_owned(),
+            piece.mask,
+        )
+    })
+    .collect()
+}
+
+/// Two earlier walls along row 6: one ending at (9, 6) from the west, one
+/// starting at (15, 6) going east, and a piece beside the middle.
+fn continued(root: &Path) {
+    with_pieces(
+        root,
+        &[
+            ("crate", [7, 6], false),
+            ("lamp", [8, 6], false),
+            ("crate", [9, 6], true),
+            ("crate", [15, 6], false),
+            ("lamp", [16, 6], false),
+            ("crate", [17, 6], false),
+            ("lamp", [12, 7], false),
+        ],
+    );
+}
+
 #[test]
-fn a_continued_wall_joins_existing_pieces_at_both_ends_only() {
-    // Pieces beside both ends, and one beside a middle tile.
-    let (_dir, session) = fixture_with(|root| {
-        with_objects(
-            root,
-            &[("crate", [9, 6]), ("bush", [15, 6]), ("lamp", [12, 7])],
-        );
-    });
+fn a_continued_wall_joins_and_re_orients_the_end_pieces_beside_it() {
+    let (_dir, session) = fixture_with(continued);
+    let wall = road("wall", &[[10, 6], [14, 6]]);
+    // The new pieces join the old ones at both ends.
     assert_eq!(
-        masks(&session, &road("wall", &[[10, 6], [14, 6]])),
+        masks(&session, &wall),
         [
             ([10, 6], EAST | WEST),
             ([11, 6], EAST | WEST),
@@ -404,31 +456,74 @@ fn a_continued_wall_joins_existing_pieces_at_both_ends_only() {
             ([14, 6], EAST | WEST),
         ]
     );
-    // Only pieces of the style join: a marker beside an end does not.
+    // The old end pieces turn into runs; nothing else changes (the lamp
+    // beside the middle, the other pieces of the old walls).
+    assert_eq!(
+        reoriented(&session, &wall),
+        [
+            (
+                [9, 6],
+                Some("piece_9_6".to_owned()),
+                "crate".to_owned(),
+                "lamp".to_owned(),
+                EAST | WEST
+            ),
+            (
+                [15, 6],
+                Some("piece_15_6".to_owned()),
+                "crate".to_owned(),
+                "lamp".to_owned(),
+                EAST | WEST
+            ),
+        ]
+    );
+    // Only pieces of the style join: a marker beside an end does not, and
+    // is not changed.
     let (_dir, session) = fixture_with(|root| {
         with_objects(root, &[("marker", [9, 6]), ("stone", [15, 6])]);
     });
+    let wall = road("wall", &[[10, 6], [14, 6]]);
     assert_eq!(
-        masks(&session, &road("wall", &[[10, 6], [14, 6]]))
+        masks(&session, &wall)
             .iter()
             .map(|(_, mask)| *mask)
             .collect::<Vec<_>>(),
         [EAST, EAST | WEST, EAST | WEST, EAST | WEST, WEST]
     );
-    // Across a window border: a piece outside the view still joins.
+    assert!(reoriented(&session, &wall).is_empty());
+    // A piece beside an end that already has the prototype of its new mask
+    // is left as it is: a lone crate turned toward the wall is still a
+    // crate (an end).
+    let (_dir, session) = fixture_with(|root| with_objects(root, &[("crate", [9, 6])]));
+    assert!(reoriented(&session, &road("wall", &[[10, 6], [14, 6]])).is_empty());
+}
+
+#[test]
+fn a_wall_continued_across_a_window_border_re_orients_the_piece_outside_the_view() {
     let (_dir, session) = fixture_with(|root| {
         edit_json(root, "preview.jsonc", |catalog| {
             catalog["view"]["bounds"] = json!([0, 0, 16, 16]);
         });
-        with_objects(root, &[("crate", [16, 5])]);
+        with_pieces(root, &[("crate", [16, 5], false), ("lamp", [17, 5], false)]);
     });
+    let wall = road("wall", &[[15, 5], [15, 7]]);
     assert_eq!(
-        masks(&session, &road("wall", &[[15, 5], [15, 7]])),
+        masks(&session, &wall),
         [
             ([15, 5], EAST | SOUTH),
             ([15, 6], NORTH | SOUTH),
             ([15, 7], NORTH),
         ]
+    );
+    assert_eq!(
+        reoriented(&session, &wall),
+        [(
+            [16, 5],
+            Some("piece_16_5".to_owned()),
+            "crate".to_owned(),
+            "lamp".to_owned(),
+            EAST | WEST
+        )]
     );
 }
 
@@ -458,7 +553,7 @@ fn a_wall_over_the_cap_is_refused_whole_after_the_corridor_and_before_the_slope(
     let (code, message) = refusal(&session, &road("wall", &serpentine(33)));
     assert_eq!(code, RefusalCode::InputBudget);
     assert!(
-        message.contains("would place 1056 pieces, more than the 1024"),
+        message.contains("would place 1056 pieces and re-orient 0, more than the 1024"),
         "{message}"
     );
     // The cap comes before the walkable check: a steep graded wall over
@@ -490,7 +585,7 @@ fn a_wall_over_the_cap_is_refused_whole_after_the_corridor_and_before_the_slope(
 }
 
 #[test]
-fn a_style_without_walls_places_nothing_and_writes_what_it_wrote_before() {
+fn a_style_without_walls_places_nothing_and_writes_only_its_ground() {
     let (_dir, mut session) = fixture();
     let lane = road("lane", &[[10, 6], [14, 6]]);
     assert_eq!(walls(&session, &lane).unwrap(), (Vec::new(), 0, 0));
@@ -848,4 +943,200 @@ fn least_work(document: &WorldDocument, text: &str, step: u64) -> u64 {
         }
     }
     high
+}
+
+/// The object on plane tile `at` with `uid`, as World holds it.
+fn object(session: &Session, uid: &str) -> tilewright_source::Object {
+    let world = session.history().document().world();
+    world.planes()["main"].chunks[&(0, 0, 0)]
+        .objects
+        .iter()
+        .find(|object| object.uid.as_deref() == Some(uid))
+        .unwrap()
+        .clone()
+}
+
+#[test]
+fn re_oriented_pieces_keep_their_uid_and_inventory_and_undo_with_the_road() {
+    let (dir, mut session) = fixture_with(continued);
+    let wall = road("wall", &[[10, 6], [14, 6]]);
+    let drawn = action(&session, &wall);
+    let (sealed, notes) = dry(&mut session, drawn);
+    // After the inserts, one `set` of the prototype per re-oriented piece,
+    // addressed by tile and index; the render layer is the same, so it is
+    // not set.
+    let sets: Vec<&Value> = sealed["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|operation| operation["op"] == "set")
+        .collect();
+    assert_eq!(
+        sets,
+        [
+            &json!({"op": "set", "object": {"plane": "main", "layer": 0, "at": [9, 6], "index": 0},
+                "pointer": ["proto"], "value": "lamp", "expect": "crate"}),
+            &json!({"op": "set", "object": {"plane": "main", "layer": 0, "at": [15, 6], "index": 0},
+                "pointer": ["proto"], "value": "lamp", "expect": "crate"}),
+        ]
+    );
+    let operations = sealed["operations"].as_array().unwrap();
+    assert_eq!(operations[operations.len() - 2]["op"], "set");
+    assert_eq!(inserts(&sealed).len(), 5);
+    assert_eq!(
+        notes[0],
+        "Re-orients 2 existing wall pieces of this style beside the wall's ends to join it, keeping their uid, fields and inventory: (9, 6), (15, 6)."
+    );
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    let before = fs::read(dir.path().join(CHUNK)).unwrap();
+    let held = object(&session, "piece_9_6");
+    let mut records = Records::default();
+    session
+        .dispatch(action(&session, &wall), &mut records)
+        .unwrap();
+    assert_eq!(session.history().depths(), (1, 0));
+    // Turned in place: the same uid, inventory, layer and place.
+    let turned = object(&session, "piece_9_6");
+    assert_eq!(turned.proto, "lamp");
+    assert_eq!(turned.inventory, held.inventory);
+    assert_eq!(turned.inventory.len(), 1);
+    assert_eq!((turned.at, &turned.layer), (held.at, &held.layer));
+    assert_eq!(object(&session, "piece_15_6").proto, "lamp");
+    // Untouched: the piece beside the middle and the far ends.
+    assert_eq!(object(&session, "piece_12_7").proto, "lamp");
+    assert_eq!(object(&session, "piece_7_6").proto, "crate");
+    // Not in the placed uids: those are the five new pieces.
+    let placed = session
+        .applied_steps()
+        .last()
+        .unwrap()
+        .origin
+        .unwrap()
+        .placed_objects()
+        .to_vec();
+    assert_eq!(placed.len(), 5);
+    assert!(placed.iter().all(|uid| !uid.starts_with("piece_")));
+    // One undo restores them with the rest of the road, byte for byte.
+    let after = fs::read(dir.path().join(CHUNK)).unwrap();
+    session.dispatch(Action::Undo, &mut records).unwrap();
+    assert_eq!(fs::read(dir.path().join(CHUNK)).unwrap(), before);
+    assert_eq!(object(&session, "piece_9_6").proto, "crate");
+    session.dispatch(Action::Redo, &mut records).unwrap();
+    assert_eq!(fs::read(dir.path().join(CHUNK)).unwrap(), after);
+}
+
+#[test]
+fn a_wall_redrawn_backwards_lands_on_its_own_pieces() {
+    for (from, to) in [
+        ([10, 10], [13, 13]),
+        ([10, 10], [15, 13]),
+        ([20, 4], [16, 9]),
+    ] {
+        let (_dir, mut session) = fixture();
+        let forward = walls(&session, &road("wall", &[from, to])).unwrap().0;
+        let backward = walls(&session, &road("wall", &[to, from])).unwrap().0;
+        assert_eq!(forward, backward, "{from:?} {to:?}");
+        if !cfg!(target_os = "linux") {
+            continue;
+        }
+        session
+            .dispatch(
+                action(&session, &road("wall", &[from, to])),
+                &mut Records::default(),
+            )
+            .unwrap();
+        // Backwards over itself: every tile already holds a piece and the
+        // centre is already sand.
+        let (code, message) = refusal(&session, &road("wall", &[to, from]));
+        assert_eq!(code, RefusalCode::ChangeNone, "{from:?} {to:?}: {message}");
+    }
+}
+
+#[test]
+fn every_wall_tile_is_a_centre_tile_at_radius_one_and_more() {
+    // Through the engine: every piece lands on a painted centre cell.
+    let (_dir, session) = fixture();
+    for dx in -6i64..=6 {
+        for dy in -6i64..=6 {
+            if dx == 0 && dy == 0 {
+                continue;
+            }
+            let (a, b) = ([12, 12], [12 + dx, 12 + dy]);
+            for (points, radius) in [([a, b], None), ([b, a], None), ([a, b], Some(2))] {
+                let mut wall = road("wall", &points);
+                wall.radius = radius;
+                let plan = draw_road::plan(
+                    session.history().document().world(),
+                    session.catalog(),
+                    "main",
+                    0,
+                    &wall,
+                )
+                .unwrap();
+                let centre: std::collections::BTreeSet<[i64; 2]> =
+                    plan.ground.iter().map(|(at, _, _)| *at).collect();
+                for piece in &plan.walls.pieces {
+                    assert!(
+                        centre.contains(&piece.at),
+                        "{points:?} {radius:?} {:?}",
+                        piece.at
+                    );
+                }
+            }
+        }
+    }
+    // The rule itself, wider: the 4-connected line lies in the radius-1
+    // corridor of the same two points, either way round.
+    let bounds = [-100, -100, 200, 200];
+    for dx in -15i64..=15 {
+        for dy in -15i64..=15 {
+            if dx == 0 && dy == 0 {
+                continue;
+            }
+            for (a, b) in [([0, 0], [dx, dy]), ([dx, dy], [0, 0])] {
+                let corridor =
+                    tilewright_editor_ui::corridor::corridor(&[a, b], 1, bounds).unwrap();
+                for tile in tilewright_editor_ui::walls::line(a, b).unwrap() {
+                    assert!(corridor.contains(&tile), "{a:?} {b:?} {tile:?}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_walled_road_with_radius_zero_is_refused() {
+    let (_dir, session) = fixture();
+    let mut wall = road("wall", &[[10, 6], [14, 6]]);
+    wall.radius = Some(0);
+    let (code, message) = refusal(&session, &wall);
+    assert_eq!(code, RefusalCode::InputInvalid);
+    assert!(message.contains("radius is at least 1"), "{message}");
+    // A style without walls may still be drawn at radius 0.
+    let mut lane = road("lane", &[[10, 6], [14, 6]]);
+    lane.radius = Some(0);
+    assert!(walls(&session, &lane).is_ok());
+}
+
+/// A V whose second leg leaves the apex along x fills a 2 x 2 block at the
+/// apex, with T masks on its upper tiles (decisions/0020-road-walls.md,
+/// "What remains").
+#[test]
+fn a_v_apex_is_a_pinned_two_by_two_block() {
+    let (_dir, session) = fixture();
+    let apex: Vec<([i64; 2], u8)> = masks(&session, &road("wall", &[[10, 10], [13, 13], [16, 10]]))
+        .into_iter()
+        .filter(|(at, _)| (13..=14).contains(&at[0]) && (12..=13).contains(&at[1]))
+        .collect();
+    assert_eq!(
+        apex,
+        [
+            ([13, 12], EAST | SOUTH | WEST),
+            ([13, 13], NORTH | EAST),
+            ([14, 12], EAST | SOUTH | WEST),
+            ([14, 13], NORTH | WEST),
+        ]
+    );
 }

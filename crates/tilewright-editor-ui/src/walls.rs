@@ -10,8 +10,11 @@
 //!   points the 4-connected line ([`line`]), every step one tile along x
 //!   or along y, never both, so consecutive tiles always share a side.
 //!   Bresenham's diagonal steps would leave tiles that touch only at a
-//!   corner, and pieces there would not join. The wall's tiles are the
-//!   distinct tiles of the line; the wall lies on the road's centre line.
+//!   corner, and pieces there would not join. Each line is traced from its
+//!   canonical end, so a wall redrawn backwards covers the same tiles. The
+//!   wall's tiles are the distinct tiles of the line; the wall lies on the
+//!   road's centre line, which a style with walls draws with a radius of
+//!   at least 1, so every wall tile is a centre tile.
 //! - **The mask** of a wall tile is [`mask`]: the sum of the sides (north
 //!   [`NORTH`] = 1, toward y − 1; east [`EAST`] = 2, toward x + 1; south
 //!   [`SOUTH`] = 4, toward y + 1; west [`WEST`] = 8, toward x − 1) whose
@@ -19,8 +22,15 @@
 //!   first and its last tile) a side also counts when its neighbour holds
 //!   an existing piece of the same style, wherever that tile is, so a wall
 //!   continued from another, in the same view or across a window border,
-//!   joins it. Existing pieces count nowhere else, and are never rewritten.
-//!   Masks are plane directions only: they do not depend on the projection.
+//!   joins it. Masks are plane directions only: they do not depend on the
+//!   projection.
+//! - **Re-orienting** (owner, 2026-12-06): an existing piece of the style
+//!   on a tile beside one of the line's two ends (and not a wall tile)
+//!   whose mask the new wall changes (its sides toward existing pieces,
+//!   before; and toward the new wall's tiles too, after) is turned into the
+//!   style's piece for its new mask, when that is another prototype, in
+//!   place: its uid, fields, inventory and place in its stack stay. No
+//!   other existing piece is ever changed.
 //! - **Skipping.** A wall tile that already holds one of the style's
 //!   pieces (any of the table's prototypes, as a top-level object) gets no
 //!   new piece, so a redrawn wall does not stack pieces. It still counts
@@ -28,7 +38,8 @@
 //! - **Pieces** go on every other wall tile, in increasing `[x, y]` order,
 //!   each the table's prototype for its mask, on top of the tile's stack
 //!   with a new uid, as a placement writes one. More than
-//!   [`MAXIMUM_WALL_PIECES`] refuse the whole road.
+//!   [`MAXIMUM_WALL_PIECES`] placed and re-oriented together refuse the
+//!   whole road.
 use std::collections::{BTreeMap, BTreeSet};
 
 use tilewright_source::World;
@@ -59,9 +70,13 @@ const SIDES: [(u8, [i64; 2]); 4] = [
 ];
 
 /// The 4-connected line from `from` to `to`, both included, in order
-/// (frozen). With `dx` and `dy` the distances along each axis and `i`, `j`
-/// the steps taken so far along each, the next step is along x when
-/// `(2i + 1)·dy ≤ (2j + 1)·dx`, and along y otherwise: the line steps
+/// from `from` (frozen). It is traced from the canonical end, the smaller
+/// of the two in `[x, y]` order, and reversed when that is `to`, so the
+/// line from `a` to `b` and the line from `b` to `a` have the same tiles
+/// and a wall redrawn backwards lands on its own pieces. From the
+/// canonical end, with `dx` and `dy` the distances along each axis and
+/// `i`, `j` the steps taken so far along each, the next step is along x
+/// when `(2i + 1)·dy ≤ (2j + 1)·dx`, and along y otherwise: the line steps
 /// along the axis whose next tile border the straight line from centre to
 /// centre crosses first, and along x when it crosses both at once (a
 /// corner). It has `dx + dy + 1` tiles.
@@ -84,6 +99,16 @@ pub fn line(from: [i64; 2], to: [i64; 2]) -> Result<Vec<[i64; 2]>, SessionError>
             ),
         ));
     }
+    if to < from {
+        let mut cells = traced(to, from);
+        cells.reverse();
+        return Ok(cells);
+    }
+    Ok(traced(from, to))
+}
+
+/// The 4-connected line traced from `from` to `to` (see [`line`]).
+fn traced(from: [i64; 2], to: [i64; 2]) -> Vec<[i64; 2]> {
     let [x0, y0] = from.map(i128::from);
     let [x1, y1] = to.map(i128::from);
     let (dx, dy) = ((x1 - x0).abs(), (y1 - y0).abs());
@@ -97,7 +122,7 @@ pub fn line(from: [i64; 2], to: [i64; 2]) -> Result<Vec<[i64; 2]>, SessionError>
             cells.push([cx, cy]);
         }
         if i == dx && j == dy {
-            return Ok(cells);
+            return cells;
         }
         // Never past an end: with i = dx the left side exceeds the right,
         // and with j = dy it never does (see the module tests).
@@ -155,23 +180,51 @@ pub struct WallPiece<'a> {
     pub proto: &'a str,
 }
 
+/// An existing piece of the style beside one of the wall's ends that the
+/// road re-orients (owner, 2026-12-06): the topmost of the style's pieces
+/// on tile `at`, at `index` among the tile's objects, with its uid (if it
+/// has one), its prototype and render layer now, and its new mask and the
+/// style's prototype for it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Reoriented<'a> {
+    pub at: [i64; 2],
+    pub index: usize,
+    pub uid: Option<String>,
+    pub from: String,
+    pub layer: Option<String>,
+    pub mask: u8,
+    pub to: &'a str,
+}
+
 /// What a road's wall does: the pieces it places, in increasing `[x, y]`
-/// order, how many of its tiles already held one of the style's pieces
-/// (skipped), and how many pieces land on a tile that already holds
-/// another object (each is added on top).
+/// order; the existing pieces beside its ends it re-orients, in
+/// increasing `[x, y]` order; how many of its tiles already held one of
+/// the style's pieces (skipped); and how many pieces land on a tile that
+/// already holds another object (each is added on top).
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct WallPlan<'a> {
     pub pieces: Vec<WallPiece<'a>>,
+    pub reoriented: Vec<Reoriented<'a>>,
     pub skipped: usize,
     pub occupied: usize,
 }
 
+/// The topmost of the style's pieces on a tile: its index among the
+/// tile's top-level objects, its uid, prototype and render layer.
+#[derive(Clone, Debug)]
+struct Found {
+    index: usize,
+    uid: Option<String>,
+    proto: String,
+    layer: Option<String>,
+}
+
 /// What the top-level objects of a tile are: whether it holds any, and
-/// whether any is one of the style's pieces.
-#[derive(Clone, Copy, Default)]
+/// the topmost of them that is one of the style's pieces.
+#[derive(Clone, Debug, Default)]
 struct Held {
     any: bool,
-    piece: bool,
+    piece: Option<Found>,
 }
 
 /// The top-level objects on `tiles` of `plane` and spatial `layer` in
@@ -199,18 +252,38 @@ fn held(
         let Some(chunk) = plane.chunks.get(&(layer, cx, cy)) else {
             continue;
         };
+        // Each tile's objects in list order: the stacking order the
+        // `index` of an object address counts.
+        let mut counts: BTreeMap<[i64; 2], usize> = BTreeMap::new();
         for object in &chunk.objects {
             let Some([lx, ly]) = object.at else { continue };
             let tile = [cx * size + i64::from(lx), cy * size + i64::from(ly)];
+            let count = counts.entry(tile).or_default();
+            let index = *count;
+            *count += 1;
             if !tiles.contains(&tile) {
                 continue;
             }
             let entry: &mut Held = found.entry(tile).or_default();
             entry.any = true;
-            entry.piece |= piece(&object.proto);
+            if piece(&object.proto) {
+                entry.piece = Some(Found {
+                    index,
+                    uid: object.uid.clone(),
+                    proto: object.proto.clone(),
+                    layer: object.layer.clone(),
+                });
+            }
         }
     }
     found
+}
+
+/// The neighbours of `at` on every side, in mask order.
+fn around(at: [i64; 2]) -> impl Iterator<Item = (u8, [i64; 2])> {
+    SIDES
+        .iter()
+        .filter_map(move |(side, offset)| neighbour(at, *offset).map(|next| (*side, next)))
 }
 
 /// The wall of a road along `points` on `plane` and `layer` of the
@@ -219,9 +292,10 @@ fn held(
 ///
 /// # Errors
 /// As [`path`]; [`RefusalCode::InputBudget`] for more than
-/// [`MAXIMUM_WALL_PIECES`] pieces, naming the count;
-/// [`RefusalCode::Internal`] for a mask the table lacks (never: the
-/// catalog reader requires every mask, and no wall tile has mask 0).
+/// [`MAXIMUM_WALL_PIECES`] pieces placed and re-oriented together, naming
+/// the counts; [`RefusalCode::Internal`] for a mask the table lacks
+/// (never: the catalog reader requires every mask, and no wall tile has
+/// mask 0).
 pub fn plan<'a>(
     world: &World,
     plane: &str,
@@ -237,54 +311,93 @@ pub fn plan<'a>(
         .chain(line.last())
         .copied()
         .collect();
+    // The wall's tiles, the tiles beside its ends, and theirs: a piece
+    // beside an end is re-oriented from its own neighbours.
+    let beside: BTreeSet<[i64; 2]> = ends
+        .iter()
+        .flat_map(|&end| around(end).map(|(_, next)| next))
+        .filter(|next| !wall.contains(next))
+        .collect();
     let mut read = wall.clone();
-    for &end in &ends {
-        read.extend(
-            SIDES
-                .iter()
-                .filter_map(|(_, offset)| neighbour(end, *offset)),
-        );
+    for &next in &beside {
+        read.insert(next);
+        read.extend(around(next).map(|(_, far)| far));
     }
     let is_piece = |proto: &str| pieces.values().any(|piece| piece == proto);
     let found = held(world, plane, layer, &read, is_piece);
-    let joins = |at: [i64; 2]| found.get(&at).is_some_and(|held| held.piece);
-    let mut plan = WallPlan::default();
-    for &at in &wall {
-        let here = found.get(&at).copied().unwrap_or_default();
-        if here.piece {
-            plan.skipped += 1;
-            continue;
-        }
-        let mask = mask(at, &wall, ends.contains(&at), joins);
-        let proto = pieces.get(&mask).ok_or_else(|| {
+    let joins = |at: [i64; 2]| found.get(&at).is_some_and(|held| held.piece.is_some());
+    let table = |mask: u8| {
+        pieces.get(&mask).map(String::as_str).ok_or_else(|| {
             refuse(
                 RefusalCode::Internal,
                 &format!("road wall: the style has no piece for mask {mask}"),
             )
-        })?;
+        })
+    };
+    let mut plan = WallPlan::default();
+    for &at in &wall {
+        let here = found.get(&at).cloned().unwrap_or_default();
+        if here.piece.is_some() {
+            plan.skipped += 1;
+            continue;
+        }
+        let mask = mask(at, &wall, ends.contains(&at), joins);
         if here.any {
             plan.occupied += 1;
         }
         plan.pieces.push(WallPiece {
             at,
             mask,
-            proto: proto.as_str(),
+            proto: table(mask)?,
         });
     }
-    let count = plan.pieces.len();
-    if count > MAXIMUM_WALL_PIECES {
+    // An existing piece beside an end: its mask before is its sides toward
+    // existing pieces, after also toward the new wall's tiles.
+    for &at in &beside {
+        let Some(piece) = found.get(&at).and_then(|held| held.piece.clone()) else {
+            continue;
+        };
+        let (mut before, mut after) = (0u8, 0u8);
+        for (side, next) in around(at) {
+            if joins(next) {
+                before |= side;
+                after |= side;
+            } else if wall.contains(&next) {
+                after |= side;
+            }
+        }
+        if before == after || after == 0 {
+            continue;
+        }
+        let to = table(after)?;
+        if to == piece.proto {
+            continue;
+        }
+        plan.reoriented.push(Reoriented {
+            at,
+            index: piece.index,
+            uid: piece.uid,
+            from: piece.proto,
+            layer: piece.layer,
+            mask: after,
+            to,
+        });
+    }
+    let (placed, reoriented) = (plan.pieces.len(), plan.reoriented.len());
+    if placed + reoriented > MAXIMUM_WALL_PIECES {
         return Err(refuse(
             RefusalCode::InputBudget,
             &format!(
-                "the road's wall would place {count} pieces, more than the {MAXIMUM_WALL_PIECES} one road places; draw it as shorter roads"
+                "the road's wall would place {placed} pieces and re-orient {reoriented}, more than the {MAXIMUM_WALL_PIECES} one road writes; draw it as shorter roads"
             ),
         ));
     }
     Ok(plan)
 }
 
-/// The notes of a wall plan: how many tiles were skipped, and the
-/// occupied-tile warning (ADR 0009's, for wall pieces), first.
+/// The notes of a wall plan: the occupied-tile warning (ADR 0009's, for
+/// wall pieces) first, then how many existing pieces are re-oriented and
+/// how many tiles were skipped.
 pub fn notes(plan: &WallPlan<'_>) -> Vec<String> {
     let mut lines = Vec::new();
     let total = plan.pieces.len();
@@ -296,6 +409,20 @@ pub fn notes(plan: &WallPlan<'_>) -> Vec<String> {
             if count == 1 { "s" } else { "" },
             if count == 1 { "a tile" } else { "tiles" },
             if count == 1 { "s" } else { "" },
+        ));
+    }
+    if !plan.reoriented.is_empty() {
+        let count = plan.reoriented.len();
+        let tiles: Vec<String> = plan
+            .reoriented
+            .iter()
+            .map(|piece| format!("({}, {})", piece.at[0], piece.at[1]))
+            .collect();
+        lines.push(format!(
+            "Re-orients {count} existing wall piece{} of this style beside the wall's ends to join it, keeping {} uid, fields and inventory: {}.",
+            if count == 1 { "" } else { "s" },
+            if count == 1 { "its" } else { "their" },
+            tiles.join(", ")
         ));
     }
     if plan.skipped > 0 {
@@ -351,6 +478,21 @@ mod tests {
     }
 
     #[test]
+    fn a_line_and_its_reverse_have_the_same_tiles() {
+        for dx in -9i64..=9 {
+            for dy in -9i64..=9 {
+                if dx == 0 && dy == 0 {
+                    continue;
+                }
+                let (a, b) = ([2, -3], [2 + dx, -3 + dy]);
+                let mut back = line(b, a).unwrap();
+                back.reverse();
+                assert_eq!(line(a, b).unwrap(), back, "{a:?} {b:?}");
+            }
+        }
+    }
+
+    #[test]
     fn diagonals_are_pinned_staircases_x_first_at_a_corner() {
         assert_eq!(
             line([0, 0], [3, 3]).unwrap(),
@@ -358,7 +500,7 @@ mod tests {
         );
         assert_eq!(
             line([0, 0], [-2, 2]).unwrap(),
-            [[0, 0], [-1, 0], [-1, 1], [-2, 1], [-2, 2]]
+            [[0, 0], [0, 1], [-1, 1], [-1, 2], [-2, 2]]
         );
         assert_eq!(
             line([0, 0], [4, 1]).unwrap(),

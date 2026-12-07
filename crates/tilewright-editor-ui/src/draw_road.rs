@@ -42,12 +42,14 @@
 //! - **Walls.** With the style's `walls`, pieces along the road's centre
 //!   line, one per tile of its 4-connected line that does not already hold
 //!   one of the style's pieces, each the table's prototype for its sides
-//!   mask ([`crate::walls`], `decisions/0020-road-walls.md`).
+//!   mask ([`crate::walls`], `decisions/0020-road-walls.md`); and existing
+//!   pieces of the style beside the line's two ends that the new wall
+//!   changes are re-oriented in place.
 //! - **One transaction:** the ground `terrain.set` on the style's grid
 //!   (when a cell changes), then the `height` `terrain.set` (when a height
 //!   changes), each cell expecting its committed value, then one
 //!   `object.insert` per wall piece, in the wall plan's order, each with a
-//!   new uid the session draws.
+//!   new uid the session draws, then the `set`s that re-orient pieces.
 use std::collections::BTreeMap;
 use tilewright_editor_preview::{
     HeightGrant, Palette, PreviewCatalog, RoadHeights, RoadPaint, RoadStyle, RoadWalls,
@@ -302,6 +304,7 @@ fn editing_grants(catalog: &PreviewCatalog, proto: &str) -> bool {
 /// In this order: the road's own rules ([`check`]);
 /// [`RefusalCode::GrantMissing`] for an unknown style; [`RefusalCode::InputInvalid`] for a seed the style needs
 /// and the road lacks, or one it records for a style without a palette;
+/// [`RefusalCode::InputInvalid`] for a radius of 0 on a style with walls;
 /// with `by_terrain`, [`RefusalCode::InputInvalid`] when the profile's
 /// transitions do not govern the style's grid; with `check_walkable`,
 /// [`RefusalCode::InputInvalid`] for a style without heights and
@@ -348,6 +351,12 @@ pub fn plan<'a>(
             ));
         }
     };
+    if resolved.walls.is_some() && road.radius == Some(0) {
+        return Err(refuse(
+            RefusalCode::InputInvalid,
+            "this road style has walls, so its radius is at least 1: a wall's 4-connected line leaves a radius-0 centre on diagonals",
+        ));
+    }
     let transitions = road
         .by_terrain
         .then(|| crate::by_terrain::transitions(world, grid))
@@ -458,7 +467,11 @@ pub fn plan<'a>(
             .map(|(at, (before, height))| (at, before, height))
             .collect();
     }
-    if ground.is_empty() && changes.is_empty() && walls.pieces.is_empty() {
+    if ground.is_empty()
+        && changes.is_empty()
+        && walls.pieces.is_empty()
+        && walls.reoriented.is_empty()
+    {
         // Under a carve, a cell is left out at or below the bed.
         let settled = if matches!(resolved.style.heights, RoadHeights::Carve(_)) {
             "carved cells are already at or below the bed"

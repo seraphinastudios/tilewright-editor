@@ -1262,8 +1262,12 @@ impl Session {
     }
     /// What a styled road would change if it were dispatched now: exactly
     /// the cells of the ground and `height` `terrain.set`s that
-    /// dispatching its [`Action::DrawRoad`] would prepare, in the same
-    /// order, computed by the same code ([`crate::draw_road::plan`]). It
+    /// dispatching its [`Action::DrawRoad`] would prepare, the wall pieces
+    /// it would insert (tile, mask and prototype; their uids are drawn
+    /// only when it is dispatched) and the existing pieces beside its ends
+    /// it would re-orient, in the same order, with how many wall tiles it
+    /// skips and how many pieces land on occupied tiles, computed by the
+    /// same code ([`crate::draw_road::plan`]). It
     /// reads only the committed World in memory and prepares nothing. The
     /// desktop previews a road being drawn by passing its points with the
     /// hovered point appended. An error means the dispatch would be
@@ -2435,7 +2439,7 @@ impl Session {
         let world = self.history.document().world();
         let plan = crate::draw_road::plan(world, &self.catalog, plane, layer, road)?;
         let operations = crate::draw_road::operations(plane, layer, &plan);
-        if plan.walls.pieces.is_empty() {
+        if plan.walls.pieces.is_empty() && plan.walls.reoriented.is_empty() {
             let notes = crate::walls::notes(&plan.walls);
             self.prepare_operations(expected, &operations)?;
             self.road_notes = notes;
@@ -2443,6 +2447,8 @@ impl Session {
         }
         self.verify_revision(expected)?;
         let mut uids: Vec<String> = Vec::with_capacity(plan.walls.pieces.len());
+        // A refusal past here (the uid source, World) has drawn uids, as
+        // for a stamp.
         for _ in &plan.walls.pieces {
             let taken = |uid: &str| {
                 world.object_location(uid).is_some() || uids.iter().any(|drawn| drawn == uid)
@@ -2474,6 +2480,39 @@ impl Session {
                 grant,
                 uid,
             ));
+        }
+        // The existing pieces beside the ends, re-oriented in place
+        // (owner, 2026-12-06): a `set` of the prototype, and of the render
+        // layer when the new piece's grant names another, addressed by
+        // tile and index (no insert lands on their tiles), so the object
+        // keeps its uid, fields, inventory and place in its stack.
+        for piece in &plan.walls.reoriented {
+            let grant = self
+                .catalog
+                .editing()
+                .objects
+                .get(piece.to)
+                .ok_or_else(|| {
+                    refuse(
+                        RefusalCode::GrantMissing,
+                        "road wall refused: the catalog does not grant a piece's prototype",
+                    )
+                })?;
+            let object =
+                json!({"plane": plane, "layer": layer, "at": piece.at, "index": piece.index});
+            written.push(
+                json!({"op": "set", "object": object, "pointer": ["proto"],
+                    "value": piece.to, "expect": piece.from})
+                .to_string(),
+            );
+            if piece.layer.as_deref() != Some(grant.layer.as_str()) {
+                let mut set = json!({"op": "set", "object": object, "pointer": ["layer"],
+                    "value": grant.layer});
+                if let Some(layer) = &piece.layer {
+                    set["expect"] = json!(layer);
+                }
+                written.push(set.to_string());
+            }
         }
         let notes = crate::walls::notes(&plan.walls);
         let encode = |text: &str| Value::String(text.into()).to_string();
