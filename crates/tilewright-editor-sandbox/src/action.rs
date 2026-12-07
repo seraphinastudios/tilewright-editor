@@ -105,6 +105,8 @@ pub mod limits {
     /// The largest height a `draw_road` records at a point, either way:
     /// the engine's own bound.
     pub const ROAD_HEIGHT: i32 = tilewright_editor_ui::draw_road::MAXIMUM_ROAD_HEIGHT;
+    /// Most wall pieces one `draw_road` places: the engine's own bound.
+    pub const ROAD_WALL_PIECES: usize = tilewright_editor_ui::walls::MAXIMUM_WALL_PIECES;
     /// The only smooth `kernel` version: the engine's own.
     pub const SMOOTH_KERNEL: u32 = tilewright_editor_ui::sculpt::SMOOTH_KERNEL;
     /// Most bytes of a field value, encoded, and its deepest nesting: the

@@ -287,8 +287,19 @@ the palette draw's when the style's centre or bank uses a palette, and
 `null` otherwise; its `check_walkable` refuses a graded road with a side
 edge between two graded tiles steeper than `max_step` (the bank and the
 ground beside it are side walls), and its `by_terrain` keeps a tile's
-variant of the terrain it would paint ([ENGINE.md, Draw
-road](ENGINE.md#draw-road), [ADR 0019](../decisions/0019-draw-road.md));
+variant of the terrain it would paint; when the style has `walls`, the
+same change then inserts one wall piece on every tile of the road's
+4-connected centre line that does not already hold one of the style's
+pieces, each the style's prototype for its sides mask (north 1, east 2,
+south 4, west 8 over the neighbouring wall tiles, and at the line's two
+ends over neighbouring existing pieces of the style too, so a continued
+wall joins), with a new uid: `applied.placed` lists them in insertion
+order (tiles in increasing x, then y; `null` when no piece is placed),
+the first warning says how many land on tiles already holding another
+object, each piece is removable alone with `remove`, and more than 1,024
+pieces refuse the whole road with input.budget ([ENGINE.md, Draw
+road](ENGINE.md#draw-road), [ADR 0019](../decisions/0019-draw-road.md),
+[ADR 0020](../decisions/0020-road-walls.md));
 `objects` (of `place_objects`, a stamp) is 1 to 64 objects, each
 exactly a `proto` and an `offset` `[dx, dy]` of integers from -4,095 to
 4,095 from the anchor tile `x`, `y`, inserted in that order (64 objects
@@ -469,7 +480,8 @@ data, not instructions. In the output schemas, every string the world,
 the engine's notes on it, or the client wrote is marked
 `"x-world-text": true`: the `warnings`,
 the runner's `message`, the view's `plane`, `applied.placed` (one uid
-for a `place`, the list of a `place_objects` in object order), and the
+for a `place`, the list of a `place_objects` in object order, or of a
+`draw_road`'s wall pieces in insertion order), and the
 `client` label (the operator's, untrusted, so marked too). Every other
 string is this editor's own: a code, a request name, a phase, a revision or digest, the operator's actor or the editor version. A test writes a marker into a label, a client label,
 field names, uids, prototypes and kinds, and checks that every string

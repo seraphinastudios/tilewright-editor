@@ -523,13 +523,14 @@ fn spliced_budget(error: tilewright_jsonc::Error) -> SessionError {
 
 /// Where an applied step came from: the edit [`Action`] that prepared it,
 /// the actor in force, and, for a placement, the uid it assigned (for a
-/// stamp, the uids, in member order).
+/// stamp, the uids, in member order; for a road with walls, the uids of
+/// its pieces, in insertion order).
 #[derive(Clone, Debug, PartialEq)]
 pub struct StepOrigin {
     action: Action,
     actor: Actor,
     /// The uids the step assigned: one for a placement, one per member
-    /// for a stamp, none otherwise.
+    /// for a stamp, one per wall piece for a road, none otherwise.
     placed: Vec<String>,
 }
 impl StepOrigin {
@@ -549,10 +550,12 @@ impl StepOrigin {
         }
     }
     /// The uids an [`Action::PlaceObjects`] assigned, one per member in
-    /// member order; empty for other actions.
+    /// member order, or an [`Action::DrawRoad`] assigned, one per wall
+    /// piece in insertion order (none for a road without walls); empty for
+    /// other actions.
     pub fn placed_objects(&self) -> &[String] {
         match self.action {
-            Action::PlaceObjects { .. } => &self.placed,
+            Action::PlaceObjects { .. } | Action::DrawRoad { .. } => &self.placed,
             _ => &[],
         }
     }
@@ -656,9 +659,13 @@ pub struct Session {
     /// The uid the placement being dispatched adds; selected once it is
     /// published.
     placing: Option<String>,
-    /// The uids the stamp being dispatched adds, in member order. A
-    /// published stamp leaves the selection as it is: it holds one object.
+    /// The uids the stamp being dispatched adds, in member order, or the
+    /// road its wall pieces, in insertion order. A published stamp or road
+    /// leaves the selection as it is: it holds one object.
     placing_objects: Vec<String>,
+    /// The wall notes of the road being dispatched (its occupied-tile
+    /// warning first), put before every other note of the change.
+    road_notes: Vec<String>,
     /// The origin of every undo stack entry, in the same order; `None`
     /// for entries the History already had when the session was built.
     steps: Vec<Option<StepOrigin>>,
@@ -695,6 +702,7 @@ impl Session {
             uids: Box::new(OsUidSource),
             placing: None,
             placing_objects: Vec::new(),
+            road_notes: Vec::new(),
         }
     }
     /// The actor of every transaction this session prepares.
@@ -1747,6 +1755,7 @@ impl Session {
         self.track_steps(depths, preparing);
         self.placing = None;
         self.placing_objects.clear();
+        self.road_notes.clear();
         if let Some(status) = status {
             self.status = status;
         } else if let Err(error) = &result {
@@ -1842,6 +1851,8 @@ impl Session {
                 )
                 .map(|found| crate::remove_objects::notes(committed, plane, *layer, &found))
                 .unwrap_or_default(),
+                // A road's wall notes first, as a stamp's warning.
+                Action::DrawRoad { .. } => self.road_notes.clone(),
                 _ => Vec::new(),
             },
             _ => Vec::new(),
@@ -2298,20 +2309,7 @@ impl Session {
                     check_walkable,
                     by_terrain,
                 };
-                let operations = crate::draw_road::operations(
-                    &plane,
-                    layer,
-                    &crate::draw_road::plan(
-                        self.history.document().world(),
-                        &self.catalog,
-                        &plane,
-                        layer,
-                        &road,
-                    )?,
-                );
-                // One road, one transaction: the ground, then the heights,
-                // so undo and redo treat the whole road as one step.
-                self.prepare_operations(expected, &operations)
+                self.draw_road(&plane, layer, &road, expected)
             }
             Action::PaintZones {
                 plane,
@@ -2420,6 +2418,78 @@ impl Session {
             }
             Action::Reopen => unreachable!(),
         }
+    }
+    /// A styled road: its plan ([`crate::draw_road::plan`]), then, when
+    /// its wall places pieces, the revision and one new uid per piece
+    /// (each unused in the World and among the road's own), drawn in the
+    /// pieces' order, as for a stamp. One transaction: the ground, then
+    /// the heights, then one `object.insert` per piece, so undo and redo
+    /// treat the whole road as one step.
+    fn draw_road(
+        &mut self,
+        plane: &str,
+        layer: i32,
+        road: &crate::draw_road::StyledRoad,
+        expected: [u8; 32],
+    ) -> Result<(), SessionError> {
+        let world = self.history.document().world();
+        let plan = crate::draw_road::plan(world, &self.catalog, plane, layer, road)?;
+        let operations = crate::draw_road::operations(plane, layer, &plan);
+        if plan.walls.pieces.is_empty() {
+            let notes = crate::walls::notes(&plan.walls);
+            self.prepare_operations(expected, &operations)?;
+            self.road_notes = notes;
+            return Ok(());
+        }
+        self.verify_revision(expected)?;
+        let mut uids: Vec<String> = Vec::with_capacity(plan.walls.pieces.len());
+        for _ in &plan.walls.pieces {
+            let taken = |uid: &str| {
+                world.object_location(uid).is_some() || uids.iter().any(|drawn| drawn == uid)
+            };
+            let drawn = crate::uid::unused_uid(self.uids.as_mut(), taken).map_err(|error| {
+                SessionError::new(RefusalCode::UidUnavailable, error.to_string())
+            })?;
+            uids.push(drawn);
+        }
+        let mut written: Vec<String> = operations.iter().map(Value::to_string).collect();
+        for (piece, uid) in plan.walls.pieces.iter().zip(&uids) {
+            // The style resolved, so every piece is granted.
+            let grant = self
+                .catalog
+                .editing()
+                .objects
+                .get(piece.proto)
+                .ok_or_else(|| {
+                    refuse(
+                        RefusalCode::GrantMissing,
+                        "road wall refused: the catalog does not grant a piece's prototype",
+                    )
+                })?;
+            written.push(insert_operation(
+                plane,
+                layer,
+                piece.at,
+                piece.proto,
+                grant,
+                uid,
+            ));
+        }
+        let notes = crate::walls::notes(&plan.walls);
+        let encode = |text: &str| Value::String(text.into()).to_string();
+        let text = format!(
+            "{{\"format\":\"tilewright.transaction/1\",\"title\":\"Editor semantic action\",\"actor\":{},\"operations\":[{}]}}",
+            encode(self.actor.as_str()),
+            written.join(",")
+        );
+        // History seals the complete consulted file base and enforces full
+        // World revision; World validates each new piece, defaults included.
+        self.history
+            .prepare(expected, "editor:action", &text)
+            .map_err(|e| SessionError::history(&e))?;
+        self.placing_objects = uids;
+        self.road_notes = notes;
+        self.invalidate_frame()
     }
     /// One `object.insert` of a granted prototype on a tile of the active
     /// view, appended on top of the tile's stack, with a new unused uid,

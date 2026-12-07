@@ -56,7 +56,8 @@ pub use catalog::{
     MAXIMUM_ROAD_BANK_WIDTH, MAXIMUM_ROAD_CARVE_DEPTH, MAXIMUM_ROAD_RADIUS,
     MAXIMUM_ROAD_STYLE_NAME_BYTES, MAXIMUM_ROAD_STYLES, MAXIMUM_STAMP_MEMBER_OFFSET,
     MAXIMUM_STAMP_MEMBERS, MAXIMUM_STAMP_NAME_BYTES, MAXIMUM_STAMPS, ObjectGrant, Palette,
-    PreviewCatalog, RoadBank, RoadHeights, RoadPaint, RoadStyle, Stamp, StampMember, ZoneGrant,
+    PreviewCatalog, ROAD_WALL_MASKS, RoadBank, RoadHeights, RoadPaint, RoadStyle, RoadWalls, Stamp,
+    StampMember, ZoneGrant,
 };
 pub use loader::ReadyResources;
 pub use prepare::prepare;

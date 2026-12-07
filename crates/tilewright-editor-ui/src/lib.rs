@@ -175,4 +175,5 @@ pub mod text_input;
 pub mod tools;
 pub mod uid;
 pub mod walkable;
+pub mod walls;
 pub mod zones;

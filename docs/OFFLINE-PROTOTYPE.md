@@ -1131,9 +1131,27 @@ one of the catalog's [scatter palettes](#scatter-palettes) on the grid), a
 says how far below the ground a client puts a new bed (the desktop's
 style picker will sample the ground and subtract it), and the engine uses
 it only to know that the style carves, lowering and never raising. A
-catalog holds at most 32 styles. A catalog that breaks any of these
-rules, or whose style has any other member (`walls` is reserved for wall
-pieces, which a later editor adds), does not load.
+catalog holds at most 32 styles.
+
+A style may also have `walls`
+([ADR 0020](../decisions/0020-road-walls.md)): wall pieces placed along
+the road's centre line, one object per tile, each chosen by which of its
+four sides join the next wall tile. `pieces` names a prototype for every
+sides mask from `"1"` to `"15"`, the sum of north 1, east 2, south 4 and
+west 8 (so `"10"` is a straight run east to west, `"5"` north to south,
+`"3"` a corner joining north and east, `"15"` a cross); every one needs an
+`editing.objects` grant, and several masks may name the same prototype:
+
+```json
+{"name": "stone_wall", "grid": "floor", "center": {"value": "sand"}, "radius": 0,
+ "walls": {"pieces": {"1": "stone", "2": "stone", "3": "stone", "4": "stone",
+   "5": "stone", "6": "stone", "7": "stone", "8": "stone", "9": "stone",
+   "10": "stone", "11": "stone", "12": "stone", "13": "stone", "14": "stone",
+   "15": "stone"}}}
+```
+
+A catalog that breaks any of these rules, or whose style or wall table
+has any other member, does not load.
 The member is the same in catalog formats 1 and 2; a catalog without it
 loads and behaves exactly as before, and an editor from before road
 styles refuses a catalog that has it. The `catalog` command and MCP tool
@@ -1145,7 +1163,11 @@ MCP editing server and the sandbox runner
 corridor, the bank a ring around it, a grade an even slope between the
 heights recorded at the points, and a carve lowers the ground to the bed
 recorded at the points, never raising it, so a river through a dip stays
-a dip.
+a dip. A style with walls places its pieces in the same change: tiles
+that already hold one of its pieces are skipped, so drawing the same wall
+again adds nothing, and a wall started beside the end of another of the
+same style turns its first piece to join it. Each piece gets its own uid
+and can be deleted alone.
 The desktop's road style picker is not built yet; until it is, the Road
 rule above paints and grades as before.
 

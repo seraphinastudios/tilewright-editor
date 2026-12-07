@@ -39,18 +39,25 @@
 //!   that the style carves. Cells already at their height, and cells of
 //!   chunks that do not exist, are left out. The bank's heights are never
 //!   touched.
+//! - **Walls.** With the style's `walls`, pieces along the road's centre
+//!   line, one per tile of its 4-connected line that does not already hold
+//!   one of the style's pieces, each the table's prototype for its sides
+//!   mask ([`crate::walls`], `decisions/0020-road-walls.md`).
 //! - **One transaction:** the ground `terrain.set` on the style's grid
 //!   (when a cell changes), then the `height` `terrain.set` (when a height
-//!   changes), each cell expecting its committed value.
+//!   changes), each cell expecting its committed value, then one
+//!   `object.insert` per wall piece, in the wall plan's order, each with a
+//!   new uid the session draws.
 use std::collections::BTreeMap;
 use tilewright_editor_preview::{
-    HeightGrant, Palette, PreviewCatalog, RoadHeights, RoadPaint, RoadStyle,
+    HeightGrant, Palette, PreviewCatalog, RoadHeights, RoadPaint, RoadStyle, RoadWalls,
 };
 use tilewright_source::{Movement, World};
 
 use crate::corridor::{self, Axis};
 use crate::sculpt::{HeightChange, granted, located, stacks};
 use crate::session::refusal::refuse;
+use crate::walls::WallPlan;
 use crate::{RefusalCode, SessionError};
 
 /// Most points one road records: the desktop road's own bound
@@ -87,13 +94,16 @@ pub struct StyledRoad {
 pub type GroundChange<'a> = ([i64; 2], Option<&'a str>, &'a str);
 
 /// What a road changes: the ground grid it paints, the ground cells and
-/// the heights, each in increasing `[x, y]` order. Either list may be
-/// empty, never both.
+/// the heights, each in increasing `[x, y]` order, and the wall pieces it
+/// places (none for a style without walls). The pieces' uids are drawn
+/// when the road is dispatched, so a plan has none. Any of the three may
+/// be empty, never all.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RoadPlan<'a> {
     pub grid: &'a str,
     pub ground: Vec<GroundChange<'a>>,
     pub heights: Vec<HeightChange>,
+    pub walls: WallPlan<'a>,
 }
 
 /// The road's own input rules, which need no World or catalog: 2 to
@@ -225,14 +235,15 @@ struct Resolved<'a> {
     centre: Paint<'a>,
     bank: Option<(Paint<'a>, u16)>,
     grant: Option<HeightGrant>,
+    walls: Option<&'a RoadWalls>,
 }
 
 /// The road style `name` of `catalog`, with every grant it needs.
 ///
 /// # Errors
 /// [`RefusalCode::GrantMissing`] for a name the catalog has no style of,
-/// or a style whose values, palettes or heights the catalog does not
-/// grant.
+/// or a style whose values, palettes, heights or wall pieces the catalog
+/// does not grant.
 fn style<'a>(catalog: &'a PreviewCatalog, name: &str) -> Result<Resolved<'a>, SessionError> {
     let style = catalog.editing().road_styles.get(name).ok_or_else(|| {
         refuse(
@@ -252,12 +263,33 @@ fn style<'a>(catalog: &'a PreviewCatalog, name: &str) -> Result<Resolved<'a>, Se
         RoadHeights::None => None,
         RoadHeights::Grade | RoadHeights::Carve(_) => Some(granted(catalog)?),
     };
+    // Defensive, as for the values: the reader refuses a wall piece the
+    // catalog does not grant.
+    if let Some(walls) = &style.walls
+        && let Some((mask, _)) = walls
+            .pieces
+            .iter()
+            .find(|(_, proto)| !editing_grants(catalog, proto))
+    {
+        return Err(refuse(
+            RefusalCode::GrantMissing,
+            &format!(
+                "road style {name}: the catalog no longer grants its wall piece for mask {mask} (editing.objects)"
+            ),
+        ));
+    }
     Ok(Resolved {
         style,
         centre,
         bank,
         grant,
+        walls: style.walls.as_ref(),
     })
+}
+
+/// Whether `catalog` grants placing objects of `proto`.
+fn editing_grants(catalog: &PreviewCatalog, proto: &str) -> bool {
+    catalog.editing().objects.contains_key(proto)
 }
 
 /// The cells `road` changes in `world` under `catalog`, on `plane` and
@@ -279,7 +311,9 @@ fn style<'a>(catalog: &'a PreviewCatalog, name: &str) -> Result<Resolved<'a>, Se
 /// heights, or recorded for one without; [`RefusalCode::GrantMissing`]
 /// for a height outside the granted range; [`RefusalCode::InputBudget`] for more than
 /// [`corridor::MAXIMUM_CORRIDOR_CELLS`] cells of centre and bank in the
-/// view; with `check_walkable`, [`RefusalCode::TargetUnsupported`] when
+/// view; [`RefusalCode::InputBudget`] for a wall of more than
+/// [`crate::walls::MAXIMUM_WALL_PIECES`] pieces; with `check_walkable`,
+/// [`RefusalCode::TargetUnsupported`] when
 /// the graded cells are not 4-connected; [`RefusalCode::TargetUnsupported`]
 /// for a height that would stack past 32 bits; with `check_walkable`,
 /// [`RefusalCode::TargetUnsupported`] for a side edge between two graded
@@ -345,6 +379,10 @@ pub fn plan<'a>(
     let width = resolved.bank.map_or(0, |(_, width)| width);
     let bounds = catalog.view().2;
     let (centre, bank) = corridor::band(&road.points, radius, width, bounds)?;
+    let walls = match resolved.walls {
+        Some(walls) => crate::walls::plan(world, plane, layer, &road.points, &walls.pieces)?,
+        None => WallPlan::default(),
+    };
 
     // The ground.
     let index = world
@@ -420,17 +458,25 @@ pub fn plan<'a>(
             .map(|(at, (before, height))| (at, before, height))
             .collect();
     }
-    if ground.is_empty() && changes.is_empty() {
+    if ground.is_empty() && changes.is_empty() && walls.pieces.is_empty() {
         // Under a carve, a cell is left out at or below the bed.
         let settled = if matches!(resolved.style.heights, RoadHeights::Carve(_)) {
             "carved cells are already at or below the bed"
         } else {
             "graded cells are already at their height"
         };
+        let walled = if resolved.walls.is_some() {
+            format!(
+                ", and all {} wall tiles already hold a piece of this style",
+                walls.skipped
+            )
+        } else {
+            String::new()
+        };
         return Err(refuse(
             RefusalCode::ChangeNone,
             &format!(
-                "road changes nothing: every covered cell already holds its value, {there} {settled} and {missing} in map chunks that do not exist"
+                "road changes nothing: every covered cell already holds its value, {there} {settled} and {missing} in map chunks that do not exist{walled}"
             ),
         ));
     }
@@ -438,6 +484,7 @@ pub fn plan<'a>(
         grid,
         ground,
         heights: changes,
+        walls,
     })
 }
 

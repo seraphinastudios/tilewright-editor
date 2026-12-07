@@ -851,18 +851,31 @@ prepared, the engine (`tilewright_editor_ui::draw_road`, with
    around it (the corridor of radius + width minus the centre), both
    clipped to the active view; more than 4,096 cells of the two together
    is refused whole with input.budget;
-8. paints: each centre cell gets the centre's value, or the value its
+8. with the style's `walls`, plans the wall
+   ([ADR 0020](../decisions/0020-road-walls.md),
+   `tilewright_editor_ui::walls`): the wall's tiles are the 4-connected
+   line between consecutive points (each step one tile along x or along
+   y, along x when the straight line crosses a corner), the road's centre
+   line; each tile's sides mask is the sum of north 1 (y − 1), east 2
+   (x + 1), south 4 (y + 1) and west 8 (x − 1) over its neighbours among
+   the wall's tiles, and at the line's first and last tile also over
+   neighbours that hold an existing piece of the style, wherever they are;
+   a tile that already holds one of the style's pieces is skipped (it
+   still counts for its neighbours); every other tile gets the table's
+   prototype for its mask, in increasing `[x, y]` order; more than 1,024
+   pieces is refused whole with input.budget, naming the count;
+9. paints: each centre cell gets the centre's value, or the value its
    palette draws for the cell from the seed ([Scatter](#scatter)), and
    each bank cell likewise from the bank; a cell already holding its value
    is left out, and with `by_terrain` so is a cell whose value is of the
    terrain whose first prototype it would get ([By terrain](#by-terrain));
-9. grades the centre: each segment between consecutive points is a ramp
+10. grades the centre: each segment between consecutive points is a ramp
    axis with the two recorded heights; a cell of a segment's own corridor
    that its slab holds gets the axis height ([Ramp](#ramp), step 7), the
    last such segment in order winning; a cell no slab holds, beyond an
    inner point (a turn's outer corner), gets that point's height; cells
    before the first point and past the last are left out;
-10. writes the heights: with `"grade"` each graded cell becomes its grade;
+11. writes the heights: with `"grade"` each graded cell becomes its grade;
     with `{"carve": depth}` the recorded heights are the bed, and each
     graded cell becomes the bed where it is above it and stays where it is
     at or below it, so a carve never raises a cell (the depth is only a
@@ -873,8 +886,8 @@ prepared, the engine (`tilewright_editor_ui::draw_road`, with
     between two graded cells that rises more than `movement.max_step`
     (target.unsupported, naming the steepest edge); edges to anything else
     are side walls and are not checked, and nothing is changed to pass;
-11. refuses with change.none when no ground cell and no height would
-    change.
+12. refuses with change.none when no ground cell, no height and no wall
+    piece would change.
 
 | What | Rule (frozen for `draw_road`) |
 |---|---|
@@ -885,14 +898,28 @@ prepared, the engine (`tilewright_editor_ui::draw_road`, with
 | Grade | per segment, ADR 0015's axis height in its slab; the later segment wins; a corner's wedge takes the corner's height; end caps left out |
 | Carve | the heights are the bed: `min(height, bed)`, never raised |
 | Check | with `check_walkable`: graded cells 4-connected, every side edge between two of them at most `max_step`; side walls exempt; nothing changed to pass |
+| Wall line | the 4-connected line between consecutive points: along x when `(2i + 1)·dy ≤ (2j + 1)·dx`, else along y |
+| Mask | north 1, east 2, south 4, west 8 over neighbouring wall tiles; at the two ends also over existing pieces of the style |
+| Skip | a wall tile holding one of the style's pieces gets none; existing pieces are never changed |
+| Pieces | the table's prototype per mask, increasing `[x, y]`, each a placement's insert with a new uid |
+| Wall cap | 1,024 pieces, never truncated |
 
 The result is one transaction: the ground `terrain.set` on the style's
 grid, then the `terrain.set` on `height`, each cell in increasing `[x, y]`
 order and expecting its committed value, either left out when it changes
-nothing. Undo is World's exact inverse, one step. No refusal code is new.
-`Session::draw_road_changes` answers what a road would change, from the
-same code, refused as its dispatch would be; the desktop previews a road
-being drawn by appending the hovered point. Roads drawn without a style
+nothing, then one `object.insert` per wall piece, on top of its tile's
+stack with the grant's render layer and defaults and a uid drawn from the
+session's uid source after the revision check, as a stamp's are. Undo is
+World's exact inverse, one step. No refusal code is new. The step origin
+keeps the pieces' uids in insertion order (`StepOrigin::placed_objects`),
+and the change's notes start with the occupied-tile warning for pieces
+landing on tiles that already hold another object, then a note counting
+skipped tiles. Replayed, a road with walls prepares the same bytes but
+for the uids and the `result` digests of the files they are written into.
+`Session::draw_road_changes` answers what a road would change, its wall
+pieces included (tile, mask and prototype, no uid), from the same code,
+refused as its dispatch would be; the desktop previews a road being drawn
+by appending the hovered point. Roads drawn without a style
 stay gestures of existing edits, graded by "Grade road".
 
 ## Stamps
