@@ -1148,28 +1148,14 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
 name = "sdl3"
-version = "0.22.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "68fa206a2da1250b294edc95defee46fa6e61a04aaff0ca69c0352e23c351166"
-dependencies = [
- "bitflags",
- "libc",
- "objc2",
- "raw-window-handle",
- "sdl3-image-sys",
- "sdl3-mixer-sys",
- "sdl3-sys",
- "sdl3-ttf-sys",
-]
-
-[[package]]
-name = "sdl3"
 version = "0.23.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d8c027bfc0fd205c8bde53b3f1d48d04fef9ed991c479909cc9b120d1d4f998f"
 dependencies = [
  "bitflags",
  "libc",
+ "objc2",
+ "raw-window-handle",
  "sdl3-image-sys",
  "sdl3-mixer-sys",
  "sdl3-sys",
@@ -1491,7 +1477,7 @@ version = "0.1.0"
 dependencies = [
  "png",
  "pollster",
- "sdl3 0.23.0",
+ "sdl3",
  "serde_json",
  "sha2",
  "tempfile",
@@ -1678,9 +1664,9 @@ checksum = "2d3b331ad1ab11eb4aad69af46cdabf5a8edbd156999a502d0dc436013e75b16"
 
 [[package]]
 name = "tilewright-render-api"
-version = "0.7.3"
+version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8588a17f47a81810c60ad5dae831e29396f55aa960a414cb712b71b0c8036d56"
+checksum = "539d92d28c5ef92e68b6c447779fac2df8415f31d26334dce2820f9f888dc1f3"
 dependencies = [
  "tilewright-render-resources",
  "tilewright-scene",
@@ -1688,9 +1674,9 @@ dependencies = [
 
 [[package]]
 name = "tilewright-render-resources"
-version = "0.7.3"
+version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "85da6ea5f0c2b8ea1723763c2e0632f69cd473659637e26df136a83a45738814"
+checksum = "9e9e8d22d58036e53a30bf4990a2434862a9da3c327f835135a84f82051ef3ce"
 dependencies = [
  "sha2",
  "tilewright-scene",
@@ -1698,11 +1684,11 @@ dependencies = [
 
 [[package]]
 name = "tilewright-render-sdl3"
-version = "0.7.3"
+version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ec8dab945da9288db94a68e0e9d7d1544caeb2d23b7123b2ec14ca73ff1097fe"
+checksum = "668151371c391292400cadec4d0bddc0a4baa23d05b81d9ff0e1dfd8c19dccf5"
 dependencies = [
- "sdl3 0.22.1",
+ "sdl3",
  "tilewright-render-api",
  "tilewright-render-wgpu",
  "wgpu",
@@ -1710,9 +1696,9 @@ dependencies = [
 
 [[package]]
 name = "tilewright-render-testkit"
-version = "0.7.3"
+version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6cca4774ae5a2790f6661c26e1e62f656903f39fc98d330a9663646c0dbac137"
+checksum = "624f1ef883e71f3feada2d60efaca787ca359210a33c57ab8be04894eb53b833"
 dependencies = [
  "sha2",
  "tilewright-render-api",
@@ -1724,9 +1710,9 @@ dependencies = [
 
 [[package]]
 name = "tilewright-render-ui"
-version = "0.7.3"
+version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2c057df5bc5e1cb00e6c6524b4f238a22d35a3f1129803feda9a8584cfc56ddc"
+checksum = "4d5f27163de010290486d1508df63a8289567be02d2d06aa2544995a2d434a53"
 dependencies = [
  "parley",
  "sha2",
@@ -1737,9 +1723,9 @@ dependencies = [
 
 [[package]]
 name = "tilewright-render-wgpu"
-version = "0.7.3"
+version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "62bb77b42a8a8033ca9c5cfc5497f5b4ec50cced67e62a9be835f90b73afb69c"
+checksum = "22a92e4edab1caa35a8c4511b518bf04608cfe14b33e23543bf8f3e93ac5f179"
 dependencies = [
  "bytemuck",
  "js-sys",
@@ -1755,18 +1741,18 @@ dependencies = [
 
 [[package]]
 name = "tilewright-render-world"
-version = "0.7.3"
+version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "571844bbbc5154f105a3ab4ea99c896ad16185656e17eeb2a5ba135b537faf8c"
+checksum = "9b8bc5169608cfbc467baeccbadd73d2af572386a802bb8a7e8250211d6a6cf6"
 dependencies = [
  "tilewright-scene",
 ]
 
 [[package]]
 name = "tilewright-scene"
-version = "0.7.3"
+version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e63439af64ee849ecba68e2b710b0efa8771b833e65a44c6f9cafacb1ebc0e5b"
+checksum = "07b0e8a6665353dafdc0105206538e9a01fab0b93982b2495686f27a5824ca43"
 
 [[package]]
 name = "tilewright-source"
@@ -1781,18 +1767,18 @@ dependencies = [
 
 [[package]]
 name = "tilewright-ui"
-version = "0.1.4"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "71510e28c605e29c4747b36fe456008e98ccf1f419e291438bb8c5cb4215e5ea"
+checksum = "4b06b1ad8e10a140b2b7008ae147769eb498c3d57877d55ecb12d868922bf001"
 dependencies = [
  "unicode-segmentation",
 ]
 
 [[package]]
 name = "tilewright-ui-render"
-version = "0.1.4"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "360fec67fc0f6c442e40f2538eb5f2c26c5cd185f25ce640d3957d2f03b67f1a"
+checksum = "5776edd91f5cb8aa928c0e9449fecc3758cd30f810206d7e074b02a9ccbd4824"
 dependencies = [
  "tilewright-render-api",
  "tilewright-render-resources",
