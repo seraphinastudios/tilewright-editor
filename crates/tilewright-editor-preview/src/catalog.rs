@@ -39,6 +39,10 @@ pub struct EditingCapabilities {
     /// Optional `editing.area`: where edits may be made. Absent, the
     /// catalog's `view.bounds` alone.
     pub area: EditArea,
+    /// Optional `editing.road_styles`: named road styles that a
+    /// `draw_road` edit records by name, keyed by name. Absent, there are
+    /// none.
+    pub road_styles: BTreeMap<String, RoadStyle>,
 }
 
 /// Where a catalog lets edits be made (`editing.area`). The active view is
@@ -119,6 +123,71 @@ pub const MAXIMUM_STAMP_MEMBERS: usize = 64;
 /// either axis and either way: the engine's bound for `place_objects`
 /// (ADR 0009). A quarter turn or a mirror keeps an offset inside it.
 pub const MAXIMUM_STAMP_MEMBER_OFFSET: i64 = 4_095;
+
+/// Most road styles one catalog may name.
+pub const MAXIMUM_ROAD_STYLES: usize = 32;
+/// Most bytes of a road style name.
+pub const MAXIMUM_ROAD_STYLE_NAME_BYTES: usize = 64;
+/// The largest road style radius: the engine's corridor radius bound (the
+/// brush's own, 8; `tilewright_editor_ui::corridor::MAXIMUM_RADIUS`).
+pub const MAXIMUM_ROAD_RADIUS: u16 = 8;
+/// The widest bank band of a road style, in tiles beyond the centre.
+pub const MAXIMUM_ROAD_BANK_WIDTH: u16 = 4;
+/// The deepest carve of a road style: the whole span of heights a catalog
+/// may grant, from `-MAXIMUM_HEIGHT` to `MAXIMUM_HEIGHT`.
+pub const MAXIMUM_ROAD_CARVE_DEPTH: i32 = 2 * MAXIMUM_HEIGHT;
+
+/// What a road style paints a band with: one terrain value, or a scatter
+/// palette of `editing.palettes` drawn per cell from the road's seed.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum RoadPaint {
+    /// `{"value": proto}`: a value `editing.terrain` grants on the
+    /// style's grid.
+    Value(String),
+    /// `{"palette": name}`: an `editing.palettes` entry on the style's
+    /// grid, named, as a scatter step names it.
+    Palette(String),
+}
+
+/// A road style's optional bank: a band `width` tiles wide on both sides
+/// of the centre.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RoadBank {
+    pub paint: RoadPaint,
+    /// From 1 to [`MAXIMUM_ROAD_BANK_WIDTH`].
+    pub width: u16,
+}
+
+/// What a road style does to the heights of its centre.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum RoadHeights {
+    /// `"none"`, or the member left out: heights are not touched.
+    #[default]
+    None,
+    /// `"grade"`: an even slope between the heights recorded at
+    /// consecutive points.
+    Grade,
+    /// `{"carve": depth}`: the grade lowered by `depth`, only where that
+    /// is below the ground; never raised. From 1 to
+    /// [`MAXIMUM_ROAD_CARVE_DEPTH`].
+    Carve(i32),
+}
+
+/// One `editing.road_styles` entry (`decisions/0019-draw-road.md`): what a
+/// `draw_road` edit paints on ground grid `grid` and does to the heights.
+/// Every value is granted on `grid`, every palette is one of the catalog's
+/// on `grid`, and a style with heights needs `editing.heights`, so a style
+/// the catalog loads can always be drawn in the view.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RoadStyle {
+    pub grid: String,
+    pub center: RoadPaint,
+    /// The default corridor radius around the line, 0 to
+    /// [`MAXIMUM_ROAD_RADIUS`]; a road may record another.
+    pub radius: u16,
+    pub bank: Option<RoadBank>,
+    pub heights: RoadHeights,
+}
 
 /// One `editing.stamps` entry: objects placed together, each a prototype
 /// `editing.objects` grants at an offset from the tile the stamp is put
@@ -747,7 +816,14 @@ fn editing_specs(
         e,
         &["movable_uids", "terrain", "fields"],
         &[
-            "objects", "zones", "anchors", "palettes", "heights", "stamps", "area",
+            "objects",
+            "zones",
+            "anchors",
+            "palettes",
+            "heights",
+            "stamps",
+            "area",
+            "road_styles",
         ],
     )?;
     let mut editing = EditingCapabilities::default();
@@ -830,6 +906,9 @@ fn editing_specs(
     }
     if let Some(stamps) = e.get("stamps") {
         editing.stamps = stamp_specs(stamps, &editing.objects)?;
+    }
+    if let Some(styles) = e.get("road_styles") {
+        editing.road_styles = road_style_specs(styles, &editing)?;
     }
     Ok(editing)
 }
@@ -963,6 +1042,163 @@ fn stamp_specs(
         stamps.insert(name, Stamp { objects: members });
     }
     Ok(stamps)
+}
+
+/// `editing.road_styles`: `[{name, grid, center, radius, bank?,
+/// heights?}]`. `center` is `{value}` or `{palette}`; `bank` is `{value,
+/// width}` or `{palette, width}`; `heights` is `"none"`, `"grade"` or
+/// `{carve}`. Every value must be granted on the style's grid, every
+/// palette must be an `editing.palettes` entry on it, and `"grade"` or a
+/// carve needs `editing.heights`. Any other member, `walls` among them
+/// (reserved for wall pieces, which a later editor adds), refuses the
+/// whole catalog, as every unknown member does.
+fn road_style_specs(
+    value: &Value,
+    editing: &EditingCapabilities,
+) -> Result<BTreeMap<String, RoadStyle>, PreviewError> {
+    let list = array(value)?;
+    if list.len() > MAXIMUM_ROAD_STYLES {
+        return Err(failure("too many road styles"));
+    }
+    let mut styles = BTreeMap::new();
+    for (index, s) in list.iter().enumerate() {
+        // As for palettes: named by its place in the list until its name is
+        // known to be a short identifier, then by its name.
+        let place = |error: PreviewError| failure(format!("road style {}: {}", index + 1, error.0));
+        closed_optional(
+            s,
+            &["name", "grid", "center", "radius"],
+            &["bank", "heights"],
+        )
+        .map_err(place)?;
+        let name = identifier(member(s, "name").map_err(place)?).map_err(place)?;
+        if name.len() > MAXIMUM_ROAD_STYLE_NAME_BYTES {
+            return Err(place(failure("road style name too long")));
+        }
+        let named = |error: PreviewError| failure(format!("road style {name}: {}", error.0));
+        let grid = identifier(member(s, "grid").map_err(named)?).map_err(named)?;
+        let granted = editing
+            .terrain
+            .get(&grid)
+            .ok_or_else(|| named(failure("road style grid has no terrain capability")))?;
+        let center = road_paint(
+            member(s, "center").map_err(named)?,
+            &[],
+            &grid,
+            granted,
+            editing,
+        )
+        .map_err(|error| named(failure(format!("center: {}", error.0))))?;
+        let radius = integer(member(s, "radius").map_err(named)?)
+            .ok()
+            .and_then(|radius| u16::try_from(radius).ok())
+            .filter(|radius| *radius <= MAXIMUM_ROAD_RADIUS)
+            .ok_or_else(|| named(failure("road style radius must be an integer from 0 to 8")))?;
+        let bank = match s.get("bank") {
+            None => None,
+            Some(bank) => Some(
+                road_bank(bank, &grid, granted, editing)
+                    .map_err(|error| named(failure(format!("bank: {}", error.0))))?,
+            ),
+        };
+        let heights = match s.get("heights") {
+            None => RoadHeights::None,
+            Some(heights) => road_heights(heights).map_err(named)?,
+        };
+        if heights != RoadHeights::None && editing.heights.is_none() {
+            return Err(named(failure(
+                "road style heights need the editing.heights grant",
+            )));
+        }
+        if styles.contains_key(&name) {
+            return Err(named(failure("duplicate road style name")));
+        }
+        styles.insert(
+            name,
+            RoadStyle {
+                grid,
+                center,
+                radius,
+                bank,
+                heights,
+            },
+        );
+    }
+    Ok(styles)
+}
+
+/// A road style's `center`, or a bank without its `width` (`extra`):
+/// exactly one of `value` and `palette`.
+fn road_paint(
+    value: &Value,
+    extra: &[&str],
+    grid: &str,
+    granted: &BTreeSet<String>,
+    editing: &EditingCapabilities,
+) -> Result<RoadPaint, PreviewError> {
+    let object = value
+        .as_object()
+        .ok_or_else(|| failure("expected object"))?;
+    let has = |key: &str| object.iter().any(|member| member.key == key);
+    if has("value") {
+        closed_optional(value, &["value"], extra)?;
+        let proto = identifier(member(value, "value")?)?;
+        if !granted.contains(&proto) {
+            return Err(failure("road style value is not granted on its grid"));
+        }
+        return Ok(RoadPaint::Value(proto));
+    }
+    closed_optional(value, &["palette"], extra)?;
+    let palette = identifier(member(value, "palette")?)?;
+    if editing
+        .palettes
+        .get(&palette)
+        .is_none_or(|found| found.grid != grid)
+    {
+        return Err(failure(
+            "road style palette is not an editing.palettes entry on its grid",
+        ));
+    }
+    Ok(RoadPaint::Palette(palette))
+}
+
+/// A road style's `bank`: `{value, width}` or `{palette, width}`.
+fn road_bank(
+    value: &Value,
+    grid: &str,
+    granted: &BTreeSet<String>,
+    editing: &EditingCapabilities,
+) -> Result<RoadBank, PreviewError> {
+    let paint = road_paint(value, &["width"], grid, granted, editing)?;
+    let width = integer(member(value, "width")?)
+        .ok()
+        .and_then(|width| u16::try_from(width).ok())
+        .filter(|width| (1..=MAXIMUM_ROAD_BANK_WIDTH).contains(width))
+        .ok_or_else(|| failure("bank width must be an integer from 1 to 4"))?;
+    Ok(RoadBank { paint, width })
+}
+
+/// A road style's `heights`: `"none"`, `"grade"` or `{carve: depth}`.
+fn road_heights(value: &Value) -> Result<RoadHeights, PreviewError> {
+    match value.as_str() {
+        Some("none") => return Ok(RoadHeights::None),
+        Some("grade") => return Ok(RoadHeights::Grade),
+        Some(_) => {
+            return Err(failure(
+                "road style heights must be \"none\", \"grade\" or {\"carve\": depth}",
+            ));
+        }
+        None => {}
+    }
+    closed(value, &["carve"]).map_err(|_| {
+        failure("road style heights must be \"none\", \"grade\" or {\"carve\": depth}")
+    })?;
+    let depth = integer(member(value, "carve")?)
+        .ok()
+        .and_then(|depth| i32::try_from(depth).ok())
+        .filter(|depth| (1..=MAXIMUM_ROAD_CARVE_DEPTH).contains(depth))
+        .ok_or_else(|| failure("road style carve depth must be an integer from 1 to 2048"))?;
+    Ok(RoadHeights::Carve(depth))
 }
 
 /// A stamp object's `offset`: exactly two integers, each within

@@ -4,13 +4,15 @@
 //! `catalog`: the editor catalog's prototypes and the terrain and zone
 //! palettes, optionally filtered as the desktop Place palette filters, and
 //! the scatter palettes (`editing.palettes`) when the catalog has any, and
-//! the granted height range (`editing.heights`) when it has one, and the
+//! the granted height range (`editing.heights`) when it has one, the
 //! grids it grants erasing on (`editing.terrain[].erase`) when there are
-//! any.
+//! any, and the road styles (`editing.road_styles`) when it has any.
 use crate::limits::{MAXIMUM_FIELDS, MAXIMUM_PROTOTYPES, MAXIMUM_TERRAIN_CHOICES, MAXIMUM_ZONES};
 use crate::node::{Bounded, Map, Node, Pager};
 use crate::world::Observed;
-use tilewright_editor_preview::{MAXIMUM_PALETTE_ENTRIES, MAXIMUM_PALETTES};
+use tilewright_editor_preview::{
+    MAXIMUM_PALETTE_ENTRIES, MAXIMUM_PALETTES, MAXIMUM_ROAD_STYLES, RoadHeights, RoadPaint,
+};
 use tilewright_editor_ui::{
     tools::{TerrainName, palette_matches, terrain_name},
     zones,
@@ -119,6 +121,12 @@ pub fn report_paged(observed: &Observed, filter: Option<&str>, pager: &dyn Pager
             },
         );
     let report = palettes(report, editing, &keep, pager);
+    road_styles(grants(report, editing), editing, &keep)
+}
+
+/// The granted height range and the grids erasing is granted on, each
+/// only in a catalog that grants it.
+fn grants(report: Map, editing: &tilewright_editor_preview::EditingCapabilities) -> Map {
     // Only a catalog with the grant has the member, so every report of
     // another catalog is unchanged.
     let report = match editing.heights {
@@ -189,6 +197,55 @@ fn palettes(
                             .into()
                     },
                 )
+                .into()
+        },
+    )
+}
+
+/// `road_styles`, the catalog's `editing.road_styles` kept by name, each
+/// as the catalog writes it: `center` and `bank` with `value` or
+/// `palette`, and `heights` as `"none"`, `"grade"` or `{"carve": depth}`.
+/// A catalog holds at most [`MAXIMUM_ROAD_STYLES`], so the list is never
+/// cut. Only a catalog with styles has the member, so every report of
+/// another catalog is unchanged.
+fn road_styles(
+    report: Map,
+    editing: &tilewright_editor_preview::EditingCapabilities,
+    keep: &dyn Fn(&str) -> bool,
+) -> Map {
+    if editing.road_styles.is_empty() {
+        return report;
+    }
+    let paint = |map: Map, paint: &RoadPaint| match paint {
+        RoadPaint::Value(value) => map.text("value", value),
+        RoadPaint::Palette(palette) => map.text("palette", palette),
+    };
+    report.bounded(
+        "road_styles",
+        editing.road_styles.iter().filter(|(name, _)| keep(name)),
+        MAXIMUM_ROAD_STYLES,
+        |(name, style)| {
+            let heights = match style.heights {
+                RoadHeights::None => Node::Text("none".into()),
+                RoadHeights::Grade => Node::Text("grade".into()),
+                RoadHeights::Carve(depth) => {
+                    Map::new().with("carve", Node::Integer(depth.into())).into()
+                }
+            };
+            Map::new()
+                .text("name", name)
+                .text("grid", &style.grid)
+                .with("center", paint(Map::new(), &style.center))
+                .with("radius", style.radius)
+                .with(
+                    "bank",
+                    style.bank.as_ref().map_or(Node::Null, |bank| {
+                        paint(Map::new(), &bank.paint)
+                            .with("width", bank.width)
+                            .into()
+                    }),
+                )
+                .with("heights", heights)
                 .into()
         },
     )

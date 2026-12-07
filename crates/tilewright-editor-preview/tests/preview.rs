@@ -5,8 +5,8 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{fmt::Write, fs, path::Path};
 use tilewright_editor_preview::{
-    AnchorGrant, HeightGrant, MAXIMUM_HEIGHT, ObjectGrant, Palette, PreviewLimits, SelectionKey,
-    ZoneGrant, loader, prepare, render_scene,
+    AnchorGrant, HeightGrant, MAXIMUM_HEIGHT, ObjectGrant, Palette, PreviewLimits, RoadBank,
+    RoadHeights, RoadPaint, RoadStyle, SelectionKey, ZoneGrant, loader, prepare, render_scene,
 };
 use tilewright_render_api::{BackendPreference, TargetDescriptor, TargetKind};
 use tilewright_render_resources::ResourceRequest;
@@ -1774,4 +1774,191 @@ fn an_optional_erase_flag_per_terrain_grant_parses_strictly() {
         {"grid": "floor", "values": ["marker"]},
     ]);
     assert!(load_catalog(dir.path(), &root, &world, &c).is_err());
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn optional_road_styles_parse_strictly_and_need_their_grants() {
+    let (dir, root, world, mut original) = fixture(false, false);
+    original["editing"]["terrain"] = json!([{"grid": "floor", "values": ["grass", "marker"]}]);
+    original["editing"]["palettes"] = json!([{"name": "meadow", "grid": "floor",
+        "entries": [{"value": "grass", "weight": 3}, {"value": "marker", "weight": 1}]}]);
+    original["editing"]["heights"] = json!({"min": -8, "max": 8});
+    let (absent, _) = load_catalog(dir.path(), &root, &world, &original).unwrap();
+    assert!(absent.editing().road_styles.is_empty());
+    let mut granted = original.clone();
+    granted["editing"]["road_styles"] = json!([
+        {"name": "river", "grid": "floor", "center": {"value": "marker"}, "radius": 2,
+            "bank": {"palette": "meadow", "width": 4}, "heights": {"carve": 3}},
+        {"name": "cobble_road", "grid": "floor", "center": {"palette": "meadow"}, "radius": 0,
+            "heights": "grade"},
+        {"name": "path", "grid": "floor", "center": {"value": "grass"}, "radius": 8,
+            "bank": {"value": "marker", "width": 1}, "heights": "none"},
+        {"name": "lane", "grid": "floor", "center": {"value": "grass"}, "radius": 1},
+    ]);
+    let (catalog, _) = load_catalog(dir.path(), &root, &world, &granted).unwrap();
+    let styles = &catalog.editing().road_styles;
+    assert_eq!(
+        styles.keys().collect::<Vec<_>>(),
+        ["cobble_road", "lane", "path", "river"]
+    );
+    assert_eq!(
+        styles["river"],
+        RoadStyle {
+            grid: "floor".into(),
+            center: RoadPaint::Value("marker".into()),
+            radius: 2,
+            bank: Some(RoadBank {
+                paint: RoadPaint::Palette("meadow".into()),
+                width: 4,
+            }),
+            heights: RoadHeights::Carve(3),
+        }
+    );
+    assert_eq!(styles["cobble_road"].heights, RoadHeights::Grade);
+    assert_eq!(styles["path"].heights, RoadHeights::None);
+    assert_eq!(styles["lane"].heights, RoadHeights::None);
+    assert_eq!(styles["lane"].bank, None);
+    // Every other capability is what the catalog without styles grants.
+    assert_eq!(catalog.editing().terrain, absent.editing().terrain);
+    assert_eq!(catalog.editing().palettes, absent.editing().palettes);
+    // An empty list names no style.
+    let mut empty = original.clone();
+    empty["editing"]["road_styles"] = json!([]);
+    let (catalog, _) = load_catalog(dir.path(), &root, &world, &empty).unwrap();
+    assert!(catalog.editing().road_styles.is_empty());
+
+    let style = |changes: Value| {
+        let mut style =
+            json!({"name": "road", "grid": "floor", "center": {"value": "grass"}, "radius": 1});
+        for (key, value) in changes.as_object().unwrap() {
+            style[key] = value.clone();
+        }
+        style
+    };
+    let many = Value::Array(
+        (0..33)
+            .map(|index| style(json!({"name": format!("r{index}")})))
+            .collect(),
+    );
+    for (case, (styles, expected)) in [
+        (json!({}), "expected array"),
+        (many, "too many road styles"),
+        (
+            json!([style(json!({"walls": {"pieces": {}}}))]),
+            "road style 1: unknown or missing catalog key",
+        ),
+        (
+            json!([{"name": "road", "grid": "floor", "center": {"value": "grass"}}]),
+            "road style 1: unknown or missing catalog key",
+        ),
+        (json!([style(json!({"name": "Road"}))]), "road style 1: invalid identifier"),
+        (
+            json!([style(json!({"name": "r".repeat(65)}))]),
+            "road style 1: road style name too long",
+        ),
+        (
+            json!([style(json!({})), style(json!({}))]),
+            "road style road: duplicate road style name",
+        ),
+        (
+            json!([style(json!({"grid": "edge"}))]),
+            "road style road: road style grid has no terrain capability",
+        ),
+        (
+            json!([style(json!({"center": {"value": "nothing"}}))]),
+            "road style road: center: road style value is not granted on its grid",
+        ),
+        (
+            json!([style(json!({"center": {"palette": "gone"}}))]),
+            "road style road: center: road style palette is not an editing.palettes entry on its grid",
+        ),
+        (
+            json!([style(json!({"center": {"value": "grass", "palette": "meadow"}}))]),
+            "road style road: center: unknown or missing catalog key",
+        ),
+        (
+            json!([style(json!({"center": {}}))]),
+            "road style road: center: unknown or missing catalog key",
+        ),
+        (
+            json!([style(json!({"center": "grass"}))]),
+            "road style road: center: expected object",
+        ),
+        (
+            json!([style(json!({"radius": 9}))]),
+            "road style road: road style radius must be an integer from 0 to 8",
+        ),
+        (
+            json!([style(json!({"radius": -1}))]),
+            "road style road: road style radius must be an integer from 0 to 8",
+        ),
+        (
+            json!([style(json!({"bank": {"value": "marker"}}))]),
+            "road style road: bank: missing width",
+        ),
+        (
+            json!([style(json!({"bank": {"value": "marker", "width": 0}}))]),
+            "road style road: bank: bank width must be an integer from 1 to 4",
+        ),
+        (
+            json!([style(json!({"bank": {"value": "marker", "width": 5}}))]),
+            "road style road: bank: bank width must be an integer from 1 to 4",
+        ),
+        (
+            json!([style(json!({"bank": {"palette": "meadow", "width": 1, "seed": 2}}))]),
+            "road style road: bank: unknown or missing catalog key",
+        ),
+        (
+            json!([style(json!({"heights": "flatten"}))]),
+            "road style road: road style heights must be",
+        ),
+        (
+            json!([style(json!({"heights": {"carve": 0}}))]),
+            "road style road: road style carve depth must be an integer from 1 to 2048",
+        ),
+        (
+            json!([style(json!({"heights": {"carve": 2049}}))]),
+            "road style road: road style carve depth must be an integer from 1 to 2048",
+        ),
+        (
+            json!([style(json!({"heights": {"carve": 1, "grade": true}}))]),
+            "road style road: road style heights must be",
+        ),
+        (
+            json!([style(json!({"heights": null}))]),
+            "road style road: road style heights must be",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut c = original.clone();
+        c["editing"]["road_styles"] = styles;
+        let Err(error) = load_catalog(dir.path(), &root, &world, &c) else {
+            panic!("case {case} loaded");
+        };
+        assert!(error.contains(expected), "case {case}: {error}");
+    }
+    // Heights need the heights grant; a style without heights does not.
+    let mut ungraded = original.clone();
+    ungraded["editing"]
+        .as_object_mut()
+        .unwrap()
+        .remove("heights");
+    ungraded["editing"]["road_styles"] = json!([style(json!({"heights": "grade"}))]);
+    let Err(error) = load_catalog(dir.path(), &root, &world, &ungraded) else {
+        panic!("a graded style loaded without the heights grant");
+    };
+    assert!(
+        error.contains("road style road: road style heights need the editing.heights grant"),
+        "{error}"
+    );
+    ungraded["editing"]["road_styles"] = json!([style(json!({"heights": "none"}))]);
+    assert!(load_catalog(dir.path(), &root, &world, &ungraded).is_ok());
+    // A palette of another grid is not the style's.
+    let mut other = original;
+    other["editing"]["road_styles"] = json!([style(json!({"grid": "floor",
+        "center": {"palette": "elsewhere"}}))]);
+    assert!(load_catalog(dir.path(), &root, &world, &other).is_err());
 }

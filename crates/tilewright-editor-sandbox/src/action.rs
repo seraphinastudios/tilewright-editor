@@ -3,8 +3,9 @@
 
 //! The typed JSON form of the edit [`Action`]s: an object with a `kind`
 //! and exactly the members of that kind, each always present (`null` for
-//! an absent option), except a height edit's `walkable`, a ramp's
-//! `check_walkable` and a stroke's or fill's `by_terrain`, which are
+//! an absent option), except a height edit's `walkable`, a ramp's or a
+//! road's `check_walkable` and a stroke's, fill's or road's `by_terrain`,
+//! which are
 //! written only as `true` and left out for `false` (so steps recorded
 //! before each member existed keep their form, and each kind has one
 //! form). Revisions are 64 lowercase hexadecimal digits;
@@ -96,6 +97,11 @@ pub mod limits {
         tilewright_editor_ui::remove_objects::MAXIMUM_REMOVED_OBJECTS;
     /// Most prototypes in a `remove_objects` filter: the engine's own bound.
     pub const FILTER_PROTOS: usize = tilewright_editor_ui::remove_objects::MAXIMUM_FILTER_PROTOS;
+    /// Most points of a `draw_road`: the engine's own bound.
+    pub const ROAD_POINTS: usize = tilewright_editor_ui::draw_road::MAXIMUM_ROAD_POINTS;
+    /// The largest height a `draw_road` records at a point, either way:
+    /// the engine's own bound.
+    pub const ROAD_HEIGHT: i32 = tilewright_editor_ui::draw_road::MAXIMUM_ROAD_HEIGHT;
     /// The only smooth `kernel` version: the engine's own.
     pub const SMOOTH_KERNEL: u32 = tilewright_editor_ui::sculpt::SMOOTH_KERNEL;
     /// Most bytes of a field value, encoded, and its deepest nesting: the
@@ -295,6 +301,38 @@ pub fn encode_action(action: &Action) -> Result<Value, ActionError> {
                 "radius": radius, "drop": drop.name(), "top": top_height, "bottom": bottom_height,
                 "expected": hex(expected)})
         }
+        Action::DrawRoad {
+            plane,
+            layer,
+            points,
+            heights,
+            style,
+            radius,
+            seed,
+            check_walkable,
+            by_terrain,
+            expected,
+        } => {
+            // In the decoder's order: the points, the heights, the style,
+            // the radius; the plane comes first there, and the coordinates
+            // are checked as the points are written.
+            let plane = text(plane)?;
+            let points = encode_points(points)?;
+            let heights = encode_road_heights(heights.as_deref(), points.len())?;
+            let style = text(style)?;
+            let radius = match radius {
+                Some(radius) => Value::from(road_radius(i64::from(*radius))?),
+                None => Value::Null,
+            };
+            let value = json!({"kind": "draw_road", "plane": plane, "layer": layer,
+                "points": points, "heights": heights, "style": style, "radius": radius,
+                "seed": seed, "expected": hex(expected)});
+            true_member(
+                true_member(value, "check_walkable", *check_walkable),
+                "by_terrain",
+                *by_terrain,
+            )
+        }
         Action::PaintZones {
             plane,
             layer,
@@ -450,6 +488,9 @@ pub fn decode_action(value: &jsonc::Value) -> Result<Action, ActionError> {
         "cliff_heights" => &[
             "plane", "layer", "from", "to", "radius", "drop", "top", "bottom",
         ],
+        "draw_road" => &[
+            "plane", "layer", "points", "heights", "style", "radius", "seed",
+        ],
         "paint_zones" => &["plane", "layer", "cells", "zone"],
         "remove" => &["uid"],
         "remove_objects" => &["plane", "layer", "cells", "protos"],
@@ -464,32 +505,34 @@ pub fn decode_action(value: &jsonc::Value) -> Result<Action, ActionError> {
         "set_portal" => &["uid", "target"],
         _ => return Err(invalid("unknown action kind")),
     };
-    // A height edit may also hold `walkable`, a ramp `check_walkable`,
-    // and a stroke or a fill `by_terrain`, each only as `true`.
-    let optional_member = match kind {
-        "adjust_heights" | "flatten_heights" | "smooth_heights" => Some("walkable"),
-        "ramp_heights" => Some("check_walkable"),
-        "paint_stroke" | "fill_terrain" => Some("by_terrain"),
-        _ => None,
-    }
-    .filter(|name| value.get(name).is_some());
-    let common: &[&str] = match optional_member {
-        Some("walkable") => &["kind", "expected", "walkable"],
-        Some("check_walkable") => &["kind", "expected", "check_walkable"],
-        Some(_) => &["kind", "expected", "by_terrain"],
-        None => &["kind", "expected"],
+    // A height edit may also hold `walkable`, a ramp `check_walkable`, a
+    // stroke or a fill `by_terrain`, and a road both `check_walkable` and
+    // `by_terrain`, each only as `true`.
+    let optional_members: &[&str] = match kind {
+        "adjust_heights" | "flatten_heights" | "smooth_heights" => &["walkable"],
+        "ramp_heights" => &["check_walkable"],
+        "paint_stroke" | "fill_terrain" => &["by_terrain"],
+        "draw_road" => &["check_walkable", "by_terrain"],
+        _ => &[],
     };
-    let fields = Fields::of(value, members, common)?;
-    if let Some(name) = optional_member
-        && !matches!(fields.get(name), jsonc::Value::Bool { value: true, .. })
-    {
-        return Err(invalid(format!(
-            "action member {name} is written only as true: leave it out for false"
-        )));
+    let present: Vec<&str> = optional_members
+        .iter()
+        .copied()
+        .filter(|name| value.get(name).is_some())
+        .collect();
+    let mut common = vec!["kind", "expected"];
+    common.extend(&present);
+    let fields = Fields::of(value, members, &common)?;
+    for name in &present {
+        if !matches!(fields.get(name), jsonc::Value::Bool { value: true, .. }) {
+            return Err(invalid(format!(
+                "action member {name} is written only as true: leave it out for false"
+            )));
+        }
     }
-    let walkable = optional_member == Some("walkable");
-    let check_walkable = optional_member == Some("check_walkable");
-    let by_terrain = optional_member == Some("by_terrain");
+    let walkable = present.contains(&"walkable");
+    let check_walkable = present.contains(&"check_walkable");
+    let by_terrain = present.contains(&"by_terrain");
     let expected = fields.revision("expected")?;
     let action = match kind {
         "move" => Action::Move {
@@ -613,6 +656,33 @@ pub fn decode_action(value: &jsonc::Value) -> Result<Action, ActionError> {
                 drop,
                 top,
                 bottom,
+                expected,
+            }
+        }
+        "draw_road" => {
+            let plane = fields.text("plane")?;
+            let layer = fields.layer("layer")?;
+            let points = fields.points("points")?;
+            let heights = fields.road_heights("heights", points.len())?;
+            let style = fields.text("style")?;
+            let radius = match fields.get("radius") {
+                jsonc::Value::Null { .. } => None,
+                _ => Some(road_radius(fields.integer("radius")?)?),
+            };
+            let seed = match fields.get("seed") {
+                jsonc::Value::Null { .. } => None,
+                _ => Some(fields.seed("seed")?),
+            };
+            Action::DrawRoad {
+                plane,
+                layer,
+                points,
+                heights,
+                style,
+                radius,
+                seed,
+                check_walkable,
+                by_terrain,
                 expected,
             }
         }
@@ -867,6 +937,49 @@ impl<'v> Fields<'v> {
         filter_order(&protos)?;
         Ok(Some(protos))
     }
+    /// A road's points: 2 to [`limits::ROAD_POINTS`] cells within the
+    /// World integer range, no cell twice in a row, consecutive cells at
+    /// most [`limits::RAMP_STEPS`] apart along x and along y, the engine's
+    /// rule.
+    fn points(&self, key: &str) -> Result<Vec<[i64; 2]>, ActionError> {
+        let items = self
+            .get(key)
+            .as_array()
+            .ok_or_else(|| invalid(format!("action member {key} is an array of cells")))?;
+        if items.len() > limits::ROAD_POINTS {
+            return Err(budget("a road has too many points"));
+        }
+        let points = items.iter().map(cell).collect::<Result<Vec<_>, _>>()?;
+        road_points(&points)?;
+        Ok(points)
+    }
+    /// A road's heights: `null`, or one integer per point, each at most
+    /// [`limits::ROAD_HEIGHT`] either way, the engine's rule. Whether the
+    /// style needs them, and the catalog's range holds them, is the
+    /// engine's question.
+    fn road_heights(&self, key: &str, points: usize) -> Result<Option<Vec<i32>>, ActionError> {
+        let value = self.get(key);
+        if matches!(value, jsonc::Value::Null { .. }) {
+            return Ok(None);
+        }
+        let items = value.as_array().ok_or_else(|| {
+            invalid(format!(
+                "action member {key} is an array of integers or null"
+            ))
+        })?;
+        if items.len() != points {
+            return Err(invalid("a road records one height per point"));
+        }
+        items
+            .iter()
+            .map(|item| {
+                item.as_i64()
+                    .ok_or_else(|| invalid("a road height is an integer from -1024 to 1024"))
+                    .and_then(road_height)
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map(Some)
+    }
     fn cells(&self, key: &str) -> Result<Vec<[i64; 2]>, ActionError> {
         let items = self
             .get(key)
@@ -1026,6 +1139,76 @@ fn cliff_order(top: i32, bottom: i32) -> Result<(), ActionError> {
         )));
     }
     Ok(())
+}
+/// A road's `radius` when it records one: an integer from 0 to
+/// [`limits::RAMP_RADIUS`], the engine's rule.
+fn road_radius(radius: i64) -> Result<u16, ActionError> {
+    u16::try_from(radius)
+        .ok()
+        .filter(|radius| tilewright_editor_ui::corridor::check_radius(*radius).is_ok())
+        .ok_or_else(|| {
+            invalid(format!(
+                "a road radius is null or an integer from 0 to {}",
+                limits::RAMP_RADIUS
+            ))
+        })
+}
+/// A road's height at a point: an integer at most [`limits::ROAD_HEIGHT`]
+/// either way, the engine's rule.
+fn road_height(height: i64) -> Result<i32, ActionError> {
+    i32::try_from(height)
+        .ok()
+        .filter(|height| height.unsigned_abs() <= limits::ROAD_HEIGHT.unsigned_abs())
+        .ok_or_else(|| invalid("a road height is an integer from -1024 to 1024"))
+}
+/// The engine's rule for a road's points (part of
+/// [`tilewright_editor_ui::draw_road::check`]): at least two (more than
+/// [`limits::ROAD_POINTS`] is over a bound, checked first), no cell twice
+/// in a row, consecutive cells at most [`limits::RAMP_STEPS`] apart.
+fn road_points(points: &[[i64; 2]]) -> Result<(), ActionError> {
+    if points.len() > limits::ROAD_POINTS {
+        return Err(budget("a road has too many points"));
+    }
+    if points.len() < 2 {
+        return Err(invalid("a road has at least two points"));
+    }
+    for pair in points.windows(2) {
+        if pair[0] == pair[1] {
+            return Err(invalid("a road never has the same point twice in a row"));
+        }
+        if tilewright_editor_ui::corridor::steps(pair[0], pair[1]) > u128::from(limits::RAMP_STEPS)
+        {
+            return Err(invalid(format!(
+                "a road's consecutive points are at most {} cells apart along x and along y",
+                limits::RAMP_STEPS
+            )));
+        }
+    }
+    Ok(())
+}
+/// A road's points as written: [`road_points`]'s rule, each coordinate
+/// within the World integer range.
+fn encode_points(points: &[[i64; 2]]) -> Result<Vec<Value>, ActionError> {
+    road_points(points)?;
+    points
+        .iter()
+        .map(|&[x, y]| Ok(json!([integer(x)?, integer(y)?])))
+        .collect()
+}
+/// A road's heights as written: `null`, or one per point (`points` of
+/// them), each within [`limits::ROAD_HEIGHT`].
+fn encode_road_heights(heights: Option<&[i32]>, points: usize) -> Result<Value, ActionError> {
+    let Some(heights) = heights else {
+        return Ok(Value::Null);
+    };
+    if heights.len() != points {
+        return Err(invalid("a road records one height per point"));
+    }
+    heights
+        .iter()
+        .map(|&height| road_height(i64::from(height)).map(Value::from))
+        .collect::<Result<Vec<_>, _>>()
+        .map(Value::Array)
 }
 /// A smooth's kernel version: [`limits::SMOOTH_KERNEL`], the only one this
 /// editor knows. Another version is a rule this editor cannot apply or

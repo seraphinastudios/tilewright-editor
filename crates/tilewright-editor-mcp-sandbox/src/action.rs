@@ -12,7 +12,7 @@ use tilewright_jsonc::Value;
 
 /// Every action kind and its members besides `kind` and `expected`, in
 /// the decoder's order. Each member's schema is [`member`]'s.
-pub const KINDS: [(&str, &[&str]); 24] = [
+pub const KINDS: [(&str, &[&str]); 25] = [
     ("move", &["uid", "x", "y"]),
     ("set_field", &["uid", "field", "value"]),
     ("paint", &["plane", "layer", "grid", "x", "y", "proto"]),
@@ -49,6 +49,12 @@ pub const KINDS: [(&str, &[&str]); 24] = [
             "plane", "layer", "from", "to", "radius", "drop", "top", "bottom",
         ],
     ),
+    (
+        "draw_road",
+        &[
+            "plane", "layer", "points", "heights", "style", "radius", "seed",
+        ],
+    ),
     ("paint_zones", &["plane", "layer", "cells", "zone"]),
     ("remove", &["uid"]),
     ("remove_objects", &["plane", "layer", "cells", "protos"]),
@@ -72,15 +78,21 @@ pub const WALKABLE_KINDS: [&str; 3] = ["adjust_heights", "flatten_heights", "smo
 const WALKABLE: &str = r#"{"type":"boolean","default":false,"description":"Keep the edit walkable: after the action's own rule, each changed cell is clamped so that every side step it makes with the tiles around it, within the catalog's active view, is at most the World profile's movement.max_step either way (the overview tool reports movement). A cell is clamped into [h(u) - max_step * d, h(u) + max_step * d] for every tile u the edit leaves at its height, d the number of side steps from it to u through cells the edit changes, kept in the granted range, and kept between its height before and the action's new height (an edit is reduced, never reversed); a cell that cannot meet every bound (first those at a cliff's edge), or still steps more than max_step to a changed neighbour, is held at its height, and the bounds are worked out again. Cells the clamp leaves at their height are left out. Refused when the profile has no movement. Omit it, or false, for the rule alone."}"#;
 
 /// The action kinds that may also hold `check_walkable`, which is
-/// optional: the ramp.
-pub const CHECK_WALKABLE_KINDS: [&str; 1] = ["ramp_heights"];
+/// optional: the ramp and the road.
+pub const CHECK_WALKABLE_KINDS: [&str; 2] = ["ramp_heights", "draw_road"];
 
 /// The schema of a ramp's optional `check_walkable`.
 const CHECK_WALKABLE: &str = r#"{"type":"boolean","default":false,"description":"Check that the ramp can be walked: every side edge between two of the ramp's cells must rise at most the World profile's movement.max_step (the overview tool reports movement), or the whole ramp is refused with target.unsupported, naming the steepest edge, its rise and how far apart the ends would need to be. The heights are never changed to pass: there is no clamp. Edges from a ramp cell to a tile outside the ramp (its side walls) are not checked. Also refused when the ramp's tiles are not joined through side neighbours, which is the case for radius 0 on a line that is not straight along x or y (it steps diagonally at least once, and a side step cannot cross such a hop, so the rise across it cannot be checked): use a radius of at least 1. Refused when the profile has no movement. Omit it, or false, for the rule alone."}"#;
 
+/// The schema of a road's optional `check_walkable`.
+const ROAD_CHECK_WALKABLE: &str = r#"{"type":"boolean","default":false,"description":"Check that the road's graded centre can be walked: every side edge between two graded tiles must rise at most the World profile's movement.max_step (the overview tool reports movement) after the road, or the whole road is refused with target.unsupported, naming the steepest edge and its rise. The heights are never changed to pass: there is no clamp. Edges from a graded tile to any other tile (the bank, the ground beside the road, the tiles past the first and last points) are side walls and are not checked. Also refused when the graded tiles are not joined through side neighbours, as radius 0 off a straight x or y line is: use a radius of at least 1. Refused for a style without heights, and when the profile has no movement. Omit it, or false, for the rule alone."}"#;
+
 /// The action kinds that may also hold `by_terrain`, which is optional:
-/// the brush stroke and the fill.
-pub const BY_TERRAIN_KINDS: [&str; 2] = ["paint_stroke", "fill_terrain"];
+/// the brush stroke, the fill and the road.
+pub const BY_TERRAIN_KINDS: [&str; 3] = ["paint_stroke", "fill_terrain", "draw_road"];
+
+/// The schema of a road's optional `by_terrain`.
+const ROAD_BY_TERRAIN: &str = r#"{"type":"boolean","default":false,"description":"Paint by terrain, as paint_stroke's by_terrain does, cell by cell: where the value the road paints into a tile (the style's value, or the value its palette draws for the tile) is a terrain's first proto, a tile whose value is already of that terrain is left out, so its variant survives. On the terrain layer of the World profile's terrain transitions only: refused with input.invalid when the profile has no transitions or the style's grid is not their terrain layer. Omit it, or false, to paint every tile that does not hold its value."}"#;
 
 /// The schema of a stroke's or fill's optional `by_terrain`.
 const BY_TERRAIN: &str = r#"{"type":"boolean","default":false,"description":"Match by terrain rather than by raw value, on the terrain layer of the World profile's terrain transitions (a value's terrain is the terrain whose protos hold it; the catalog tool's terrain_palette names each value's terrain and marks variants). paint_stroke: when proto is a terrain's first proto, cells whose value is already of that terrain are left out, so their variants survive; when proto is a variant, a value in no terrain, or null, it changes nothing, so a variant is still placed and an erase erases every covered cell. fill_terrain: when the start cell's value belongs to a terrain, the region is the cells whose value belongs to that terrain, variants included; when it belongs to none (no terrain, or a value in no terrain), the start cell's raw value is matched as without the member. Then, as for paint_stroke, when proto is a terrain's first proto the region's cells already of that terrain are left out, so filling a terrain's region with its own first proto changes nothing (change.none); with a variant, a value in no terrain, or null nothing more is left out than without the member, so null erases the whole region, variants included. Refused with input.invalid when the profile has no transitions or grid is not their terrain layer. Omit it, or false, to match raw values."}"#;
@@ -120,8 +132,44 @@ fn cell() -> String {
     )
 }
 
+/// The schema of member `name` of a `draw_road`, for the members whose
+/// schema is the road's own.
+fn road_member(name: &str) -> Option<String> {
+    Some(match name {
+        "points" => format!(
+            r#"{{"type":"array","items":{0},"minItems":2,"maxItems":{1},"description":"The road's points: plane tiles [x, y] of the catalog's active view, 2 to {1}, in drawing order, no tile twice in a row, consecutive tiles at most {2} apart along x and along y. The centre is the square of 2 * radius + 1 tiles on a side centred on every tile of the straight tile line between consecutive points, clipped to the active view; the bank (when the style has one) is the ring of the style's bank width around it. More than {3} tiles of centre and bank together refuse the whole road with input.budget, never cut short."}}"#,
+            cell(),
+            limits::ROAD_POINTS,
+            limits::RAMP_STEPS,
+            limits::CELLS
+        ),
+        "heights" => format!(
+            r#"{{"anyOf":[{{"type":"array","items":{{"type":"integer","minimum":-{0},"maximum":{0}}}}},{{"type":"null"}}],"description":"One height per point, recorded rather than read from the world (read them with the tile tool; a road continued from another starts at the height where that one ended), when the style has heights (the catalog tool lists road_styles and their heights); null when it has none. Each must lie in the catalog's editing.heights range. Between consecutive points the centre is graded as a ramp is: with s the dot product of (tile - a) and (b - a) and L2 the squared distance from a to b, a tile with 0 <= s <= L2 gets h(a) + (h(b) - h(a)) * s / L2, rounded to the nearest whole number with an exact half rounded up; where segments overlap, the later one wins; a tile beyond a turn's corner that no segment spans gets the corner point's height; tiles before the first point and past the last are left unchanged, so a continued road joins without a step. grade: each graded tile becomes its grade. carve (depth): each becomes its grade less depth where that is below its height, and is never raised, so a river through a dip stays a dip; each point's height less depth must lie in the range too, or the road is refused with grant.missing, never clamped. Tiles of map chunks that do not exist, and tiles already at their height, are left out; the bank's heights are never changed."}}"#,
+            limits::ROAD_HEIGHT
+        ),
+        "style" => format!(
+            r#"{{"type":"string","maxLength":{},"pattern":"^[^\\u0000]*$","description":"The name of a road style in the catalog's editing.road_styles (the catalog tool lists them as road_styles): its grid, its centre value or palette, its radius, its bank and its heights. The style is read from the catalog when the step is prepared. The whole road is one change and one undo step: one terrain.set on the style's grid for centre and bank, then one on height. A tile already holding its value is left out."}}"#,
+            limits::TEXT_BYTES
+        ),
+        "radius" => format!(
+            r#"{{"anyOf":[{{"type":"integer","minimum":0,"maximum":{0}}},{{"type":"null"}}],"description":"The centre's radius, 0 (the line alone) to {0}, or null for the style's radius."}}"#,
+            limits::RAMP_RADIUS
+        ),
+        "seed" => format!(
+            r#"{{"anyOf":[{{"type":"integer","minimum":0,"maximum":{}}},{{"type":"null"}}],"description":"The scatter seed when the style's centre or bank uses a palette, which draws each tile's value by weight from the seed and the tile alone; null when the style uses no palette. One seed drives centre and bank, which do not overlap."}}"#,
+            u32::MAX
+        ),
+        _ => return None,
+    })
+}
+
 /// The schema of member `name` of an action of `kind`.
 fn member(kind: &str, name: &str) -> String {
+    if kind == "draw_road"
+        && let Some(schema) = road_member(name)
+    {
+        return schema;
+    }
     match name {
         "x" | "y" => integer(),
         "layer" => layer(),
@@ -152,7 +200,7 @@ fn member(kind: &str, name: &str) -> String {
             r#"{{"type":"string","maxLength":{},"pattern":"^[^\\u0000]*$","description":"The name of a palette in the catalog's editing.palettes (the catalog tool lists them) for this grid. The palette is read from the catalog when the step is prepared: each cell gets one of its values, drawn by weight from the seed and the cell alone. Cells already holding their drawn value are left out."}}"#,
             limits::TEXT_BYTES
         ),
-        "seed" => format!(
+        "seed" if kind == "scatter_terrain" => format!(
             r#"{{"type":"integer","minimum":0,"maximum":{},"description":"The scatter seed. The same seed, palette and cell always draw the same value; choose a new one for a different pattern."}}"#,
             u32::MAX
         ),
@@ -223,8 +271,9 @@ fn member(kind: &str, name: &str) -> String {
 
 /// The schema of the `action` argument: one choice per kind, each with
 /// exactly its members, all required (`null` for an absent option) but a
-/// height edit's optional `walkable`, a ramp's optional `check_walkable`
-/// and a stroke's or fill's optional `by_terrain`. The
+/// height edit's optional `walkable`, a ramp's or road's optional
+/// `check_walkable` and a stroke's, fill's or road's optional
+/// `by_terrain`. The
 /// choices are an `anyOf`, which more hosts take than `oneOf`; their `kind`
 /// consts already exclude each other. Fixed-length arrays are `items` with
 /// `minItems` and `maxItems`, which draft-07 and 2020-12 read alike.
@@ -248,10 +297,20 @@ pub fn action_schema() -> String {
             let _ = write!(properties, r#","walkable":{WALKABLE}"#);
         }
         if CHECK_WALKABLE_KINDS.contains(kind) {
-            let _ = write!(properties, r#","check_walkable":{CHECK_WALKABLE}"#);
+            let schema = if *kind == "draw_road" {
+                ROAD_CHECK_WALKABLE
+            } else {
+                CHECK_WALKABLE
+            };
+            let _ = write!(properties, r#","check_walkable":{schema}"#);
         }
         if BY_TERRAIN_KINDS.contains(kind) {
-            let _ = write!(properties, r#","by_terrain":{BY_TERRAIN}"#);
+            let schema = if *kind == "draw_road" {
+                ROAD_BY_TERRAIN
+            } else {
+                BY_TERRAIN
+            };
+            let _ = write!(properties, r#","by_terrain":{schema}"#);
         }
         let _ = write!(properties, r#","expected":{revision}"#);
         required.push_str(r#","expected""#);
@@ -261,7 +320,7 @@ pub fn action_schema() -> String {
         );
     }
     format!(
-        r#"{{"type":"object","properties":{{"kind":{{"enum":[{kinds}]}}}},"required":["kind","expected"],"anyOf":[{choices}],"description":"One Action in the Action JSON form (docs/SANDBOX.md): kind and exactly that kind's members, every one present (but a height edit's walkable, a ramp's check_walkable and a stroke's or fill's by_terrain, which may be left out), null for an absent option. Strings count UTF-8 bytes on the server: at most {} bytes."}}"#,
+        r#"{{"type":"object","properties":{{"kind":{{"enum":[{kinds}]}}}},"required":["kind","expected"],"anyOf":[{choices}],"description":"One Action in the Action JSON form (docs/SANDBOX.md): kind and exactly that kind's members, every one present (but a height edit's walkable, a ramp's or road's check_walkable and a stroke's, fill's or road's by_terrain, which may be left out), null for an absent option. Strings count UTF-8 bytes on the server: at most {} bytes."}}"#,
         limits::TEXT_BYTES
     )
 }
@@ -278,8 +337,8 @@ pub fn action_schema() -> String {
 /// object's `offset`, and a portal target's `layer` and `at`; a field `value`
 /// is never touched, so it keeps its kind; the decoder then gives it
 /// `serde_json`'s form (docs/ENGINE.md, Field values). A height edit's
-/// `walkable` of `false`, a ramp's `check_walkable` of `false` and a
-/// stroke's or fill's `by_terrain` of `false` are dropped: the Action JSON
+/// `walkable` of `false`, a ramp's or road's `check_walkable` of `false`
+/// and a stroke's, fill's or road's `by_terrain` of `false` are dropped: the Action JSON
 /// form writes each only as `true`.
 pub fn normalized(action: &Value) -> Value {
     let kind = action.get("kind").and_then(Value::as_str);
@@ -307,8 +366,9 @@ pub fn normalized(action: &Value) -> Value {
             match member.key.as_str() {
                 "x" | "y" | "layer" | "seed" | "amount" | "kernel" | "radius" | "from_height"
                 | "to_height" | "top" | "bottom" => whole(&mut member.value),
-                "from" | "to" => pair(&mut member.value),
-                "cells" => {
+                // A ramp's or cliff's point, or a road's heights.
+                "from" | "to" | "heights" => pair(&mut member.value),
+                "cells" | "points" => {
                     if let Value::Array { items, .. } = &mut member.value {
                         items.iter_mut().for_each(pair);
                     }
