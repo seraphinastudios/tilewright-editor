@@ -722,6 +722,7 @@ fn a_release_that_cannot_be_drawn_is_refused_and_the_next_stroke_works() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn the_guides_hand_test_reads_as_written() {
     // docs/OFFLINE-PROTOTYPE.md, "Sculpt mode": the sample with only the
     // range added, so every height is 0.
@@ -809,6 +810,53 @@ fn the_guides_hand_test_reads_as_written() {
     assert!(sidebar_texts(&mut app).contains(&"Height: 3".to_owned()));
     assert_eq!(height(&app, 3, 2), 2);
     assert_eq!(height(&app, 4, 2), 1);
+    // 7.
+    route(&mut app, &key(Keycode::F)).unwrap();
+    assert!(sidebar_texts(&mut app).contains(&"Sculpt: Ramp  F".to_owned()));
+    acknowledge_ui(&mut app);
+    drag(&mut app, [1, 1], &[[6, 1]]);
+    assert_eq!(
+        marked(&mut app),
+        BTreeSet::from([[2, 1], [3, 1], [4, 1], [5, 1]])
+    );
+    assert_eq!(
+        app.status_label(),
+        "Ramp from (1, 1) at 8 to (6, 1) at 0, radius 0, 4 to change; release to apply."
+    );
+    release(&mut app, [6, 1]).unwrap();
+    assert_eq!(
+        (1..=6).map(|x| height(&app, x, 1)).collect::<Vec<_>>(),
+        [8, 6, 5, 3, 2, 0]
+    );
+    // 8.
+    route(&mut app, &key(Keycode::F)).unwrap();
+    assert!(sidebar_texts(&mut app).contains(&"Sculpt: Cliff  F".to_owned()));
+    route(&mut app, &key(Keycode::I)).unwrap();
+    assert_eq!(
+        app.tools.cliff_drop(),
+        tilewright_editor_ui::cliff::Side::Right
+    );
+    acknowledge_ui(&mut app);
+    drag(&mut app, [1, 1], &[[1, 3]]);
+    let radius = "a cliff needs a radius of at least 1 so both shelves are drawn";
+    assert_eq!(
+        app.status_label(),
+        format!(
+            "Cliff from (1, 1) to (1, 3), top 8, bottom 0, low side right of the drag, radius 0 refused: {radius}"
+        )
+    );
+    assert!(release(&mut app, [1, 3]).unwrap_err().contains(radius));
+    route(&mut app, &key(Keycode::RightBracket)).unwrap();
+    acknowledge_ui(&mut app);
+    drag(&mut app, [1, 1], &[[1, 3]]);
+    assert_eq!(marked(&mut app), BTreeSet::from([[2, 1], [2, 2], [2, 3]]));
+    assert_eq!(
+        app.status_label(),
+        "Cliff from (1, 1) to (1, 3), top 8, bottom 0, low side right of the drag, radius 1, 3 to change; release to apply."
+    );
+    release(&mut app, [1, 3]).unwrap();
+    assert_eq!(height(&app, 2, 2), 8);
+    assert_eq!(height(&app, 0, 2), 0);
     route(&mut app, &key(Keycode::F)).unwrap();
     assert_eq!(app.tools.sculpt_tool(), SculptTool::Raise);
     assert!(app.tools.heights_visible());
@@ -973,6 +1021,9 @@ fn a_large_stroke_on_bent_ground_keeps_the_tint_zones_and_marks() {
     sweep(&mut app, &pixels);
     let covered = app.tools.stroke().unwrap().len();
     assert!(covered >= 3400, "{covered}");
+    // Laid out for the stroke as it is now, as every presented frame is
+    // (`native_present`), so both compositions below share one layout.
+    app.refresh_ui();
     let presentation = crate::prototype::workspace_presentation(&mut app).unwrap();
     assert!(!app.preview_omitted, "overlays dropped at {covered} cells");
     let marks = marks(&mut app);
