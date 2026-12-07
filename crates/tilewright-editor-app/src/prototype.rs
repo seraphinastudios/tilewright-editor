@@ -20,6 +20,7 @@ use tilewright_editor_preview::{
 use tilewright_editor_recovery::{DurableRecovery, RecoveryLimits};
 use tilewright_editor_ui::brush::StrokeTarget;
 use tilewright_editor_ui::inspector::{self, SelectionSummary};
+use tilewright_editor_ui::line_stroke::{self, LineShape};
 use tilewright_editor_ui::road::{BuiltRoad, RoadGrade, RoadMemory};
 use tilewright_editor_ui::tools::{
     self, PortalStep, SculptTool, TerrainRule, ToolMode, ToolState, ZoneChoice,
@@ -34,7 +35,7 @@ use tilewright_render_wgpu::WgpuRenderer;
 use tilewright_scene::SemanticId;
 use tilewright_source::SourceRoot;
 
-const HELP: &str = "Select / Move / Terrain / Place (P) / Zone (N) / Anchor (K) / Sculpt (U) | / filters the palette | click a tile places | Stamp in Place: R turns, M mirrors | C copies an area in Place, Esc drops the copy | Delete removes selection | drag paints | [ ] brush size | B brush shape | F brush, fill, replace or road | Road: click points, Enter builds it, Backspace removes a point, Esc drops it | L flattens, E smooths the last road | O shows zones and badges | H shows heights | Sculpt: F raise, lower, flatten or smooth, 1 or 8 step (raise and lower) | Zone list: name, parent, new, delete | Anchors: new, move, delete | Object portal: anchor, tile, typed, clear | every edit saves at once | Z undo | Y redo | R reopen (not while stamping) | WASD pan | +/- zoom | Q quit";
+const HELP: &str = "Select / Move / Terrain / Place (P) / Zone (N) / Anchor (K) / Sculpt (U) | / filters the palette | click a tile places | Stamp in Place: R turns, M mirrors | C copies an area in Place, Esc drops the copy | Erase objects in Place: drag erases | Delete removes selection | drag paints | [ ] brush size | B brush shape | F brush, fill, replace or road | Road: click points, Enter builds it, Backspace removes a point, Esc drops it | L flattens, E smooths the last road | O shows zones and badges | H shows heights | Sculpt: F raise, lower, flatten or smooth, 1 or 8 step (raise and lower) | Zone list: name, parent, new, delete | Anchors: new, move, delete | Object portal: anchor, tile, typed, clear | every edit saves at once | Z undo | Y redo | R reopen (not while stamping) | WASD pan | +/- zoom | Q quit";
 /// Status when an overlay is wanted but the cells' places in the World's
 /// draw order could not be computed for this view.
 const OVERLAY_UNAVAILABLE: &str = "Zone overlay and stroke preview unavailable for this view.";
@@ -61,6 +62,9 @@ pub(crate) const GRADE_NO_ROAD_ROW: &str = "Grading: no road since last edit";
 /// then.
 pub(crate) const WALKABLE_UNAVAILABLE: &str = "Keep walkable needs movement limits in the World profile (movement.max_step): without them there is no step to keep.";
 pub(crate) const WALKABLE_UNAVAILABLE_ROW: &str = "Keep walkable: no movement";
+/// Why J does nothing while Cliff is chosen, and its row then.
+pub(crate) const WALKABLE_NOT_FOR_CLIFF: &str = "Keep walkable is not for Cliff: a cliff's drop is what it draws, so it is never clamped or checked; the toggle is unchanged.";
+pub(crate) const WALKABLE_NOT_FOR_CLIFF_ROW: &str = "Keep walkable: not for Cliff";
 /// Why Match by terrain (G) is refused outside Terrain mode.
 pub(crate) const MATCH_TERRAIN_MODE: &str = "Match by terrain is Terrain mode's: press T first.";
 /// Why Match by terrain (G) is refused when the World profile has no
@@ -79,6 +83,8 @@ const ROAD_OFF_VIEW: &str =
 
 type Result<T> = std::result::Result<T, String>;
 
+#[path = "area_erase_view.rs"]
+mod area_erase_view;
 #[path = "capture_view.rs"]
 mod capture_view;
 #[path = "favourites_view.rs"]
@@ -385,6 +391,100 @@ impl SculptPreview {
     }
 }
 
+/// What a running Ramp or Cliff gesture's release would do, from the
+/// engine's own plan ([`Session::ramp_changes`] or
+/// [`Session::cliff_changes`]) on the committed World: the action the
+/// release would record, or why there is none yet (a ramp's end height or
+/// a cliff's bottom, sampled for the tile the pointer is on now), and the
+/// cells it changes, or the engine's refusal.
+struct LinePreview {
+    from: [i64; 2],
+    to: [i64; 2],
+    radius: u16,
+    shape: LineShape,
+    /// A ramp's end height, sampled at the far end now, or a cliff's
+    /// bottom, sampled just across the line; or why there is none.
+    far_height: std::result::Result<i32, String>,
+    /// The cells the release changes, or the refusal.
+    plan: std::result::Result<Vec<[i64; 2]>, String>,
+    /// The changes whose tiles this view does not draw.
+    undrawn: Vec<[i64; 2]>,
+}
+
+/// A cliff's low side in the status line and the sidebar, with the ADR's
+/// convention spelled out: seen from the press looking toward the release.
+fn side_words(side: tilewright_editor_ui::cliff::Side) -> &'static str {
+    match side {
+        tilewright_editor_ui::cliff::Side::Left => "left of the drag",
+        tilewright_editor_ui::cliff::Side::Right => "right of the drag",
+    }
+}
+
+impl LinePreview {
+    /// The status line: what the release would record and change, or why
+    /// it would be refused, in the engine's or the sample's words.
+    fn status(&self) -> String {
+        let [fx, fy] = self.from;
+        let [tx, ty] = self.to;
+        let point = self.from == self.to;
+        let head = match self.shape {
+            LineShape::Ramp {
+                from_height,
+                check_walkable,
+            } => {
+                let head = format!("Ramp from ({fx}, {fy}) at {from_height}");
+                if point {
+                    return format!("{head}: drag to where it ends, then release.");
+                }
+                let walkable = if check_walkable {
+                    " (checked walkable)"
+                } else {
+                    ""
+                };
+                match &self.far_height {
+                    Ok(to_height) => format!(
+                        "{head} to ({tx}, {ty}) at {to_height}, radius {}{walkable}",
+                        self.radius
+                    ),
+                    _ => format!("{head} to ({tx}, {ty})"),
+                }
+            }
+            LineShape::Cliff { top, drop } => {
+                if point {
+                    return format!(
+                        "Cliff from ({fx}, {fy}), top {top}, low side {}: drag along its edge, then release.",
+                        side_words(drop)
+                    );
+                }
+                match &self.far_height {
+                    Ok(bottom) => format!(
+                        "Cliff from ({fx}, {fy}) to ({tx}, {ty}), top {top}, bottom {bottom}, low side {}, radius {}",
+                        side_words(drop),
+                        self.radius
+                    ),
+                    Err(_) => format!(
+                        "Cliff from ({fx}, {fy}) to ({tx}, {ty}), top {top}, low side {}",
+                        side_words(drop)
+                    ),
+                }
+            }
+        };
+        match &self.plan {
+            Err(reason) => format!("{head} refused: {reason}"),
+            Ok(changes) => {
+                let undrawn = match self.undrawn.len() {
+                    0 => String::new(),
+                    count => format!(", {count} not drawn at this view"),
+                };
+                format!(
+                    "{head}, {} to change{undrawn}; release to apply.",
+                    changes.len()
+                )
+            }
+        }
+    }
+}
+
 /// What finishing the road would prepare now: its points, the corridor as
 /// the stroke the release of a drag through them would be (or why there is
 /// none), and the cells the engine's plan for that stroke changes (or its
@@ -567,6 +667,9 @@ struct Application {
     /// The engine's plans of the running height stroke, kept while nothing
     /// they depend on changes ([`Application::stroke_plan`]).
     stroke_plans: std::cell::RefCell<Vec<StrokePlan>>,
+    /// The engine's plan of the running area erase, kept while nothing it
+    /// depends on changes ([`Application::area_erase_plan`]).
+    erase_plans: area_erase_view::ErasePlans,
     /// How many times the World scene has been prepared. Pointer samples
     /// during a stroke never prepare it; presses, dispatched actions (a
     /// release among them) and view changes do.
@@ -678,6 +781,7 @@ pub fn run(arguments: &[String]) -> Result<()> {
         stroke_mask: None,
         hover: Hover::default(),
         stroke_plans: std::cell::RefCell::new(Vec::new()),
+        erase_plans: area_erase_view::ErasePlans::default(),
         prepared_scenes: 1,
         preview_omitted: false,
         zone_view: None,
@@ -1272,7 +1376,7 @@ impl Application {
 
     /// Delete the selected object through one `object.remove`.
     fn delete_selected(&mut self) -> Result<()> {
-        if self.tools.stroke().is_some() {
+        if self.tools.stroking() {
             return Err("finish the brush stroke before deleting".into());
         }
         let inspected = inspector::inspect(
@@ -1427,6 +1531,35 @@ impl Application {
             self.tools
                 .begin_flatten_stroke(&inspected, key, paused, target)
                 .map_err(|error| error.to_string())?;
+        } else if self.tools.mode() == ToolMode::Sculpt
+            && self.tools.sculpt_tool().line()
+            && !paused
+        {
+            // A ramp samples its start height, and a cliff its top, once,
+            // here at the press, from the committed World under the
+            // pressed tile; a ramp samples its end at the release.
+            let SelectionKey::Cell {
+                plane, layer, x, y, ..
+            } = key
+            else {
+                return Err("select a cell in sculpt mode first".into());
+            };
+            let what = if self.tools.sculpt_tool() == SculptTool::Ramp {
+                line_stroke::Sample::RampStart
+            } else {
+                line_stroke::Sample::CliffTop
+            };
+            let height = line_stroke::sample(
+                self.session.history().document().world(),
+                self.session.catalog(),
+                plane,
+                *layer,
+                [*x, *y],
+                what,
+            )?;
+            self.tools
+                .begin_line_stroke(&inspected, key, paused, height)
+                .map_err(|error| error.to_string())?;
         } else {
             self.tools
                 .begin_seeded_stroke(&inspected, key, paused, seed)
@@ -1447,7 +1580,7 @@ impl Application {
     /// One drag sample at a physical world pixel. Samples off the map add
     /// nothing; the next hit joins the line from the last covered cell.
     fn stroke_sample(&mut self, x: u32, y: u32) -> Result<()> {
-        if self.tools.stroke().is_none() {
+        if !self.tools.stroking() {
             return Ok(());
         }
         let Some(mask) = &self.stroke_mask else {
@@ -1478,10 +1611,7 @@ impl Application {
         // While rendering pauses editing the gesture prepares nothing, in
         // the pause's own words; a stroke from an earlier view still says
         // so first. Either way the stroke ends, as a refused release does.
-        if self
-            .tools
-            .stroke()
-            .is_some_and(|stroke| stroke.generation() == self.view.frame_revision)
+        if self.tools.stroke_generation() == Some(self.view.frame_revision)
             && let Err(reason) = self.refuse_while_paused()
         {
             self.tools.cancel_stroke();
@@ -1496,10 +1626,18 @@ impl Application {
                 return Err(reason);
             }
         };
-        let action = self
-            .tools
-            .finish_stroke(self.view.frame_revision, paused)
-            .map_err(|error| error.to_string())?;
+        let action = if self.tools.line_stroke().is_some() {
+            self.tools.finish_line_stroke(
+                self.session.history().document().world(),
+                self.session.catalog(),
+                self.view.frame_revision,
+                paused,
+            )?
+        } else {
+            self.tools
+                .finish_stroke(self.view.frame_revision, paused)
+                .map_err(|error| error.to_string())?
+        };
         match action {
             Some(action) => self.action(action),
             None => Ok(()),
@@ -2147,6 +2285,69 @@ impl Application {
         })
     }
 
+    /// What the running Ramp or Cliff gesture's release would do: the
+    /// engine's plan for the action it would record now, from the same
+    /// code as the dispatch. A ramp samples its end height, and a cliff
+    /// its bottom, for the tile the pointer is on now, as the release does.
+    fn line_preview(&self) -> Option<LinePreview> {
+        let line = self.tools.line_stroke()?;
+        let world = self.session.history().document().world();
+        let catalog = self.session.catalog();
+        // A ramp's end height or a cliff's bottom, sampled as the release
+        // samples it; on the pressed tile, the tool's own refusal.
+        let far_height = line.far_height(world, catalog);
+        let plan = far_height.clone().and_then(|far| {
+            match line.shape() {
+                LineShape::Ramp {
+                    from_height,
+                    check_walkable,
+                } => self.session.ramp_changes(
+                    line.plane(),
+                    line.layer(),
+                    &tilewright_editor_ui::ramp::Ramp {
+                        from: line.from(),
+                        to: line.to(),
+                        radius: line.radius(),
+                        from_height,
+                        to_height: far,
+                    },
+                    check_walkable,
+                    line.expected(),
+                ),
+                LineShape::Cliff { top, drop } => self.session.cliff_changes(
+                    line.plane(),
+                    line.layer(),
+                    &tilewright_editor_ui::cliff::Cliff {
+                        from: line.from(),
+                        to: line.to(),
+                        radius: line.radius(),
+                        drop,
+                        top,
+                        bottom: far,
+                    },
+                    line.expected(),
+                ),
+            }
+            .map_err(|error| error.message().to_owned())
+        });
+        let plan = plan.map(|changes| changes.into_iter().map(|(at, _, _)| at).collect());
+        let undrawn = plan.as_ref().map_or_else(
+            |_| Vec::new(),
+            |changes: &Vec<[i64; 2]>| {
+                crate::workspace_render::undrawn_cells(&self.prepared, changes)
+            },
+        );
+        Some(LinePreview {
+            from: line.from(),
+            to: line.to(),
+            radius: line.radius(),
+            shape: line.shape(),
+            far_height,
+            plan,
+            undrawn,
+        })
+    }
+
     /// The status line while hovering with the Fill or Replace rule.
     fn fill_status(&self) -> Option<String> {
         // A pause or a block keeps its own status line.
@@ -2418,6 +2619,12 @@ impl Application {
         if mode == ToolMode::Place {
             self.favourite_rows(&mut rows, &mut fits, ready);
             self.place_rows(&mut rows, ready);
+            // The area eraser paints with the brush: its rows show while
+            // Erase objects is chosen, below the palette, so choosing or
+            // leaving the row never moves a row under the pointer.
+            if self.tools.erasing_objects() {
+                self.brush_rows(&mut rows);
+            }
         }
         if mode == ToolMode::Zone {
             self.zone_rows(&mut rows, &mut fits, ready);
@@ -2650,6 +2857,8 @@ impl Application {
                     SculptTool::Lower => "Lower: drag sinks each cell once",
                     SculptTool::Flatten => "Flatten: drag levels to the start tile",
                     SculptTool::Smooth => "Smooth: drag evens out heights",
+                    SculptTool::Ramp => "Ramp: drag from start to end",
+                    SculptTool::Cliff => "Cliff: drag along the top edge",
                 }
                 .into(),
                 Some(Control::SculptTool(tool)),
@@ -2657,8 +2866,9 @@ impl Application {
                 self.tools.sculpt_tool() == tool,
             ));
         }
-        // Flatten sets one height and smooth has one strength: the steps
-        // are dimmed for them and do nothing.
+        // Flatten sets one height, smooth has one strength, and a ramp and
+        // a cliff sample both their heights: the steps are dimmed for them
+        // and do nothing.
         let stepped = self.tools.sculpt_tool().stepped();
         for step in tools::SCULPT_STEPS {
             rows.push((
@@ -2668,6 +2878,14 @@ impl Application {
                 self.tools.sculpt_step() == step,
             ));
         }
+        if self.tools.sculpt_tool() == SculptTool::Cliff {
+            rows.push((
+                format!("Low side: {}  I", side_words(self.tools.cliff_drop())),
+                Some(Control::CliffSide),
+                true,
+                true,
+            ));
+        }
         self.walkable_row(rows);
     }
 
@@ -2675,6 +2893,12 @@ impl Application {
     /// or unavailable, saying why, when the World profile has no movement
     /// limits.
     fn walkable_row(&self, rows: &mut UiRows) {
+        // A cliff's drop is what it draws: neither the clamp nor the
+        // slope check applies, and the toggle stays as it is.
+        if self.cliff_chosen() {
+            rows.push((WALKABLE_NOT_FOR_CLIFF_ROW.into(), None, false, false));
+            return;
+        }
         if self.walkable_unavailable() {
             rows.push((WALKABLE_UNAVAILABLE_ROW.into(), None, false, false));
             return;
@@ -2686,6 +2910,12 @@ impl Application {
             true,
             on,
         ));
+    }
+
+    /// Whether Sculpt mode's Cliff tool is chosen, for which Keep walkable
+    /// does not apply.
+    fn cliff_chosen(&self) -> bool {
+        self.tools.mode() == ToolMode::Sculpt && self.tools.sculpt_tool() == SculptTool::Cliff
     }
 
     /// Whether Keep walkable is unavailable: the committed World's profile
@@ -2707,6 +2937,9 @@ impl Application {
             return Err(
                 "Keep walkable needs editing.heights: the catalog grants no height edits.".into(),
             );
+        }
+        if self.cliff_chosen() {
+            return Err(WALKABLE_NOT_FOR_CLIFF.into());
         }
         if self.walkable_unavailable() {
             return Err(WALKABLE_UNAVAILABLE.into());
@@ -3082,7 +3315,7 @@ impl Application {
     fn overlay_unavailable(&self) -> bool {
         (self.tools.zones_visible()
             || self.tools.heights_visible()
-            || self.tools.stroke().is_some()
+            || self.tools.stroking()
             || self.fill_changes().is_some()
             || self.stamp_preview().is_some()
             || self.capture_dragging())
@@ -3537,6 +3770,19 @@ impl Application {
             true,
             false,
         ));
+        // Erase objects first, as Terrain mode's Empty row is a choice in
+        // its palette: a press-drag then erases instead of a click placing.
+        rows.push((
+            if self.tools.palette_filter().is_empty() {
+                area_erase_view::ERASE_OBJECTS_ROW
+            } else {
+                area_erase_view::ERASE_FILTERED_ROW
+            }
+            .into(),
+            Some(Control::EraseObjects),
+            ready,
+            self.tools.erasing_objects(),
+        ));
         if palette.is_empty() {
             rows.push((NO_PALETTE_MATCH.into(), None, false, false));
         }
@@ -3595,7 +3841,10 @@ impl Application {
             ready,
             // While a stamp is chosen a click stamps: no prototype row, nor
             // its favourite copy, is marked.
-            !self.tools.stamp_chosen() && self.tools.placement_choice() == Some(proto),
+            // So is none while Erase objects is chosen.
+            !self.tools.stamp_chosen()
+                && !self.tools.erasing_objects()
+                && self.tools.placement_choice() == Some(proto),
         ));
     }
 
@@ -4466,6 +4715,8 @@ impl Application {
                 }
                 (SculptTool::Flatten, _) => "Sculpt: Flatten  F".to_owned(),
                 (SculptTool::Smooth, _) => "Sculpt: Smooth  F".to_owned(),
+                (SculptTool::Ramp, _) => "Sculpt: Ramp  F".to_owned(),
+                (SculptTool::Cliff, _) => "Sculpt: Cliff  F".to_owned(),
                 _ => format!(
                     "Sculpt: {} by {}  F",
                     if tool == SculptTool::Lower {
@@ -4488,6 +4739,8 @@ impl Application {
     fn placing_row(&self, ui: &mut WorkspaceUi, y: u32) -> u32 {
         let catalog = self.session.catalog();
         let (text, thumbnail) = match (self.tools.stamp_choice(), self.tools.placement_choice()) {
+            // Erasing places nothing: no thumbnail.
+            _ if self.tools.erasing_objects() => (self.area_erase_pinned(), None),
             // A copy, like a stamp, has no one thumbnail.
             _ if self.tools.copy_choice().is_some() => {
                 (self.copy_label().unwrap_or_default(), None)
@@ -4507,7 +4760,16 @@ impl Application {
             ),
             (None, None) => ("Placing: choose a type below".into(), None),
         };
-        let height = if thumbnail.is_some() {
+        // While erasing, the row keeps the height it has for the chosen
+        // prototype, so choosing or leaving Erase objects never moves the
+        // rows below it under the pointer.
+        let keeps_height = self.tools.erasing_objects()
+            && self
+                .tools
+                .placement_choice()
+                .and_then(|proto| self.session.resources().prototype_texture(catalog, proto))
+                .is_some();
+        let height = if thumbnail.is_some() || keeps_height {
             PALETTE_ROW_HEIGHT
         } else {
             TEXT_ROW_HEIGHT
@@ -4682,6 +4944,20 @@ impl Application {
                 }
             );
         }
+        if let Some(preview) = self.line_preview() {
+            return format!(
+                "{}{}",
+                preview.status(),
+                if preview.plan.is_ok() && self.preview_omitted {
+                    " Too many cells to preview."
+                } else {
+                    ""
+                }
+            );
+        }
+        if let Some(status) = self.area_erase_status() {
+            return status;
+        }
         if let Some(stroke) = self.tools.stroke() {
             let changes = self.stroke_plan(stroke).map_or(0, |cells| cells.len());
             let world = self.session.world();
@@ -4788,7 +5064,7 @@ impl Application {
         }
         if self.overlay_unavailable() {
             let others = self.tools.zones_visible()
-                || self.tools.stroke().is_some()
+                || self.tools.stroking()
                 || self.fill_changes().is_some()
                 || self.stamp_preview().is_some()
                 || self.capture_dragging();
@@ -4805,6 +5081,9 @@ impl Application {
         match self.session.status().phase {
             SessionPhase::Ready if self.session.status().applied == Some(true) => {
                 return saved_status(self.session.notes(), self.undone);
+            }
+            SessionPhase::Ready if self.tools.erasing_objects() && self.area_erase_ready().is_some() => {
+                return self.area_erase_ready().unwrap_or_default();
             }
             SessionPhase::Ready if self.stamping() => {
                 let name = self.stamp_name().unwrap_or_default();
@@ -4874,6 +5153,18 @@ impl Application {
                     && self.tools.sculpt_tool() == SculptTool::Smooth =>
             {
                 "Ready. Drag to smooth heights toward their neighbours."
+            }
+            SessionPhase::Ready
+                if self.tools.mode() == ToolMode::Sculpt
+                    && self.tools.sculpt_tool() == SculptTool::Ramp =>
+            {
+                "Ready. Drag from where the ramp starts to where it ends."
+            }
+            SessionPhase::Ready if self.cliff_chosen() => {
+                return format!(
+                    "Ready. Drag along the cliff's top edge; it drops to the ground just across it on the {} (I switches).",
+                    side_words(self.tools.cliff_drop())
+                );
             }
             SessionPhase::Ready if self.tools.drawing_road() => {
                 "Ready. Click tiles to draw a road; Enter builds it."
@@ -5011,6 +5302,13 @@ impl Application {
                 Ok(())
             }
             Control::KeepWalkable => self.toggle_keep_walkable(),
+            Control::CliffSide => {
+                if !self.cliff_chosen() {
+                    return Err("The low side is for Sculpt mode's Cliff tool.".into());
+                }
+                self.tools.toggle_cliff_drop();
+                Ok(())
+            }
             Control::MatchTerrain => self.toggle_match_terrain(),
             Control::ZoneOverlay
             | Control::ZonePalette(_)
@@ -5040,9 +5338,10 @@ impl Application {
                 .tools
                 .choose_placement(self.session.catalog(), &prototype)
                 .map_err(|error| error.to_string()),
-            Control::StampPalette(_) | Control::StampTurn | Control::StampMirror => {
-                self.stamp_control(&control)
-            }
+            Control::StampPalette(_)
+            | Control::StampTurn
+            | Control::StampMirror
+            | Control::EraseObjects => self.stamp_control(&control),
             Control::CopyArea | Control::DropCopy => self.capture_control(&control),
             Control::Clear => self.action(Action::ClearSelection),
             Control::Delete => self.delete_selected(),
@@ -5142,7 +5441,8 @@ impl Application {
         result
     }
 
-    /// Place mode's stamp controls: choose a stamp, turn it, mirror it.
+    /// Place mode's stamp controls: choose a stamp, turn it, mirror it;
+    /// and its Erase objects row, chosen in place of a stamp or prototype.
     /// Turning and mirroring are inert in a blocked session, like R and M.
     fn stamp_control(&mut self, control: &Control) -> Result<()> {
         if matches!(control, Control::StampTurn | Control::StampMirror)
@@ -5154,6 +5454,11 @@ impl Application {
             Control::StampPalette(name) => self
                 .tools
                 .choose_stamp(self.session.catalog(), name)
+                .map_err(|error| error.to_string()),
+            // Erase objects is a choice among the stamps and prototypes.
+            Control::EraseObjects => self
+                .tools
+                .choose_erase_objects(self.session.catalog())
                 .map_err(|error| error.to_string()),
             Control::StampTurn => self.tools.turn_stamp().map_err(|error| error.to_string()),
             _ => self
@@ -5566,6 +5871,13 @@ impl Application {
         if let (Some(road), Some(record)) = (self.road_frame(), frame_record.as_object_mut()) {
             record.insert("road".into(), road);
         }
+        // Only while an area erase is dragged, so other frames are
+        // unchanged.
+        if let (Some(preview), Some(record)) =
+            (self.area_erase_frame(), frame_record.as_object_mut())
+        {
+            record.insert("erase_preview".into(), preview);
+        }
         // Only while a sculpt stroke runs, so other frames are unchanged.
         if let (Some(preview), Some(record)) = (self.sculpt_frame(), frame_record.as_object_mut()) {
             record.insert("sculpt_preview".into(), preview);
@@ -5636,6 +5948,9 @@ impl Application {
     /// stroke, what its release would change and leave out, or why it would
     /// be refused.
     fn sculpt_frame(&self) -> Option<serde_json::Value> {
+        if let Some(preview) = self.line_preview() {
+            return Some(line_frame(&preview));
+        }
         let preview = self.sculpt_preview()?;
         // Raise and lower keep their shape; a flatten names its target in
         // place of the amount, and its cells already there in place of
@@ -6479,12 +6794,12 @@ fn native(mut app: Application, demo: bool) -> Result<()> {
                     win_event: WindowEvent::FocusLost | WindowEvent::Minimized,
                     ..
                 }
-            ) && app.tools.stroke().is_some()
+            ) && app.tools.stroking()
             {
                 app.interrupt_stroke();
                 dirty = true;
             }
-            let stroke_before = app.tools.stroke().map(|s| (s.len(), s.capped()));
+            let stroke_before = stroke_shape(&app);
             let hover_before = app.hover.cell.clone();
             let scroll_before = (app.sidebar_scroll, app.details_scroll);
             let composing = app.tools.is_composing();
@@ -6559,7 +6874,7 @@ fn native(mut app: Application, demo: bool) -> Result<()> {
             }
             dirty |= update_input_presentation(&mut app, scroll_before)
                 || result.is_err()
-                || stroke_before != app.tools.stroke().map(|s| (s.len(), s.capped()))
+                || stroke_before != stroke_shape(&app)
                 || hover_before != app.hover.cell;
             if let Err(error) = result {
                 eprintln!("{}", terminal_field(&error));
@@ -7060,7 +7375,7 @@ fn native_input_event(
         } if !minimized => native_pointer_event(app, event, logical, physical, extend_selection),
         Event::MouseMotion {
             mousestate, x, y, ..
-        } if !minimized && app.tools.stroke().is_some() => {
+        } if !minimized && app.tools.stroking() => {
             native_stroke_motion(app, [*x, *y], mousestate.left(), logical, physical)
         }
         Event::MouseMotion {
@@ -7088,9 +7403,7 @@ fn native_input_event(
             x,
             y,
             ..
-        } if app.tools.stroke().is_some() => {
-            native_stroke_release(app, [*x, *y], logical, physical)
-        }
+        } if app.tools.stroking() => native_stroke_release(app, [*x, *y], logical, physical),
         Event::MouseButtonUp {
             mouse_btn: MouseButton::Left,
             x,
@@ -7160,7 +7473,7 @@ fn native_pointer_selection(
 ) -> Result<()> {
     // A press while a stroke runs means its release was missed. It only
     // ends that stroke, visibly; the press itself does nothing else.
-    if app.tools.stroke().is_some() {
+    if app.tools.stroking() {
         app.interrupt_stroke();
         return Err(STROKE_INTERRUPTED.into());
     }
@@ -7250,6 +7563,8 @@ fn native_pointer_selection(
                 ToolMode::Terrain | ToolMode::Zone | ToolMode::Sculpt
             ) {
                 app.begin_stroke(x, y)
+            } else if app.tools.mode() == ToolMode::Place && app.tools.erasing_objects() {
+                app.begin_area_erase(x, y)
             } else if app.tools.mode() == ToolMode::Place {
                 app.place_at(x, y)
             } else {
@@ -7382,7 +7697,7 @@ fn native_key(app: &mut Application, key: Keycode) -> Result<()> {
             _ => Ok(()),
         };
     }
-    if app.tools.stroke().is_some() {
+    if app.tools.stroking() {
         // A running stroke owns the keyboard: Escape abandons it, and other
         // world shortcuts are ignored so the gesture keeps its frame.
         if key == Keycode::Escape {
@@ -7421,8 +7736,8 @@ fn native_key(app: &mut Application, key: Keycode) -> Result<()> {
         Keycode::F if app.tools.mode() == ToolMode::Sculpt => {
             app.control(Control::SculptTool(app.tools.sculpt_tool().next()))
         }
-        // Flatten sets one height and smooth has one strength: the step
-        // keys do nothing for them.
+        // Flatten sets one height, smooth has one strength, and a ramp and
+        // a cliff sample both heights: the step keys do nothing for them.
         Keycode::_1 | Keycode::_8
             if app.tools.mode() == ToolMode::Sculpt && !app.tools.sculpt_tool().stepped() =>
         {
@@ -7431,6 +7746,7 @@ fn native_key(app: &mut Application, key: Keycode) -> Result<()> {
         Keycode::J if matches!(app.tools.mode(), ToolMode::Sculpt | ToolMode::Terrain) => {
             app.control(Control::KeepWalkable)
         }
+        Keycode::I if app.cliff_chosen() => app.control(Control::CliffSide),
         Keycode::G if app.tools.mode() == ToolMode::Terrain => app.control(Control::MatchTerrain),
         Keycode::_1 if app.tools.mode() == ToolMode::Sculpt => app.control(Control::SculptStep(1)),
         Keycode::_8 if app.tools.mode() == ToolMode::Sculpt => app.control(Control::SculptStep(8)),
@@ -7545,6 +7861,7 @@ fn road_allows(control: &Control) -> bool {
             | Control::SculptTool(_)
             | Control::SculptStep(_)
             | Control::KeepWalkable
+            | Control::CliffSide
             | Control::MatchTerrain
             | Control::ZoneOverlay
             | Control::HeightOverlay
@@ -7637,12 +7954,14 @@ fn view_key(app: &mut Application, key: Keycode) -> Result<()> {
 }
 
 /// Whether the brush keys apply: Terrain mode, Zone mode with the paint
-/// grant, or Sculpt mode (entered only with its grant).
+/// grant, Sculpt mode (entered only with its grant), or Place mode with
+/// Erase objects chosen.
 fn brushing(app: &Application) -> bool {
     match app.tools.mode() {
         ToolMode::Terrain => !app.tools.filling(),
         ToolMode::Zone => app.session.catalog().editing().zones.paint,
         ToolMode::Sculpt => true,
+        ToolMode::Place => app.tools.erasing_objects(),
         _ => false,
     }
 }
@@ -7750,6 +8069,72 @@ fn terrain_words(world: &tilewright_source::World, grid: &str, proto: Option<&st
     }
 }
 
+/// What a pointer sample can change about the running gesture: a brush
+/// stroke's size and cap, or a Ramp or Cliff gesture's far end. A change
+/// redraws the frame.
+fn stroke_shape(app: &Application) -> Option<(usize, bool, [i64; 2])> {
+    app.tools
+        .stroke()
+        .map(|stroke| (stroke.len(), stroke.capped(), [0, 0]))
+        .or_else(|| app.tools.line_stroke().map(|line| (0, false, line.to())))
+        .or_else(|| {
+            app.tools
+                .area_erase()
+                .map(|erase| (erase.len(), erase.capped(), [0, 0]))
+        })
+}
+
+/// The frame evidence's `sculpt_preview` member while a Ramp or Cliff
+/// gesture runs: the tool, its two ends and radius, the heights it would
+/// record, and either the changes or the refusal.
+fn line_frame(preview: &LinePreview) -> serde_json::Value {
+    let mut record = serde_json::json!({
+        "from": preview.from,
+        "to": preview.to,
+        "radius": preview.radius,
+    });
+    match preview.shape {
+        LineShape::Ramp {
+            from_height,
+            check_walkable,
+        } => {
+            record["tool"] = "ramp".into();
+            record["from_height"] = from_height.into();
+            if let Ok(to_height) = &preview.far_height {
+                record["to_height"] = (*to_height).into();
+            }
+            // Only when checked, so every other record keeps its shape.
+            if check_walkable {
+                record["check_walkable"] = true.into();
+            }
+        }
+        LineShape::Cliff { top, drop } => {
+            record["tool"] = "cliff".into();
+            record["top"] = top.into();
+            if let Ok(bottom) = &preview.far_height {
+                record["bottom"] = (*bottom).into();
+            }
+            record["drop"] = drop.name().into();
+        }
+    }
+    match &preview.plan {
+        Ok(changes) => {
+            record["changes"] = changes.len().into();
+            record["first"] = changes.iter().take(8).copied().collect::<Vec<_>>().into();
+            // As for the other sculpt tools, only when some change has no
+            // tile drawn.
+            if !preview.undrawn.is_empty() {
+                record["undrawn"] = serde_json::json!({
+                    "count": preview.undrawn.len(),
+                    "first": preview.undrawn.iter().take(8).copied().collect::<Vec<_>>(),
+                });
+            }
+        }
+        Err(reason) => record["refused"] = terminal_field(reason).into(),
+    }
+    record
+}
+
 /// The cells a running stroke's release would change, from the same
 /// Session computation that prepares the release, when the stroke belongs
 /// to the current frame. `None` without a stroke, or when the release would
@@ -7778,6 +8163,24 @@ fn stroke_changes(app: &Application) -> Option<Vec<[i64; 2]>> {
 fn stroke_overlay(app: &Application) -> Vec<tilewright_scene::Quad> {
     if app.tools.road().is_some() {
         return road_overlay(app);
+    }
+    if let Some(line) = app.tools.line_stroke() {
+        if line.generation() != app.view.frame_revision
+            || app.prepared.frame_revision != app.view.frame_revision
+        {
+            return Vec::new();
+        }
+        return match app.line_preview().map(|preview| preview.plan) {
+            Some(Ok(changes)) => crate::workspace_render::sculpt_overlay(
+                &app.prepared,
+                &changes.into_iter().collect(),
+                cell_shape(app),
+            ),
+            _ => Vec::new(),
+        };
+    }
+    if app.tools.area_erase().is_some() {
+        return area_erase_view::area_erase_overlay(app);
     }
     if app.tools.stroke().is_none() {
         return fill_overlay(app);
@@ -8158,16 +8561,18 @@ fn workspace_presentation(app: &mut Application) -> Result<crate::workspace_rend
     stroke.extend(stamp_overlay(app));
     // So is Copy area's rectangle, also only in Place mode.
     stroke.extend(capture_view::capture_overlay(app));
-    if matches!(
-        app.tools
-            .stroke()
-            .map(tilewright_editor_ui::brush::Stroke::target),
-        Some(
-            StrokeTarget::Heights { .. }
-                | StrokeTarget::Flatten { .. }
-                | StrokeTarget::Smooth { .. }
+    if app.tools.line_stroke().is_some()
+        || matches!(
+            app.tools
+                .stroke()
+                .map(tilewright_editor_ui::brush::Stroke::target),
+            Some(
+                StrokeTarget::Heights { .. }
+                    | StrokeTarget::Flatten { .. }
+                    | StrokeTarget::Smooth { .. }
+            )
         )
-    ) {
+    {
         person.append(&mut stroke);
     }
     // Road points, like sculpt marks, take the slot above the World; so do

@@ -146,11 +146,13 @@ pub use session::{
 pub use tilewright_editor_preview::SelectionKey;
 
 pub mod anchors;
+pub mod area_erase;
 pub mod brush;
 mod by_terrain;
 pub mod capture;
 pub mod cliff;
 pub mod corridor;
+pub mod draw_road;
 mod erase;
 pub mod favourites;
 pub mod field_input;
@@ -159,6 +161,7 @@ pub mod grants;
 pub mod heights;
 mod insertion;
 pub mod inspector;
+pub mod line_stroke;
 pub mod movement;
 pub mod portals;
 pub mod ramp;

@@ -93,6 +93,7 @@ fn application_with_source(prepare: impl FnOnce(&Path)) -> (tempfile::TempDir, A
         stroke_mask: None,
         hover: super::Hover::default(),
         stroke_plans: std::cell::RefCell::new(Vec::new()),
+        erase_plans: super::area_erase_view::ErasePlans::default(),
         prepared_scenes: 1,
         preview_omitted: false,
         zone_view: None,
@@ -1974,9 +1975,9 @@ fn p_a_palette_row_and_a_tile_click_save_one_placement_each_that_undoes() {
     assert_eq!(app.tools.mode(), ToolMode::Place);
     // The first palette row is chosen on entry.
     assert_eq!(app.tools.placement_choice(), Some("bush"));
-    // The last palette row sits one scroll step down in this window, below
-    // the zone and height toggles.
-    app.sidebar_scroll = 1;
+    // The last palette row sits two scroll steps down in this window, below
+    // the zone and height toggles and the Erase objects row.
+    app.sidebar_scroll = 2;
     app.refresh_ui();
     let rows: Vec<_> = app
         .ui
@@ -2222,6 +2223,9 @@ mod shared_typed_fields;
 #[path = "flatten_mode.rs"]
 mod flatten_mode;
 
+#[path = "ramp_cliff_mode.rs"]
+mod ramp_cliff_mode;
+
 #[path = "smooth_mode.rs"]
 mod smooth_mode;
 
@@ -2283,6 +2287,9 @@ mod view_window;
 
 #[path = "erase_rows.rs"]
 mod erase_rows;
+
+#[path = "area_erase.rs"]
+mod area_erase;
 
 #[path = "transition_preview.rs"]
 mod transition_preview;

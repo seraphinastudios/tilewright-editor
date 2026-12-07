@@ -483,9 +483,9 @@ itself is unchanged. Its two refusal codes are `action.invalid` and
 
 An action is an object with a `kind` and exactly the members of that kind,
 each always present; an absent option is `null`. The exceptions are a
-height edit's `walkable`, a ramp's `check_walkable` and a stroke's or a
-fill's `by_terrain`, which are written only as `true` and left out
-otherwise. `expected` is the revision its author saw, 64 lowercase
+height edit's `walkable`, a ramp's or a road's `check_walkable` and a
+stroke's, a fill's or a road's `by_terrain`, which are written only as
+`true` and left out otherwise. `expected` is the revision its author saw, 64 lowercase
 hexadecimal digits. Coordinates are integers within ±(2^53 − 1), the World
 format's range; layers fit 32 bits; strings are at most 4,096 bytes and
 hold no NUL.
@@ -503,6 +503,7 @@ hold no NUL.
 | `smooth_heights` | `plane`, `layer`, `cells` (as for `paint_stroke`), `kernel` (the integer 1); optionally `walkable` (`true`) |
 | `ramp_heights` | `plane`, `layer`, `from`, `to` (`[x, y]` tiles, two different ones at most 4,096 apart along x and along y), `radius` (an integer from 0 to 8), `from_height`, `to_height` (integers from -1,024 to 1,024); optionally `check_walkable` (`true`) |
 | `cliff_heights` | `plane`, `layer`, `from`, `to` (as for `ramp_heights`), `radius` (an integer from 1 to 8), `drop` (`"left"` or `"right"`), `top`, `bottom` (integers from -1,024 to 1,024, `top` above `bottom`) |
+| `draw_road` | `plane`, `layer`, `points` (2 to 256 `[x, y]` tiles, no tile twice in a row, consecutive ones at most 4,096 apart along x and along y, and a line of at most 4,096 tiles over all segments, each joint counted once; past that, `action.budget`), `heights` (`null`, or one integer from -1,024 to 1,024 per point), `style` (a catalog road style's name), `radius` (`null`, or an integer from 0 to 8), `seed` (`null`, or an integer from 0 to 4,294,967,295); optionally `check_walkable` and `by_terrain` (`true`) |
 | `paint_zones` | `plane`, `layer`, `cells` (as for `paint_stroke`), `zone` (string or `null`) |
 | `remove` | `uid` |
 | `remove_objects` | `plane`, `layer`, `cells` (as for `paint_stroke`), `protos` (`null`, or 1 to 64 strings, distinct and in increasing order) |
@@ -538,13 +539,22 @@ and the heights at its two ends, never the heights between them
 ([Ramp](ENGINE.md#ramp), [ADR 0015](../decisions/0015-ramp.md));
 `"check_walkable": true` refuses a ramp too steep to walk, or one whose
 tiles are not all joined through side neighbours (radius 0 off an axis,
-where a side step cannot cross every hop), instead of changing it, and `"check_walkable": false`, or the member on any other
-kind, is refused, as is `walkable` on a ramp. A `cliff_heights` names its
+where a side step cannot cross every hop), instead of changing it, and
+`"check_walkable": false`, or the member on any kind but a ramp or a road,
+is refused, as is `walkable` on a ramp. A `cliff_heights` names its
 two points, its radius, the side that drops and the heights of its two
 shelves ([Cliff](ENGINE.md#cliff), [ADR 0017](../decisions/0017-cliff.md));
 it has neither `walkable` nor `check_walkable`, either of which is refused
 on it, and a cliff whose points are one tile or whose `top` is not above
-its `bottom` has no form. A `remove_objects` names its cells and its
+its `bottom` has no form. A `draw_road` names its points, the heights at
+them, its style, its radius and its seed, never the cells or values it
+writes ([Draw road](ENGINE.md#draw-road),
+[ADR 0019](../decisions/0019-draw-road.md)); whether the style needs
+heights or a seed is the engine's question when the step is prepared,
+and a road with a point twice in a row, or heights not one per point, has
+no form; its `"check_walkable": true` refuses a graded road too steep to
+walk, as a ramp's does, and its `"by_terrain": true` paints by terrain, as
+a stroke's does. A `remove_objects` names its cells and its
 filter, `null` for every granted prototype, never the objects it removes,
 which the engine finds on the cells when the step is prepared
 ([Remove objects](ENGINE.md#remove-objects),
@@ -561,7 +571,8 @@ first prototype keeps the variants of that terrain, and a fill or replace
 from a cell of a terrain covers every value of that terrain, again
 keeping the variants of the terrain a first prototype paints; the engine
 refuses it with input.invalid off the transitions' terrain layer.
-`"by_terrain": false`, or the member on any other kind, is refused. A `place_objects` is a stamp
+`"by_terrain": false`, or the member on any kind but those and
+`draw_road`, is refused. A `place_objects` is a stamp
 ([Stamps](ENGINE.md#stamps)): its objects are written into the action,
 never named, and each object's layer and fields come from the catalog's
 grant of its prototype, as for `place`. A `proto` of `null` on `paint`,

@@ -247,6 +247,35 @@ pub enum Action {
         bottom: i32,
         expected: [u8; 32],
     },
+    /// A styled road: the road style `style` of the catalog's
+    /// `editing.road_styles`, drawn along `points` (plane tiles of the
+    /// active view, 2 to [`crate::draw_road::MAXIMUM_ROAD_POINTS`], no
+    /// point twice in a row) as one transaction ([`crate::draw_road::plan`]):
+    /// a ground `terrain.set` on the style's grid painting the centre
+    /// corridor and the bank ring beside it, and a `terrain.set` on the
+    /// grid `height` grading, or carving, the centre between the heights
+    /// recorded at the points. The style is named, not copied: it is read
+    /// from the catalog when the action is prepared. `heights` holds one
+    /// height per point when the style has heights, and is `None`
+    /// otherwise; `radius` `None` is the style's; `seed` is the palette
+    /// draw's when the centre or bank uses a palette, and `None`
+    /// otherwise. With `check_walkable` a graded road with a side edge
+    /// between two graded cells steeper than the profile's
+    /// `movement.max_step` is refused, never changed; with `by_terrain`
+    /// the painting keeps a cell's variant of the terrain it would paint,
+    /// as a brush stroke does.
+    DrawRoad {
+        plane: String,
+        layer: i32,
+        points: Vec<[i64; 2]>,
+        heights: Option<Vec<i32>>,
+        style: String,
+        radius: Option<u16>,
+        seed: Option<u32>,
+        check_walkable: bool,
+        by_terrain: bool,
+        expected: [u8; 32],
+    },
     /// One zone brush gesture: every covered cell of the active view gets
     /// `zone`, or is emptied (`None`, the plane's default zone), in one
     /// `terrain.set` on the grid `zone`. Needs `editing.zones.paint`.
@@ -1221,6 +1250,34 @@ impl Session {
             plane,
             layer,
             cliff,
+        )
+    }
+    /// What a styled road would change if it were dispatched now: exactly
+    /// the cells of the ground and `height` `terrain.set`s that
+    /// dispatching its [`Action::DrawRoad`] would prepare, in the same
+    /// order, computed by the same code ([`crate::draw_road::plan`]). It
+    /// reads only the committed World in memory and prepares nothing. The
+    /// desktop previews a road being drawn by passing its points with the
+    /// hovered point appended. An error means the dispatch would be
+    /// refused too, including a road that changes nothing, a stale
+    /// `expected` and a view outside the edit area.
+    ///
+    /// # Errors
+    /// As a dispatch of the road would refuse it before publication.
+    pub fn draw_road_changes(
+        &self,
+        plane: &str,
+        layer: i32,
+        road: &crate::draw_road::StyledRoad,
+        expected: [u8; 32],
+    ) -> Result<crate::draw_road::RoadPlan<'_>, SessionError> {
+        self.previewable(expected)?;
+        crate::draw_road::plan(
+            self.history.document().world(),
+            &self.catalog,
+            plane,
+            layer,
+            road,
         )
     }
     /// The objects an area removal would remove if it were dispatched now,
@@ -2220,6 +2277,42 @@ impl Session {
                     &json!({"op":"terrain.set","plane":plane,"layer":layer,"grid":"height","cells":cells}),
                 )
             }
+            Action::DrawRoad {
+                plane,
+                layer,
+                points,
+                heights,
+                style,
+                radius,
+                seed,
+                check_walkable,
+                by_terrain,
+                expected,
+            } => {
+                let road = crate::draw_road::StyledRoad {
+                    points,
+                    heights,
+                    style,
+                    radius,
+                    seed,
+                    check_walkable,
+                    by_terrain,
+                };
+                let operations = crate::draw_road::operations(
+                    &plane,
+                    layer,
+                    &crate::draw_road::plan(
+                        self.history.document().world(),
+                        &self.catalog,
+                        &plane,
+                        layer,
+                        &road,
+                    )?,
+                );
+                // One road, one transaction: the ground, then the heights,
+                // so undo and redo treat the whole road as one step.
+                self.prepare_operations(expected, &operations)
+            }
             Action::PaintZones {
                 plane,
                 layer,
@@ -2567,6 +2660,7 @@ fn is_edit(action: &Action) -> bool {
         | Action::SmoothHeights { .. }
         | Action::RampHeights { .. }
         | Action::CliffHeights { .. }
+        | Action::DrawRoad { .. }
         | Action::PaintZones { .. }
         | Action::Remove { .. }
         | Action::RemoveObjects { .. }

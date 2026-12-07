@@ -249,5 +249,98 @@ them.
 
 ## Not decided here
 
-The desktop Cliff tool, its key and its handling of turns (pull request
-6), polyline and jagged cliffs, and road carving (pull request 10).
+Polyline and jagged cliffs. Road carving (pull request 10) has since been
+decided in [ADR 0019](0019-draw-road.md). The desktop Cliff tool, its key
+and its handling of turns are settled by the amendment below.
+
+## Amendment, 2026-12-06: the desktop Cliff tool (pull request 6)
+
+The owner chose, on 2026-12-06, that the desktop samples the low side for
+the drop ("Sample the low side"). The exact neighbour rule, the words and
+the rest were chosen by the implementing agent; the owner can revisit
+them.
+
+- **Gesture.** Sculpt mode's sixth tool (F after Ramp). Press on a tile of
+  the top edge and release on the other end of the edge; only the two
+  tiles count. The brush radius is the cliff's, so `[` and `]` set its
+  width; radius 0 is refused by the engine in its own words.
+- **`top`** is the committed height of the pressed tile, read once at the
+  press as Flatten reads its target, and refused the same way on a tile
+  without a chunk or outside the granted range.
+- **`bottom`** is the committed height of the tile just across the line
+  from the pressed tile on the low side. The line has a direction only
+  once the pointer is on a second tile, so it is read for the preview
+  from the tile under the pointer, and again at the release, both from
+  the committed World. The step does not apply: the step rows are dimmed
+  for Cliff and keys 1 and 8 do nothing.
+- **Just across the line** (frozen for the desktop tool,
+  `line_stroke::across`). With `d = to − from`, take the four side
+  neighbours `n` of `from` (`from` plus (0, −1), (1, 0), (0, 1) or
+  (−1, 0)). Keep those strictly on the low side by this ADR's sign rule
+  (`cross(n) = dx·(n_y − from_y) − dy·(n_x − from_x)`, negative for
+  `"left"`, positive for `"right"`). Of those, take the one farthest from
+  the line, the largest `|cross(n)|`; and of two equally far, which only a
+  45° line has, the one farther along the line toward `to`, the larger
+  `(n − from)·d`. The two tied neighbours of a 45° line always differ
+  there (one lies at `+|dx|`, the other at `−|dx|`), so the rule picks
+  exactly one tile for every direction, and the two sides pick different
+  tiles. Worked examples from `from` (2, 2):
+
+  | `to` | `d` | `"left"` | `"right"` |
+  |---|---|---|---|
+  | (6, 2) | (4, 0) | (2, 1): `cross` −4 | (2, 3): `cross` 4 |
+  | (5, 5) | (3, 3) | (3, 2): `cross` −3, along 3; (2, 1) ties at −3 but lies at −3 along | (2, 3): `cross` 3, along 3; (1, 2) lies at −3 along |
+  | (7, 4) | (5, 2) | (2, 1): `cross` −5, farther than (3, 2) at −2 | (2, 3): `cross` 5 |
+  | (3, 6) | (1, 4) | (3, 2): `cross` −4, farther than (2, 1) at −1 | (1, 2): `cross` 4 |
+
+  The tile need not be one the cliff covers: on a line that is neither
+  along an axis nor at 45° it can lie behind the press along the line,
+  outside the cliff's span, and at the view's edge it can lie outside the
+  view. It is the ground the cliff drops to, read once from the committed
+  World either way.
+- **Refusals, before the release, in the tool's words.** That tile without
+  a chunk ("Cliff needs ground just across the line on its low side: tile
+  (32, 1) has no map chunk.") or with a height outside the granted range
+  ("Cliff refused: tile (30, 2), just across the line on its low side, has
+  height 30, outside the granted range -8 to 8; draw the cliff where the
+  low side is inside it."), as for Flatten's start tile; and a low side
+  that is not lower than the top ("The low side is not lower than the top
+  edge: tile (1, 1), just across the line, stands at 0 and the top at 0.
+  Lower it first, or use Flatten."). With `movement`, a sampled drop of at
+  most `max_step` is still the engine's step refusal ("that is a step; use
+  Flatten").
+- **Side.** `drop` is chosen before the drag with the one free key, I (the
+  row "Low side: left of the drag  I"), left by default and kept across
+  tools and modes. The words are this ADR's convention, seen from the
+  press looking toward the release, so they never have to be guessed; a
+  running gesture keeps the side it began with.
+- **Keep walkable.** While Cliff is chosen the row reads "Keep walkable:
+  not for Cliff", J is refused in words, and the toggle keeps its setting
+  for the other tools.
+- **Turns and window borders.** Each drag is one straight cliff; the tool
+  does nothing special at a turn or a border. Continued straight on from
+  the last end, the tile just across the line is the first cliff's
+  bottom for a line along x or y; on other lines the tie-break or the
+  slope can pick the tile just past the first cliff's end, which is
+  ground the first cliff did not set (with the low side lowered first,
+  as for any cliff, it is lower too). After a first cliff along x or y,
+  a turn toward the low side of up to 45° samples its bottom shelf and
+  is drawn: after
+  (0, 0) to (10, 0) dropping left, a drag from (10, 0) to (20, −3), or to
+  (14, −4) by the tie-break, samples (10, −1). A turn sharper than 45°
+  samples a tile on its top shelf: (9, 0), on its line, for a drag to
+  (12, −4). After a slanted first cliff the sampled tile depends only on
+  the second drag's direction, so the threshold moves with the slope,
+  and the tile can lie on the top shelf off the line (after (0, 0) to
+  (4, 2) dropping left, a turn up from (4, 2) samples (3, 2)), on the
+  bottom shelf after a turn sharper than 45° (after (0, 0) to (11, 1), a
+  drag from (11, 1) to (21, −8) samples (11, 0)), or past the first
+  cliff's end after a shallower one (after (0, 0) to (4, 7), a drag from
+  (4, 7) to (10, 14) samples (5, 7)). A drag at the corner that
+  samples the top shelf is refused as not lower; the segment is drawn from its far end
+  back to the corner with the other side, so that both samples come from
+  ground the first cliff did not set (its low side lowered first, as for
+  any cliff). The live preview marks the
+  cells the release changes, so a jog at a turn shows before the release,
+  and the tiles near a border that no cliff covers (see "Continuing a
+  cliff") are left unmarked; Flatten sets them.

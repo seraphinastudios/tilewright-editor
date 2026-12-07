@@ -111,8 +111,10 @@ refuses a missing or linked `favourites.json` or one that is not 0600. The scrip
 evidence frames, which favourites never reach, so the helper and the editor
 refuse `--palettes` with `--demo-script` (and so with `--reference`).
 
-In Terrain and Place mode a **Favourites** section comes first, after the
-brush rows, before the catalog's own lists. Terrain mode shows the terrain
+In Terrain and Place mode a **Favourites** section comes first, before
+the catalog's own lists: in Terrain mode after the brush rows; in Place
+mode the brush rows (shown while Erase objects is chosen) come after the
+palette. Terrain mode shows the terrain
 favourites, then the scatter favourites; Place mode the prototypes, which
 the Place filter does not narrow. A favourite the catalog grants is the
 catalog's own row of that value, with the same words, thumbnail, marking and
@@ -1103,6 +1105,52 @@ To try it by hand on a copy (the sample has no heights grant):
    grade rows reads "Grading: no road since last edit" and L is refused.
    Z again: the road goes too.
 
+#### Road styles
+
+A catalog may name road styles in an optional `editing.road_styles`
+member, next to the grants
+([ADR 0019](../decisions/0019-draw-road.md)). A style says what a styled
+road paints and what it does to the heights, so a river or a cobble road
+is one change and one undo step:
+
+```json
+"road_styles": [
+  {"name": "river", "grid": "floor", "center": {"value": "sand"}, "radius": 1,
+   "bank": {"palette": "speckle", "width": 2}, "heights": {"carve": 3}},
+  {"name": "cobble_road", "grid": "floor", "center": {"value": "sand"},
+   "radius": 0, "heights": "grade"}
+]
+```
+
+Each style has a `name` (a World identifier of at most 64 bytes, unique
+in the catalog), a `grid` with an `editing.terrain` grant, a `center`
+(`{"value": v}` with `v` granted on the grid, or `{"palette": p}` naming
+one of the catalog's [scatter palettes](#scatter-palettes) on the grid), a
+`radius` from 0 to 8, an optional `bank` (as `center`, with a `width` from
+1 to 4) and optional `heights`: `"none"` (as when it is left out),
+`"grade"` or `{"carve": depth}` with `depth` from 1 to 2,048, which need
+`editing.heights`. A carve road records its riverbed heights; the depth
+says how far below the ground a client puts a new bed (the desktop's
+style picker will sample the ground and subtract it), and the engine uses
+it only to know that the style carves, lowering and never raising. A
+catalog holds at most 32 styles. A catalog that breaks any of these
+rules, or whose style has any other member (`walls` is reserved for wall
+pieces, which a later editor adds), does not load.
+The member is the same in catalog formats 1 and 2; a catalog without it
+loads and behaves exactly as before, and an editor from before road
+styles refuses a catalog that has it. The `catalog` command and MCP tool
+list the styles under `road_styles`, only when the catalog has some.
+
+A style is drawn by the `draw_road` edit, which agents send through the
+MCP editing server and the sandbox runner
+([docs/ENGINE.md](ENGINE.md#draw-road)): the centre is the road's
+corridor, the bank a ring around it, a grade an even slope between the
+heights recorded at the points, and a carve lowers the ground to the bed
+recorded at the points, never raising it, so a river through a dip stays
+a dip.
+The desktop's road style picker is not built yet; until it is, the Road
+rule above paints and grades as before.
+
 ### Deleting objects
 
 Select an object, then press Delete or choose Delete in the toolbar or the
@@ -1341,8 +1389,9 @@ with its `expected`: (3, 2), at -4 among heights from -4 to
 A `ramp_heights` action sets an even slope between two recorded tiles and
 the heights recorded at them, over the corridor of a radius around the line
 between them ([docs/ENGINE.md](ENGINE.md#ramp),
-[ADR 0015](../decisions/0015-ramp.md)). The desktop has no Ramp tool yet;
-agents and the sandbox use the action. In the same sandbox, `edit`
+[ADR 0015](../decisions/0015-ramp.md)). The desktop's Ramp tool records
+one per drag ([Sculpt mode](#sculpt-mode)); agents and the sandbox name the
+action themselves. In the same sandbox, `edit`
 `{"kind": "ramp_heights", "plane": "main", "layer": 0, "from": [0, 4], "to": [7, 4], "radius": 0, "from_height": 0, "to_height": 7}`
 with its `expected`: `tile` reports `height` 0 at (0, 4), 3 at (3, 4) and
 7 at (7, 4). Given the profile `"movement": {"max_step": 1, "fall_unit":
@@ -1353,8 +1402,8 @@ at least 14 tiles apart.
 A `cliff_heights` action sets two flat shelves on either side of a
 straight line between two recorded tiles, over the same tiles a ramp with
 those points and radius would set ([docs/ENGINE.md](ENGINE.md#cliff),
-[ADR 0017](../decisions/0017-cliff.md)). The desktop has no Cliff tool yet.
-In the same sandbox, `edit`
+[ADR 0017](../decisions/0017-cliff.md)). The desktop's Cliff tool records
+one per drag ([Sculpt mode](#sculpt-mode)). In the same sandbox, `edit`
 `{"kind": "cliff_heights", "plane": "main", "layer": 0, "from": [0, 1], "to": [7, 1], "radius": 1, "drop": "right", "top": 12, "bottom": -4}`
 with its `expected`: the line runs toward growing x, so its right is
 toward growing y, and `tile` reports `height` 12 at (3, 0) and (3, 1), on
@@ -1365,9 +1414,8 @@ the line, and -4 at (3, 2). Given the profile `"movement": {"max_step":
 A `remove_objects` action removes every granted object on a set of tiles,
 objects without a uid included, in one change and one undo step
 ([docs/ENGINE.md](ENGINE.md#remove-objects),
-[ADR 0018](../decisions/0018-remove-objects.md)). The desktop has no area
-eraser for objects yet (it is a later change to Place mode; Terrain mode's
-Empty row erases ground). In a sandbox of the neutral sample, `edit`
+[ADR 0018](../decisions/0018-remove-objects.md)). The desktop records one
+per drag of Place mode's [area eraser](#erasing-objects). In a sandbox of the neutral sample, `edit`
 `{"kind": "remove_objects", "plane": "main", "layer": 0, "cells": [[0, 3], [1, 4]], "protos": null}`
 with its `expected` removes `gate_west` and `marker_2`; its first warning
 is "Removes 2 objects from 2 tiles: 1 gate, 1 marker. Freed uids
@@ -1426,7 +1474,7 @@ drawn where it stands, so it cannot be pointed at: press on a neighbour
 inside the range and let the brush cover its cell (a 3 × 3 brush reaches
 it), then read the count in the status line.
 
-The fourth tool, Smooth (F after Flatten; F again goes back to Raise),
+The fourth tool, Smooth (F after Flatten; F again goes on to Ramp),
 evens out the heights of the cells a drag covers: each moves toward the
 weighted mean of the 5 × 5 tiles centred on it, reaching two tiles out
 (weights 1, 4, 6, 4, 1 across times 1, 4, 6, 4, 1 down, so the cell itself
@@ -1466,6 +1514,117 @@ change, 36 already even"; after the release every row reads 0, 0, 0, 2, 6, 8,
 8, 8 (the inspector shows each tile's height). The same drag again: "24 to change, 24 already
 even", then 0, 0, 1, 3, 5, 7, 8, 8. A third: "Smoothing 48 cells refused:
 smooth changes no cell: 48 covered cells already even, ...".
+
+The fifth tool, Ramp (F after Smooth; F again goes on to Cliff), draws an
+even slope between two tiles. Press on the tile where the ramp starts and
+release on the tile where it ends: only those two tiles count, not the
+path between them. The start height is read at the press and the end
+height at the release, both from the committed World, as Flatten reads
+its target, and the release saves one `ramp_heights` action
+([docs/ENGINE.md](ENGINE.md#ramp)) with both tiles, both heights and the
+brush's radius: the ramp covers the square brush stamped along the line
+between the two tiles, from the start to the end and no further, so
+`[` and `]` set its width (B's circle does not apply; the corridor is
+always square). Its row reads "Ramp: drag from start to end", the pinned
+row "Sculpt: Ramp  F", and the status line "Ready. Drag from where the
+ramp starts to where it ends." Both heights are sampled, so the step rows
+are dimmed and keys 1 and 8 do nothing for it. A press, or a release, on a
+tile without a map chunk is refused ("Ramp needs a starting tile with
+ground: tile (33, 1) has no map chunk.", or "an end tile" at the
+release), and so is one on a tile whose height is outside the granted
+range ("Ramp refused: tile (30, 2) has height 30, outside the granted
+range -8 to 8; start on a tile inside it.", "end on" at the release).
+While Keep walkable applies (below), the ramp records `check_walkable:
+true`: a ramp with a side edge steeper than `movement.max_step` is
+refused, not changed, and the status line gives the engine's words,
+which name the steepest edge and how far apart the ends must be ("Ramp
+from (0, 1) at 0 to (5, 1) at 15, radius 1 (checked walkable) refused:
+ramp too steep to walk: the side edge from (0, 0) at height 0 to (1, 0)
+at height 3 rises 3, more than the profile's movement.max_step 1; ...
+with its ends at least 15 tiles apart along x or y it would pass"). The
+ramp's own side walls, where it meets the ground beside it, are not
+checked; the [slope and fall marks](#slope-and-fall-marks) show them
+after the release.
+
+The sixth tool, Cliff (F after Ramp; F again goes back to Raise), draws a
+straight drop. Press on a tile of the cliff's top edge and drag along the
+edge to its other end: the top is the height of the pressed tile, read at
+the press from the committed World (refused as Ramp's start is), and the
+bottom is the height of the ground just across the line from the pressed
+tile, on the low side, read from the committed World where the pointer
+is now and again at the release. "Just across the line" is one of the
+pressed tile's four side neighbours: of those strictly on the low side,
+the one farthest from the line, and on a 45° line, where two are equally
+far, the one farther along the drag ([ADR
+0017](../decisions/0017-cliff.md), amendment). Dragged to the right from
+(2, 2) that is (2, 1) for "left" and (2, 3) for "right"; dragged down and
+to the right to (5, 5), (3, 2) and (2, 3). So lower the ground on the low
+side first (Lower, or Flatten) and draw the cliff along its edge; the
+drop is whatever lies between the two. Both heights are sampled, so the
+step rows are dimmed and keys 1 and 8 do nothing for it, and the pinned
+row reads "Sculpt: Cliff  F". The low side is chosen
+before the drag with the row "Low side: left of the drag  I" (or I),
+which switches to "right of the drag" and back; it is kept across tools
+and modes. Left and right are seen from the press looking toward the
+release, on the screen as drawn ([ADR 0017](../decisions/0017-cliff.md),
+"The rule"): a cliff dragged to the right drops up the screen with "left"
+and down it with "right"; on the isometric view the same holds along the
+line as it is drawn. The release saves one `cliff_heights` action
+([docs/ENGINE.md](ENGINE.md#cliff)): every tile of the brush's square
+corridor between the two ends on the low side becomes the bottom and
+every other one, those on the line included, the top. The brush's radius
+is the cliff's, and must be at least 1 ("...radius 0 refused: a cliff
+needs a radius of at least 1 so both shelves are drawn"; press `]`).
+The status line reads "Ready. Drag along the cliff's top edge; it drops
+to the ground just across it on the left of the drag (I switches)." A
+low side tile without a map chunk, or with a height outside the granted
+range, is refused before the release, as Flatten's start tile is ("Cliff
+needs ground just across the line on its low side: tile (32, 1) has no
+map chunk.", "Cliff refused: tile (30, 2), just across the line on its
+low side, has height 30, outside the granted range -8 to 8; draw the
+cliff where the low side is inside it."), and so is a low side that is
+not lower than the top ("The low side is not lower than the top edge:
+tile (1, 1), just across the line, stands at 0 and the top at 0. Lower it
+first, or use Flatten."). When the World profile has movement limits and
+the sampled drop is at most `movement.max_step`, the edge can be walked,
+so it is not a cliff: the status line gives the engine's refusal ("...
+refused: a cliff drop of 1 (top 0, bottom -1) is at most the profile's
+movement.max_step 2, so it can be walked: that is a step; use Flatten").
+Each drag draws one straight
+segment: a longer or turning cliff is several drags
+([ADR 0017](../decisions/0017-cliff.md), "Continuing a cliff", says where
+the joins are exact). Straight on, continue from the last one's end: the
+tile just across the line there is the first cliff's bottom along x or y,
+and on other lines it can be the ground just beyond the first cliff's
+end, which is lower too once the low side was lowered first. After a
+first cliff along x or y, a turn toward the low side of up to 45° samples
+its bottom shelf and is drawn: after (0, 0) to (10, 0) dropping left, a drag from (10, 0)
+to (20, -3) or to (14, -4) samples (10, -1). A turn sharper than 45°
+samples a tile on the first cliff's top shelf ((9, 0) for a drag to
+(12, -4)), so a drag pressed at the corner is refused as not lower; draw
+that segment from its far end back to the corner instead, with the other
+side chosen, so both heights come from ground the first cliff did not
+set (with its low side lowered first, as for any cliff). After a slanted
+first cliff the threshold moves with its slope: the sampled tile depends
+only on the second drag's direction, and can be the first cliff's bottom
+shelf, its top shelf, or the ground just past its end.
+Pressed at the view's edge, the tile just across the line is sampled even
+when it lies outside the view and is not drawn.
+
+A Ramp or Cliff drag shows its preview like the other tools (below), and
+its status line says what the release would record: "Ramp from (1, 1) at
+8 to (6, 1) at 0, radius 0, 4 to change; release to apply.", or "Cliff
+from (1, 1) to (1, 3), top 8, bottom 0, low side right of the drag,
+radius 1, 3 to change; release to apply." Before the pointer leaves the
+pressed tile it says what to do next ("Ramp from (1, 1) at 8: drag to
+where it ends, then release."), and a release there saves nothing ("A
+ramp needs two tiles: press where it starts and release where it ends;
+nothing was prepared.", and likewise "A cliff needs two tiles: ...").
+The marked cells are the engine's own
+answer for the action the release would record now
+(`Session::ramp_changes` or `Session::cliff_changes`, with a ramp's end
+height read under the pointer), so a refusal shows before the release in
+the same words. The release is one change and one undo step.
 
 While dragging, before the release, each cell the release would change
 carries a mark: a magenta copy of the cell's flat shape at half its size
@@ -1526,7 +1685,13 @@ place of `amount` and `at_target` in place of `at_end`; a Smooth stroke's
 has `kernel` (1) in place of `amount` and `even` in place of `at_end`.
 When some changed cells are not drawn, each kind's record also has
 `undrawn`: their `count` and the `first` eight. A stroke kept walkable
-also has `walkable` (`true`) and `held`, the cells the clamp holds.
+also has `walkable` (`true`) and `held`, the cells the clamp holds. A Ramp
+or Cliff drag's member has `tool` (`"ramp"` or `"cliff"`), `from`, `to`
+and `radius`; a ramp's `from_height`, `to_height` (once sampled) and
+`check_walkable` (`true`, only when checked); a cliff's `top`, `bottom`
+(once sampled) and `drop` (`"left"` or `"right"`); then `changes` and the
+`first` eight changed cells (and `undrawn`, as for the other tools, when
+there are any), or `refused`.
 
 ##### Keep walkable
 
@@ -1534,7 +1699,7 @@ When the World profile has movement limits (`movement.max_step`, which
 the [slope and fall marks](#slope-and-fall-marks) judge), Sculpt mode's
 rows end with "Keep walkable: on  J", on by default; the row or J turns it
 off ("Keep walkable: off  J") and on again, and it is kept across modes.
-While it is on, every stroke (Raise, Lower, Flatten and Smooth) records
+While it is on, every stroke of Raise, Lower, Flatten and Smooth records
 `walkable: true`, and the engine clamps the tool's result into a ramp
 ([docs/ENGINE.md](ENGINE.md#keep-walkable)): each changed cell may differ
 from an unchanged tile around it by at most `max_step` per tile of
@@ -1558,6 +1723,24 @@ them there is no step to keep." Strokes then record the tool's rule
 alone. The clamp reads only inside the view, so an edge from a changed
 cell on the view's edge to the tile beyond it is not kept; draw away from
 the edge, or move the view, where that matters.
+
+The Ramp tool is never clamped: with the toggle on it records
+`check_walkable: true`, and the engine refuses a ramp too steep to walk
+rather than change it (see Ramp above). While Cliff is chosen the row
+reads "Keep walkable: not for Cliff", laid out disabled, and the toggle
+keeps its setting for the other tools; J is refused: "Keep walkable is
+not for Cliff: a cliff's drop is what it draws, so it is never clamped or
+checked; the toggle is unchanged." Do not count on J to protect a cliff
+from a later smooth or flatten either: the clamp keeps a cliff's edge
+only where unchanged tiles beside the edit anchor it
+([ADR 0017](../decisions/0017-cliff.md), "After a cliff").
+
+Sculpt mode's keys, while no drag runs: F cycles Raise, Lower, Flatten,
+Smooth, Ramp and Cliff; 1 and 8 choose the step (Raise and Lower);
+I switches Cliff's low side; J turns Keep walkable on or off (not for
+Cliff); `[`, `]` and B size and shape the brush; H hides the tint. A
+running drag owns the keyboard: Esc abandons it and every other key is
+ignored until the release.
 
 The scripted demonstration has no sculpt step: the neutral sample grants no
 height range, and it stays that way. Hand test on a copy (every height of the
@@ -1602,8 +1785,25 @@ heights as in the [Heights](#heights) hand test):
    status line reads "Smoothing 3 cells, 3 to change; release to apply."
    (4, 2) moves too: the raised tiles two tiles away count. Release: the
    inspector, on (2, 2), reads "Height: 3" (its 5 × 5
-   mean is 768 / 256 = 3 exactly), (3, 2) reads 2 and (4, 2) 1. Press F to
-   go back to Raise, then T: the tint goes off again, as it was before U.
+   mean is 768 / 256 = 3 exactly), (3, 2) reads 2 and (4, 2) 1.
+7. Press F (the pinned row reads "Sculpt: Ramp  F"). Press on (1, 1),
+   height 8, and drag to (6, 1), height 0, with the 1x1 brush, holding the
+   button: (2, 1) to (5, 1) are marked, and the status line reads "Ramp
+   from (1, 1) at 8 to (6, 1) at 0, radius 0, 4 to change; release to
+   apply." Release: row 1 reads 8, 6, 5, 3, 2, 0 from (1, 1) to (6, 1).
+8. Press F (the pinned row reads "Sculpt: Cliff  F" and the row "Low
+   side: left of the drag  I" shows), then I ("right of the drag"). Press
+   on (1, 1), height 8, and drag down to (1, 3): the ground just across
+   the line on the right is (0, 1), at 0, and the status line ends "top
+   8, bottom 0, low side right of the drag, radius 0 refused: a cliff
+   needs a radius of at least 1 so both shelves are drawn"; the release
+   saves nothing. Press `]` (3x3) and drag again: (2, 1), (2, 2) and
+   (2, 3), on the top side, are marked (column 0 is already at the
+   bottom), and the status line reads "Cliff from (1, 1) to (1, 3), top
+   8, bottom 0, low side right of the drag, radius 1, 3 to change;
+   release to apply." Release: (2, 2) reads 8 and (0, 2) still 0. Press F
+   to go back to Raise, then T: the tint goes off again, as it was before
+   U.
 
 ### Zones
 
@@ -1965,7 +2165,9 @@ Choose Place in the toolbar or press P (a focused text draft keeps P for
 itself). The sidebar lists the prototypes the catalog's `editing.objects`
 entries grant, one row each, sorted by prototype id, with the chosen one
 marked; entering Place mode chooses the first row when none is chosen, and
-clicking a row (its thumbnail included) chooses it. Without any entry, Place
+clicking a row (its thumbnail included) chooses it. Above them, first in
+the list, the "Erase objects (brush)" row turns a press-drag into the
+[area eraser](#erasing-objects) instead. Without any entry, Place
 is disabled and P reports why. Click a tile, empty or not: the exact cell-reference mask
 picks it, as in Terrain mode. One click is one World transaction with one
 `object.insert` on that tile of the active view (the catalog's plane and
@@ -1995,7 +2197,8 @@ clears the filter and releases focus. With the field
 unfocused, Esc first clears a non-empty filter, and only the next Esc
 does what it otherwise does (it drops a held copy). The filter is view state only: it is
 bound to no selection or World revision, never creates a transaction, and
-never changes what may be placed. Under the filter field a pinned row, which
+never changes what may be placed; while Erase objects is chosen it also
+narrows what a stroke erases ([Erasing objects](#erasing-objects)). Under the filter field a pinned row, which
 never scrolls and is not clickable, always names the chosen prototype in
 full with its thumbnail, `Placing: crate`, so the choice stays visible when
 the filter hides its palette row; it is dimmed while a blocked session
@@ -2036,6 +2239,105 @@ selects the new object. It is then an ordinary object of its prototype:
 the same entry lets the author select, move, relabel and delete it. Undo
 removes it with byte-exact source, and a placement that created a chunk
 file is undone by deleting that file.
+
+#### Erasing objects
+
+Place mode's first row, "Erase objects (brush)", erases objects with the
+brush, in any catalog with `editing.objects` (it is laid out with the
+palette, so without any entry there is none). Choose it, then press on a
+tile and drag: the tiles the brush covers are collected exactly as a
+terrain stroke collects them (the same footprint, `[` and `]` for its size
+and `B` for its shape, the same clipping to the view and the same 4,096
+cell cap, "Brush limit reached."), and the release records one
+`remove_objects` change, saved at once and undone with one Z
+([docs/ENGINE.md](ENGINE.md#remove-objects),
+[ADR 0018](../decisions/0018-remove-objects.md)). It removes every
+top-level object of the view's plane and spatial layer on the covered
+tiles whose prototype `editing.objects` grants, with its inventory;
+objects the catalog does not grant stay. (The engine removes objects
+without a uid too, by tile and index, but the desktop's preview does not
+open a World that holds one.)
+No new key is needed: the row is the choice, as Terrain mode's Empty row
+is, and the brush keys `[`, `]` and `B` apply in Place mode while it is
+chosen (elsewhere in Place mode they do nothing, as before).
+
+While the row is chosen the brush rows are laid out below the palette,
+no prototype row is marked, the favourites' star row reads "Star: erasing
+is chosen", the pinned row reads "Erasing objects" (keeping its height) and the
+status line
+"Ready. Drag to erase the granted objects under the brush (square 1x1)."
+A click no longer places. Choosing a prototype row or a catalog stamp
+ends it, and the chosen prototype is chosen again; choosing it ends a
+chosen stamp or a held copy, as a prototype row does. A finished Copy
+area ends it too, since the copy becomes the chosen stamp.
+Choosing or leaving Erase objects does not move the rows above the brush
+rows, as choosing a prototype row does not: the pinned row keeps its
+height and the favourites keep their rows. Clearing a chosen stamp or a
+held copy, or the scroll stopping at the end of a long list, can still
+shift rows, as they do when switching between a stamp and a prototype.
+
+**The palette filter narrows it.** With an empty filter the stroke records
+`"protos": null`, every granted prototype. With text in the filter, it
+records the palette's prototypes the filter keeps, exactly the rows it
+shows (at most the palette's first 256), so typing `mark` erases only markers: the row reads
+"Erase objects the filter matches", the pinned row "Erasing: marker" and
+the status line "Ready. Drag to erase only marker under the brush (square
+1x1): the filter's matches." The filter is read once, at the press. A
+filter that keeps no granted prototype, or more than 64 (the engine's
+limit for one action), erases nothing: the status line says why and a
+press is refused with the same words.
+
+**The preview is the dispatch.** While the drag runs, every covered tile
+is marked in the brush preview's white, each tile the release would
+remove objects from gets a red ringed mark above every tile and object
+(placed like a sculpt mark), and the status line counts what would go,
+from the engine's own plan (`Session::remove_objects_changes`, the code
+the release runs):
+
+- "Erasing objects on 9 tiles: 3 objects to remove (1 bush, 1 marker,
+  1 stone); release to apply." Prototypes are counted in name order, at
+  most 8 by name and the rest together; with a filter the head reads
+  "Erasing objects on 2 tiles (only marker)".
+- Objects the catalog does not grant are counted, never marked: ", 1 not
+  granted stays".
+- The line ends "Brush limit reached." once the brush reached its cell
+  cap, and "Preview unavailable for this view." when the view cannot
+  place the white tint (the red marks need nothing and still show).
+- The engine's refusals, in its words: "Erasing objects on 2 tiles
+  refused: object removal changes nothing: the covered tiles hold no
+  object to remove." (and how many ungranted objects stay there, when any
+  do); over the cap, "… refused: object removal refused: the covered
+  tiles hold 1025 objects to remove, more than the 1024 one action
+  removes; remove them in smaller areas." A refused release saves
+  nothing, and its refusal is in the details like any other.
+- The view: the brush is clipped to the view, so the engine's
+  scope.outside_view never arises from a drag; in a view window outside
+  the edit area a press is refused in the session's view-only words, as
+  a placement is, and nothing is previewed.
+
+After the release the status line gives the change's summary note, as for
+every removal: "Changes saved. Removes 2 objects from 2 tiles: 1 gate,
+1 marker. Freed uids gate_west, marker_2; do not reuse them for other
+objects. Z undoes it." The details list the ungranted count and the
+per-object warnings (inventory carried, portals and anchors that target a
+cleared tile, freed uids). Esc during the drag abandons it and records
+nothing; a press while it runs, a focus loss or a changed frame end it
+the same way. Nothing can be erased while editing is paused or the
+session is blocked, in the same words as a placement.
+
+A frame captured while the drag runs has an `erase_preview` member: the
+covered `cells`, the `protos` it records, `capped` when the brush limit
+was reached, and either the plan (`removes`, `by_proto`, `ungranted` and
+the `first` 8 tiles that lose objects) or `refused` with the engine's
+words. No other frame has it, and the scripted demonstration does not
+erase, so its frames show the new row in Place mode and nothing else.
+
+To try it by hand on the neutral sample (no catalog change needed):
+provision a copy, press P, choose "Erase objects (brush)" and drag from
+tile (0, 3) to (1, 4) with a one-cell brush: the status line reads
+"Erasing objects on 2 tiles: 2 objects to remove (1 gate, 1 marker);
+release to apply.", and the release removes `gate_west` and `marker_2`.
+Z brings both back.
 
 #### Stamps
 

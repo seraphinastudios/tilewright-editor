@@ -117,7 +117,8 @@ road painted with a scatter palette finishes as a `scatter_terrain`,
 which does not take `by_terrain`: a scatter writes a drawn value per cell,
 and the member is refused on it with action.invalid like any member the
 kind does not have. Whether `draw_road` (pull request 10) passes the
-member through to the terrain it paints is decided there.
+member through to the terrain it paints is decided there: it does, cell
+by cell ([ADR 0019](0019-draw-road.md), decision 7).
 
 ## Versioning (ADR 0004)
 
@@ -164,5 +165,7 @@ them.
 ## Not decided here
 
 The desktop toggle and its key (pull request 5); the preview of the edges
-a stroke will create (pull request 7); whether `draw_road` passes the
-member through (pull request 10); a scatter over a fill or replace region.
+a stroke will create (pull request 7); a scatter over a fill or replace
+region. Whether `draw_road` passes the member through (pull request 10)
+has since been decided in [ADR 0019](0019-draw-road.md), decision 7: it
+does.
