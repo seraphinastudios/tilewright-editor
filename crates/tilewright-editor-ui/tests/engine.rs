@@ -131,6 +131,7 @@ fn edit_kind(action: &Action) -> Option<&'static str> {
         Action::CliffHeights { .. } => Some("CliffHeights"),
         Action::PaintZones { .. } => Some("PaintZones"),
         Action::Remove { .. } => Some("Remove"),
+        Action::RemoveObjects { .. } => Some("RemoveObjects"),
         Action::Place { .. } => Some("Place"),
         Action::PlaceObjects { .. } => Some("PlaceObjects"),
         Action::RenameZone { .. } => Some("RenameZone"),
@@ -148,7 +149,7 @@ fn edit_kind(action: &Action) -> Option<&'static str> {
         | Action::Reopen => None,
     }
 }
-const EDIT_KINDS: [&str; 23] = [
+const EDIT_KINDS: [&str; 24] = [
     "Move",
     "SetField",
     "Paint",
@@ -162,6 +163,7 @@ const EDIT_KINDS: [&str; 23] = [
     "CliffHeights",
     "PaintZones",
     "Remove",
+    "RemoveObjects",
     "Place",
     "PlaceObjects",
     "RenameZone",
@@ -285,6 +287,14 @@ fn edits(expected: [u8; 32]) -> Vec<Action> {
         },
         Action::Remove {
             uid: "marker_2".into(),
+            expected,
+        },
+        // The trail marker and the west gate, by tile and stack index.
+        Action::RemoveObjects {
+            plane: main(),
+            layer: 0,
+            cells: vec![[0, 3], [3, 2]],
+            protos: None,
             expected,
         },
         Action::Place {
@@ -631,6 +641,17 @@ fn refusals_carry_codes_by_meaning() {
                 expected,
             },
             RefusalCode::TargetUnknown,
+        ),
+        // Tiles that hold no object: nothing to remove.
+        (
+            Action::RemoveObjects {
+                plane: "main".into(),
+                layer: 0,
+                cells: vec![[5, 5], [6, 5]],
+                protos: None,
+                expected,
+            },
+            RefusalCode::ChangeNone,
         ),
         (
             Action::CreateZone {

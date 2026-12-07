@@ -174,6 +174,7 @@ fn bases(revision: &str) -> Vec<Value> {
         json!({"kind": "cliff_heights", "plane": "main", "layer": 0, "from": [0, 0], "to": [5, 1], "radius": 1, "drop": "right", "top": 4, "bottom": -2}),
         json!({"kind": "paint_zones", "plane": "main", "layer": 0, "cells": [[0, 0]], "zone": null}),
         json!({"kind": "remove", "uid": "marker_1"}),
+        json!({"kind": "remove_objects", "plane": "main", "layer": 0, "cells": [[0, 0], [0, 1]], "protos": ["bush", "marker"]}),
         json!({"kind": "place", "plane": "main", "layer": 0, "x": 1, "y": 1, "proto": "marker"}),
         json!({"kind": "place_objects", "plane": "main", "layer": 0, "x": 1, "y": 1,
             "objects": [{"proto": "marker", "offset": [0, 0]}, {"proto": "stone", "offset": [1, 0]}]}),
@@ -424,6 +425,30 @@ fn variations(base: &Value) -> Vec<Value> {
                 found.push(with(name, json!({"proto": "marker", "offset": [0, 0]})));
                 found.push(with(name, Value::Null));
             }
+            "protos" => {
+                // Null, at and past the count, strings at and past their
+                // bound, duplicates, members that are not strings. An
+                // order that is not increasing is the decoder's (below).
+                let names = |count: usize| {
+                    json!(
+                        (0..count)
+                            .map(|index| format!("p{index:03}"))
+                            .collect::<Vec<_>>()
+                    )
+                };
+                found.push(with(name, Value::Null));
+                found.push(with(name, names(1)));
+                found.push(with(name, names(64)));
+                found.push(with(name, names(65)));
+                found.push(with(name, json!([])));
+                found.push(with(name, json!(["bush", "bush"])));
+                found.push(with(name, json!(["u".repeat(4096)])));
+                found.push(with(name, json!(["u".repeat(4097)])));
+                found.push(with(name, json!([7])));
+                found.push(with(name, json!([null])));
+                found.push(with(name, json!("marker")));
+                found.push(with(name, json!({"proto": "marker"})));
+            }
             _ => {
                 // A string member: at its bound, past it, null, another type.
                 found.push(with(name, json!("u".repeat(4096))));
@@ -514,6 +539,10 @@ fn what_the_schema_cannot_express_the_server_still_refuses() {
         ),
         // A string of 4,096 characters but more bytes.
         base(json!({"kind": "remove", "uid": "\u{e9}".repeat(4096)})),
+        // An object filter out of order.
+        base(
+            json!({"kind": "remove_objects", "plane": "main", "layer": 0, "cells": [[0, 0]], "protos": ["marker", "bush"]}),
+        ),
         // A field value past the engine's budget.
         base(json!({"kind": "set_field", "uid": "marker_1", "field": "label", "value": deep})),
         // A ramp whose two points are one tile, or more than 4,096 apart.
@@ -578,7 +607,7 @@ fn the_schema_takes_a_null_proto_only_on_the_ground_kinds() {
 
 /// `by_terrain` (decisions/0016-by-terrain.md): an optional boolean on
 /// `paint_stroke` and `fill_terrain` only, never required; the kinds stay
-/// 23, and the server takes `false` as the action without it.
+/// 24, and the server takes `false` as the action without it.
 #[test]
 fn the_schema_offers_by_terrain_on_the_stroke_and_the_fill_only() {
     let layout = Layout::new(|_| {});
@@ -588,7 +617,7 @@ fn the_schema_offers_by_terrain_on_the_stroke_and_the_fill_only() {
     let edit = tools.iter().find(|tool| tool["name"] == "edit").unwrap();
     let schema = &edit["inputSchema"]["properties"]["action"];
     let choices = schema["anyOf"].as_array().unwrap();
-    assert_eq!(choices.len(), 23);
+    assert_eq!(choices.len(), 24);
     for choice in choices {
         let kind = choice["properties"]["kind"]["const"].as_str().unwrap();
         let offered = ["paint_stroke", "fill_terrain"].contains(&kind);

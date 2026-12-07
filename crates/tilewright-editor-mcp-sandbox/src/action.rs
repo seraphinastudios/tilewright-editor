@@ -12,7 +12,7 @@ use tilewright_jsonc::Value;
 
 /// Every action kind and its members besides `kind` and `expected`, in
 /// the decoder's order. Each member's schema is [`member`]'s.
-pub const KINDS: [(&str, &[&str]); 23] = [
+pub const KINDS: [(&str, &[&str]); 24] = [
     ("move", &["uid", "x", "y"]),
     ("set_field", &["uid", "field", "value"]),
     ("paint", &["plane", "layer", "grid", "x", "y", "proto"]),
@@ -51,6 +51,7 @@ pub const KINDS: [(&str, &[&str]); 23] = [
     ),
     ("paint_zones", &["plane", "layer", "cells", "zone"]),
     ("remove", &["uid"]),
+    ("remove_objects", &["plane", "layer", "cells", "protos"]),
     ("place", &["plane", "layer", "x", "y", "proto"]),
     ("place_objects", &["plane", "layer", "x", "y", "objects"]),
     ("rename_zone", &["plane", "zone", "name"]),
@@ -75,7 +76,7 @@ const WALKABLE: &str = r#"{"type":"boolean","default":false,"description":"Keep 
 pub const CHECK_WALKABLE_KINDS: [&str; 1] = ["ramp_heights"];
 
 /// The schema of a ramp's optional `check_walkable`.
-const CHECK_WALKABLE: &str = r#"{"type":"boolean","default":false,"description":"Check that the ramp can be walked: every side edge between two of the ramp's cells must rise at most the World profile's movement.max_step (the overview tool reports movement), or the whole ramp is refused with target.unsupported, naming the steepest edge, its rise and how far apart the ends would need to be. The heights are never changed to pass: there is no clamp. Edges from a ramp cell to a tile outside the ramp (its side walls) are not checked. Also refused when the ramp's tiles are not joined through side neighbours, which is the case for radius 0 on a line that is not straight along x or y (its tiles touch only at corners, so there is no side step to check): use a radius of at least 1. Refused when the profile has no movement. Omit it, or false, for the rule alone."}"#;
+const CHECK_WALKABLE: &str = r#"{"type":"boolean","default":false,"description":"Check that the ramp can be walked: every side edge between two of the ramp's cells must rise at most the World profile's movement.max_step (the overview tool reports movement), or the whole ramp is refused with target.unsupported, naming the steepest edge, its rise and how far apart the ends would need to be. The heights are never changed to pass: there is no clamp. Edges from a ramp cell to a tile outside the ramp (its side walls) are not checked. Also refused when the ramp's tiles are not joined through side neighbours, which is the case for radius 0 on a line that is not straight along x or y (it steps diagonally at least once, and a side step cannot cross such a hop, so the rise across it cannot be checked): use a radius of at least 1. Refused when the profile has no movement. Omit it, or false, for the rule alone."}"#;
 
 /// The action kinds that may also hold `by_terrain`, which is optional:
 /// the brush stroke and the fill.
@@ -207,6 +208,12 @@ fn member(kind: &str, name: &str) -> String {
             r#"{{"type":"integer","minimum":-{0},"maximum":{0},"description":"The height of the cliff's {1} shelf, recorded rather than read from the world (read it with the tile tool). top must be above bottom. Needs the catalog's editing.heights range (the catalog tool reports it as heights), and both heights must lie in it. Every edge between two set tiles on different sides of the line then drops by exactly top - bottom. A cliff has no walkable or check_walkable: when the World profile has movement (the overview tool reports it), a drop of at most movement.max_step is refused with target.unsupported as a step; use flatten_heights for that. Tiles already at their height are left out."}}"#,
             limits::CLIFF_HEIGHT,
             if name == "top" { "high" } else { "low" }
+        ),
+        "protos" => format!(
+            r#"{{"anyOf":[{{"type":"array","items":{0},"minItems":1,"maxItems":{1},"uniqueItems":true}},{{"type":"null"}}],"description":"Which object prototypes to remove: 1 to {1} prototypes the catalog's editing.objects grants (the catalog tool lists them), distinct and in increasing byte order, or null for every granted prototype. Every top-level object on the tiles in cells (each a tile of the catalog's active view) whose prototype is granted and in protos is removed with its inventory, objects with and without a uid alike, as one change and one undo step: tile by tile in the order of cells, and on each tile from the top of its stack down. Objects whose prototype the catalog does not grant stay, and a note counts them. A prototype in protos the catalog does not grant is refused with grant.missing; more than {2} objects to remove refuse the whole action with input.budget, naming the count (remove them in smaller areas); no object to remove is change.none. The first note sums up the removal: the objects by prototype, the inventory deleted with them, the uids freed (do not reuse them) and any portal or anchor that targets a cleared tile."}}"#,
+            text(),
+            limits::FILTER_PROTOS,
+            limits::REMOVED_OBJECTS
         ),
         "name" | "parent" => optional_text(),
         "zone" if kind == "paint_zones" => optional_text(),

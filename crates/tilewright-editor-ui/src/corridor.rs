@@ -177,8 +177,10 @@ pub fn corridor(
 
 /// Whether `cells` are 4-connected: every cell reaches every other through
 /// side neighbours in `cells`. An empty set and a single cell are. The
-/// cells of a line that is not along an axis with radius 0 touch only at
-/// corners and are not; a corridor of radius 1 or more always is.
+/// cells of a line that is not along an axis with radius 0 are not: the
+/// line steps diagonally at least once, and those two cells meet only at a
+/// corner (other hops may share a side). A corridor of radius 1 or more
+/// always is.
 #[must_use]
 pub fn connected(cells: &[[i64; 2]]) -> bool {
     let all: BTreeSet<[i64; 2]> = cells.iter().copied().collect();

@@ -249,6 +249,24 @@ fn every_edit_kind_round_trips_exactly_with_edge_values() {
             target: None,
             expected: revision,
         },
+        Action::RemoveObjects {
+            plane: odd.clone(),
+            layer: i32::MIN,
+            cells: vec![[-MAX, -MAX], [MAX, MAX]],
+            protos: None,
+            expected: [0xff; 32],
+        },
+        Action::RemoveObjects {
+            plane: "p".into(),
+            layer: i32::MAX,
+            cells: vec![[0, 0]],
+            protos: Some(
+                (0..limits::FILTER_PROTOS)
+                    .map(|index| format!("{index:03}{}", "x".repeat(limits::TEXT_BYTES - 3)))
+                    .collect(),
+            ),
+            expected: revision,
+        },
         Action::SetPortal {
             uid: "u".into(),
             target: Some(PortalTarget::Location {
@@ -1200,7 +1218,7 @@ fn check_walkable_is_written_only_when_true() {
 /// The edit actions of every kind, in an order in which each applies
 /// after the ones before it on the neutral fixture; the fill twice, once
 /// as a fill and once as a replace.
-const KINDS: usize = 24;
+const KINDS: usize = 25;
 #[allow(clippy::too_many_lines)]
 fn edit(kind: usize, expected: [u8; 32]) -> Action {
     let main = || String::from("main");
@@ -1388,6 +1406,14 @@ fn edit(kind: usize, expected: [u8; 32]) -> Action {
             drop: Side::Right,
             top: 5,
             bottom: -3,
+            expected,
+        },
+        // Remove the gates and markers on four tiles.
+        24 => Action::RemoveObjects {
+            plane: main(),
+            layer: 0,
+            cells: vec![[0, 3], [1, 4], [3, 2], [7, 0]],
+            protos: Some(vec!["gate".into(), "marker".into()]),
             expected,
         },
         // Flatten the view's top three rows to -2.
@@ -1660,5 +1686,131 @@ fn a_cliff_has_one_form_and_names_each_fault() {
         let error = encode_action(&bad).unwrap_err();
         assert_eq!(error.code(), RefusalCode::ActionInvalid);
         assert_eq!(error.message(), expected, "{bad:?}");
+    }
+}
+
+/// An area removal (decisions/0018-remove-objects.md) has one form:
+/// `protos` is `null` or 1 to 64 distinct strings in increasing order.
+/// Each fault is named for itself, in the decoder's order: the plane, the
+/// layer, the cells (count, cells, order), then the filter (its kind, its
+/// count, each string, its order).
+#[test]
+#[allow(clippy::too_many_lines)]
+fn an_area_removal_has_one_form_and_names_each_fault() {
+    let plain = edit(24, [7; 32]);
+    let encoded = encode_action(&plain).unwrap();
+    assert_eq!(encoded["protos"], json!(["gate", "marker"]));
+    round_trip(&plain);
+    let message = |value: &Value| {
+        let text = value.to_string();
+        let document = jsonc::Document::parse(&text, &jsonc::Limits::default()).unwrap();
+        let error = decode_action(document.root()).unwrap_err();
+        (error.code(), error.message().to_owned())
+    };
+    let with = |changes: &[(&str, Value)]| {
+        let mut changed = encoded.clone();
+        for (key, value) in changes {
+            changed[*key] = value.clone();
+        }
+        changed
+    };
+    let many: Vec<String> = (0..=limits::FILTER_PROTOS)
+        .map(|index| format!("p{index:03}"))
+        .collect();
+    for (changes, code, expected) in [
+        (
+            vec![("protos", json!([]))],
+            RefusalCode::ActionInvalid,
+            "an object filter names at least one prototype; null is every granted prototype",
+        ),
+        (
+            vec![("protos", json!(many))],
+            RefusalCode::ActionBudget,
+            "an object filter names at most 64 prototypes",
+        ),
+        (
+            vec![("protos", json!(["marker", "gate"]))],
+            RefusalCode::ActionInvalid,
+            "an object filter's prototypes are distinct and in increasing order",
+        ),
+        (
+            vec![("protos", json!(["gate", "gate"]))],
+            RefusalCode::ActionInvalid,
+            "an object filter's prototypes are distinct and in increasing order",
+        ),
+        (
+            vec![("protos", json!(["gate", 1]))],
+            RefusalCode::ActionInvalid,
+            "an object filter's prototypes are strings",
+        ),
+        (
+            vec![("protos", json!(["x".repeat(limits::TEXT_BYTES + 1)]))],
+            RefusalCode::ActionBudget,
+            "an action string is too long",
+        ),
+        (
+            vec![("protos", json!("gate"))],
+            RefusalCode::ActionInvalid,
+            "action member protos is an array of prototypes or null",
+        ),
+        // The cells before the filter.
+        (
+            vec![("cells", json!([[1, 0], [0, 0]])), ("protos", json!([]))],
+            RefusalCode::ActionInvalid,
+            "a stroke's cells are distinct and in increasing order",
+        ),
+        (
+            vec![("cells", json!([])), ("protos", json!([]))],
+            RefusalCode::ActionInvalid,
+            "a stroke has at least one cell",
+        ),
+    ] {
+        let value = with(&changes);
+        assert_eq!(message(&value), (code, expected.to_owned()), "{value}");
+    }
+    // Every member is present, null for every granted prototype, and no
+    // optional member is taken.
+    let mut without = encoded.clone();
+    without.as_object_mut().unwrap().remove("protos");
+    assert_eq!(read(&without.to_string()), Err(RefusalCode::ActionInvalid));
+    for member in ["walkable", "check_walkable", "by_terrain"] {
+        assert_eq!(
+            read(&with(&[(member, json!(true))]).to_string()),
+            Err(RefusalCode::ActionInvalid)
+        );
+    }
+    assert!(matches!(
+        read(&with(&[("protos", Value::Null)]).to_string()),
+        Ok(Action::RemoveObjects { protos: None, .. })
+    ));
+    // The writer refuses what the reader refuses, with the same message.
+    for (protos, expected) in [
+        (
+            Vec::new(),
+            "an object filter names at least one prototype; null is every granted prototype",
+        ),
+        (
+            vec!["marker".to_owned(), "gate".to_owned()],
+            "an object filter's prototypes are distinct and in increasing order",
+        ),
+    ] {
+        let Action::RemoveObjects {
+            plane,
+            layer,
+            cells,
+            expected: revision,
+            ..
+        } = plain.clone()
+        else {
+            unreachable!()
+        };
+        let bad = Action::RemoveObjects {
+            plane,
+            layer,
+            cells,
+            protos: Some(protos),
+            expected: revision,
+        };
+        assert_eq!(encode_action(&bad).unwrap_err().message(), expected);
     }
 }

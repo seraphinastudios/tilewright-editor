@@ -96,7 +96,7 @@ Every edit action names its target by uid, plane, layer, grid and plane
 coordinates, never by the frame selection: `Move`, `SetField`, `Remove`
 and `SetPortal` by uid; `Paint`, `PaintStroke`, `FillTerrain`,
 `ScatterTerrain`, `AdjustHeights`, `FlattenHeights`, `RampHeights` and
-`CliffHeights` (their two points), `PaintZones`, `Place` and
+`CliffHeights` (their two points), `PaintZones`, `RemoveObjects`, `Place` and
 `PlaceObjects` (its anchor tile and each object's offset) by plane tile; zone and anchor actions by plane and id. `Select` and
 `ClearSelection` only change what the desktop app highlights; a published
 placement selects the new object.
@@ -673,9 +673,12 @@ order:
    cells with `0 ≤ t ≤ L²` (the squares past each end are left out, so a
    ramp continued from another's end never rewrites it); with
    `check_walkable`, refuses with target.unsupported cells that are not
-   4-connected (radius 0 on a line that is not along an axis, whose cells
-   touch only at corners and so have no side edge to check; the message
-   asks for a radius of at least 1, which always gives 4-connected cells);
+   4-connected (radius 0 on a line that is not along an axis, which steps
+   diagonally at least once: a side step cannot cross such a hop, so the
+   rise across it has no side edge to check, though other hops may share a
+   side, as (0, 0) and (1, 0) do on the line from (0, 0) to (3, 1); the
+   message asks for a radius of at least 1, which always gives 4-connected
+   cells);
    then leaves out cells of chunks that do not exist;
 7. gives each cell `from_height + ⌊(2 × Δh × t + L²) / (2 × L²)⌋`, `Δh =
    to_height − from_height`: the exact height along the axis rounded to the
@@ -858,6 +861,66 @@ The desktop's catalog stamps (`editing.stamps`) are one source of the
 list: Place mode turns and mirrors a stamp's offsets with R and M
 (`tilewright_editor_ui::stamps`, [the prototype guide](OFFLINE-PROTOTYPE.md#stamps))
 and records the final offsets, so the engine still has no transform.
+
+## Remove objects
+
+`RemoveObjects { plane, layer, cells, protos, expected }` removes every
+granted object on the covered tiles in one change
+([ADR 0018](../decisions/0018-remove-objects.md)). `cells` are a brush
+stroke's; `protos` is `None` for every granted prototype or a filter of
+prototypes. When it is prepared, the engine
+(`tilewright_editor_ui::remove_objects` and the session), in this order:
+
+1. checks the cells by the stroke rule: 1 to 4,096 (input.budget), distinct
+   and increasing (input.invalid);
+2. refuses, with scope.outside_view, a cell outside the active view (its
+   plane, spatial layer and bounds);
+3. refuses, with grant.missing, a catalog whose `editing.objects` grants no
+   prototype; checks the filter, 1 to 64 prototypes (`MAXIMUM_FILTER_PROTOS`,
+   input.budget) distinct and increasing (input.invalid); and refuses, with
+   grant.missing, a filter prototype the catalog does not grant, naming its
+   position;
+4. collects, cell by cell in order and on each tile from the top of its
+   stack down (descending stack index among the tile's top-level objects),
+   every object whose prototype is granted and in the filter; objects the
+   catalog does not grant stay and are counted. Cells of chunks that do
+   not exist hold nothing;
+5. refuses more than 1,024 objects (`MAXIMUM_REMOVED_OBJECTS`) whole with
+   input.budget, naming the count, never cutting the list short; then
+   refuses an empty list with change.none, saying how many ungranted
+   objects stay;
+6. refuses a stale revision with revision.stale;
+7. prepares one transaction of one `object.remove` per object, in that
+   order, each addressed by `plane`, `layer`, `at` and `index` and
+   expecting `{proto}`, or `{proto, uid}` for an object with a uid. World
+   carries the operations out in order, and removing the top of a stack
+   first keeps each lower object's index, so every index is the object's
+   index in the committed World. Objects without a uid are removed alike.
+
+No refusal code is new. The rule is frozen for `remove_objects`. Undo is
+World's exact inverse: every object, inventory included, back at its
+index, byte for byte, in one step. The cap is measured against World's
+4 GiB work limit with chunk files at the editor's 1 MiB per-document load
+bound: a full 1,024 removals from one such chunk take 46.9 % of it (ADR
+0018, "The cap").
+
+`Session::remove_objects_changes(plane, layer, cells, protos, expected)`
+returns what the dispatch would remove (the removals in order, each its
+tile, index, prototype and uid, and the count of ungranted objects that
+stay) from the same code, reading only the committed World; its refusals
+are the dispatch's.
+
+The change's notes start with a summary: "Removes 5 objects from 3 tiles:
+2 bush, 2 marker, 1 stone. 3 inventory objects are deleted with them.
+Freed uids held_a, held_b, low_marker, 2 more; do not reuse them for other
+objects. Warning: anchor arrival, portal gate_east target a cleared tile;
+they will still target those tiles after the removal." Then, when objects
+stay, "1 object on the covered tiles is not granted by the catalog and
+stays." Then the per-object warnings every removal has, for at most 8
+objects; a removal by tile and index is described like one by uid, and an
+object without a uid is named by its prototype and tile ("the bush at
+(5, 5)"). Like a stamp's warning, the summary is given when the removal is
+dispatched, not on its Undo or Redo.
 
 ## Refusal codes
 

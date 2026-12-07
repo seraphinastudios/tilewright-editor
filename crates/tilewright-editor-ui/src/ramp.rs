@@ -146,7 +146,7 @@ pub fn plan(
         return Err(refuse(
             RefusalCode::TargetUnsupported,
             &format!(
-                "the walkable check refused: with radius {} the ramp's tiles touch only at their corners, so no side step joins them and its slope cannot be checked; use a radius of at least 1",
+                "the walkable check refused: with radius {} the ramp's tiles are not all joined through side neighbours, so a side step cannot cross every hop and its slope cannot be checked; use a radius of at least 1",
                 ramp.radius
             ),
         ));
