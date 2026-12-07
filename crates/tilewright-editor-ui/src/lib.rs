@@ -146,6 +146,7 @@ pub use session::{
 pub use tilewright_editor_preview::SelectionKey;
 
 pub mod anchors;
+pub mod area_erase;
 pub mod brush;
 mod by_terrain;
 pub mod capture;

@@ -108,6 +108,9 @@ pub enum Control {
     ScatterPalette(String),
     /// A row of the Place palette: choose this prototype.
     PlacePalette(String),
+    /// Place mode's Erase objects row: a press-drag then erases the
+    /// granted objects under the brush, one `remove_objects` per stroke.
+    EraseObjects,
     /// Star or unstar the mode's chosen value in the person's favourites.
     FavouriteStar,
     /// Move the mode's chosen value one place up its favourites.

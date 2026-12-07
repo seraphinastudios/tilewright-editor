@@ -269,7 +269,7 @@ impl Application {
                         .scatter_choice()
                         .map(|name| Favourite::Scatter(name.to_owned()))
                 }),
-            ToolMode::Place if self.tools.stamp_chosen() => None,
+            ToolMode::Place if self.tools.stamp_chosen() || self.tools.erasing_objects() => None,
             ToolMode::Place => self
                 .tools
                 .placement_choice()
@@ -278,10 +278,14 @@ impl Application {
         }
     }
 
-    /// Whether Terrain mode has an Empty row chosen, which is no value to
-    /// star.
+    /// Whether Terrain mode has an Empty row chosen, or Place mode its
+    /// Erase objects row, which is no value to star.
     fn erase_hides_choice(&self) -> bool {
-        self.tools.mode() == ToolMode::Terrain && self.tools.erase_choice().is_some()
+        match self.tools.mode() {
+            ToolMode::Terrain => self.tools.erase_choice().is_some(),
+            ToolMode::Place => self.tools.erasing_objects(),
+            _ => false,
+        }
     }
 
     /// Whether Place mode's chosen prototype is hidden by a chosen stamp

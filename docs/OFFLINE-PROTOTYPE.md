@@ -1366,9 +1366,8 @@ the line, and -4 at (3, 2). Given the profile `"movement": {"max_step":
 A `remove_objects` action removes every granted object on a set of tiles,
 objects without a uid included, in one change and one undo step
 ([docs/ENGINE.md](ENGINE.md#remove-objects),
-[ADR 0018](../decisions/0018-remove-objects.md)). The desktop has no area
-eraser for objects yet (it is a later change to Place mode; Terrain mode's
-Empty row erases ground). In a sandbox of the neutral sample, `edit`
+[ADR 0018](../decisions/0018-remove-objects.md)). The desktop records one
+per drag of Place mode's [area eraser](#erasing-objects). In a sandbox of the neutral sample, `edit`
 `{"kind": "remove_objects", "plane": "main", "layer": 0, "cells": [[0, 3], [1, 4]], "protos": null}`
 with its `expected` removes `gate_west` and `marker_2`; its first warning
 is "Removes 2 objects from 2 tiles: 1 gate, 1 marker. Freed uids
@@ -2118,7 +2117,9 @@ Choose Place in the toolbar or press P (a focused text draft keeps P for
 itself). The sidebar lists the prototypes the catalog's `editing.objects`
 entries grant, one row each, sorted by prototype id, with the chosen one
 marked; entering Place mode chooses the first row when none is chosen, and
-clicking a row (its thumbnail included) chooses it. Without any entry, Place
+clicking a row (its thumbnail included) chooses it. Above them, first in
+the list, the "Erase objects (brush)" row turns a press-drag into the
+[area eraser](#erasing-objects) instead. Without any entry, Place
 is disabled and P reports why. Click a tile, empty or not: the exact cell-reference mask
 picks it, as in Terrain mode. One click is one World transaction with one
 `object.insert` on that tile of the active view (the catalog's plane and
@@ -2148,7 +2149,8 @@ clears the filter and releases focus. With the field
 unfocused, Esc first clears a non-empty filter, and only the next Esc
 does what it otherwise does (it drops a held copy). The filter is view state only: it is
 bound to no selection or World revision, never creates a transaction, and
-never changes what may be placed. Under the filter field a pinned row, which
+never changes what may be placed; while Erase objects is chosen it also
+narrows what a stroke erases ([Erasing objects](#erasing-objects)). Under the filter field a pinned row, which
 never scrolls and is not clickable, always names the chosen prototype in
 full with its thumbnail, `Placing: crate`, so the choice stays visible when
 the filter hides its palette row; it is dimmed while a blocked session
@@ -2189,6 +2191,93 @@ selects the new object. It is then an ordinary object of its prototype:
 the same entry lets the author select, move, relabel and delete it. Undo
 removes it with byte-exact source, and a placement that created a chunk
 file is undone by deleting that file.
+
+#### Erasing objects
+
+Place mode's first row, "Erase objects (brush)", erases objects with the
+brush, in any catalog with `editing.objects` (it is laid out with the
+palette, so without any entry there is none). Choose it, then press on a
+tile and drag: the tiles the brush covers are collected exactly as a
+terrain stroke collects them (the same footprint, `[` and `]` for its size
+and `B` for its shape, the same clipping to the view and the same 4,096
+cell cap, "Brush limit reached."), and the release records one
+`remove_objects` change, saved at once and undone with one Z
+([docs/ENGINE.md](ENGINE.md#remove-objects),
+[ADR 0018](../decisions/0018-remove-objects.md)). It removes every
+top-level object of the view's plane and spatial layer on the covered
+tiles whose prototype `editing.objects` grants, with its inventory;
+objects the catalog does not grant stay. (The engine removes objects
+without a uid too, by tile and index, but the desktop's preview does not
+open a World that holds one.)
+No new key is needed: the row is the choice, as Terrain mode's Empty row
+is, and the brush keys `[`, `]` and `B` apply in Place mode while it is
+chosen (elsewhere in Place mode they do nothing, as before).
+
+While the row is chosen the brush rows are laid out above the favourites,
+no prototype row is marked, the favourites' star row reads "Star: erasing
+is chosen", the pinned row reads "Erasing objects" and the status line
+"Ready. Drag to erase the granted objects under the brush (square 1x1)."
+A click no longer places. Choosing a prototype row or a catalog stamp
+ends it, and the chosen prototype is chosen again; choosing it ends a
+chosen stamp or a held copy, as a prototype row does. A finished Copy
+area ends it too, since the copy becomes the chosen stamp.
+
+**The palette filter narrows it.** With an empty filter the stroke records
+`"protos": null`, every granted prototype. With text in the filter, it
+records the granted prototypes whose id the filter keeps (the same rule as
+the palette rows), so typing `mark` erases only markers: the row reads
+"Erase objects the filter matches", the pinned row "Erasing: marker" and
+the status line "Ready. Drag to erase only marker under the brush (square
+1x1): the filter's matches." The filter is read once, at the press. A
+filter that keeps no granted prototype, or more than 64 (the engine's
+limit for one action), erases nothing: the status line says why and a
+press is refused with the same words.
+
+**The preview is the dispatch.** While the drag runs, every covered tile
+is marked in the brush preview's white, each tile the release would
+remove objects from gets a red ringed mark above every tile and object
+(placed like a sculpt mark), and the status line counts what would go,
+from the engine's own plan (`Session::remove_objects_changes`, the code
+the release runs):
+
+- "Erasing objects on 9 tiles: 3 objects to remove (1 bush, 1 marker,
+  1 stone); release to apply." Prototypes are counted in name order, at
+  most 8 by name and the rest together; with a filter the head reads
+  "Erasing objects on 2 tiles (only marker)".
+- Objects the catalog does not grant are counted, never marked: ", 1 not
+  granted stays".
+- The engine's refusals, in its words: "Erasing objects on 2 tiles
+  refused: object removal changes nothing: the covered tiles hold no
+  object to remove" (and how many ungranted objects stay there, when any
+  do); over the cap, "… refused: object removal refused: the covered
+  tiles hold 1025 objects to remove, more than the 1024 one action
+  removes; remove them in smaller areas"; outside the edit area, the
+  view's refusal. A refused release saves nothing, and its refusal is in
+  the details like any other.
+
+After the release the status line gives the change's summary note, as for
+every removal: "Changes saved. Removes 2 objects from 2 tiles: 1 gate,
+1 marker. Freed uids gate_west, marker_2; do not reuse them for other
+objects. Z undoes it." The details list the ungranted count and the
+per-object warnings (inventory carried, portals and anchors that target a
+cleared tile, freed uids). Esc during the drag abandons it and records
+nothing; a press while it runs, a focus loss or a changed frame end it
+the same way. Nothing can be erased while editing is paused or the
+session is blocked, in the same words as a placement.
+
+A frame captured while the drag runs has an `erase_preview` member: the
+covered `cells`, the `protos` it records, `capped` when the brush limit
+was reached, and either the plan (`removes`, `by_proto`, `ungranted` and
+the `first` 8 tiles that lose objects) or `refused` with the engine's
+words. No other frame has it, and the scripted demonstration does not
+erase, so its frames show the new row in Place mode and nothing else.
+
+To try it by hand on the neutral sample (no catalog change needed):
+provision a copy, press P, choose "Erase objects (brush)" and drag from
+tile (0, 3) to (1, 4) with a one-cell brush: the status line reads
+"Erasing objects on 2 tiles: 2 objects to remove (1 gate, 1 marker);
+release to apply.", and the release removes `gate_west` and `marker_2`.
+Z brings both back.
 
 #### Stamps
 

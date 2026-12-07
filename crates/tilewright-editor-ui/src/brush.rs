@@ -124,6 +124,83 @@ pub fn segment(from: [i64; 2], to: [i64; 2]) -> Vec<[i64; 2]> {
     }
 }
 
+/// The cells one drag gesture covers: the brush stamped at each pointer
+/// sample and along the line from the previous one, clipped to the
+/// editable view and capped at [`MAXIMUM_STROKE_CELLS`]. Shared by the
+/// brush stroke ([`Stroke`]) and Place mode's area eraser
+/// ([`crate::area_erase::AreaErase`]), which record different actions
+/// over the same footprint.
+#[derive(Clone, Debug)]
+pub(crate) struct Covered {
+    brush: Brush,
+    /// Editable view bounds `[min_x, min_y, width, height]`.
+    bounds: [i64; 4],
+    last: Option<[i64; 2]>,
+    cells: BTreeSet<[i64; 2]>,
+    capped: bool,
+}
+impl Covered {
+    pub(crate) fn new(brush: Brush, bounds: [i64; 4]) -> Self {
+        Self {
+            brush,
+            bounds,
+            last: None,
+            cells: BTreeSet::new(),
+            capped: false,
+        }
+    }
+    fn in_bounds(&self, [x, y]: [i64; 2]) -> bool {
+        let [min_x, min_y, width, height] = self.bounds;
+        x.checked_sub(min_x).is_some_and(|v| v >= 0 && v < width)
+            && y.checked_sub(min_y).is_some_and(|v| v >= 0 && v < height)
+    }
+    /// Stamp the brush at `cell` and along the line from the previous sample,
+    /// clipping footprints to the editable view. Samples that leave the view
+    /// do not reset the line, so a fast drag along a jagged edge stays joined.
+    /// A stamp that would exceed [`MAXIMUM_STROKE_CELLS`] adds nothing and
+    /// caps the gesture: later samples add nothing either, so a capped
+    /// gesture never has a gap followed by more cells. Returns how many
+    /// cells the stamp added.
+    pub(crate) fn stamp(&mut self, cell: [i64; 2]) -> usize {
+        if self.capped {
+            return 0;
+        }
+        let path = segment(self.last.unwrap_or(cell), cell);
+        self.last = Some(cell);
+        let mut added = BTreeSet::new();
+        for center in path {
+            for covered in self.brush.footprint(center) {
+                if self.in_bounds(covered) && !self.cells.contains(&covered) {
+                    added.insert(covered);
+                }
+            }
+        }
+        if self.cells.len() + added.len() > MAXIMUM_STROKE_CELLS {
+            self.capped = true;
+            return 0;
+        }
+        let count = added.len();
+        self.cells.extend(added);
+        count
+    }
+    pub(crate) fn brush(&self) -> Brush {
+        self.brush
+    }
+    /// Covered cells in `[x, y]` order.
+    pub(crate) fn cells(&self) -> impl ExactSizeIterator<Item = [i64; 2]> + '_ {
+        self.cells.iter().copied()
+    }
+    pub(crate) fn len(&self) -> usize {
+        self.cells.len()
+    }
+    pub(crate) fn capped(&self) -> bool {
+        self.capped
+    }
+    pub(crate) fn into_cells(self) -> Vec<[i64; 2]> {
+        self.cells.into_iter().collect()
+    }
+}
+
 /// What a stroke paints into each covered cell.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum StrokeTarget {
@@ -157,16 +234,11 @@ pub struct Stroke {
     layer: i32,
     grid: String,
     target: StrokeTarget,
-    brush: Brush,
     /// The committed World revision the author inspected at press.
     expected: [u8; 32],
     /// The frame whose exact cell mask supplies this stroke's samples.
     generation: u64,
-    /// Editable view bounds `[min_x, min_y, width, height]`.
-    bounds: [i64; 4],
-    last: Option<[i64; 2]>,
-    cells: BTreeSet<[i64; 2]>,
-    capped: bool,
+    covered: Covered,
     /// Whether a height stroke's release keeps the edit walkable
     /// ([`crate::walkable`]): its action's `walkable`. Fixed at the press;
     /// other strokes ignore it.
@@ -193,13 +265,9 @@ impl Stroke {
             layer,
             grid,
             target,
-            brush,
             expected,
             generation,
-            bounds,
-            last: None,
-            cells: BTreeSet::new(),
-            capped: false,
+            covered: Covered::new(brush, bounds),
             walkable: false,
             by_terrain: false,
         }
@@ -224,39 +292,10 @@ impl Stroke {
     pub fn by_terrain(&self) -> bool {
         self.by_terrain
     }
-    fn in_bounds(&self, [x, y]: [i64; 2]) -> bool {
-        let [min_x, min_y, width, height] = self.bounds;
-        x.checked_sub(min_x).is_some_and(|v| v >= 0 && v < width)
-            && y.checked_sub(min_y).is_some_and(|v| v >= 0 && v < height)
-    }
-    /// Stamp the brush at `cell` and along the line from the previous sample,
-    /// clipping footprints to the editable view. Samples that leave the view
-    /// do not reset the line, so a fast drag along a jagged edge stays joined.
-    /// A stamp that would exceed [`MAXIMUM_STROKE_CELLS`] adds nothing and
-    /// caps the stroke: later samples add nothing either, so a capped stroke
-    /// never has a gap followed by more paint. Returns how many cells the
-    /// stamp added.
+    /// Stamp the brush at `cell` and along the line from the previous
+    /// sample ([`Covered::stamp`]). Returns how many cells the stamp added.
     pub(crate) fn stamp(&mut self, cell: [i64; 2]) -> usize {
-        if self.capped {
-            return 0;
-        }
-        let path = segment(self.last.unwrap_or(cell), cell);
-        self.last = Some(cell);
-        let mut added = BTreeSet::new();
-        for center in path {
-            for covered in self.brush.footprint(center) {
-                if self.in_bounds(covered) && !self.cells.contains(&covered) {
-                    added.insert(covered);
-                }
-            }
-        }
-        if self.cells.len() + added.len() > MAXIMUM_STROKE_CELLS {
-            self.capped = true;
-            return 0;
-        }
-        let count = added.len();
-        self.cells.extend(added);
-        count
+        self.covered.stamp(cell)
     }
     pub fn plane(&self) -> &str {
         &self.plane
@@ -272,7 +311,7 @@ impl Stroke {
         &self.target
     }
     pub fn brush(&self) -> Brush {
-        self.brush
+        self.covered.brush()
     }
     pub fn generation(&self) -> u64 {
         self.generation
@@ -283,23 +322,23 @@ impl Stroke {
     }
     /// Covered cells in `[x, y]` order.
     pub fn cells(&self) -> impl ExactSizeIterator<Item = [i64; 2]> + '_ {
-        self.cells.iter().copied()
+        self.covered.cells()
     }
     pub fn len(&self) -> usize {
-        self.cells.len()
+        self.covered.len()
     }
     pub fn is_empty(&self) -> bool {
-        self.cells.is_empty()
+        self.covered.len() == 0
     }
     /// Whether a stamp was dropped because the stroke reached its cell cap.
     pub fn capped(&self) -> bool {
-        self.capped
+        self.covered.capped()
     }
     pub(crate) fn into_action(self) -> Result<Action, ToolError> {
-        if self.cells.is_empty() {
+        if self.is_empty() {
             return Err(ToolError("Brush stroke covered no editable cell"));
         }
-        let cells = self.cells.into_iter().collect();
+        let cells = self.covered.into_cells();
         Ok(match self.target {
             StrokeTarget::Terrain(proto) => Action::PaintStroke {
                 plane: self.plane,
