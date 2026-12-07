@@ -606,3 +606,49 @@ fn choosing_or_leaving_the_row_never_moves_a_row_under_the_pointer() {
     assert_eq!(bounds(&mut app, &erase), erase_before);
     assert_eq!(bounds(&mut app, &bush), bush_before);
 }
+
+#[test]
+fn the_favourites_keep_their_rows_while_erasing() {
+    let (temporary, mut app) = place_application(|_| {});
+    let file = format!(
+        r#"{{"format": "{}", "objects": ["lamp", "bush"]}}"#,
+        tilewright_editor_ui::favourites::FORMAT
+    );
+    let directory = super::favourites::palettes_directory(temporary.path(), file.as_bytes());
+    app.favourites = Some(
+        crate::prototype::favourites_view::Personal::open(tilewright_source::SourceRoot::new(
+            &directory,
+        ))
+        .unwrap(),
+    );
+    // Bush, chosen on entry, is the second favourite: Move up is laid out.
+    assert_eq!(app.tools.placement_choice(), Some("bush"));
+    let row = |app: &mut Application, control: &Control| {
+        app.refresh_ui();
+        app.ui
+            .widgets
+            .iter()
+            .find(|widget| widget.control.as_ref() == Some(control))
+            .map(|widget| (widget.bounds, widget.enabled))
+    };
+    let (erase_before, _) = row(&mut app, &Control::EraseObjects).unwrap();
+    assert_eq!(
+        row(&mut app, &Control::FavouriteRaise).map(|r| r.1),
+        Some(true)
+    );
+    press_widget(&mut app, &Control::EraseObjects).unwrap();
+    assert!(app.tools.erasing_objects());
+    assert_eq!(
+        row(&mut app, &Control::EraseObjects).unwrap().0,
+        erase_before
+    );
+    // Still laid out, disabled: nothing to move while erasing.
+    assert_eq!(
+        row(&mut app, &Control::FavouriteRaise).map(|r| r.1),
+        Some(false)
+    );
+    assert_eq!(
+        row(&mut app, &Control::FavouriteStar).map(|r| r.1),
+        Some(false)
+    );
+}

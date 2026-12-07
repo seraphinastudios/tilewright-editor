@@ -111,8 +111,10 @@ refuses a missing or linked `favourites.json` or one that is not 0600. The scrip
 evidence frames, which favourites never reach, so the helper and the editor
 refuse `--palettes` with `--demo-script` (and so with `--reference`).
 
-In Terrain and Place mode a **Favourites** section comes first, after the
-brush rows, before the catalog's own lists. Terrain mode shows the terrain
+In Terrain and Place mode a **Favourites** section comes first, before
+the catalog's own lists: in Terrain mode after the brush rows; in Place
+mode the brush rows (shown while Erase objects is chosen) come after the
+palette. Terrain mode shows the terrain
 favourites, then the scatter favourites; Place mode the prototypes, which
 the Place filter does not narrow. A favourite the catalog grants is the
 catalog's own row of that value, with the same words, thumbnail, marking and
@@ -2259,16 +2261,20 @@ No new key is needed: the row is the choice, as Terrain mode's Empty row
 is, and the brush keys `[`, `]` and `B` apply in Place mode while it is
 chosen (elsewhere in Place mode they do nothing, as before).
 
-While the row is chosen the brush rows are laid out below the palette
-(so choosing or leaving the row never moves a row under the pointer),
+While the row is chosen the brush rows are laid out below the palette,
 no prototype row is marked, the favourites' star row reads "Star: erasing
-is chosen", the pinned row reads "Erasing objects" (keeping its height, so
-the rows below it stay put) and the status line
+is chosen", the pinned row reads "Erasing objects" (keeping its height) and the
+status line
 "Ready. Drag to erase the granted objects under the brush (square 1x1)."
 A click no longer places. Choosing a prototype row or a catalog stamp
 ends it, and the chosen prototype is chosen again; choosing it ends a
 chosen stamp or a held copy, as a prototype row does. A finished Copy
 area ends it too, since the copy becomes the chosen stamp.
+Choosing or leaving Erase objects does not move the rows above the brush
+rows, as choosing a prototype row does not: the pinned row keeps its
+height and the favourites keep their rows. Clearing a chosen stamp or a
+held copy, or the scroll stopping at the end of a long list, can still
+shift rows, as they do when switching between a stamp and a prototype.
 
 **The palette filter narrows it.** With an empty filter the stroke records
 `"protos": null`, every granted prototype. With text in the filter, it
