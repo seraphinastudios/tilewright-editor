@@ -202,6 +202,11 @@ fn palettes(
     )
 }
 
+/// The keys of a wall table, by mask.
+const MASK_KEYS: [&str; 16] = [
+    "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15",
+];
+
 /// `road_styles`, the catalog's `editing.road_styles` kept by name, each
 /// as the catalog writes it: `center` and `bank` with `value` or
 /// `palette`, `heights` as `"none"`, `"grade"` or `{"carve": depth}`, and
@@ -210,11 +215,6 @@ fn palettes(
 /// A catalog holds at most [`MAXIMUM_ROAD_STYLES`], so the list is never
 /// cut. Only a catalog with styles has the member, so every report of
 /// another catalog is unchanged.
-/// The keys of a wall table, by mask.
-const MASK_KEYS: [&str; 16] = [
-    "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15",
-];
-
 fn road_styles(
     report: Map,
     editing: &tilewright_editor_preview::EditingCapabilities,
