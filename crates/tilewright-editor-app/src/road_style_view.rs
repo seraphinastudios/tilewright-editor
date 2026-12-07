@@ -15,6 +15,7 @@
 //! code the dispatch runs, so the preview and Enter never disagree.
 //! Nothing here writes.
 use super::{Application, Result, UiRows, cell_shape};
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use tilewright_editor_document::terminal_field;
@@ -61,7 +62,66 @@ pub(super) struct StyledPlan {
     pub(super) heights: Vec<[i64; 2]>,
 }
 
+/// The engine's last plan for a styled road and what it was made for:
+/// the status line, the marks, the details and the frame evidence each ask
+/// for it, several times a refresh, as `stroke_plan` caches a height
+/// stroke's plan.
+#[derive(Default)]
+pub(super) struct StyledPlans {
+    plan: RefCell<Option<(PlanKey, Result<StyledPlan>)>>,
+    /// How many plans the engine was asked for.
+    pub(super) built: Cell<u64>,
+}
+
+/// What a cached plan depends on: the session generation (pauses, a
+/// changed World or catalog), the committed revision, the active view, the
+/// road's plane and layer, and the road as recorded.
+#[derive(Clone, PartialEq, Eq)]
+struct PlanKey {
+    generation: u64,
+    revision: [u8; 32],
+    view: (String, i32, [i64; 4]),
+    plane: String,
+    layer: i32,
+    road: StyledRoad,
+}
+
 impl Application {
+    /// The engine's plan for `styled` on `plane` and `layer`
+    /// ([`tilewright_editor_ui::Session::draw_road_changes`]), from the
+    /// cache while nothing it depends on changed.
+    fn styled_plan(&self, plane: &str, layer: i32, styled: &StyledRoad) -> Result<StyledPlan> {
+        let revision = self.session.history().document().revision();
+        let (view_plane, view_layer, bounds) = self.session.catalog().view();
+        let key = PlanKey {
+            generation: self.session.generation(),
+            revision,
+            view: (view_plane.to_owned(), view_layer, bounds),
+            plane: plane.to_owned(),
+            layer,
+            road: styled.clone(),
+        };
+        if let Some((cached, plan)) = self.styled_plans.plan.borrow().as_ref()
+            && *cached == key
+        {
+            return plan.clone();
+        }
+        self.styled_plans
+            .built
+            .set(self.styled_plans.built.get() + 1);
+        let plan = self
+            .session
+            .draw_road_changes(plane, layer, styled, revision)
+            .map(|plan| StyledPlan {
+                grid: plan.grid.to_owned(),
+                ground: plan.ground.iter().map(|(at, _, _)| *at).collect(),
+                heights: plan.heights.iter().map(|(at, _, _)| *at).collect(),
+            })
+            .map_err(|error| error.message().to_owned());
+        *self.styled_plans.plan.borrow_mut() = Some((key, plan.clone()));
+        plan
+    }
+
     /// The chosen road style, when the Road rule draws one, as the catalog
     /// has it.
     pub(super) fn chosen_road_style(&self) -> Option<(&str, &RoadStyle)> {
@@ -85,21 +145,8 @@ impl Application {
             Err(reason) => Err(reason.clone()),
             Ok(_) if road.points().len() < 2 => Ok(None),
             Ok(styled) => self
-                .session
-                .draw_road_changes(
-                    road.plane(),
-                    road.layer(),
-                    styled,
-                    self.session.history().document().revision(),
-                )
-                .map(|plan| {
-                    Some(StyledPlan {
-                        grid: plan.grid.to_owned(),
-                        ground: plan.ground.iter().map(|(at, _, _)| *at).collect(),
-                        heights: plan.heights.iter().map(|(at, _, _)| *at).collect(),
-                    })
-                })
-                .map_err(|error| error.message().to_owned()),
+                .styled_plan(road.plane(), road.layer(), styled)
+                .map(Some),
         };
         Some(StyledPreview {
             style,

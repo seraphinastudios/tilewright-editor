@@ -702,3 +702,85 @@ fn the_star_row_says_a_road_style_cannot_be_a_favourite() {
     .unwrap();
     assert_eq!(star(&mut app), Some((STAR.into(), true)));
 }
+
+/// The bounds of the sidebar list's row of each of `controls`, laid out
+/// now (scrolled to the top).
+fn bounds_of(app: &mut Application, controls: &[Control]) -> Vec<crate::workspace_ui::Rect> {
+    app.refresh_ui();
+    controls
+        .iter()
+        .map(|control| {
+            app.ui
+                .widgets
+                .iter()
+                // The rule row above the scrolled rows ("Rule: Road  F")
+                // carries a rule control too; the list's own rows follow.
+                .find(|widget| {
+                    widget.control.as_ref() == Some(control) && !widget.text.starts_with("Rule:")
+                })
+                .unwrap_or_else(|| panic!("no row for {control:?}"))
+                .bounds
+        })
+        .collect()
+}
+
+#[test]
+fn choosing_and_leaving_road_moves_no_rule_row() {
+    let (_temporary, mut app) = road_application(1, styled(|_| {}));
+    let rules: Vec<Control> = TerrainRule::ALL
+        .into_iter()
+        .map(Control::TerrainRule)
+        .collect();
+    // From Brush, through each rule, by the rows themselves: the rule
+    // rows, the Road row among them, keep their bounds while the three
+    // style rows come and go below them.
+    app.control(Control::TerrainRule(TerrainRule::Brush))
+        .unwrap();
+    let before = bounds_of(&mut app, &rules);
+    assert!(
+        !sidebar_texts(&mut app)
+            .iter()
+            .any(|text| text.starts_with("Road style"))
+    );
+    app.control(Control::TerrainRule(TerrainRule::Road))
+        .unwrap();
+    assert_eq!(bounds_of(&mut app, &rules), before);
+    assert_eq!(
+        sidebar_texts(&mut app)
+            .iter()
+            .filter(|text| text.starts_with("Road style"))
+            .count(),
+        3
+    );
+    app.control(Control::RoadStyle("lane".into())).unwrap();
+    assert_eq!(bounds_of(&mut app, &rules), before);
+    app.control(Control::TerrainRule(TerrainRule::Fill))
+        .unwrap();
+    assert_eq!(bounds_of(&mut app, &rules), before);
+    app.control(Control::TerrainRule(TerrainRule::Road))
+        .unwrap();
+    assert_eq!(bounds_of(&mut app, &rules), before);
+}
+
+#[test]
+fn the_plan_is_made_once_per_road_and_world() {
+    let (_temporary, mut app) = style_application("brook", |_| {});
+    click(&mut app, [0, 1]).unwrap();
+    click(&mut app, [5, 1]).unwrap();
+    let _ = marked(&mut app);
+    let made = app.styled_plans.built.get();
+    for _ in 0..3 {
+        let _ = marked(&mut app);
+        let _ = app.status_label();
+        crate::prototype::workspace_presentation(&mut app).unwrap();
+    }
+    assert_eq!(app.styled_plans.built.get(), made);
+    // Another point, or another flag, is another road.
+    click(&mut app, [5, 4]).unwrap();
+    let _ = app.status_label();
+    let _ = app.status_label();
+    assert_eq!(app.styled_plans.built.get(), made + 1);
+    press(&mut app, Keycode::J).unwrap();
+    let _ = app.status_label();
+    assert_eq!(app.styled_plans.built.get(), made + 2);
+}

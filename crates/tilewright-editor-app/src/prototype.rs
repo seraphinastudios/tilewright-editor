@@ -676,6 +676,8 @@ struct Application {
     /// The engine's plan of the running area erase, kept while nothing it
     /// depends on changes ([`Application::area_erase_plan`]).
     erase_plans: area_erase_view::ErasePlans,
+    /// The last styled road plan and how many were made.
+    styled_plans: road_style_view::StyledPlans,
     /// How many times the World scene has been prepared. Pointer samples
     /// during a stroke never prepare it; presses, dispatched actions (a
     /// release among them) and view changes do.
@@ -788,6 +790,7 @@ pub fn run(arguments: &[String]) -> Result<()> {
         hover: Hover::default(),
         stroke_plans: std::cell::RefCell::new(Vec::new()),
         erase_plans: area_erase_view::ErasePlans::default(),
+        styled_plans: road_style_view::StyledPlans::default(),
         prepared_scenes: 1,
         preview_omitted: false,
         zone_view: None,
