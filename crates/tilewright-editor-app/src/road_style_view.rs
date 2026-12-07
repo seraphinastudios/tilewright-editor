@@ -187,8 +187,8 @@ impl Application {
         }
     }
 
-    /// Terrain mode's road styles, after the scatter palettes, while the
-    /// Road rule is chosen and the catalog has `editing.road_styles`: one
+    /// Terrain mode's road styles, right after the Road rule's row, while
+    /// the Road rule is chosen and the catalog has `editing.road_styles`: one
     /// row per style, in name order; choosing one makes Enter record one
     /// `draw_road` with it.
     pub(super) fn road_style_rows(&self, rows: &mut UiRows, ready: bool) {

@@ -168,12 +168,12 @@ fn changed(
 fn the_road_rule_lists_the_styles_and_a_terrain_or_palette_goes_back() {
     let (_temporary, mut app) = road_application(1, styled(|_| {}));
     let texts = sidebar_texts(&mut app);
-    let speckle = texts
+    let road = texts
         .iter()
-        .position(|text| text.starts_with("floor / speckle"))
+        .position(|text| text == "Road: click points, Enter builds")
         .unwrap();
     assert_eq!(
-        texts[speckle + 1..speckle + 4],
+        texts[road + 1..road + 4],
         [
             "Road style: brook".to_owned(),
             "Road style: lane".to_owned(),

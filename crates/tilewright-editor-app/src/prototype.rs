@@ -2651,8 +2651,11 @@ impl Application {
                 }
             }
             self.scatter_rows(&mut rows, ready);
-            self.road_style_rows(&mut rows, ready);
             self.rule_rows(&mut rows);
+            // Right after the Road row, the last rule: choosing or leaving
+            // Road adds or removes rows only below the rule rows, so none
+            // moves under the pointer.
+            self.road_style_rows(&mut rows, ready);
             self.match_terrain_row(&mut rows);
             self.grade_rows(&mut rows);
         }
