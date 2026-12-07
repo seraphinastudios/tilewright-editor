@@ -2213,9 +2213,11 @@ No new key is needed: the row is the choice, as Terrain mode's Empty row
 is, and the brush keys `[`, `]` and `B` apply in Place mode while it is
 chosen (elsewhere in Place mode they do nothing, as before).
 
-While the row is chosen the brush rows are laid out above the favourites,
+While the row is chosen the brush rows are laid out below the palette
+(so choosing or leaving the row never moves a row under the pointer),
 no prototype row is marked, the favourites' star row reads "Star: erasing
-is chosen", the pinned row reads "Erasing objects" and the status line
+is chosen", the pinned row reads "Erasing objects" (keeping its height, so
+the rows below it stay put) and the status line
 "Ready. Drag to erase the granted objects under the brush (square 1x1)."
 A click no longer places. Choosing a prototype row or a catalog stamp
 ends it, and the chosen prototype is chosen again; choosing it ends a
@@ -2224,8 +2226,8 @@ area ends it too, since the copy becomes the chosen stamp.
 
 **The palette filter narrows it.** With an empty filter the stroke records
 `"protos": null`, every granted prototype. With text in the filter, it
-records the granted prototypes whose id the filter keeps (the same rule as
-the palette rows), so typing `mark` erases only markers: the row reads
+records the palette's prototypes the filter keeps, exactly the rows it
+shows (at most the palette's first 256), so typing `mark` erases only markers: the row reads
 "Erase objects the filter matches", the pinned row "Erasing: marker" and
 the status line "Ready. Drag to erase only marker under the brush (square
 1x1): the filter's matches." The filter is read once, at the press. A
@@ -2246,12 +2248,15 @@ the release runs):
   "Erasing objects on 2 tiles (only marker)".
 - Objects the catalog does not grant are counted, never marked: ", 1 not
   granted stays".
+- The line ends "Brush limit reached." once the brush reached its cell
+  cap, and "Preview unavailable for this view." when the view cannot
+  place the white tint (the red marks need nothing and still show).
 - The engine's refusals, in its words: "Erasing objects on 2 tiles
   refused: object removal changes nothing: the covered tiles hold no
-  object to remove" (and how many ungranted objects stay there, when any
+  object to remove." (and how many ungranted objects stay there, when any
   do); over the cap, "… refused: object removal refused: the covered
   tiles hold 1025 objects to remove, more than the 1024 one action
-  removes; remove them in smaller areas". A refused release saves
+  removes; remove them in smaller areas." A refused release saves
   nothing, and its refusal is in the details like any other.
 - The view: the brush is clipped to the view, so the engine's
   scope.outside_view never arises from a drag; in a view window outside

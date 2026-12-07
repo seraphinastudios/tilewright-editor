@@ -196,6 +196,10 @@ impl Covered {
     pub(crate) fn capped(&self) -> bool {
         self.capped
     }
+    /// Cap the gesture as a stamp past [`MAXIMUM_STROKE_CELLS`] would.
+    pub(crate) fn cap(&mut self) {
+        self.capped = true;
+    }
     pub(crate) fn into_cells(self) -> Vec<[i64; 2]> {
         self.cells.into_iter().collect()
     }

@@ -2617,13 +2617,14 @@ impl Application {
             self.grade_rows(&mut rows);
         }
         if mode == ToolMode::Place {
+            self.favourite_rows(&mut rows, &mut fits, ready);
+            self.place_rows(&mut rows, ready);
             // The area eraser paints with the brush: its rows show while
-            // Erase objects is chosen, as in Terrain mode.
+            // Erase objects is chosen, below the palette, so choosing or
+            // leaving the row never moves a row under the pointer.
             if self.tools.erasing_objects() {
                 self.brush_rows(&mut rows);
             }
-            self.favourite_rows(&mut rows, &mut fits, ready);
-            self.place_rows(&mut rows, ready);
         }
         if mode == ToolMode::Zone {
             self.zone_rows(&mut rows, &mut fits, ready);
@@ -4759,7 +4760,16 @@ impl Application {
             ),
             (None, None) => ("Placing: choose a type below".into(), None),
         };
-        let height = if thumbnail.is_some() {
+        // While erasing, the row keeps the height it has for the chosen
+        // prototype, so choosing or leaving Erase objects never moves the
+        // rows below it under the pointer.
+        let keeps_height = self.tools.erasing_objects()
+            && self
+                .tools
+                .placement_choice()
+                .and_then(|proto| self.session.resources().prototype_texture(catalog, proto))
+                .is_some();
+        let height = if thumbnail.is_some() || keeps_height {
             PALETTE_ROW_HEIGHT
         } else {
             TEXT_ROW_HEIGHT

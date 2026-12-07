@@ -387,7 +387,7 @@ fn ungranted_objects_stay_and_are_counted() {
     drag(&mut app, [0, 3], &[]);
     assert_eq!(
         app.status_label(),
-        "Erasing objects on 1 tile refused: object removal changes nothing: the covered tiles hold no object to remove; 1 object the catalog does not grant stays there"
+        "Erasing objects on 1 tile refused: object removal changes nothing: the covered tiles hold no object to remove; 1 object the catalog does not grant stays there."
     );
     assert!(release(&mut app, [0, 3]).is_err());
     assert_eq!(app.session.applied_steps().len(), 1);
@@ -403,7 +403,7 @@ fn empty_ground_refuses_with_change_none_and_saves_nothing() {
     let refusal = "object removal changes nothing: the covered tiles hold no object to remove";
     assert_eq!(
         app.status_label(),
-        format!("Erasing objects on 2 tiles refused: {refusal}")
+        format!("Erasing objects on 2 tiles refused: {refusal}.")
     );
     let (covered, removed) = marked(&mut app);
     assert_eq!(covered, [[5, 5], [6, 5]].into());
@@ -428,7 +428,7 @@ fn more_than_the_cap_refuses_the_whole_stroke_with_its_count() {
     let refusal = "object removal refused: the covered tiles hold 1025 objects to remove, more than the 1024 one action removes; remove them in smaller areas";
     assert_eq!(
         app.status_label(),
-        format!("Erasing objects on 1 tile refused: {refusal}")
+        format!("Erasing objects on 1 tile refused: {refusal}.")
     );
     let error = release(&mut app, [5, 1]).unwrap_err();
     assert!(error.contains(refusal), "{error}");
@@ -518,4 +518,91 @@ fn a_view_only_window_refuses_the_press_in_its_words() {
     assert_eq!(error, tilewright_editor_ui::VIEW_ONLY);
     assert!(!app.tools.stroking());
     assert_eq!(app.session.applied_steps().len(), 0);
+}
+
+#[test]
+fn a_capped_stroke_says_so_in_the_status_line_and_the_frame_record() {
+    let (_temporary, mut app) = erasing_application(|_| {});
+    acknowledge_ui(&mut app);
+    drag(&mut app, [0, 3], &[]);
+    // A drawn view holds at most as many tiles as the cap, so the cap is
+    // set as a stamp past it would set it; later samples add nothing.
+    app.tools.area_erase_mut().unwrap().cap();
+    drag_on(&mut app, &[[1, 4]]);
+    assert_eq!(
+        app.status_label(),
+        "Erasing objects on 1 tile: 1 object to remove (1 gate); release to apply. Brush limit reached."
+    );
+    assert_eq!(app.area_erase_frame().unwrap()["capped"], true);
+    // A refused line ends its sentence before the limit's.
+    route(&mut app, &super::zones::key(Keycode::Escape)).unwrap();
+    acknowledge_ui(&mut app);
+    drag(&mut app, [5, 5], &[]);
+    app.tools.area_erase_mut().unwrap().cap();
+    assert_eq!(
+        app.status_label(),
+        "Erasing objects on 1 tile refused: object removal changes nothing: the covered tiles hold no object to remove. Brush limit reached."
+    );
+    assert_eq!(app.area_erase_frame().unwrap()["capped"], true);
+    // The capped stroke still records the cells it has.
+    release(&mut app, [5, 5]).unwrap_err();
+    acknowledge_ui(&mut app);
+    drag(&mut app, [0, 3], &[]);
+    app.tools.area_erase_mut().unwrap().cap();
+    release(&mut app, [0, 3]).unwrap();
+    assert!(matches!(
+        accepted(&app),
+        Action::RemoveObjects { ref cells, .. } if cells == &[[0, 3]]
+    ));
+}
+
+#[test]
+fn without_cell_slots_the_running_line_says_the_preview_is_unavailable() {
+    let (_temporary, mut app) = erasing_application(|_| {});
+    acknowledge_ui(&mut app);
+    drag(&mut app, [0, 3], &[]);
+    assert!(app.prepared.withhold_cell_slots());
+    assert_eq!(
+        app.status_label(),
+        "Erasing objects on 1 tile: 1 object to remove (1 gate); release to apply. Preview unavailable for this view."
+    );
+}
+
+#[test]
+fn choosing_or_leaving_the_row_never_moves_a_row_under_the_pointer() {
+    let (_temporary, mut app) = place_application(|_| {});
+    let bounds = |app: &mut Application, control: &Control| {
+        app.refresh_ui();
+        app.ui
+            .widgets
+            .iter()
+            .find(|widget| widget.control.as_ref() == Some(control))
+            .map(|widget| widget.bounds)
+    };
+    let erase = Control::EraseObjects;
+    let bush = Control::PlacePalette("bush".into());
+    let (erase_before, bush_before) = (bounds(&mut app, &erase), bounds(&mut app, &bush));
+    assert!(erase_before.is_some() && bush_before.is_some());
+    press_widget(&mut app, &erase).unwrap();
+    assert!(app.tools.erasing_objects());
+    assert_eq!(bounds(&mut app, &erase), erase_before);
+    assert_eq!(bounds(&mut app, &bush), bush_before);
+    // The brush rows follow the palette.
+    let texts: Vec<String> = rows(&app).into_iter().map(|row| row.0).collect();
+    let brush_row = texts
+        .iter()
+        .position(|text| text.starts_with("Brush:"))
+        .unwrap();
+    let stone = texts
+        .iter()
+        .position(|text| text == "stone / item")
+        .unwrap();
+    assert!(brush_row > stone, "{texts:?}");
+    // A quick second press on the same spot hits the same row.
+    press_widget(&mut app, &erase).unwrap();
+    assert!(app.tools.erasing_objects());
+    press_widget(&mut app, &bush).unwrap();
+    assert!(!app.tools.erasing_objects());
+    assert_eq!(bounds(&mut app, &erase), erase_before);
+    assert_eq!(bounds(&mut app, &bush), bush_before);
 }

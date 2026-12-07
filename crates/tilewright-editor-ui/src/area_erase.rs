@@ -84,6 +84,14 @@ impl AreaErase {
     pub fn capped(&self) -> bool {
         self.covered.capped()
     }
+    /// Cap the gesture as a stamp past the cell cap would: later samples
+    /// add nothing. For tests of what a capped gesture shows: a view the
+    /// desktop draws holds at most as many tiles as the cap, so a drag in
+    /// it cannot reach the cap by itself.
+    #[doc(hidden)]
+    pub fn cap(&mut self) {
+        self.covered.cap();
+    }
     /// The one action the release records.
     pub(crate) fn into_action(self) -> Result<Action, ToolError> {
         if self.is_empty() {

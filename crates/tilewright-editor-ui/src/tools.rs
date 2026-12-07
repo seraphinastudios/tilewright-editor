@@ -1658,8 +1658,9 @@ impl ToolState {
     }
     /// The prototype filter an area erase begun now would record: `None`
     /// (every granted prototype) while the palette filter is empty, else
-    /// the granted prototypes whose id the filter keeps
-    /// ([`palette_matches`]), in increasing byte order.
+    /// the palette's prototypes ([`object_palette`]) whose id the filter
+    /// keeps ([`palette_matches`]): exactly the rows it shows, in
+    /// increasing byte order.
     ///
     /// # Errors
     /// When the filter keeps no granted prototype, or more than
@@ -1672,12 +1673,12 @@ impl ToolState {
         if filter.is_empty() {
             return Ok(None);
         }
-        let mut kept: Vec<String> = catalog
-            .editing()
-            .objects
-            .keys()
+        // The palette's own list ([`object_palette`], capped at
+        // [`MAX_CHOICES`]), so the filter keeps exactly the rows it shows.
+        let mut kept: Vec<String> = object_palette(catalog)
+            .into_iter()
             .filter(|proto| palette_matches(proto, filter))
-            .cloned()
+            .map(str::to_owned)
             .collect();
         kept.sort_unstable();
         kept.dedup();
@@ -2895,6 +2896,11 @@ impl ToolState {
     /// The running area erase of Place mode, if any.
     pub fn area_erase(&self) -> Option<&AreaErase> {
         self.area_erase.as_ref()
+    }
+    /// The running area erase, to change in tests ([`AreaErase::cap`]).
+    #[doc(hidden)]
+    pub fn area_erase_mut(&mut self) -> Option<&mut AreaErase> {
+        self.area_erase.as_mut()
     }
     /// Begin an area erase at plane cell `cell`, picked from the exact cell
     /// mask of frame `generation` and made for committed revision

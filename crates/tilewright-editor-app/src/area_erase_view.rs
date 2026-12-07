@@ -200,7 +200,7 @@ impl Application {
             ""
         };
         Some(match plan {
-            Err(reason) => format!("{head} refused: {reason}{limit}"),
+            Err(reason) => format!("{head} refused: {reason}.{limit}"),
             Ok(plan) => {
                 let stay = match plan.ungranted {
                     0 => String::new(),
@@ -211,8 +211,11 @@ impl Application {
                     "{head}: {} to remove ({}){stay}; release to apply.{limit}{}",
                     objects_words(plan.removals.len()),
                     by_proto(&plan),
+                    // The marks need no cell slots; the white tint does.
                     if self.preview_omitted {
                         " Too many cells to preview."
+                    } else if self.prepared.cell_slots().is_none() {
+                        " Preview unavailable for this view."
                     } else {
                         ""
                     }
