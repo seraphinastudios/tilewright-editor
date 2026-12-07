@@ -1187,7 +1187,10 @@ In the desktop a style is drawn with the Road rule
 While Terrain mode's Road rule is chosen and the catalog has
 `road_styles`, the sidebar lists them right after the Road rule's row,
 one row per style in name order ("Road style: river"), so choosing or
-leaving the Road rule adds or removes rows only below the rule rows. Choosing one makes the
+leaving the Road rule, or choosing a style, does not move the rule rows,
+as choosing a terrain row does not. As elsewhere, a starred favourite's
+Move up row, a cleared selection or the scroll stopping at the end of a
+long list can still shift rows. Choosing one makes the
 road's points a styled road: Enter records one `draw_road` instead of a
 `paint_stroke` or `scatter_terrain`, saved at once and undone in one step.
 Choosing a terrain value, Empty row or scatter palette goes back to a

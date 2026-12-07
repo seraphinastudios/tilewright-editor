@@ -2656,8 +2656,10 @@ impl Application {
             self.scatter_rows(&mut rows, ready);
             self.rule_rows(&mut rows);
             // Right after the Road row, the last rule: choosing or leaving
-            // Road adds or removes rows only below the rule rows, so none
-            // moves under the pointer.
+            // Road, or choosing a style, does not move the rule rows, as
+            // choosing a terrain row does not. Other rows can still shift
+            // as on main (a starred favourite's Move up row, a cleared
+            // selection, the scroll stopping at the end of a long list).
             self.road_style_rows(&mut rows, ready);
             self.match_terrain_row(&mut rows);
             self.grade_rows(&mut rows);

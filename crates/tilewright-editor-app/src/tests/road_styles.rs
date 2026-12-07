@@ -787,8 +787,8 @@ fn the_plan_is_made_once_per_road_and_world() {
     assert_eq!(app.styled_plans.built.get(), made + 2);
 }
 
-/// The wall table: a run along x a lamp, along y a bush, a west end a
-/// stone, every other mask a crate.
+/// The wall table: a run along x a lamp, along y a bush, an east end
+/// (joined only to the west, mask 8) a stone, every other mask a crate.
 fn wall_pieces() -> serde_json::Value {
     serde_json::Value::Object(
         (1..=15u8)
@@ -907,7 +907,7 @@ fn a_walled_style_previews_its_pieces_and_turns_as_enter_saves_them() {
     for (at, proto) in &pieces {
         assert_eq!(stack(&app, *at), std::slice::from_ref(proto), "{at:?}");
     }
-    // A wall begun beside its west end joins it: the new first piece
+    // A wall begun beside its east end, (5, 1), joins it: the new first piece
     // and the old end piece, turned, as planned.
     let written = fs::read(temporary.path().join(MAIN)).unwrap();
     click(&mut app, [5, 2]).unwrap();
