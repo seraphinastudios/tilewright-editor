@@ -2251,9 +2251,12 @@ the release runs):
   object to remove" (and how many ungranted objects stay there, when any
   do); over the cap, "… refused: object removal refused: the covered
   tiles hold 1025 objects to remove, more than the 1024 one action
-  removes; remove them in smaller areas"; outside the edit area, the
-  view's refusal. A refused release saves nothing, and its refusal is in
-  the details like any other.
+  removes; remove them in smaller areas". A refused release saves
+  nothing, and its refusal is in the details like any other.
+- The view: the brush is clipped to the view, so the engine's
+  scope.outside_view never arises from a drag; in a view window outside
+  the edit area a press is refused in the session's view-only words, as
+  a placement is, and nothing is previewed.
 
 After the release the status line gives the change's summary note, as for
 every removal: "Changes saved. Removes 2 objects from 2 tiles: 1 gate,
