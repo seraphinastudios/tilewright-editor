@@ -1,55 +1,83 @@
 version: 2
-# Minor and patch updates are grouped into one pull request per ecosystem;
-# major updates still open one pull request each. Cooldown waits for new
-# releases to settle before proposing them (security updates are not delayed).
-# Cargo groups cannot split by dependency type (Dependabot supports
-# dependency-type only for bundler, composer, mix, maven, npm and pip).
+
+# One Dependabot pull request per month for the whole repository.
+#
+# The multi-ecosystem group puts the Cargo and GitHub Actions updates in a
+# single pull request on the 1st of each month at 06:00 America/Chicago, the
+# time chosen for every atrinik and seraphinastudios repository, so they can be
+# reviewed and merged as one batch. Separate pull requests per ecosystem and
+# group had to be updated and re-tested one after another, because main requires
+# an up-to-date branch.
+#
+# Every update type, majors included, rides in that pull request: a group in a
+# multi-ecosystem job opens no separate pull requests for what it leaves out, so
+# excluding majors would drop them. The cooldown waits a week before proposing a
+# new release, and a month for Cargo majors. If one update breaks CI and holds
+# the rest back, push the fix to the Dependabot branch, or skip that update with
+# an `ignore` rule here: merging this file starts a new run right away. A
+# `@dependabot ignore ...` comment would close the pull request until the next
+# monthly run. Closing the pull request skips nothing: Dependabot proposes the
+# same updates again in the next run.
+#
+# Security updates do not wait for this schedule: Dependabot opens them as soon
+# as an advisory is published. The assignee is set on each entry so security
+# pull requests get it too.
+multi-ecosystem-groups:
+  monthly:
+    schedule:
+      interval: monthly
+      time: "06:00"
+      timezone: America/Chicago
+    commit-message:
+      prefix: build(deps)
+
 updates:
+  # The first-party crates are pinned with "=" and move together: the renderer
+  # crates (tilewright-render-* and tilewright-scene) come from one renderer
+  # release, and the world crates (tilewright-edit, tilewright-jsonc,
+  # tilewright-source) from one world release. tilewright-ui-render pins the
+  # renderer exactly, so a renderer release compiles only once a tilewright-ui
+  # release built on it is out; if a run fails on that, add a temporary ignore for
+  # the newer renderer versions.
+  #
+  # Both sets need hand edits, pushed to the monthly pull request's branch. A
+  # world release fails crates/tilewright-editor-document/tests/toolkit_version.rs
+  # until TOOLKIT_VERSION and TOOLKIT_COMPATIBILITY in that crate's src/lib.rs
+  # move. A renderer release fails cargo deny until the OFL exception for
+  # tilewright-render-ui in deny.toml moves, with
+  # tools/test_package_font_notice.py, and the package jobs until VERSION in
+  # tools/package-font-notice.py and policy/font-notice.json (version and hashes)
+  # move. RENDERER_COMPATIBILITY in tilewright-editor-preview, the prototype's
+  # renderer version and its test, and the notices and provenance carry the
+  # version too, unchecked. Search the tree for the old version (git grep) and
+  # update each place.
+  #
+  # sdl3 minors are ignored: the editor passes its sdl3 window to
+  # tilewright-render-sdl3, so sdl3 must stay within the range that crate
+  # requires, and a new 0.x minor can never compile alone. It moves by hand with
+  # the renderer and tilewright-ui releases that adopt it (see #145). Patches
+  # still come through, security updates included.
   - package-ecosystem: cargo
     directory: /
-    schedule:
-      interval: weekly
-    open-pull-requests-limit: 5
+    patterns: ["*"]
+    multi-ecosystem-group: monthly
     cooldown:
-      default-days: 3
-      semver-major-days: 7
+      default-days: 7
+      semver-major-days: 30
       # First-party Tilewright crates release together; take them without delay.
       exclude:
         - "tilewright-*"
-    groups:
-      # Each repository's crates come from one release and are pinned with
-      # "=", so every update, including 0.x "majors", moves together. Keep
-      # these groups first so they never split into per-crate PRs.
-      tilewright-renderer:
-        patterns:
-          - "tilewright-render-*"
-          - "tilewright-scene"
-      tilewright-world:
-        patterns:
-          - "tilewright-edit"
-          - "tilewright-jsonc"
-          - "tilewright-source"
-      cargo-minor-patch:
-        update-types:
-          - minor
-          - patch
-        patterns:
-          - "*"
+    ignore:
+      - dependency-name: "sdl3"
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
     assignees:
       - zoeyrose
   - package-ecosystem: github-actions
     directory: /
-    schedule:
-      interval: weekly
-    open-pull-requests-limit: 5
+    patterns: ["*"]
+    multi-ecosystem-group: monthly
+    # semver-major-days is not supported for github-actions.
     cooldown:
-      default-days: 3
-    groups:
-      github-actions-minor-patch:
-        update-types:
-          - minor
-          - patch
-        patterns:
-          - "*"
+      default-days: 7
     assignees:
       - zoeyrose

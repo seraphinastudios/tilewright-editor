@@ -1778,6 +1778,115 @@ fn an_optional_erase_flag_per_terrain_grant_parses_strictly() {
 
 #[test]
 #[allow(clippy::too_many_lines)]
+fn road_style_walls_name_a_granted_piece_for_every_mask_from_1_to_15() {
+    let (dir, root, world, mut original) = fixture(false, false);
+    original["editing"]["terrain"] = json!([{"grid": "floor", "values": ["grass"]}]);
+    original["editing"]["objects"] = json!([{"proto": "marker", "layer": "item"}]);
+    let table = |masks: std::ops::RangeInclusive<u8>| {
+        Value::Object(
+            masks
+                .map(|mask| (mask.to_string(), json!("marker")))
+                .collect(),
+        )
+    };
+    let style = |walls: Value| {
+        json!([{"name": "stone_wall", "grid": "floor", "center": {"value": "grass"},
+            "radius": 1, "walls": walls}])
+    };
+    let mut granted = original.clone();
+    granted["editing"]["road_styles"] = style(json!({"pieces": table(1..=15)}));
+    let (catalog, _) = load_catalog(dir.path(), &root, &world, &granted).unwrap();
+    let walls = catalog.editing().road_styles["stone_wall"]
+        .walls
+        .clone()
+        .unwrap();
+    assert_eq!(
+        walls.pieces.keys().copied().collect::<Vec<_>>(),
+        (1..=15).collect::<Vec<u8>>()
+    );
+    assert!(walls.pieces.values().all(|proto| proto == "marker"));
+    assert!(walls.holds("marker") && !walls.holds("grass"));
+    assert_eq!(tilewright_editor_preview::ROAD_WALL_MASKS, 1..=15);
+
+    let mut zero = table(1..=15);
+    zero["0"] = json!("marker");
+    let mut padded = table(1..=14);
+    padded["015"] = json!("marker");
+    let mut ungranted = table(1..=15);
+    ungranted["7"] = json!("grass");
+    let mut unknown = table(1..=15);
+    unknown["12"] = json!("nothing");
+    for (case, (walls, expected)) in [
+        (
+            json!({"pieces": table(2..=15)}),
+            "walls: pieces must name a prototype for every sides mask",
+        ),
+        (
+            json!({"pieces": zero}),
+            "walls: pieces must name a prototype for every sides mask",
+        ),
+        (
+            json!({"pieces": padded}),
+            "walls: pieces must name a prototype for every sides mask",
+        ),
+        (
+            json!({"pieces": ungranted}),
+            "walls: the piece for mask 7 is not granted by editing.objects",
+        ),
+        (
+            json!({"pieces": unknown}),
+            "walls: the piece for mask 12 is not granted by editing.objects",
+        ),
+        (
+            json!({"pieces": table(1..=15), "placement": "edges"}),
+            "walls: unknown or missing catalog key",
+        ),
+        (json!({}), "walls: unknown or missing catalog key"),
+        (json!("marker"), "walls: expected object"),
+        (
+            json!({"pieces": []}),
+            "walls: pieces must name a prototype for every sides mask",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut c = original.clone();
+        c["editing"]["road_styles"] = style(walls);
+        let Err(error) = load_catalog(dir.path(), &root, &world, &c) else {
+            panic!("case {case} loaded");
+        };
+        assert!(
+            error.contains(&format!("road style stone_wall: {expected}")),
+            "case {case}: {error}"
+        );
+    }
+    // A style with walls needs a radius of at least 1.
+    let mut narrow = original.clone();
+    narrow["editing"]["road_styles"] = style(json!({"pieces": table(1..=15)}));
+    narrow["editing"]["road_styles"][0]["radius"] = json!(0);
+    let Err(error) = load_catalog(dir.path(), &root, &world, &narrow) else {
+        panic!("walls loaded with radius 0");
+    };
+    assert!(
+        error.contains("road style stone_wall: road style walls need a radius of at least 1"),
+        "{error}"
+    );
+    // Without editing.objects no piece is granted.
+    let mut bare = original;
+    bare["editing"].as_object_mut().unwrap().remove("objects");
+    bare["editing"]["road_styles"] = style(json!({"pieces": table(1..=15)}));
+    let Err(error) = load_catalog(dir.path(), &root, &world, &bare) else {
+        panic!("walls loaded without object grants");
+    };
+    assert!(
+        error.contains("walls: the piece for mask 1 is not granted"),
+        "{error}"
+    );
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
 fn optional_road_styles_parse_strictly_and_need_their_grants() {
     let (dir, root, world, mut original) = fixture(false, false);
     original["editing"]["terrain"] = json!([{"grid": "floor", "values": ["grass", "marker"]}]);
@@ -1813,6 +1922,7 @@ fn optional_road_styles_parse_strictly_and_need_their_grants() {
                 width: 4,
             }),
             heights: RoadHeights::Carve(3),
+            walls: None,
         }
     );
     assert_eq!(styles["cobble_road"].heights, RoadHeights::Grade);
@@ -1846,6 +1956,10 @@ fn optional_road_styles_parse_strictly_and_need_their_grants() {
         (many, "too many road styles"),
         (
             json!([style(json!({"walls": {"pieces": {}}}))]),
+            "road style road: walls: pieces must name a prototype for every sides mask",
+        ),
+        (
+            json!([style(json!({"lanes": 2}))]),
             "road style 1: unknown or missing catalog key",
         ),
         (

@@ -285,6 +285,10 @@ previous end; the edge across the border is read by no height rule.
 
 ## What pull request 12 adds
 
+(Done: [ADR 0020](0020-road-walls.md) records the walls as built,
+including where they sit, the measured cap and two refusals added to the
+order above.)
+
 Walls: a `walls` member of a style (a table from a sides mask, N 1, E 2,
 S 4, W 8, to a granted object prototype), wall cells rasterised
 4-connected along the path, one `object.insert` per piece in the same
