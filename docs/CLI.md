@@ -179,8 +179,10 @@ other worlds are unchanged. Every report with a `catalog` member has it:
   `editing.road_styles`, `road_styles` and `road_styles_more` (each style
   as the catalog writes it: `name`, `grid`, `center` with `value` or
   `palette`, `radius`, `bank` with `value` or `palette` and `width`, or
-  `null`, and `heights`, `"none"`, `"grade"` or `{"carve": depth}`;
-  [ADR 0019](../decisions/0019-draw-road.md)). `--match TEXT` keeps entries whose id (a palette's or road style's name)
+  `null`, `heights`, `"none"`, `"grade"` or `{"carve": depth}`, and
+  `walls`, `{"pieces": {"1": proto, ..., "15": proto}}` in mask order or
+  `null`; [ADR 0019](../decisions/0019-draw-road.md),
+  [ADR 0020](../decisions/0020-road-walls.md)). `--match TEXT` keeps entries whose id (a palette's or road style's name)
   contains `TEXT`, ignoring case, exactly as the desktop Place palette
   filter does; it takes at most 64 bytes.
 - `tilewright.editor-lint/1`: `counts` by severity and `findings`, each with a

@@ -6,7 +6,10 @@
 //! range, movement limits and two road styles, the `catalog` tool lists
 //! the styles, `draw_road` publishes one change of ground and heights that
 //! `tile` shows and one `undo` reverses, and the refusals reach the agent
-//! with their codes. Linux only, as the sandbox server tests are.
+//! with their codes. A style with walls (decisions/0020-road-walls.md) is
+//! listed with its table, places its pieces in the same change, reports
+//! their uids as `applied.placed`, and each piece is removable alone.
+//! Linux only, as the sandbox server tests are.
 #![cfg(target_os = "linux")]
 
 mod common;
@@ -64,9 +67,9 @@ fn an_agent_lists_the_styles_draws_a_road_and_undoes_it() {
         catalog.ok()["road_styles"],
         json!([
             {"name": "cobble", "grid": "floor", "center": {"value": "sand"}, "radius": 0,
-                "bank": {"value": "grass", "width": 1}, "heights": "grade"},
+                "bank": {"value": "grass", "width": 1}, "heights": "grade", "walls": null},
             {"name": "trail", "grid": "floor", "center": {"palette": "speckle"}, "radius": 1,
-                "bank": null, "heights": "none"},
+                "bank": null, "heights": "none", "walls": null},
         ])
     );
     // Along row 2 from (0, 2) at 2 to (6, 2) at 8, then down to (6, 5) at
@@ -150,4 +153,154 @@ fn the_refusals_reach_the_agent_with_their_codes() {
         .edit(road(json!({"style": "trail", "heights": null, "seed": 11})))
         .ok();
     assert_eq!(client.simple("status").ok()["state"]["undo"], 1);
+}
+
+/// The wall table of `fence`: straight runs along x a lamp, along y a
+/// bush, every other mask a crate.
+fn fence_pieces() -> Value {
+    Value::Object(
+        (1..=15u8)
+            .map(|mask| {
+                let proto = match mask {
+                    10 => "lamp",
+                    5 => "bush",
+                    _ => "crate",
+                };
+                (mask.to_string(), json!(proto))
+            })
+            .collect(),
+    )
+}
+
+#[test]
+fn a_walled_road_reports_its_pieces_and_each_is_removable() {
+    let layout = Layout::new(|world| {
+        edit_json(world, "preview.jsonc", |catalog| {
+            catalog["editing"]["road_styles"] = json!([
+                {"name": "fence", "grid": "floor", "center": {"value": "sand"}, "radius": 1,
+                    "walls": {"pieces": fence_pieces()}},
+            ]);
+        });
+    });
+    let mut client = layout.open(None);
+    let catalog = client.simple("catalog");
+    assert_eq!(
+        catalog.ok()["road_styles"][0]["walls"],
+        json!({"pieces": fence_pieces()})
+    );
+    // Along row 2 through marker_1 at (3, 2), then down column 5.
+    let road = json!({"kind": "draw_road", "plane": "main", "layer": 0,
+        "points": [[1, 2], [5, 2], [5, 5]], "heights": null, "style": "fence",
+        "radius": null, "seed": null});
+    let edited = client.edit(road.clone());
+    let published = edited.ok();
+    assert_eq!(published["state"]["undo"], 1);
+    assert_eq!(
+        published["warnings"][0],
+        "Warning: 1 of the 8 new wall pieces lands on a tile that already holds an object; each is added on top."
+    );
+    let uids: Vec<String> = published["applied"]["placed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|uid| uid.as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(uids.len(), 8);
+    assert!(uids.iter().all(|uid| uid.starts_with("o.")));
+    let top = |client: &mut common::Client<_>, x: i64, y: i64| {
+        let objects = client
+            .call(
+                "tile",
+                &json!({"plane": "main", "layer": 0, "x": x, "y": y}),
+            )
+            .ok()["objects"]
+            .clone();
+        objects
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|object| {
+                (
+                    object["proto"].as_str().unwrap().to_owned(),
+                    object["uid"].as_str().unwrap_or_default().to_owned(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    // Tiles in increasing x, then y: the uids in that order.
+    let expected = [
+        ([1, 2], "crate"),
+        ([2, 2], "lamp"),
+        ([3, 2], "lamp"),
+        ([4, 2], "lamp"),
+        ([5, 2], "crate"),
+        ([5, 3], "bush"),
+        ([5, 4], "bush"),
+        ([5, 5], "crate"),
+    ];
+    for (([x, y], proto), uid) in expected.iter().zip(&uids) {
+        let objects = top(&mut client, *x, *y);
+        assert_eq!(
+            objects.last(),
+            Some(&((*proto).to_owned(), uid.clone())),
+            "({x}, {y})"
+        );
+    }
+    assert_eq!(top(&mut client, 3, 2)[0].1, "marker_1");
+    // One piece alone is removable by its uid.
+    client.edit(json!({"kind": "remove", "uid": uids[3]})).ok();
+    assert!(top(&mut client, 4, 2).is_empty());
+    assert_eq!(top(&mut client, 2, 2).len(), 1);
+    // Undoing the removal and then the road leaves the tiles as they were.
+    client.simple("undo").ok();
+    client.simple("undo").ok();
+    assert!(top(&mut client, 1, 2).is_empty());
+    assert_eq!(
+        top(&mut client, 3, 2),
+        [("marker".to_owned(), "marker_1".to_owned())]
+    );
+    // Redrawn over its own pieces it skips them all, and its centre is
+    // already sand: nothing to change.
+    client.simple("redo").ok();
+    let again = client.edit(road);
+    let refusal = again.refused("change.none");
+    assert!(
+        refusal["message"]
+            .as_str()
+            .unwrap()
+            .ends_with("and all 8 wall tiles already hold a piece of this style"),
+        "{refusal}"
+    );
+}
+
+/// The largest wall a road places, 1,024 pieces, fits in one reply: every
+/// uid is listed in `applied.placed`.
+#[test]
+fn the_largest_wall_reports_every_uid_in_one_reply() {
+    let layout = Layout::new(|world| {
+        edit_json(world, "preview.jsonc", |catalog| {
+            catalog["view"]["bounds"] = json!([0, 0, 32, 32]);
+            catalog["editing"]["road_styles"] = json!([
+                {"name": "fence", "grid": "floor", "center": {"value": "sand"}, "radius": 1,
+                    "walls": {"pieces": fence_pieces()}},
+            ]);
+        });
+    });
+    let mut client = layout.open(None);
+    let points: Vec<Value> = (0..32)
+        .flat_map(|y| {
+            if y % 2 == 0 {
+                [json!([0, y]), json!([31, y])]
+            } else {
+                [json!([31, y]), json!([0, y])]
+            }
+        })
+        .collect();
+    let road = json!({"kind": "draw_road", "plane": "main", "layer": 0,
+        "points": points, "heights": null, "style": "fence", "radius": null, "seed": null});
+    let edited = client.edit(road);
+    let published = edited.ok();
+    let placed = published["applied"]["placed"].as_array().unwrap();
+    assert_eq!(placed.len(), 1024);
+    assert_eq!(published["state"]["undo"], 1);
 }

@@ -409,7 +409,7 @@ a block. What was published stays in its copy.
 | Request | Does | Reply members besides `ok`, `request`, `state` |
 |---|---|---|
 | `status` | Nothing. | `actor`, `client` (the label or `null`), `editor` (the version string the binary reports for itself, as `tilewright-editor version` prints it: the release version in a package, `0.1.0-dev` in any other build), `receipt` (the receipt's SHA-256), `catalog` (the catalog revision), `catalog_verified` (whether the catalog and its resources still verify), `view` (`plane`, `layer`, `bounds` `[x, y, width, height]`: where grants apply; the sandbox's view is always the catalog's `view.bounds`, which lies in the catalog's edit area, so it edits under the same rule as the desktop, [ADR 0011](../decisions/0011-view-window-and-edit-area.md)), `recovery_failed` (whether the recovery store refused a record in this run, after which no `edit`, `undo` or `redo` can succeed). |
-| `edit` | Makes one edit and publishes it into `world/` at once, after retaining its inverse in `recovery/`: `action` is one Action in [the Action JSON form](#the-action-json-form), the one the MCP editing server takes too. Its `expected` must be the current `state.revision`. A `set_field` value is written in `serde_json`'s form, object keys sorted ([ENGINE.md, Field values](ENGINE.md#field-values)). An edit that would change no file is refused with `change.none`. | `applied`: the step it added (`before`, `after` and `placed`: the uid a `place` assigned, the list of uids a `place_objects` assigned in object order, else `null`); `warnings` and `warnings_omitted`. |
+| `edit` | Makes one edit and publishes it into `world/` at once, after retaining its inverse in `recovery/`: `action` is one Action in [the Action JSON form](#the-action-json-form), the one the MCP editing server takes too. Its `expected` must be the current `state.revision`. A `set_field` value is written in `serde_json`'s form, object keys sorted ([ENGINE.md, Field values](ENGINE.md#field-values)). An edit that would change no file is refused with `change.none`. | `applied`: the step it added (`before`, `after` and `placed`: the uid a `place` assigned, the list of uids a `place_objects` assigned in object order or a `draw_road` assigned its wall pieces in insertion order, else `null`); `warnings` and `warnings_omitted`. |
 | `undo` | Undoes the last step, publishing its inverse into `world/` at once. | `applied`: `null`, since an undo removes a step; `warnings` and `warnings_omitted`. |
 | `redo` | Redoes the last undone step, publishing it into `world/` at once. | `applied`: the step it added again; `warnings` and `warnings_omitted`. |
 | `quit` | Ends the run after replying. The end of standard input does too. The sandbox cannot be started again once a step was published; what was published stays in its copy. | None. |
@@ -554,7 +554,9 @@ heights or a seed is the engine's question when the step is prepared,
 and a road with a point twice in a row, or heights not one per point, has
 no form; its `"check_walkable": true` refuses a graded road too steep to
 walk, as a ramp's does, and its `"by_terrain": true` paints by terrain, as
-a stroke's does. A `remove_objects` names its cells and its
+a stroke's does. Its wall pieces come from the style too, never from the
+action ([ADR 0020](../decisions/0020-road-walls.md)): the form has no
+member for them. A `remove_objects` names its cells and its
 filter, `null` for every granted prototype, never the objects it removes,
 which the engine finds on the cells when the step is prepared
 ([Remove objects](ENGINE.md#remove-objects),

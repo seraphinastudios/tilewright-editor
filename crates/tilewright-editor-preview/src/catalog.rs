@@ -175,6 +175,29 @@ pub enum RoadHeights {
     Carve(i32),
 }
 
+/// The sides masks a road style's wall table maps, each to a prototype:
+/// every mask from 1 to 15, the sum of the sides a piece joins (north 1,
+/// east 2, south 4, west 8; `decisions/0020-road-walls.md`). Mask 0, a
+/// piece that joins nothing, is never placed: a road's wall is a
+/// 4-connected path of at least two tiles, so every piece joins one.
+pub const ROAD_WALL_MASKS: std::ops::RangeInclusive<u8> = 1..=15;
+
+/// A road style's optional wall: the prototype placed for each sides mask
+/// ([`ROAD_WALL_MASKS`], all of them), every one granted by
+/// `editing.objects`, which also gives the render layer of a placed piece.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RoadWalls {
+    /// One prototype per mask, keyed by mask, from 1 to 15.
+    pub pieces: BTreeMap<u8, String>,
+}
+
+impl RoadWalls {
+    /// Whether `proto` is one of the wall's pieces.
+    pub fn holds(&self, proto: &str) -> bool {
+        self.pieces.values().any(|piece| piece == proto)
+    }
+}
+
 /// One `editing.road_styles` entry (`decisions/0019-draw-road.md`): what a
 /// `draw_road` edit paints on ground grid `grid` and does to the heights.
 /// Every value is granted on `grid`, every palette is one of the catalog's
@@ -189,6 +212,9 @@ pub struct RoadStyle {
     pub radius: u16,
     pub bank: Option<RoadBank>,
     pub heights: RoadHeights,
+    /// Optional `walls`: wall pieces placed along the road's line
+    /// (`decisions/0020-road-walls.md`).
+    pub walls: Option<RoadWalls>,
 }
 
 /// One `editing.stamps` entry: objects placed together, each a prototype
@@ -1047,13 +1073,15 @@ fn stamp_specs(
 }
 
 /// `editing.road_styles`: `[{name, grid, center, radius, bank?,
-/// heights?}]`. `center` is `{value}` or `{palette}`; `bank` is `{value,
-/// width}` or `{palette, width}`; `heights` is `"none"`, `"grade"` or
-/// `{carve}`. Every value must be granted on the style's grid, every
-/// palette must be an `editing.palettes` entry on it, and `"grade"` or a
-/// carve needs `editing.heights`. Any other member, `walls` among them
-/// (reserved for wall pieces, which a later editor adds), refuses the
-/// whole catalog, as every unknown member does.
+/// heights?, walls?}]`. `center` is `{value}` or `{palette}`; `bank` is
+/// `{value, width}` or `{palette, width}`; `heights` is `"none"`,
+/// `"grade"` or `{carve}`; `walls` is `{pieces: {"1": proto, ...,
+/// "15": proto}}`. Every value must be granted on the style's grid, every
+/// palette must be an `editing.palettes` entry on it, `"grade"` or a
+/// carve needs `editing.heights`, and every wall piece needs an
+/// `editing.objects` grant, and a style with walls needs a radius of at
+/// least 1. Any other member refuses the whole catalog, as every unknown
+/// member does.
 fn road_style_specs(
     value: &Value,
     editing: &EditingCapabilities,
@@ -1070,7 +1098,7 @@ fn road_style_specs(
         closed_optional(
             s,
             &["name", "grid", "center", "radius"],
-            &["bank", "heights"],
+            &["bank", "heights", "walls"],
         )
         .map_err(place)?;
         let name = identifier(member(s, "name").map_err(place)?).map_err(place)?;
@@ -1112,6 +1140,20 @@ fn road_style_specs(
                 "road style heights need the editing.heights grant",
             )));
         }
+        let walls = match s.get("walls") {
+            None => None,
+            Some(walls) => Some(
+                road_walls(walls, &editing.objects)
+                    .map_err(|error| named(failure(format!("walls: {}", error.0))))?,
+            ),
+        };
+        // A wall's 4-connected line steps off a radius-0 centre on
+        // diagonals; a radius of 1 covers it (decisions/0020-road-walls.md).
+        if walls.is_some() && radius == 0 {
+            return Err(named(failure(
+                "road style walls need a radius of at least 1",
+            )));
+        }
         if styles.contains_key(&name) {
             return Err(named(failure("duplicate road style name")));
         }
@@ -1123,6 +1165,7 @@ fn road_style_specs(
                 radius,
                 bank,
                 heights,
+                walls,
             },
         );
     }
@@ -1178,6 +1221,34 @@ fn road_bank(
         .filter(|width| (1..=MAXIMUM_ROAD_BANK_WIDTH).contains(width))
         .ok_or_else(|| failure("bank width must be an integer from 1 to 4"))?;
     Ok(RoadBank { paint, width })
+}
+
+/// A road style's `walls`: `{pieces}`, where `pieces` names a prototype
+/// for every sides mask from 1 to 15, keyed by the mask in decimal
+/// (`"1"` to `"15"`, no other key, `"0"` included), each granted by
+/// `objects`.
+fn road_walls(
+    value: &Value,
+    objects: &BTreeMap<String, ObjectGrant>,
+) -> Result<RoadWalls, PreviewError> {
+    closed(value, &["pieces"])?;
+    let table = member(value, "pieces")?;
+    let keys: Vec<String> = ROAD_WALL_MASKS.map(|mask| mask.to_string()).collect();
+    let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
+    closed(table, &keys).map_err(|_| {
+        failure("pieces must name a prototype for every sides mask from \"1\" to \"15\", and nothing else")
+    })?;
+    let mut pieces = BTreeMap::new();
+    for mask in ROAD_WALL_MASKS {
+        let piece = identifier(member(table, &mask.to_string())?)?;
+        if !objects.contains_key(&piece) {
+            return Err(failure(format!(
+                "the piece for mask {mask} is not granted by editing.objects"
+            )));
+        }
+        pieces.insert(mask, piece);
+    }
+    Ok(RoadWalls { pieces })
 }
 
 /// A road style's `heights`: `"none"`, `"grade"` or `{carve: depth}`.
