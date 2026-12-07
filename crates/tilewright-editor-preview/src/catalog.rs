@@ -1079,8 +1079,9 @@ fn stamp_specs(
 /// "15": proto}}`. Every value must be granted on the style's grid, every
 /// palette must be an `editing.palettes` entry on it, `"grade"` or a
 /// carve needs `editing.heights`, and every wall piece needs an
-/// `editing.objects` grant. Any other member refuses the whole catalog,
-/// as every unknown member does.
+/// `editing.objects` grant, and a style with walls needs a radius of at
+/// least 1. Any other member refuses the whole catalog, as every unknown
+/// member does.
 fn road_style_specs(
     value: &Value,
     editing: &EditingCapabilities,
@@ -1146,6 +1147,13 @@ fn road_style_specs(
                     .map_err(|error| named(failure(format!("walls: {}", error.0))))?,
             ),
         };
+        // A wall's 4-connected line steps off a radius-0 centre on
+        // diagonals; a radius of 1 covers it (decisions/0020-road-walls.md).
+        if walls.is_some() && radius == 0 {
+            return Err(named(failure(
+                "road style walls need a radius of at least 1",
+            )));
+        }
         if styles.contains_key(&name) {
             return Err(named(failure("duplicate road style name")));
         }

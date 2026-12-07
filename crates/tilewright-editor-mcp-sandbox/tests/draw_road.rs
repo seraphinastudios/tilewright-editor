@@ -177,7 +177,7 @@ fn a_walled_road_reports_its_pieces_and_each_is_removable() {
     let layout = Layout::new(|world| {
         edit_json(world, "preview.jsonc", |catalog| {
             catalog["editing"]["road_styles"] = json!([
-                {"name": "fence", "grid": "floor", "center": {"value": "sand"}, "radius": 0,
+                {"name": "fence", "grid": "floor", "center": {"value": "sand"}, "radius": 1,
                     "walls": {"pieces": fence_pieces()}},
             ]);
         });
@@ -281,7 +281,7 @@ fn the_largest_wall_reports_every_uid_in_one_reply() {
         edit_json(world, "preview.jsonc", |catalog| {
             catalog["view"]["bounds"] = json!([0, 0, 32, 32]);
             catalog["editing"]["road_styles"] = json!([
-                {"name": "fence", "grid": "floor", "center": {"value": "sand"}, "radius": 0,
+                {"name": "fence", "grid": "floor", "center": {"value": "sand"}, "radius": 1,
                     "walls": {"pieces": fence_pieces()}},
             ]);
         });

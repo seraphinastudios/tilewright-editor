@@ -1791,7 +1791,7 @@ fn road_style_walls_name_a_granted_piece_for_every_mask_from_1_to_15() {
     };
     let style = |walls: Value| {
         json!([{"name": "stone_wall", "grid": "floor", "center": {"value": "grass"},
-            "radius": 0, "walls": walls}])
+            "radius": 1, "walls": walls}])
     };
     let mut granted = original.clone();
     granted["editing"]["road_styles"] = style(json!({"pieces": table(1..=15)}));
@@ -1861,6 +1861,17 @@ fn road_style_walls_name_a_granted_piece_for_every_mask_from_1_to_15() {
             "case {case}: {error}"
         );
     }
+    // A style with walls needs a radius of at least 1.
+    let mut narrow = original.clone();
+    narrow["editing"]["road_styles"] = style(json!({"pieces": table(1..=15)}));
+    narrow["editing"]["road_styles"][0]["radius"] = json!(0);
+    let Err(error) = load_catalog(dir.path(), &root, &world, &narrow) else {
+        panic!("walls loaded with radius 0");
+    };
+    assert!(
+        error.contains("road style stone_wall: road style walls need a radius of at least 1"),
+        "{error}"
+    );
     // Without editing.objects no piece is granted.
     let mut bare = original;
     bare["editing"].as_object_mut().unwrap().remove("objects");
