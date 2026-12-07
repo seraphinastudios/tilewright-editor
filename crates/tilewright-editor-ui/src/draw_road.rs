@@ -389,7 +389,14 @@ pub fn plan<'a>(
     let bounds = catalog.view().2;
     let (centre, bank) = corridor::band(&road.points, radius, width, bounds)?;
     let walls = match resolved.walls {
-        Some(walls) => crate::walls::plan(world, plane, layer, &road.points, &walls.pieces)?,
+        Some(walls) => crate::walls::plan(
+            world,
+            plane,
+            layer,
+            &road.points,
+            &walls.pieces,
+            |[x, y]| catalog.tile_in_active_view(plane, layer, x, y),
+        )?,
         None => WallPlan::default(),
     };
 

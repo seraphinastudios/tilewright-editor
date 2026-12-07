@@ -866,8 +866,9 @@ prepared, the engine (`tilewright_editor_ui::draw_road`, with
    a tile that already holds one of the style's pieces is skipped (it
    still counts for its neighbours); every other tile gets the table's
    prototype for its mask, in increasing `[x, y]` order; an existing piece
-   of the style at the first or last tile (then skipped) or beside one,
-   whose mask
+   of the style in the active view at the first or last tile (then
+   skipped) or beside one (one outside the view is read for joining but
+   never written), whose mask
    the new wall changes becomes the style's piece for its new mask, in
    place, when that is another prototype (owner, 2026-12-06), and no other
    existing piece changes; more than 1,024 pieces placed and re-oriented

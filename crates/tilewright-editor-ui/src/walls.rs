@@ -29,7 +29,8 @@
 //!   tile beside one, whose mask the new wall changes (its sides toward
 //!   existing pieces, before; after, also toward the new wall's tiles for
 //!   a piece at an end, and toward the end tiles only for a piece beside
-//!   one, since no other wall tile joins it back) is turned into the
+//!   one, since no other wall tile joins it back), and whose tile is in
+//!   the active view (owner, 2026-12-07), is turned into the
 //!   style's piece for its new mask, when that is another prototype, in
 //!   place: its uid, fields, inventory and place in its stack stay. No
 //!   other existing piece is ever changed.
@@ -304,6 +305,7 @@ pub fn plan<'a>(
     layer: i32,
     points: &[[i64; 2]],
     pieces: &'a BTreeMap<u8, String>,
+    in_view: impl Fn([i64; 2]) -> bool,
 ) -> Result<WallPlan<'a>, SessionError> {
     let line = path(points)?;
     let wall: BTreeSet<[i64; 2]> = line.iter().copied().collect();
@@ -359,6 +361,11 @@ pub fn plan<'a>(
     let at_ends = ends.iter().copied().filter(|end| joins(*end));
     let touching: BTreeSet<[i64; 2]> = beside.iter().copied().chain(at_ends).collect();
     for &at in &touching {
+        // In the active view only (owner, 2026-12-07): a piece outside it
+        // still joins the new end piece, read only, but is never written.
+        if !in_view(at) {
+            continue;
+        }
         let Some(piece) = found.get(&at).and_then(|held| held.piece.clone()) else {
             continue;
         };

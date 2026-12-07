@@ -56,6 +56,14 @@ the style.
    ends would leave a cap at every such joint, against the decision's
    goal of seamless continued walls.
 
+   **In the active view only** (owner, 2026-12-07). Only a piece whose
+   tile lies in the active view is re-oriented. A piece outside it still
+   counts, read only, for the new end piece's mask, so the new end joins
+   it, but it is never written: at a window border the old end piece
+   keeps its end cap. The reason: every edit stays inside the active
+   view, agents' included ([ADR 0011](0011-view-window-and-edit-area.md)),
+   and the preview must show everything an edit writes.
+
 ## The catalog member
 
 `walls` is an optional member of an `editing.road_styles` entry:
@@ -146,7 +154,8 @@ new second tile joins it as any wall tile joins another.
 **Re-orienting** (decision 8). For the line's first and last tile, when
 it holds a piece of the style (and so is skipped), and for each tile
 4-adjacent to either that is not itself a wall tile and holds one, taking
-the topmost piece if a tile holds several, wherever that tile is:
+the topmost piece if a tile holds several, and only for tiles in the
+active view (a piece outside it is read for joining but never written):
 its mask before is the sum of its sides whose neighbour holds a piece of
 the style, by adjacency alone, so a neighbouring piece placed by hand
 counts as one a road placed; its mask after adds, for a piece at an end,
@@ -356,9 +365,10 @@ them before the kind is released.
 - **Adjacency, not line order**, decides the mask, so a road doubling back
   beside itself makes a thick wall; this is the reading of "a sides mask
   over the stroke's own wall cells".
-- **An existing neighbour joins wherever it is**, outside the view too: the
-  point of joining is a wall continued across a window border, and
-  reading a neighbour changes nothing there.
+- **An existing neighbour joins the new end piece wherever it is**,
+  outside the view too: the point of joining is a wall continued across a
+  window border, and reading a neighbour changes nothing there. Only
+  writing it is limited to the view (decision 8).
 - **The cap counts placed and re-oriented pieces**, not wall tiles:
   skipped tiles cost nothing in the transaction.
 - **The canonical end of a segment** is the smaller point in `[x, y]`

@@ -499,7 +499,7 @@ fn a_continued_wall_joins_and_re_orients_the_end_pieces_beside_it() {
 }
 
 #[test]
-fn a_wall_continued_across_a_window_border_re_orients_the_piece_outside_the_view() {
+fn a_wall_continued_across_a_window_border_joins_but_never_writes_the_piece_outside_the_view() {
     let (_dir, session) = fixture_with(|root| {
         edit_json(root, "preview.jsonc", |catalog| {
             catalog["view"]["bounds"] = json!([0, 0, 16, 16]);
@@ -515,6 +515,23 @@ fn a_wall_continued_across_a_window_border_re_orients_the_piece_outside_the_view
             ([15, 7], NORTH),
         ]
     );
+    // The piece at (16, 5) is outside the view: the new end joins it (its
+    // mask has EAST), but it is not re-oriented and keeps its end cap.
+    assert!(reoriented(&session, &wall).is_empty());
+    let mut session = session;
+    let drawn = action(&session, &wall);
+    let (sealed, _) = dry(&mut session, drawn);
+    assert!(
+        sealed["operations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|operation| operation["op"] != "set")
+    );
+    // The same wall with the view widened past the border turns it.
+    let (_dir, session) = fixture_with(|root| {
+        with_pieces(root, &[("crate", [16, 5], false), ("lamp", [17, 5], false)]);
+    });
     assert_eq!(
         reoriented(&session, &wall),
         [(

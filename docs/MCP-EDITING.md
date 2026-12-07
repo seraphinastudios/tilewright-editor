@@ -293,8 +293,9 @@ same change then inserts one wall piece on every tile of the road's
 pieces, each the style's prototype for its sides mask (north 1, east 2,
 south 4, west 8 over the neighbouring wall tiles, and at the line's two
 ends over neighbouring existing pieces of the style too, so a continued
-wall joins), with a new uid; an existing piece of the style at or beside
-either end whose sides the new wall changes is turned into the piece for its new
+wall joins), with a new uid; an existing piece of the style in the active
+view at or beside either end (outside it, read but never written) whose
+sides the new wall changes is turned into the piece for its new
 mask, keeping its uid and contents (a note lists them by tile; they are
 not placed); the style's radius is at least 1, and a `radius` of 0 is
 input.invalid; `applied.placed` lists the new pieces in insertion
