@@ -34,16 +34,26 @@ multi-ecosystem-groups:
 updates:
   # The first-party crates are pinned with "=" and move together: the renderer
   # crates (tilewright-render-* and tilewright-scene) come from one renderer
-  # release, the world crates (tilewright-edit, tilewright-jsonc,
-  # tilewright-source) from one world release, and tilewright-ui and
-  # tilewright-ui-render pin the renderer exactly, so a renderer release can only
-  # be taken once a tilewright-ui release built on it is out. The monthly pull
-  # request moves each set together.
+  # release, and the world crates (tilewright-edit, tilewright-jsonc,
+  # tilewright-source) from one world release. tilewright-ui and
+  # tilewright-ui-render pin the renderer exactly, so a renderer release resolves
+  # only once a tilewright-ui release built on it is out; if a run fails on that,
+  # add a temporary ignore for the newer renderer versions.
   #
-  # sdl3 is ignored: the editor passes its sdl3 window to tilewright-render-sdl3
-  # and tilewright-ui-render, so sdl3 must be the same version those crates use,
-  # and a lone sdl3 bump can never compile. It moves by hand with the renderer and
-  # tilewright-ui release that adopts it (see #145).
+  # Both sets need hand edits, pushed to the monthly pull request's branch. A
+  # world release fails crates/tilewright-editor-document/tests/toolkit_version.rs
+  # until TOOLKIT_VERSION and TOOLKIT_COMPATIBILITY in that crate's src/lib.rs
+  # move. A renderer release fails tools/package-font-notice.py until its VERSION
+  # and policy/font-notice.json (version and hashes) move; RENDERER_COMPATIBILITY
+  # in tilewright-editor-preview, the prototype's renderer version and the notices
+  # and provenance carry the version too. Search the tree for the old version (git
+  # grep) and update each place.
+  #
+  # sdl3 minors are ignored: the editor passes its sdl3 window to
+  # tilewright-render-sdl3, so sdl3 must stay within the range that crate
+  # requires, and a new 0.x minor can never compile alone. It moves by hand with
+  # the renderer and tilewright-ui releases that adopt it (see #145). Patches
+  # still come through, security updates included.
   - package-ecosystem: cargo
     directory: /
     patterns: ["*"]
@@ -56,6 +66,7 @@ updates:
         - "tilewright-*"
     ignore:
       - dependency-name: "sdl3"
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
     assignees:
       - zoeyrose
   - package-ecosystem: github-actions
