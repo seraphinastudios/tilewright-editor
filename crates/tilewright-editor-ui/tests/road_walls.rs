@@ -1348,3 +1348,37 @@ fn re_orienting_sets_the_layer_addresses_the_topmost_piece_and_adds_a_missing_la
         .collect();
     assert_eq!(stacked, ["marker", "crate", "crate"]);
 }
+
+#[test]
+fn the_moved_view_window_decides_which_pieces_are_re_oriented() {
+    // An old wall ending at (15, 5) from the west; the new one starts
+    // beside it at (16, 5) and runs east. The catalog lets the view move
+    // anywhere on the plane.
+    let (_dir, mut session) = fixture_with(|root| {
+        edit_json(root, "preview.jsonc", |catalog| {
+            catalog["editing"]["area"] = json!("plane");
+        });
+        with_pieces(root, &[("lamp", [14, 5], false), ("crate", [15, 5], false)]);
+    });
+    let wall = road("wall", &[[16, 5], [18, 5]]);
+    // The window moved to start at x = 16: (15, 5) is outside it. The new
+    // end joins it, read only, and it is not written.
+    session.move_view([16, 0, 16, 16]).unwrap();
+    assert_eq!(masks(&session, &wall)[0], ([16, 5], EAST | WEST));
+    assert!(reoriented(&session, &wall).is_empty());
+    assert!(sets(&mut session, &wall).is_empty());
+    // The window moved to hold both: (15, 5) turns from an end to a run.
+    session.move_view([8, 0, 16, 16]).unwrap();
+    assert_eq!(masks(&session, &wall)[0], ([16, 5], EAST | WEST));
+    assert_eq!(
+        reoriented(&session, &wall),
+        [(
+            [15, 5],
+            Some("piece_15_5".to_owned()),
+            "crate".to_owned(),
+            "lamp".to_owned(),
+            EAST | WEST
+        )]
+    );
+    assert_eq!(sets(&mut session, &wall).len(), 1);
+}

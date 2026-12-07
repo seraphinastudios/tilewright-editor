@@ -910,7 +910,7 @@ prepared, the engine (`tilewright_editor_ui::draw_road`, with
 | Wall line | the 4-connected line between consecutive points: along x when `(2i + 1)·dy ≤ (2j + 1)·dx`, else along y |
 | Mask | north 1, east 2, south 4, west 8 over neighbouring wall tiles; at the two ends also over existing pieces of the style |
 | Skip | a wall tile holding one of the style's pieces gets none |
-| Re-orient | a piece of the style at or beside an end whose mask the wall changes: `set` of its `proto` (and render `layer` if the grant differs), uid, fields and inventory kept; no other existing piece changes |
+| Re-orient | a piece of the style in the active view at or beside an end whose mask the wall changes: `set` of its `proto` (and render `layer` if the grant differs), uid, fields and inventory kept; no other existing piece changes |
 | Pieces | the table's prototype per mask, increasing `[x, y]`, each a placement's insert with a new uid |
 | Wall cap | 1,024 pieces placed and re-oriented, never truncated |
 

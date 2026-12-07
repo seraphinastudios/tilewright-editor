@@ -1170,9 +1170,10 @@ recorded at the points, never raising it, so a river through a dip stays
 a dip. A style with walls places its pieces in the same change: tiles
 that already hold one of its pieces are skipped, so drawing the same wall
 again adds nothing, and a wall started beside the end of another of the
-same style turns its first piece to join it and turns that wall's end
-piece to match, so the joint is seamless (the turned piece keeps its uid
-and contents, and undo turns it back). A wall drawn backwards covers the
+same style turns its first piece to join it and, in the active view,
+turns that wall's end piece to match, so the joint is seamless (the
+turned piece keeps its uid and contents, and undo turns it back); at a
+window border the old end piece, outside the view, keeps its end cap. A wall drawn backwards covers the
 same tiles. Each new piece gets its own uid and can be deleted alone.
 The desktop's road style picker is not built yet; until it is, the Road
 rule above paints and grades as before.

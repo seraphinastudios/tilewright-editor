@@ -43,8 +43,9 @@
 //!   line, one per tile of its 4-connected line that does not already hold
 //!   one of the style's pieces, each the table's prototype for its sides
 //!   mask ([`crate::walls`], `decisions/0020-road-walls.md`); and existing
-//!   pieces of the style beside the line's two ends that the new wall
-//!   changes are re-oriented in place.
+//!   pieces of the style at or beside the line's two ends whose mask the
+//!   new wall changes are re-oriented in place, in the active view only
+//!   (one outside it is read for joining but never written).
 //! - **One transaction:** the ground `terrain.set` on the style's grid
 //!   (when a cell changes), then the `height` `terrain.set` (when a height
 //!   changes), each cell expecting its committed value, then one
