@@ -91,6 +91,11 @@ pub mod limits {
     /// The largest cliff `top` or `bottom` either way: the engine's own
     /// bound. A cliff's `radius` and points share the ramp's bounds.
     pub const CLIFF_HEIGHT: i32 = tilewright_editor_ui::cliff::MAXIMUM_CLIFF_HEIGHT;
+    /// Most objects one `remove_objects` removes: the engine's own bound.
+    pub const REMOVED_OBJECTS: usize =
+        tilewright_editor_ui::remove_objects::MAXIMUM_REMOVED_OBJECTS;
+    /// Most prototypes in a `remove_objects` filter: the engine's own bound.
+    pub const FILTER_PROTOS: usize = tilewright_editor_ui::remove_objects::MAXIMUM_FILTER_PROTOS;
     /// The only smooth `kernel` version: the engine's own.
     pub const SMOOTH_KERNEL: u32 = tilewright_editor_ui::sculpt::SMOOTH_KERNEL;
     /// Most bytes of a field value, encoded, and its deepest nesting: the
@@ -301,6 +306,15 @@ pub fn encode_action(action: &Action) -> Result<Value, ActionError> {
         Action::Remove { uid, expected } => {
             json!({"kind": "remove", "uid": text(uid)?, "expected": hex(expected)})
         }
+        Action::RemoveObjects {
+            plane,
+            layer,
+            cells,
+            protos,
+            expected,
+        } => json!({"kind": "remove_objects", "plane": text(plane)?, "layer": layer,
+            "cells": encode_cells(cells)?, "protos": encode_filter(protos.as_deref())?,
+            "expected": hex(expected)}),
         Action::Place {
             plane,
             layer,
@@ -438,6 +452,7 @@ pub fn decode_action(value: &jsonc::Value) -> Result<Action, ActionError> {
         ],
         "paint_zones" => &["plane", "layer", "cells", "zone"],
         "remove" => &["uid"],
+        "remove_objects" => &["plane", "layer", "cells", "protos"],
         "place" => &["plane", "layer", "x", "y", "proto"],
         "place_objects" => &["plane", "layer", "x", "y", "objects"],
         "rename_zone" => &["plane", "zone", "name"],
@@ -610,6 +625,13 @@ pub fn decode_action(value: &jsonc::Value) -> Result<Action, ActionError> {
         },
         "remove" => Action::Remove {
             uid: fields.text("uid")?,
+            expected,
+        },
+        "remove_objects" => Action::RemoveObjects {
+            plane: fields.text("plane")?,
+            layer: fields.layer("layer")?,
+            cells: fields.cells("cells")?,
+            protos: fields.filter("protos")?,
             expected,
         },
         "place" => Action::Place {
@@ -818,6 +840,32 @@ impl<'v> Fields<'v> {
             .collect::<Result<Vec<_>, ActionError>>()?;
         stamp_objects(&objects)?;
         Ok(objects)
+    }
+    /// An object filter: `null`, or an array of 1 to
+    /// [`limits::FILTER_PROTOS`] prototype strings, distinct and in
+    /// increasing order, the engine's rule.
+    fn filter(&self, key: &str) -> Result<Option<Vec<String>>, ActionError> {
+        let value = self.get(key);
+        if matches!(value, jsonc::Value::Null { .. }) {
+            return Ok(None);
+        }
+        let items = value.as_array().ok_or_else(|| {
+            invalid(format!(
+                "action member {key} is an array of prototypes or null"
+            ))
+        })?;
+        filter_count(items.len())?;
+        let protos = items
+            .iter()
+            .map(|item| {
+                item.as_str()
+                    .ok_or_else(|| invalid("an object filter's prototypes are strings"))
+                    .and_then(text)
+                    .map(str::to_owned)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        filter_order(&protos)?;
+        Ok(Some(protos))
     }
     fn cells(&self, key: &str) -> Result<Vec<[i64; 2]>, ActionError> {
         let items = self
@@ -1043,6 +1091,46 @@ fn encode_objects(objects: &[StampObject]) -> Result<Value, ActionError> {
         })
         .collect::<Result<Vec<_>, _>>()
         .map(Value::Array)
+}
+/// The engine's rule for an object filter's size
+/// ([`tilewright_editor_ui::remove_objects::check_filter`]): 1 to
+/// [`limits::FILTER_PROTOS`] prototypes. Too many is over a bound; none is
+/// not a filter (`null` is every granted prototype).
+fn filter_count(count: usize) -> Result<(), ActionError> {
+    if count > limits::FILTER_PROTOS {
+        return Err(budget(format!(
+            "an object filter names at most {} prototypes",
+            limits::FILTER_PROTOS
+        )));
+    }
+    if count == 0 {
+        return Err(invalid(
+            "an object filter names at least one prototype; null is every granted prototype",
+        ));
+    }
+    Ok(())
+}
+/// The engine's rule for an object filter's order: distinct and in
+/// increasing order.
+fn filter_order(protos: &[String]) -> Result<(), ActionError> {
+    if !protos.windows(2).all(|pair| pair[0] < pair[1]) {
+        return Err(invalid(
+            "an object filter's prototypes are distinct and in increasing order",
+        ));
+    }
+    Ok(())
+}
+fn encode_filter(protos: Option<&[String]>) -> Result<Value, ActionError> {
+    let Some(protos) = protos else {
+        return Ok(Value::Null);
+    };
+    filter_count(protos.len())?;
+    let items = protos
+        .iter()
+        .map(|proto| text(proto).map(Value::from))
+        .collect::<Result<Vec<_>, _>>()?;
+    filter_order(protos)?;
+    Ok(Value::Array(items))
 }
 fn encode_cells(cells: &[[i64; 2]]) -> Result<Value, ActionError> {
     stroke_cells(cells)?;

@@ -164,6 +164,7 @@ pub mod movement;
 pub mod portals;
 pub mod ramp;
 mod removal;
+pub mod remove_objects;
 pub mod road;
 pub mod scatter;
 pub mod sculpt;
