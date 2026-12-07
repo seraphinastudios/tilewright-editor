@@ -167,9 +167,11 @@ pub enum RoadHeights {
     /// `"grade"`: an even slope between the heights recorded at
     /// consecutive points.
     Grade,
-    /// `{"carve": depth}`: the grade lowered by `depth`, only where that
-    /// is below the ground; never raised. From 1 to
-    /// [`MAXIMUM_ROAD_CARVE_DEPTH`].
+    /// `{"carve": depth}`: the heights a road records are its bed, graded
+    /// as for `Grade`, and a cell is lowered to the bed only where it is
+    /// above it; never raised. `depth`, from 1 to
+    /// [`MAXIMUM_ROAD_CARVE_DEPTH`], tells a client how far below the
+    /// ground to put a new bed; the engine does not use it.
     Carve(i32),
 }
 

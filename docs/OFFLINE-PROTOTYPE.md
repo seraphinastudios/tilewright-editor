@@ -1127,7 +1127,10 @@ one of the catalog's [scatter palettes](#scatter-palettes) on the grid), a
 `radius` from 0 to 8, an optional `bank` (as `center`, with a `width` from
 1 to 4) and optional `heights`: `"none"` (as when it is left out),
 `"grade"` or `{"carve": depth}` with `depth` from 1 to 2,048, which need
-`editing.heights`. A catalog holds at most 32 styles. A catalog that
+`editing.heights`. A carve road records its riverbed heights; the depth
+says how far below the ground a client puts a new bed (the desktop's
+style picker will sample the ground and subtract it), and the engine uses
+it only to know that the style carves, lowering and never raising. A catalog holds at most 32 styles. A catalog that
 breaks any of these rules, or whose style has any other member (`walls`
 is reserved for wall pieces, which a later editor adds), does not load.
 The member is the same in catalog formats 1 and 2; a catalog without it
@@ -1139,8 +1142,9 @@ A style is drawn by the `draw_road` edit, which agents send through the
 MCP editing server and the sandbox runner
 ([docs/ENGINE.md](ENGINE.md#draw-road)): the centre is the road's
 corridor, the bank a ring around it, a grade an even slope between the
-heights recorded at the points, and a carve that grade lowered by its
-depth, never raising the ground, so a river through a dip stays a dip.
+heights recorded at the points, and a carve lowers the ground to the bed
+recorded at the points, never raising it, so a river through a dip stays
+a dip.
 The desktop's road style picker is not built yet; until it is, the Road
 rule above paints and grades as before.
 

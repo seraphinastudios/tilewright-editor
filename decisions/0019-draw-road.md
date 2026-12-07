@@ -40,7 +40,8 @@ pieces are pull request 12.
 4. **Keep walkable for the grade** is the exact shape plus ADR 0015's slope
    check, which refuses and never clamps. Side walls are exempt.
 5. **A carve only lowers.** It follows the grade and never raises a cell. A
-   carve target outside the granted range is refused, not clamped.
+   carve target outside the granted range is refused, not clamped. (The
+   carve's target is now the recorded bed; see decision 8.)
 6. **Continuable.** Heights are recorded per point, not sampled at the
    first point, so a road continued into the next window joins without a
    step. The desktop fills them from the committed World (pull request
@@ -48,6 +49,22 @@ pieces are pull request 12.
 7. **`by_terrain`** ([ADR 0016](0016-by-terrain.md)) reaches `draw_road`
    painting, so a styled road keeps a cell's existing variant of the
    terrain it paints.
+
+## Owner decision, 2026-12-06: record the bed
+
+8. **For a carve style, `heights` are the riverbed itself**, not the
+   surface it is cut from. The first version carved to the grade less the
+   style's depth, so a carve continued in the same view, which reads its
+   first height at the joint, read the carved bed and carved another depth
+   below it: a step down by the depth at every joint. Recording the bed
+   makes a continued carve join exactly, as a continued grade does. The
+   bed is graded along the points with the grade's own rule; each centre
+   cell becomes `min(height, bed)`, so a carve still never raises a cell,
+   and the recorded heights are checked against the range directly (there
+   is no derived target). The style's `{"carve": depth}` stays, with the
+   same bounds: it now tells a client (the desktop, pull request 11) how
+   far below the sampled ground to put a new bed, and tells the engine
+   only that the style carves (lowers only) rather than grades.
 
 ## The catalog member
 
@@ -75,7 +92,9 @@ it, and a catalog without it loads exactly as before):
   "width": w}`, with `w` from 1 to 4.
 - `heights` (optional): `"none"` (as when it is left out), `"grade"` or
   `{"carve": depth}`, `depth` from 1 to 2,048 (the whole span a catalog
-  may grant). `"grade"` and a carve need `editing.heights`.
+  may grant). `"grade"` and a carve need `editing.heights`. A carve's
+  depth is a client's hint (how far below the ground to put a new bed);
+  the engine reads only that the style carves.
 
 Anything else, or a member it does not know, refuses the whole catalog.
 That includes `walls`, which pull request 12 adds: until then a catalog
@@ -149,11 +168,12 @@ rewrites the previous road's end. Every grade lies between the recorded
 heights, so in the range.
 
 **Heights.** With `"grade"` each graded cell becomes its grade. With
-`{"carve": depth}` it becomes `min(height, grade − depth)`: lowered to the
-carve target where that is below the ground, and left as it is otherwise.
-A carve never raises a cell, so a river drawn through a dip stays a dip,
-and on sloping ground it follows the slope instead of ending in a
-cliff. Cells already at their height, and cells of chunks that do not
+`{"carve": depth}` the recorded heights are the bed (decision 8), graded
+by the same rule, and each graded cell becomes `min(height, bed)`:
+lowered to the bed where the ground is above it, and left as it is where
+it is at or below it. A carve never raises a cell, so a river drawn
+through a dip stays a dip, and on sloping ground it follows the bed's
+slope instead of ending in a cliff. The depth plays no part. Cells already at their height, and cells of chunks that do not
 exist, are left out (a height is the ground's; a chunk the painting
 creates gets no heights in the same step). The bank's heights are never
 touched: the edges from the centre to the bank are the road's side walls.
@@ -196,10 +216,10 @@ No refusal code is new.
    profile without `movement` (target.unsupported).
 5. A point outside the active view (scope.outside_view).
 6. The heights: missing for a style with heights, or given for one without
-   (input.invalid); a height, or a carve target (a point's height minus
-   the depth), outside the granted range (grant.missing, naming the point;
-   never clamped). Every grade lies between the point heights, so checking
-   each point's target checks every cell's.
+   (input.invalid); a height outside the granted range (grant.missing,
+   naming the point; never clamped). For a carve the heights are the bed,
+   checked directly. Every grade lies between the point heights, so
+   checking each point checks every cell.
 7. The corridor's cap (input.budget).
 8. With `check_walkable`, graded cells that are not 4-connected
    (target.unsupported).
@@ -226,8 +246,6 @@ them before the kind is released.
   ADR 0015 kept "for later rules", rather than being left out, which would
   leave a hole in the road at every turn. The end caps are left out, as a
   ramp's are, so roads continue without rewriting each other.
-- **The carve target is checked at the points**, which bounds every cell's
-  target, so the refusal never depends on the ground under the road.
 - **The line is bounded over the whole road**: at most 4,096 tiles,
   `1 + Σ steps` over the segments. Each segment alone is bounded at 4,096
   steps, but 256 points zig-zagging across a 4,096-tile view would have a
@@ -253,7 +271,11 @@ them before the kind is released.
 ## Continuing a road
 
 Within one view, a road from the last road's end point, with that point's
-committed height as its first height, joins without a step: the shared
+committed height as its first height (read with the `tile` tool, or by
+the desktop), joins without a step. For a carve that height is the bed
+the last road left there, which the new road records as its own first
+bed height, so the bed continues level or on its slope (decision 8). The
+shared
 point gets exactly that height, the new road leaves out the cells behind
 its start, and straight on every row across the joint keeps its slope. At
 a turn the tiles both roads cover take the second road's heights, as for

@@ -276,9 +276,13 @@ around the tile line between consecutive points) and the bank ring around
 it, then one on `height` grading or carving the centre between the
 `heights` recorded at the points (one per point when the style has
 heights, otherwise `null`; read them with the `tile` tool, and start a
-continued road at the height where the last one ended); a carve lowers to
-the grade less its depth and never raises a tile, and a carve target
-outside the range is refused with grant.missing, never clamped; `seed` is
+continued road at the height where the last one ended); for a carve
+style the heights are the riverbed itself: the centre is lowered to the
+bed where the ground is above it and never raised, and the style's carve
+depth only says how far below the ground to put a new bed (read the
+ground with the `tile` tool and subtract it; a continued river starts at
+the bed read at the joint); a height outside the range is refused with
+grant.missing, never clamped; `seed` is
 the palette draw's when the style's centre or bank uses a palette, and
 `null` otherwise; its `check_walkable` refuses a graded road with a side
 edge between two graded tiles steeper than `max_step` (the bank and the

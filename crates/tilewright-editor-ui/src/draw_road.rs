@@ -31,10 +31,14 @@
 //!   position). Cells past the first and the last point are left out, so a
 //!   continued road never rewrites the previous road's end.
 //! - **Heights.** With `"grade"` each graded cell becomes its grade. With
-//!   `{"carve": depth}` it becomes `grade − depth` where that is below its
-//!   height, and is left as it is otherwise: a carve never raises a cell.
-//!   Cells already at their height, and cells of chunks that do not exist,
-//!   are left out. The bank's heights are never touched.
+//!   `{"carve": depth}` the recorded heights are the bed itself (owner,
+//!   2026-12-06): each graded cell becomes `min(height, grade)`, lowered to
+//!   the bed where the ground is above it and left as it is otherwise, so a
+//!   carve never raises a cell. The depth is only a client's hint for where
+//!   to put a new bed below the ground; the engine reads it only to know
+//!   that the style carves. Cells already at their height, and cells of
+//!   chunks that do not exist, are left out. The bank's heights are never
+//!   touched.
 //! - **One transaction:** the ground `terrain.set` on the style's grid
 //!   (when a cell changes), then the `height` `terrain.set` (when a height
 //!   changes), each cell expecting its committed value.
@@ -273,8 +277,7 @@ fn style<'a>(catalog: &'a PreviewCatalog, name: &str) -> Result<Resolved<'a>, Se
 /// [`RefusalCode::ScopeOutsideView`] for a point outside the active view;
 /// [`RefusalCode::InputInvalid`] for heights missing for a style with
 /// heights, or recorded for one without; [`RefusalCode::GrantMissing`]
-/// for a height, or a carve target (a point's height minus the depth),
-/// outside the granted range; [`RefusalCode::InputBudget`] for more than
+/// for a height outside the granted range; [`RefusalCode::InputBudget`] for more than
 /// [`corridor::MAXIMUM_CORRIDOR_CELLS`] cells of centre and bank in the
 /// view; with `check_walkable`, [`RefusalCode::TargetUnsupported`] when
 /// the graded cells are not 4-connected; [`RefusalCode::TargetUnsupported`]
@@ -398,7 +401,8 @@ pub fn plan<'a>(
                 continue;
             };
             let height = match resolved.style.heights {
-                RoadHeights::Carve(depth) => before.min(grade - depth),
+                // The recorded heights are the bed: lower only.
+                RoadHeights::Carve(_) => before.min(grade),
                 RoadHeights::Grade | RoadHeights::None => grade,
             };
             if height != before {
@@ -432,8 +436,8 @@ pub fn plan<'a>(
 }
 
 /// The heights recorded at the points, checked against the style: present
-/// exactly when it has heights, each in the granted range, and with a
-/// carve each point's carve target too. `None` for a style without
+/// exactly when it has heights, each in the granted range (for a carve,
+/// the bed). `None` for a style without
 /// heights.
 fn point_heights(
     road: &StyledRoad,
@@ -462,18 +466,6 @@ fn point_heights(
                 RefusalCode::GrantMissing,
                 &format!(
                     "road height {height} at point {} ({x}, {y}) is outside the granted height range {low} to {high}",
-                    number + 1
-                ),
-            ));
-        }
-        if let RoadHeights::Carve(depth) = resolved.style.heights
-            && !grant.contains(height - depth)
-        {
-            return Err(refuse(
-                RefusalCode::GrantMissing,
-                &format!(
-                    "road carve target {} at point {} ({x}, {y}), its height {height} less the depth {depth}, is outside the granted height range {low} to {high}; it is refused, never clamped",
-                    height - depth,
                     number + 1
                 ),
             ));

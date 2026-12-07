@@ -821,7 +821,9 @@ is named, not copied, and read from the catalog when the action is
 prepared, as a scatter step's palette is. `heights` holds one height per
 point when the style has heights (`null` otherwise), recorded rather than
 sampled, so a road continued from another's end joins it without a step;
-`radius` `null` is the style's; `seed` drives the palette draws of the
+`radius` `null` is the style's; for a carve style the heights are the
+riverbed itself (owner, 2026-12-06), so a carve continued from the bed
+read at the joint joins without a step; `seed` drives the palette draws of the
 centre and the bank (`null` when the style uses no palette). When it is
 prepared, the engine (`tilewright_editor_ui::draw_road`, with
 `corridor::band`), in this order:
@@ -841,9 +843,9 @@ prepared, the engine (`tilewright_editor_ui::draw_road`, with
    (target.unsupported);
 5. refuses a point outside the active view (scope.outside_view);
 6. refuses heights missing for a style with heights or given for one
-   without (input.invalid), and a height or a carve target (a point's
-   height minus the depth) the range does not hold (grant.missing, naming
-   the point; never clamped);
+   without (input.invalid), and a height the range does not hold
+   (grant.missing, naming the point; never clamped; for a carve the
+   heights are the bed);
 7. builds the band: the centre is the corridor of the points with the
    radius, as for a ramp, and the bank the ring of the style's bank width
    around it (the corridor of radius + width minus the centre), both
@@ -861,8 +863,10 @@ prepared, the engine (`tilewright_editor_ui::draw_road`, with
    inner point (a turn's outer corner), gets that point's height; cells
    before the first point and past the last are left out;
 10. writes the heights: with `"grade"` each graded cell becomes its grade;
-    with `{"carve": depth}` it becomes `grade − depth` where that is below
-    its height and stays otherwise, so a carve never raises a cell; cells
+    with `{"carve": depth}` the recorded heights are the bed, and each
+    graded cell becomes the bed where it is above it and stays where it is
+    at or below it, so a carve never raises a cell (the depth is only a
+    client's hint for where to put a new bed below the ground); cells
     of chunks that do not exist, and the bank, are left out; with
     `check_walkable`, refuses graded cells that are not 4-connected, then
     (after a height stacking past 32 bits, target.unsupported) a side edge
@@ -879,7 +883,7 @@ prepared, the engine (`tilewright_editor_ui::draw_road`, with
 | Cap | 4,096 cells of centre and bank together, never truncated |
 | Paint | the style's value, or its palette's draw from the seed; one seed for both bands |
 | Grade | per segment, ADR 0015's axis height in its slab; the later segment wins; a corner's wedge takes the corner's height; end caps left out |
-| Carve | `min(height, grade − depth)`: never raised |
+| Carve | the heights are the bed: `min(height, bed)`, never raised |
 | Check | with `check_walkable`: graded cells 4-connected, every side edge between two of them at most `max_step`; side walls exempt; nothing changed to pass |
 
 The result is one transaction: the ground `terrain.set` on the style's

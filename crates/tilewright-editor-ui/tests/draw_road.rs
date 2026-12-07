@@ -607,11 +607,11 @@ fn a_carve_only_lowers_so_a_river_through_a_dip_stays_a_dip() {
     let (_dir, session) = fixture_with(|root| {
         set_heights(root, |[x, _]| if (10..=12).contains(&x) { -8 } else { 4 });
     });
-    let mut river = road("river", &[[2, 8], [20, 8]], Some(&[4, 4]));
+    let mut river = road("river", &[[2, 8], [20, 8]], Some(&[1, 1]));
     river.seed = Some(1);
     let (_, carved) = plan(&session, &river).unwrap();
-    // The carve target is 4 - 3 = 1: every centre cell on the flat is
-    // lowered to 1, the dip is never raised to it, and the bank is left.
+    // The bed is 1: every centre cell on the flat is lowered to it, the
+    // dip is never raised to it, and the bank is left.
     let world = session.history().document().world();
     for (at, before, after) in &carved {
         assert_eq!(*before, 4, "{at:?}");
@@ -635,25 +635,24 @@ fn a_carve_only_lowers_so_a_river_through_a_dip_stays_a_dip() {
 }
 
 #[test]
-fn a_carve_follows_the_grade_and_its_target_must_lie_in_the_range() {
+fn a_carve_follows_the_recorded_bed_and_the_bed_must_lie_in_the_range() {
     let (_dir, session) = fixture_with(|root| set_heights(root, |_| 16));
-    let mut river = road("river", &[[2, 4], [14, 4], [14, 16]], Some(&[10, 4, -2]));
+    let mut river = road("river", &[[2, 4], [14, 4], [14, 16]], Some(&[10, 4, -14]));
     river.seed = Some(9);
     let (_, carved) = plan(&session, &river).unwrap();
-    let grade = draw_road::grade(&river.points, &[10, 4, -2], 1, [0, 0, 32, 32]).unwrap();
-    let expected: Vec<([i64; 2], i32, i32)> =
-        grade.iter().map(|(at, g)| (*at, 16, g - 3)).collect();
+    // The recorded heights are the bed itself, graded along the points as a
+    // grade is; the depth plays no part.
+    let bed = draw_road::grade(&river.points, &[10, 4, -14], 1, [0, 0, 32, 32]).unwrap();
+    let expected: Vec<([i64; 2], i32, i32)> = bed.iter().map(|(at, g)| (*at, 16, *g)).collect();
     assert_eq!(carved, expected);
-    // A target of -14 - 3 = -17 is below the range: refused, never clamped.
-    river.heights = Some(vec![10, 4, -14]);
+    // A bed outside the range is refused, never clamped.
+    river.heights = Some(vec![10, 4, -17]);
     let (code, message) = refusal(&session, &river);
     assert_eq!(code, RefusalCode::GrantMissing);
     assert!(
-        message.contains("carve target -17 at point 3 (14, 16)"),
+        message.contains("road height -17 at point 3 (14, 16)"),
         "{message}"
     );
-    assert!(message.contains("never clamped"), "{message}");
-    // A height outside the range is refused the same way.
     river.heights = Some(vec![17, 4, 0]);
     let (code, message) = refusal(&session, &river);
     assert_eq!(code, RefusalCode::GrantMissing);
@@ -661,6 +660,31 @@ fn a_carve_follows_the_grade_and_its_target_must_lie_in_the_range() {
         message.contains("road height 17 at point 1 (2, 4)"),
         "{message}"
     );
+}
+
+#[test]
+fn a_bed_above_the_ground_leaves_those_cells_as_they_are() {
+    // Ground at 8 west of x = 10 and at 0 from there on; a bed at 4.
+    let (_dir, session) = fixture_with(|root| {
+        set_heights(root, |[x, _]| if x < 10 { 8 } else { 0 });
+    });
+    let mut river = road("river", &[[2, 8], [20, 8]], Some(&[4, 4]));
+    river.seed = Some(3);
+    let (ground, carved) = plan(&session, &river).unwrap();
+    assert!(!ground.is_empty());
+    // Only the cells above the bed are lowered; those below it stay.
+    assert!(!carved.is_empty());
+    for (at, before, after) in &carved {
+        assert!(at[0] < 10, "{at:?}");
+        assert_eq!((*before, *after), (8, 4), "{at:?}");
+    }
+    assert_eq!(carved.len(), 3 * (10 - 2));
+    // A bed wholly above the ground changes no height; the paint remains.
+    let mut high = road("river", &[[12, 8], [20, 8]], Some(&[4, 4]));
+    high.seed = Some(3);
+    let (ground, carved) = plan(&session, &high).unwrap();
+    assert!(carved.is_empty());
+    assert!(!ground.is_empty());
 }
 
 #[test]
@@ -704,13 +728,13 @@ fn the_slope_check_passes_a_walkable_grade_and_refuses_a_steep_one() {
 
 #[test]
 fn a_carve_can_be_checked_and_its_walls_are_exempt() {
-    // A river carved 3 below flat ground: the drop to the bank is a side
+    // A river bed 3 below flat ground: the drop to the bank is a side
     // wall, and the bed itself is level.
     let (_dir, session) = fixture_with(|root| {
         movement(root, 1);
         set_heights(root, |_| 4);
     });
-    let mut river = road("river", &[[2, 8], [20, 8]], Some(&[4, 4]));
+    let mut river = road("river", &[[2, 8], [20, 8]], Some(&[1, 1]));
     river.seed = Some(2);
     river.check_walkable = true;
     assert!(plan(&session, &river).is_ok());
@@ -843,11 +867,11 @@ fn every_refusal_comes_in_the_pinned_order() {
         (
             RefusalCode::InputInvalid,
             "one height per point",
-            Box::new(|road| road.heights = Some(vec![-15, 5])),
+            Box::new(|road| road.heights = Some(vec![-17, 5])),
         ),
         (
             RefusalCode::GrantMissing,
-            "carve target -18",
+            "road height -17",
             Box::new(|road| road.heights = Some(vec![0, 12])),
         ),
         (
@@ -1084,4 +1108,32 @@ fn the_catalogs_bounds_are_the_engines() {
         2 * draw_road::MAXIMUM_ROAD_HEIGHT
     );
     assert_eq!(draw_road::MAXIMUM_ROAD_POINTS, 256);
+}
+
+#[test]
+fn a_continued_carve_joins_the_previous_bed_without_a_step() {
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    // Flat ground at 8, the river style (carve 3): the desktop puts a new
+    // bed 3 below the ground, so at 5, and a continued road starts at the
+    // bed it reads at the joint.
+    let (_dir, mut session) = fixture_with(|root| set_heights(root, |_| 8));
+    let mut records = Records::default();
+    let mut first = road("river", &[[2, 10], [12, 10]], Some(&[5, 5]));
+    first.seed = Some(4);
+    session
+        .dispatch(action(&session, &first), &mut records)
+        .unwrap();
+    let joint = height(session.history().document().world(), [12, 10]);
+    assert_eq!(joint, 5);
+    let mut second = road("river", &[[12, 10], [22, 10]], Some(&[joint, 5]));
+    second.seed = Some(4);
+    session
+        .dispatch(action(&session, &second), &mut records)
+        .unwrap();
+    let world = session.history().document().world();
+    let row: Vec<i32> = (2..=22).map(|x| height(world, [x, 10])).collect();
+    assert_eq!(row, vec![5; 21]);
+    assert_eq!(session.history().depths(), (2, 0));
 }
