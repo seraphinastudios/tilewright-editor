@@ -174,7 +174,13 @@ other worlds are unchanged. Every report with a `catalog` member has it:
   (`min` and `max`, the range of heights the editor may write; `--match`
   does not filter it), and, only when some `editing.terrain` entry has
   `erase: true`, `erase` (the grids an edit may erase, writing no terrain,
-  [ADR 0014](../decisions/0014-erase.md); `--match` does not filter it). `--match TEXT` keeps entries whose id (a palette's name)
+  [ADR 0014](../decisions/0014-erase.md); `--match` does not filter it),
+  and, only when the catalog has at least one style in
+  `editing.road_styles`, `road_styles` and `road_styles_more` (each style
+  as the catalog writes it: `name`, `grid`, `center` with `value` or
+  `palette`, `radius`, `bank` with `value` or `palette` and `width`, or
+  `null`, and `heights`, `"none"`, `"grade"` or `{"carve": depth}`;
+  [ADR 0019](../decisions/0019-draw-road.md)). `--match TEXT` keeps entries whose id (a palette's or road style's name)
   contains `TEXT`, ignoring case, exactly as the desktop Place palette
   filter does; it takes at most 64 bytes.
 - `tilewright.editor-lint/1`: `counts` by severity and `findings`, each with a

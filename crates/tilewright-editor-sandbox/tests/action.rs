@@ -218,6 +218,36 @@ fn every_edit_kind_round_trips_exactly_with_edge_values() {
             bottom: 0,
             expected: [0; 32],
         },
+        Action::DrawRoad {
+            plane: odd.clone(),
+            layer: i32::MIN,
+            points: (0..256)
+                .map(|index| [MAX - 16 * (index % 2), -MAX])
+                .collect(),
+            heights: Some(
+                (0..256)
+                    .map(|index| if index % 2 == 0 { 1024 } else { -1024 })
+                    .collect(),
+            ),
+            style: odd.clone(),
+            radius: Some(limits::RAMP_RADIUS),
+            seed: Some(u32::MAX),
+            check_walkable: true,
+            by_terrain: true,
+            expected: [0xff; 32],
+        },
+        Action::DrawRoad {
+            plane: "p".into(),
+            layer: 0,
+            points: vec![[0, 0], [0, 1]],
+            heights: None,
+            style: "s".into(),
+            radius: Some(0),
+            seed: Some(0),
+            check_walkable: false,
+            by_terrain: true,
+            expected: [0; 32],
+        },
         Action::PaintZones {
             plane: "p".into(),
             layer: 0,
@@ -1218,7 +1248,7 @@ fn check_walkable_is_written_only_when_true() {
 /// The edit actions of every kind, in an order in which each applies
 /// after the ones before it on the neutral fixture; the fill twice, once
 /// as a fill and once as a replace.
-const KINDS: usize = 25;
+const KINDS: usize = 26;
 #[allow(clippy::too_many_lines)]
 fn edit(kind: usize, expected: [u8; 32]) -> Action {
     let main = || String::from("main");
@@ -1414,6 +1444,19 @@ fn edit(kind: usize, expected: [u8; 32]) -> Action {
             layer: 0,
             cells: vec![[0, 3], [1, 4], [3, 2], [7, 0]],
             protos: Some(vec!["gate".into(), "marker".into()]),
+            expected,
+        },
+        // A graded road with a palette bank along row 4 and up column 6.
+        25 => Action::DrawRoad {
+            plane: main(),
+            layer: 0,
+            points: vec![[0, 4], [6, 4], [6, 1]],
+            heights: Some(vec![0, 3, 3]),
+            style: "cobble".into(),
+            radius: None,
+            seed: Some(77),
+            check_walkable: false,
+            by_terrain: false,
             expected,
         },
         // Flatten the view's top three rows to -2.
@@ -1812,5 +1855,240 @@ fn an_area_removal_has_one_form_and_names_each_fault() {
             expected: revision,
         };
         assert_eq!(encode_action(&bad).unwrap_err().message(), expected);
+    }
+}
+
+/// A styled road (decisions/0019-draw-road.md) has one form: `heights`,
+/// `radius` and `seed` are `null` or their values, and `check_walkable` and
+/// `by_terrain` are written only as `true`, each on its own or both. Each
+/// fault is named for itself, in the decoder's order: the plane, the layer,
+/// the points (count, cells, repeats, distance), the heights (kind, count,
+/// each value), the style, the radius, then the seed.
+#[test]
+#[allow(clippy::too_many_lines)]
+fn a_road_has_one_form_and_names_each_fault() {
+    let plain = edit(25, [7; 32]);
+    let encoded = encode_action(&plain).unwrap();
+    assert!(!encoded.to_string().contains("walkable"));
+    assert!(!encoded.to_string().contains("by_terrain"));
+    assert_eq!(encoded["radius"], Value::Null);
+    round_trip(&plain);
+    for (check_walkable, by_terrain) in [(true, false), (false, true), (true, true)] {
+        let Action::DrawRoad {
+            plane,
+            layer,
+            points,
+            heights,
+            style,
+            radius,
+            seed,
+            expected,
+            ..
+        } = plain.clone()
+        else {
+            unreachable!()
+        };
+        let flagged = Action::DrawRoad {
+            plane,
+            layer,
+            points,
+            heights,
+            style,
+            radius,
+            seed,
+            check_walkable,
+            by_terrain,
+            expected,
+        };
+        let value = encode_action(&flagged).unwrap();
+        assert_eq!(value.get("check_walkable").is_some(), check_walkable);
+        assert_eq!(value.get("by_terrain").is_some(), by_terrain);
+        round_trip(&flagged);
+    }
+    let decoded = |value: &Value| {
+        let text = value.to_string();
+        let document = jsonc::Document::parse(&text, &jsonc::Limits::default()).unwrap();
+        decode_action(document.root())
+    };
+    let with = |changes: &[(&str, Value)]| {
+        let mut changed = encoded.clone();
+        for (key, value) in changes {
+            changed[*key] = value.clone();
+        }
+        changed
+    };
+    let points = |count: usize| {
+        json!(
+            (0..count)
+                .map(|index| [0, i64::try_from(index % 2).unwrap()])
+                .collect::<Vec<_>>()
+        )
+    };
+    for (changes, code, expected) in [
+        (
+            vec![("points", points(257)), ("heights", json!(7))],
+            RefusalCode::ActionBudget,
+            "a road has too many points",
+        ),
+        (
+            vec![("points", json!([[0, 0]])), ("heights", json!([0]))],
+            RefusalCode::ActionInvalid,
+            "a road has at least two points",
+        ),
+        (
+            vec![("points", json!([[0, 0], [0.5, 1]]))],
+            RefusalCode::ActionInvalid,
+            "a cell is two integers",
+        ),
+        (
+            vec![
+                ("points", json!([[0, 0], [0, 0], [1, 0]])),
+                ("style", json!(7)),
+            ],
+            RefusalCode::ActionInvalid,
+            "a road never has the same point twice in a row",
+        ),
+        (
+            vec![("points", json!([[0, 0], [4097, 0], [1, 0]]))],
+            RefusalCode::ActionInvalid,
+            "a road's consecutive points are at most 4096 cells apart along x and along y",
+        ),
+        (
+            vec![("points", json!([[0, 0], [1366, 0], [0, 0], [1366, 0]]))],
+            RefusalCode::ActionBudget,
+            "a road's line covers 4099 tiles over all its segments, more than 4096",
+        ),
+        (
+            vec![("heights", json!({"a": 1})), ("radius", json!(9))],
+            RefusalCode::ActionInvalid,
+            "action member heights is an array of integers or null",
+        ),
+        (
+            vec![("heights", json!([0, 1])), ("radius", json!(9))],
+            RefusalCode::ActionInvalid,
+            "a road records one height per point",
+        ),
+        (
+            vec![("heights", json!([0, 1025, 0]))],
+            RefusalCode::ActionInvalid,
+            "a road height is an integer from -1024 to 1024",
+        ),
+        (
+            vec![("heights", json!([0, "1", 0]))],
+            RefusalCode::ActionInvalid,
+            "a road height is an integer from -1024 to 1024",
+        ),
+        (
+            vec![("style", json!(null)), ("radius", json!(9))],
+            RefusalCode::ActionInvalid,
+            "action member style is a string",
+        ),
+        (
+            vec![("radius", json!(9)), ("seed", json!(-1))],
+            RefusalCode::ActionInvalid,
+            "a road radius is null or an integer from 0 to 8",
+        ),
+        (
+            vec![("seed", json!(-1))],
+            RefusalCode::ActionInvalid,
+            "action member seed is outside the seed range",
+        ),
+        (
+            vec![("check_walkable", json!(false))],
+            RefusalCode::ActionInvalid,
+            "action member check_walkable is written only as true: leave it out for false",
+        ),
+        (
+            vec![("by_terrain", json!(null))],
+            RefusalCode::ActionInvalid,
+            "action member by_terrain is written only as true: leave it out for false",
+        ),
+        (
+            vec![("walkable", json!(true))],
+            RefusalCode::ActionInvalid,
+            "an action has exactly the members of its kind",
+        ),
+    ] {
+        let value = with(&changes);
+        let error = decoded(&value).unwrap_err();
+        assert_eq!(error.code(), code, "{value}");
+        assert_eq!(error.message(), expected, "{value}");
+    }
+    // A missing member is a different form.
+    let mut missing = encoded.clone();
+    missing.as_object_mut().unwrap().remove("seed");
+    assert_eq!(
+        decoded(&missing).unwrap_err().message(),
+        "an action has exactly the members of its kind"
+    );
+    // The writer refuses what the reader refuses, with the same message.
+    let road =
+        |points: Vec<[i64; 2]>, heights: Option<Vec<i32>>, radius: Option<u16>| Action::DrawRoad {
+            plane: "p".into(),
+            layer: 0,
+            points,
+            heights,
+            style: "s".into(),
+            radius,
+            seed: None,
+            check_walkable: false,
+            by_terrain: false,
+            expected: [0; 32],
+        };
+    for (bad, code, expected) in [
+        (
+            road((0..257).map(|index| [0, index % 2]).collect(), None, None),
+            RefusalCode::ActionBudget,
+            "a road has too many points",
+        ),
+        (
+            road(vec![[0, 0]], None, None),
+            RefusalCode::ActionInvalid,
+            "a road has at least two points",
+        ),
+        (
+            road(vec![[0, 0], [0, 0]], Some(vec![0]), None),
+            RefusalCode::ActionInvalid,
+            "a road never has the same point twice in a row",
+        ),
+        (
+            road(vec![[0, 0], [0, 4097]], None, None),
+            RefusalCode::ActionInvalid,
+            "a road's consecutive points are at most 4096 cells apart along x and along y",
+        ),
+        (
+            road(vec![[0, 0], [1366, 0], [0, 0], [1366, 0]], None, Some(9)),
+            RefusalCode::ActionBudget,
+            "a road's line covers 4099 tiles over all its segments, more than 4096",
+        ),
+        (
+            road(vec![[0, 0], [MAX + 1, 0]], None, None),
+            RefusalCode::ActionInvalid,
+            "a road's consecutive points are at most 4096 cells apart along x and along y",
+        ),
+        (
+            road(vec![[MAX, 0], [MAX + 1, 0]], None, None),
+            RefusalCode::ActionInvalid,
+            "a coordinate is outside the World integer range",
+        ),
+        (
+            road(vec![[0, 0], [0, 1]], Some(vec![0]), Some(9)),
+            RefusalCode::ActionInvalid,
+            "a road records one height per point",
+        ),
+        (
+            road(vec![[0, 0], [0, 1]], Some(vec![0, -1025]), None),
+            RefusalCode::ActionInvalid,
+            "a road height is an integer from -1024 to 1024",
+        ),
+        (
+            road(vec![[0, 0], [0, 1]], None, Some(9)),
+            RefusalCode::ActionInvalid,
+            "a road radius is null or an integer from 0 to 8",
+        ),
+    ] {
+        let error = encode_action(&bad).unwrap_err();
+        assert_eq!(error.code(), code, "{bad:?}");
+        assert_eq!(error.message(), expected, "{bad:?}");
     }
 }

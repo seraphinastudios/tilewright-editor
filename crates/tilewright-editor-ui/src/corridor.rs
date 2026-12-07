@@ -20,7 +20,9 @@
 //!   clipped to the given bounds, as a set in increasing `[x, y]` order.
 //!   A corridor of more than [`MAXIMUM_CORRIDOR_CELLS`] cells is refused
 //!   with `input.budget`; unlike the desktop's brush stroke, which stops
-//!   adding cells at its cap, a corridor never leaves any out.
+//!   adding cells at its cap, a corridor never leaves any out. A road
+//!   (`draw_road`, [`crate::draw_road`]) records its points and uses
+//!   [`band`]: the corridor of its radius and, beside it, a bank ring.
 //! - **The axis** from `from` to `to` is [`Axis`]: a cell `c` lies at
 //!   `s = clamp(dot(c − from, to − from), 0, L²)`, `L² = |to − from|²`,
 //!   computed in 128-bit integers, so a cell before `from` lies at 0 and
@@ -135,13 +137,68 @@ pub fn corridor(
     radius: u16,
     bounds: [i64; 4],
 ) -> Result<Vec<[i64; 2]>, SessionError> {
+    if points.is_empty() {
+        return Err(refuse(
+            RefusalCode::InputInvalid,
+            "a corridor needs at least one point",
+        ));
+    }
+    check_radius(radius)?;
+    squares(points, radius, bounds)
+}
+
+/// The widest bank band beside a corridor, in cells: a `draw_road`
+/// style's bank (`tilewright_editor_preview::MAXIMUM_ROAD_BANK_WIDTH`).
+pub const MAXIMUM_BANK_WIDTH: u16 = tilewright_editor_preview::MAXIMUM_ROAD_BANK_WIDTH;
+
+/// A band's centre and bank, each in increasing `[x, y]` order.
+pub type Band = (Vec<[i64; 2]>, Vec<[i64; 2]>);
+
+/// The corridor of `points` with `radius` together with its bank ring of
+/// `width` cells (`decisions/0019-draw-road.md`): the corridor of radius
+/// plus width (squares reaching up to 12 cells from the line), clipped to
+/// `bounds`, split into the corridor of `radius` (the centre) and the
+/// rest (the bank), each in increasing `[x, y]` order. With `width` 0 the
+/// bank is empty. The cap, [`MAXIMUM_CORRIDOR_CELLS`], counts the centre
+/// and the bank together, and the whole band is refused past it.
+///
+/// # Errors
+/// As [`corridor`] for the band's outer edge; [`RefusalCode::InputBudget`]
+/// for a radius past [`MAXIMUM_RADIUS`] or a width past
+/// [`MAXIMUM_BANK_WIDTH`].
+pub fn band(
+    points: &[[i64; 2]],
+    radius: u16,
+    width: u16,
+    bounds: [i64; 4],
+) -> Result<Band, SessionError> {
+    check_radius(radius)?;
+    if width > MAXIMUM_BANK_WIDTH {
+        return Err(refuse(
+            RefusalCode::InputBudget,
+            &format!("a bank is at most {MAXIMUM_BANK_WIDTH} cells wide"),
+        ));
+    }
+    let outer = squares(points, radius + width, bounds)?;
+    let centre = squares(points, radius, bounds)?;
+    let inner: BTreeSet<[i64; 2]> = centre.iter().copied().collect();
+    let bank = outer.into_iter().filter(|at| !inner.contains(at)).collect();
+    Ok((centre, bank))
+}
+
+/// The squares of `radius` along the lines between consecutive `points`,
+/// clipped to `bounds`, capped: [`corridor`] without its radius bound.
+fn squares(
+    points: &[[i64; 2]],
+    radius: u16,
+    bounds: [i64; 4],
+) -> Result<Vec<[i64; 2]>, SessionError> {
     let Some(&first) = points.first() else {
         return Err(refuse(
             RefusalCode::InputInvalid,
             "a corridor needs at least one point",
         ));
     };
-    check_radius(radius)?;
     for pair in points.windows(2) {
         check_steps(pair[0], pair[1])?;
     }
@@ -281,6 +338,15 @@ impl Axis {
         let dot = (i128::from(cell[0]) - i128::from(self.from[0])) * self.delta[0]
             + (i128::from(cell[1]) - i128::from(self.from[1])) * self.delta[1];
         (0..=self.length_squared).contains(&dot)
+    }
+
+    /// Whether `cell` lies before the axis's start: `dot(cell − from, to −
+    /// from) < 0`, behind the line square to the axis through `from`.
+    #[must_use]
+    pub fn before(self, cell: [i64; 2]) -> bool {
+        let dot = (i128::from(cell[0]) - i128::from(self.from[0])) * self.delta[0]
+            + (i128::from(cell[1]) - i128::from(self.from[1])) * self.delta[1];
+        dot < 0
     }
 
     /// Which side of the axis `cell` lies on: `cross(to − from, cell −

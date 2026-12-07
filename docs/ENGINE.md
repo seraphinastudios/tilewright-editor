@@ -648,7 +648,8 @@ check_walkable, expected }` records a ramp as it was meant: its two points,
 the corridor radius around the line between them, and the heights at its
 two ends, not the heights it writes
 ([ADR 0015](../decisions/0015-ramp.md)). The end heights are recorded,
-never sampled (the desktop will read them from the tiles clicked). It needs
+never sampled (how the desktop fills them is in
+[OFFLINE-PROTOTYPE.md](OFFLINE-PROTOTYPE.md#sculpt-mode), Sculpt mode). It needs
 the catalog's `editing.heights` range, and the range must hold both end
 heights. When it is prepared, the engine (`tilewright_editor_ui::ramp`,
 with the corridor and axis of `tilewright_editor_ui::corridor`), in this
@@ -803,10 +804,96 @@ the border at an angle, so tiles near the border within the radius are
 covered by neither (from (0, 0) to (15, 15) and then (16, 16) to (31, 31),
 radius 1, leave (15, 16) and (16, 15) at their ground heights). No cliff on
 that line from either window can cover them, so they must be set with
-another height tool, such as Flatten; how the desktop handles this is left
-to its Cliff tool. At a turn the tiles both cover
+another height tool, such as Flatten. How the desktop's Cliff tool
+chooses its heights is in
+[OFFLINE-PROTOTYPE.md](OFFLINE-PROTOTYPE.md#sculpt-mode), Sculpt mode. At a
+turn the tiles both cover
 take the second cliff's side, so within the radius of the joint the edge
 jogs: the first line's tiles on the second's low side drop.
+
+## Draw road
+
+`DrawRoad { plane, layer, points, heights, style, radius, seed,
+check_walkable, by_terrain, expected }` draws a road style the catalog
+names (`editing.road_styles`) along recorded points as one transaction
+and one undo step ([ADR 0019](../decisions/0019-draw-road.md)). The style
+is named, not copied, and read from the catalog when the action is
+prepared, as a scatter step's palette is. `heights` holds one height per
+point when the style has heights (`null` otherwise), recorded rather than
+sampled, so a road continued from another's end joins it without a step;
+`radius` `null` is the style's; for a carve style the heights are the
+riverbed itself (owner, 2026-12-06), so a carve continued from the bed
+read at the joint joins without a step; `seed` drives the palette draws of the
+centre and the bank (`null` when the style uses no palette). When it is
+prepared, the engine (`tilewright_editor_ui::draw_road`, with
+`corridor::band`), in this order:
+
+1. checks the road's own input: 2 to 256 points, no point twice in a row,
+   heights one per point (input.invalid), more than 256 points, a segment
+   of more than 4,096 steps, a line of more than 4,096 tiles over all
+   segments (`1 + Σ steps`, naming the count; it bounds the work of every
+   pass below), a radius over 8, a height over 1,024 either way
+   (input.budget);
+2. refuses a style the catalog does not have (grant.missing);
+3. refuses a missing seed for a style that uses a palette, and a seed for
+   one that does not (input.invalid);
+4. with `by_terrain`, refuses a grid the profile's transitions do not
+   govern (input.invalid); with `check_walkable`, refuses a style without
+   heights (input.invalid) and a profile without `movement`
+   (target.unsupported);
+5. refuses a point outside the active view (scope.outside_view);
+6. refuses heights missing for a style with heights or given for one
+   without (input.invalid), and a height the range does not hold
+   (grant.missing, naming the point; never clamped; for a carve the
+   heights are the bed);
+7. builds the band: the centre is the corridor of the points with the
+   radius, as for a ramp, and the bank the ring of the style's bank width
+   around it (the corridor of radius + width minus the centre), both
+   clipped to the active view; more than 4,096 cells of the two together
+   is refused whole with input.budget;
+8. paints: each centre cell gets the centre's value, or the value its
+   palette draws for the cell from the seed ([Scatter](#scatter)), and
+   each bank cell likewise from the bank; a cell already holding its value
+   is left out, and with `by_terrain` so is a cell whose value is of the
+   terrain whose first prototype it would get ([By terrain](#by-terrain));
+9. grades the centre: each segment between consecutive points is a ramp
+   axis with the two recorded heights; a cell of a segment's own corridor
+   that its slab holds gets the axis height ([Ramp](#ramp), step 7), the
+   last such segment in order winning; a cell no slab holds, beyond an
+   inner point (a turn's outer corner), gets that point's height; cells
+   before the first point and past the last are left out;
+10. writes the heights: with `"grade"` each graded cell becomes its grade;
+    with `{"carve": depth}` the recorded heights are the bed, and each
+    graded cell becomes the bed where it is above it and stays where it is
+    at or below it, so a carve never raises a cell (the depth is only a
+    client's hint for where to put a new bed below the ground); cells
+    of chunks that do not exist, and the bank, are left out; with
+    `check_walkable`, refuses graded cells that are not 4-connected, then
+    (after a height stacking past 32 bits, target.unsupported) a side edge
+    between two graded cells that rises more than `movement.max_step`
+    (target.unsupported, naming the steepest edge); edges to anything else
+    are side walls and are not checked, and nothing is changed to pass;
+11. refuses with change.none when no ground cell and no height would
+    change.
+
+| What | Rule (frozen for `draw_road`) |
+|---|---|
+| Centre | the ramp corridor of the points and the radius, clipped to the view |
+| Bank | the corridor of radius + width minus the centre |
+| Cap | 4,096 cells of centre and bank together, never truncated |
+| Paint | the style's value, or its palette's draw from the seed; one seed for both bands |
+| Grade | per segment, ADR 0015's axis height in its slab; the later segment wins; a corner's wedge takes the corner's height; end caps left out |
+| Carve | the heights are the bed: `min(height, bed)`, never raised |
+| Check | with `check_walkable`: graded cells 4-connected, every side edge between two of them at most `max_step`; side walls exempt; nothing changed to pass |
+
+The result is one transaction: the ground `terrain.set` on the style's
+grid, then the `terrain.set` on `height`, each cell in increasing `[x, y]`
+order and expecting its committed value, either left out when it changes
+nothing. Undo is World's exact inverse, one step. No refusal code is new.
+`Session::draw_road_changes` answers what a road would change, from the
+same code, refused as its dispatch would be; the desktop previews a road
+being drawn by appending the hovered point. Roads drawn without a style
+stay gestures of existing edits, graded by "Grade road".
 
 ## Stamps
 

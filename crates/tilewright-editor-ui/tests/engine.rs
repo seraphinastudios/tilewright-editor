@@ -58,6 +58,9 @@ fn fixture_with(configure: impl FnOnce(&Path)) -> tempfile::TempDir {
         catalog["editing"]["palettes"] = json!([{"name": "speckle", "grid": "floor",
             "entries": [{"value": "grass", "weight": 3}, {"value": "sand", "weight": 1}]}]);
         catalog["editing"]["heights"] = json!({"min": -16, "max": 16});
+        catalog["editing"]["road_styles"] = json!([{"name": "cobble", "grid": "floor",
+            "center": {"value": "sand"}, "radius": 0,
+            "bank": {"palette": "speckle", "width": 1}, "heights": "grade"}]);
     });
     edit_json(dir.path(), "planes/main/layers/0/0_0.jsonc", |chunk| {
         let mut rows = vec![vec![0; 32]; 32];
@@ -129,6 +132,7 @@ fn edit_kind(action: &Action) -> Option<&'static str> {
         Action::SmoothHeights { .. } => Some("SmoothHeights"),
         Action::RampHeights { .. } => Some("RampHeights"),
         Action::CliffHeights { .. } => Some("CliffHeights"),
+        Action::DrawRoad { .. } => Some("DrawRoad"),
         Action::PaintZones { .. } => Some("PaintZones"),
         Action::Remove { .. } => Some("Remove"),
         Action::RemoveObjects { .. } => Some("RemoveObjects"),
@@ -149,7 +153,7 @@ fn edit_kind(action: &Action) -> Option<&'static str> {
         | Action::Reopen => None,
     }
 }
-const EDIT_KINDS: [&str; 24] = [
+const EDIT_KINDS: [&str; 25] = [
     "Move",
     "SetField",
     "Paint",
@@ -161,6 +165,7 @@ const EDIT_KINDS: [&str; 24] = [
     "SmoothHeights",
     "RampHeights",
     "CliffHeights",
+    "DrawRoad",
     "PaintZones",
     "Remove",
     "RemoveObjects",
@@ -276,6 +281,18 @@ fn edits(expected: [u8; 32]) -> Vec<Action> {
             drop: tilewright_editor_ui::cliff::Side::Right,
             top: 6,
             bottom: -2,
+            expected,
+        },
+        Action::DrawRoad {
+            plane: main(),
+            layer: 0,
+            points: vec![[0, 4], [3, 4], [3, 1]],
+            heights: Some(vec![0, 3, 6]),
+            style: "cobble".into(),
+            radius: None,
+            seed: Some(77),
+            check_walkable: false,
+            by_terrain: false,
             expected,
         },
         Action::PaintZones {
@@ -984,6 +1001,21 @@ fn granted_refusals(expected: [u8; 32]) -> Vec<(Action, RefusalCode)> {
                 from_height: 0,
                 to_height: 2,
                 check_walkable: false,
+                expected,
+            },
+            RefusalCode::ScopeOutsideView,
+        ),
+        (
+            Action::DrawRoad {
+                plane: main_plane(),
+                layer: 0,
+                points: vec![[0, 0], [0, 100]],
+                heights: Some(vec![0, 2]),
+                style: "cobble".into(),
+                radius: None,
+                seed: Some(1),
+                check_walkable: false,
+                by_terrain: false,
                 expected,
             },
             RefusalCode::ScopeOutsideView,

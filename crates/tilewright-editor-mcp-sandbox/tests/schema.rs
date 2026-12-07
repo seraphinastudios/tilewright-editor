@@ -172,6 +172,7 @@ fn bases(revision: &str) -> Vec<Value> {
         json!({"kind": "smooth_heights", "plane": "main", "layer": 0, "cells": [[0, 0], [0, 1]], "kernel": 1}),
         json!({"kind": "ramp_heights", "plane": "main", "layer": 0, "from": [0, 0], "to": [5, 1], "radius": 1, "from_height": 0, "to_height": 4}),
         json!({"kind": "cliff_heights", "plane": "main", "layer": 0, "from": [0, 0], "to": [5, 1], "radius": 1, "drop": "right", "top": 4, "bottom": -2}),
+        json!({"kind": "draw_road", "plane": "main", "layer": 0, "points": [[0, 0], [5, 1]], "heights": null, "style": "cobble", "radius": null, "seed": 7}),
         json!({"kind": "paint_zones", "plane": "main", "layer": 0, "cells": [[0, 0]], "zone": null}),
         json!({"kind": "remove", "uid": "marker_1"}),
         json!({"kind": "remove_objects", "plane": "main", "layer": 0, "cells": [[0, 0], [0, 1]], "protos": ["bush", "marker"]}),
@@ -369,6 +370,41 @@ fn variations(base: &Value) -> Vec<Value> {
                 found.push(with(name, json!("1")));
                 found.push(with(name, Value::Null));
             }
+            "points" => {
+                // At and past the counts; integral floats; cells that are
+                // not. A point twice in a row and points too far apart are
+                // the decoder's (see below).
+                let zigzag =
+                    |count: i64| json!((0..count).map(|index| [0, index % 2]).collect::<Vec<_>>());
+                found.push(with(name, zigzag(256)));
+                found.push(with(name, zigzag(257)));
+                found.push(with(name, json!([[0, 0]])));
+                found.push(with(name, json!([])));
+                found.push(with(name, json!([[0, 0], [1, 0], [0, 0]])));
+                found.push(with(name, json!([[0.0, 0], [5, 1.0]])));
+                found.push(with(name, json!([[0, 0.5], [5, 1]])));
+                found.push(with(name, json!([[0, 0, 1], [5, 1]])));
+                found.push(with(name, json!([[0], [5, 1]])));
+                found.push(with(name, Value::Null));
+            }
+            "heights" => {
+                // One per point at and past the bound, integral floats;
+                // values that are not. A count other than the points' is
+                // the decoder's (see below).
+                for pair in [
+                    json!([1024, -1024]),
+                    json!([1025, 0]),
+                    json!([0, -1025]),
+                    json!([0.0, 4.0]),
+                    json!([0.5, 4]),
+                    json!(["0", 4]),
+                    json!([null, 4]),
+                ] {
+                    found.push(with(name, pair));
+                }
+                found.push(with(name, Value::Null));
+                found.push(with(name, json!(7)));
+            }
             "from_height" | "to_height" => {
                 for number in [0, 1024, -1024, 1025, -1025] {
                     found.push(with(name, json!(number)));
@@ -470,9 +506,9 @@ fn variations(base: &Value) -> Vec<Value> {
         json!("true"),
     ] {
         found.push(with("walkable", value.clone()));
-        // `check_walkable`: the same, on a ramp only.
+        // `check_walkable`: the same, on a ramp or a road only.
         found.push(with("check_walkable", value.clone()));
-        // `by_terrain`: the same, on a stroke or a fill only.
+        // `by_terrain`: the same, on a stroke, a fill or a road only.
         found.push(with("by_terrain", value));
     }
     found.push(json!([base]));
@@ -566,6 +602,21 @@ fn what_the_schema_cannot_express_the_server_still_refuses() {
         base(
             json!({"kind": "cliff_heights", "plane": "main", "layer": 0, "from": [0, 0], "to": [3, 0], "radius": 1, "drop": "right", "top": -5, "bottom": 2}),
         ),
+        // A road with a point twice in a row, consecutive points more than
+        // 4,096 apart, or heights not one per point.
+        base(
+            json!({"kind": "draw_road", "plane": "main", "layer": 0, "points": [[0, 0], [0, 0], [1, 0]], "heights": null, "style": "path", "radius": null, "seed": null}),
+        ),
+        base(
+            json!({"kind": "draw_road", "plane": "main", "layer": 0, "points": [[0, 0], [4097, 0]], "heights": null, "style": "path", "radius": null, "seed": null}),
+        ),
+        base(
+            json!({"kind": "draw_road", "plane": "main", "layer": 0, "points": [[0, 0], [3, 0]], "heights": [0], "style": "cobble", "radius": null, "seed": null}),
+        ),
+        // A road whose line covers more than 4,096 tiles over all segments.
+        base(
+            json!({"kind": "draw_road", "plane": "main", "layer": 0, "points": [[0, 0], [1366, 0], [0, 0], [1366, 0]], "heights": null, "style": "path", "radius": null, "seed": null}),
+        ),
         // A stamp's prototype of 4,096 characters but more bytes.
         base(
             json!({"kind": "place_objects", "plane": "main", "layer": 0, "x": 1, "y": 1,
@@ -606,10 +657,10 @@ fn the_schema_takes_a_null_proto_only_on_the_ground_kinds() {
 }
 
 /// `by_terrain` (decisions/0016-by-terrain.md): an optional boolean on
-/// `paint_stroke` and `fill_terrain` only, never required; the kinds stay
-/// 24, and the server takes `false` as the action without it.
+/// `paint_stroke`, `fill_terrain` and `draw_road` only, never required;
+/// the server takes `false` as the action without it.
 #[test]
-fn the_schema_offers_by_terrain_on_the_stroke_and_the_fill_only() {
+fn the_schema_offers_by_terrain_on_the_stroke_the_fill_and_the_road_only() {
     let layout = Layout::new(|_| {});
     let mut client = layout.open(None);
     let replies = client.session(&[request(1, "tools/list", json!({}))]);
@@ -617,10 +668,10 @@ fn the_schema_offers_by_terrain_on_the_stroke_and_the_fill_only() {
     let edit = tools.iter().find(|tool| tool["name"] == "edit").unwrap();
     let schema = &edit["inputSchema"]["properties"]["action"];
     let choices = schema["anyOf"].as_array().unwrap();
-    assert_eq!(choices.len(), 24);
+    assert_eq!(choices.len(), 25);
     for choice in choices {
         let kind = choice["properties"]["kind"]["const"].as_str().unwrap();
-        let offered = ["paint_stroke", "fill_terrain"].contains(&kind);
+        let offered = ["paint_stroke", "fill_terrain", "draw_road"].contains(&kind);
         let member = &choice["properties"]["by_terrain"];
         assert_eq!(!member.is_null(), offered, "{kind}");
         if offered {
@@ -633,7 +684,7 @@ fn the_schema_offers_by_terrain_on_the_stroke_and_the_fill_only() {
     let revision = client.revision();
     for base in bases(&revision) {
         let kind = base["kind"].as_str().unwrap().to_owned();
-        let offered = ["paint_stroke", "fill_terrain"].contains(&kind.as_str());
+        let offered = ["paint_stroke", "fill_terrain", "draw_road"].contains(&kind.as_str());
         for value in [json!(true), json!(false)] {
             let mut action = base.clone();
             action["by_terrain"] = value;
