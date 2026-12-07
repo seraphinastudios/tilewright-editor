@@ -18,7 +18,8 @@ the style.
 1. **Orientation by a sides mask** (north 1, east 2, south 4, west 8)
    over the road's own wall tiles, computed in the editor. The style's
    table maps each mask to a prototype. Existing walls are left
-   untouched, with the exceptions in decision 2 and decision 8.
+   untouched; decision 2 only reads them, and decision 8 is the one
+   exception that changes any.
 2. **Continuable.** At a road's two ends a piece also counts adjacent
    existing pieces of the same style, so a wall continued into the next
    window joins it. (Decision 8 later made one exception to "existing
@@ -147,8 +148,14 @@ it holds a piece of the style (and so is skipped), and for each tile
 4-adjacent to either that is not itself a wall tile and holds one, taking
 the topmost piece if a tile holds several, wherever that tile is:
 its mask before is the sum of its sides whose neighbour holds a piece of
-the style; its mask after adds the sides whose neighbour is a wall tile of
-the new road. When the two differ and the table's prototype for the mask
+the style, by adjacency alone, so a neighbouring piece placed by hand
+counts as one a road placed; its mask after adds, for a piece at an end,
+the sides whose neighbour is a wall tile of the new road (as any wall
+tile's mask does), and for a piece beside an end only the sides toward
+the line's end tiles. A wall tile other than an end does not count
+existing pieces, so it would not join a piece beside the end back: an
+arm toward it would dangle (an L-shaped start beside an old wall would
+give the old piece a T). When the two differ and the table's prototype for the mask
 after is not the piece's prototype now, the piece is re-oriented: a `set`
 of its `proto` to that prototype (expecting the one it has), and a `set`
 of its render `layer` when the new prototype's grant names another,
@@ -157,7 +164,9 @@ skipped end tile gets none either), so the address is exact. World's `set` chang
 object keeps its uid, its fields, its inventory and its place in the
 stack; this is the exact form of "replace it, keeping its uid and
 inventory". Its fields are the old piece's, not the new prototype's
-defaults: defaults are written only when an object is created. Pieces
+defaults: defaults are written only when an object is created. A piece
+written without a render `layer` gains one, the new grant's: the `set`
+adds the member, with no `expect`. Pieces
 are re-oriented in increasing `[x, y]` order. So a wall continued from
 the old end tile turns the old end piece into a run (or a corner) toward
 the new wall, and the joint has no cap.

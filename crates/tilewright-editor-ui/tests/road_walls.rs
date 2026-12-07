@@ -1208,3 +1208,126 @@ fn a_wall_continued_from_the_old_end_tile_joins_without_an_end_cap() {
     assert_eq!(fs::read(dir.path().join(CHUNK)).unwrap(), before);
     assert_eq!(stack(&session, [9, 6]), end);
 }
+
+#[test]
+fn a_piece_beside_an_end_turns_only_toward_the_end_tile() {
+    // An old wall down column 10 from (10, 11); the new road starts above
+    // it at (10, 10) and turns east: (10, 11) joins (10, 10) only, not
+    // (11, 11), which is a wall tile that does not join it back.
+    let (_dir, session) = fixture_with(|root| {
+        with_pieces(
+            root,
+            &[
+                ("crate", [10, 11], false),
+                ("bush", [10, 12], false),
+                ("crate", [10, 13], false),
+            ],
+        );
+    });
+    let wall = road("wall", &[[10, 10], [12, 11]]);
+    assert_eq!(
+        masks(&session, &wall),
+        [
+            ([10, 10], EAST | SOUTH),
+            ([11, 10], WEST | SOUTH),
+            ([11, 11], NORTH | EAST),
+            ([12, 11], WEST),
+        ]
+    );
+    assert_eq!(
+        reoriented(&session, &wall),
+        [(
+            [10, 11],
+            Some("piece_10_11".to_owned()),
+            "crate".to_owned(),
+            "bush".to_owned(),
+            NORTH | SOUTH
+        )]
+    );
+    // Starting on the old wall's end tile (10, 10): the piece there joins
+    // the new wall; (10, 11) beside it is already joined and stays.
+    let (_dir, session) = fixture_with(|root| {
+        with_pieces(
+            root,
+            &[
+                ("crate", [10, 10], false),
+                ("bush", [10, 11], false),
+                ("crate", [10, 12], false),
+            ],
+        );
+    });
+    // The piece at (10, 10) turns from mask S to E | S, which the table
+    // also maps to a crate, so nothing is re-oriented, and (10, 11) is not
+    // given an arm toward (11, 11).
+    assert!(reoriented(&session, &wall).is_empty());
+    assert_eq!(walls(&session, &wall).unwrap().1, 1);
+}
+
+/// The `set` operations a dry run of `road` prepares.
+fn sets(session: &mut Session, road: &StyledRoad) -> Vec<Value> {
+    let drawn = action(session, road);
+    let (sealed, _) = dry(session, drawn);
+    sealed["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|operation| operation["op"] == "set")
+        .cloned()
+        .collect()
+}
+
+#[test]
+fn re_orienting_sets_the_layer_addresses_the_topmost_piece_and_adds_a_missing_layer() {
+    let wall = road("wall", &[[10, 6], [14, 6]]);
+    // The new prototype's grant names another render layer: it is set too.
+    let (_dir, mut session) = fixture_with(|root| {
+        continued(root);
+        edit_json(root, "preview.jsonc", |catalog| {
+            for grant in catalog["editing"]["objects"].as_array_mut().unwrap() {
+                if grant["proto"] == "lamp" {
+                    grant["layer"] = json!("edge");
+                }
+            }
+        });
+    });
+    let at =
+        |x: i64, index: usize| json!({"plane": "main", "layer": 0, "at": [x, 6], "index": index});
+    assert_eq!(
+        sets(&mut session, &wall),
+        [
+            json!({"op": "set", "object": at(9, 0), "pointer": ["proto"], "value": "lamp", "expect": "crate"}),
+            json!({"op": "set", "object": at(9, 0), "pointer": ["layer"], "value": "edge", "expect": "item"}),
+            json!({"op": "set", "object": at(15, 0), "pointer": ["proto"], "value": "lamp", "expect": "crate"}),
+            json!({"op": "set", "object": at(15, 0), "pointer": ["layer"], "value": "edge", "expect": "item"}),
+        ]
+    );
+    // A stack: only the topmost piece of the style turns, by its index.
+    // A piece without a layer gains one.
+    let (_dir, mut session) = fixture_with(|root| {
+        with_objects(root, &[("marker", [9, 6]), ("crate", [9, 6])]);
+        with_pieces(root, &[("lamp", [8, 6], false), ("crate", [9, 6], false)]);
+        edit_json(root, CHUNK, |chunk| {
+            chunk["objects"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"uid": "bare", "at": [15, 6], "proto": "crate"}));
+        });
+        with_pieces(root, &[("lamp", [16, 6], false)]);
+    });
+    assert_eq!(
+        sets(&mut session, &wall),
+        [
+            json!({"op": "set", "object": at(9, 2), "pointer": ["proto"], "value": "lamp", "expect": "crate"}),
+            json!({"op": "set", "object": at(15, 0), "pointer": ["proto"], "value": "lamp", "expect": "crate"}),
+            json!({"op": "set", "object": at(15, 0), "pointer": ["layer"], "value": "item"}),
+        ]
+    );
+    let world = session.history().document().world();
+    let stacked: Vec<&str> = world.planes()["main"].chunks[&(0, 0, 0)]
+        .objects
+        .iter()
+        .filter(|object| object.at == Some([9, 6]))
+        .map(|object| object.proto.as_str())
+        .collect();
+    assert_eq!(stacked, ["marker", "crate", "crate"]);
+}

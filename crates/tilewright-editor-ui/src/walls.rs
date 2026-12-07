@@ -26,8 +26,10 @@
 //!   projection.
 //! - **Re-orienting** (owner, 2026-12-06): an existing piece of the style
 //!   on one of the line's two end tiles (which is then skipped) or on a
-//!   tile beside one, whose mask the new wall changes (its sides toward existing pieces,
-//!   before; and toward the new wall's tiles too, after) is turned into the
+//!   tile beside one, whose mask the new wall changes (its sides toward
+//!   existing pieces, before; after, also toward the new wall's tiles for
+//!   a piece at an end, and toward the end tiles only for a piece beside
+//!   one, since no other wall tile joins it back) is turned into the
 //!   style's piece for its new mask, when that is another prototype, in
 //!   place: its uid, fields, inventory and place in its stack stay. No
 //!   other existing piece is ever changed.
@@ -352,20 +354,24 @@ pub fn plan<'a>(
         });
     }
     // An existing piece at an end (a skipped wall tile) or beside one: its
-    // mask before is its sides toward existing pieces, after also toward
-    // the new wall's tiles.
+    // mask before is its sides toward existing pieces (any, hand-placed
+    // ones included), after also toward the new wall's tiles that join it.
     let at_ends = ends.iter().copied().filter(|end| joins(*end));
     let touching: BTreeSet<[i64; 2]> = beside.iter().copied().chain(at_ends).collect();
     for &at in &touching {
         let Some(piece) = found.get(&at).and_then(|held| held.piece.clone()) else {
             continue;
         };
+        // A piece at an end joins every neighbouring wall tile, as a wall
+        // tile does; a piece beside an end joins only the end tiles, the
+        // only wall tiles that join it back.
+        let at_end = ends.contains(&at);
         let (mut before, mut after) = (0u8, 0u8);
         for (side, next) in around(at) {
             if joins(next) {
                 before |= side;
                 after |= side;
-            } else if wall.contains(&next) {
+            } else if (at_end && wall.contains(&next)) || ends.contains(&next) {
                 after |= side;
             }
         }

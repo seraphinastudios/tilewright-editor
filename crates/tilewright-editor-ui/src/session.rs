@@ -2423,12 +2423,14 @@ impl Session {
             Action::Reopen => unreachable!(),
         }
     }
-    /// A styled road: its plan ([`crate::draw_road::plan`]), then, when
-    /// its wall places pieces, the revision and one new uid per piece
+    /// A styled road: its plan ([`crate::draw_road::plan`]). Without wall
+    /// pieces to place or re-orient, the ground and heights alone, as
+    /// before walls. Otherwise the revision, one new uid per placed piece
     /// (each unused in the World and among the road's own), drawn in the
-    /// pieces' order, as for a stamp. One transaction: the ground, then
-    /// the heights, then one `object.insert` per piece, so undo and redo
-    /// treat the whole road as one step.
+    /// pieces' order, as for a stamp, and the re-orienting `set`s. One
+    /// transaction: the ground, then the heights, then one
+    /// `object.insert` per piece, then the `set`s of the re-oriented
+    /// pieces, so undo and redo treat the whole road as one step.
     fn draw_road(
         &mut self,
         plane: &str,
