@@ -9,6 +9,8 @@
 //! saves, one Undo step, Backspace and Esc, and the brush keys. Every
 //! world is a temporary copy of the MIT neutral sample with a height
 //! grant, movement limits and three styles.
+// Colours are copied, never computed, so they compare exactly.
+#![allow(clippy::float_cmp)]
 use super::fixtures::edit_json;
 use super::road::{Lines, click, points, press, road_application, with_speckle};
 use super::sculpt_mode::{heights, wide_isometric};
@@ -783,4 +785,193 @@ fn the_plan_is_made_once_per_road_and_world() {
     press(&mut app, Keycode::J).unwrap();
     let _ = app.status_label();
     assert_eq!(app.styled_plans.built.get(), made + 2);
+}
+
+/// The wall table: a run along x a lamp, along y a bush, a west end a
+/// stone, every other mask a crate.
+fn wall_pieces() -> serde_json::Value {
+    serde_json::Value::Object(
+        (1..=15u8)
+            .map(|mask| {
+                let proto = match mask {
+                    10 => "lamp",
+                    5 => "bush",
+                    8 => "stone",
+                    _ => "crate",
+                };
+                (mask.to_string(), serde_json::json!(proto))
+            })
+            .collect(),
+    )
+}
+
+/// The sample with the style `fence`: centre sand, radius 1, walls
+/// [`wall_pieces`], no heights.
+fn fenced(root: &Path) {
+    edit_json(root, "preview.jsonc", |catalog| {
+        catalog["editing"]["road_styles"] = serde_json::json!([
+            {"name": "fence", "grid": "floor", "center": {"value": "sand"}, "radius": 1,
+                "walls": {"pieces": wall_pieces()}},
+        ]);
+    });
+}
+
+/// The prototypes of the top-level objects on plane tile `at`, bottom
+/// first.
+fn stack(app: &Application, at: [i64; 2]) -> Vec<String> {
+    app.session.world().planes()["main"].chunks[&(0, 0, 0)]
+        .objects
+        .iter()
+        .filter(|object| object.at.map(|[x, y]| [i64::from(x), i64::from(y)]) == Some(at))
+        .map(|object| object.proto.clone())
+        .collect()
+}
+
+/// The tiles the wall marks sit on, green (new pieces) and blue (turned
+/// pieces), read back through the cell picks.
+fn wall_marked(app: &mut Application) -> (BTreeSet<[i64; 2]>, BTreeSet<[i64; 2]>) {
+    app.refresh_ui();
+    let marks = crate::prototype::road_style_view::styled_wall_marks(app);
+    let tiles = |color| {
+        marks
+            .iter()
+            .filter(|quad| quad.color == color)
+            .map(
+                |quad| match app.prepared.cell_picks.get(&quad.semantic_id) {
+                    Some(SelectionKey::Cell { x, y, .. }) => [*x, *y],
+                    _ => panic!("a mark of no cell"),
+                },
+            )
+            .collect::<BTreeSet<_>>()
+    };
+    (
+        tiles(crate::workspace_render::WALL_PIECE_MARK),
+        tiles(crate::workspace_render::WALL_TURN_MARK),
+    )
+}
+
+/// The wall pieces and turned pieces of the engine's plan for the road
+/// being drawn, as (tile, prototype).
+type Walls = (Vec<([i64; 2], String)>, Vec<([i64; 2], String)>);
+fn planned_walls(app: &Application) -> Walls {
+    let plan = app
+        .session
+        .draw_road_changes(
+            "main",
+            0,
+            &recorded(app),
+            app.session.history().document().revision(),
+        )
+        .unwrap();
+    (
+        plan.walls
+            .pieces
+            .iter()
+            .map(|piece| (piece.at, piece.proto.to_owned()))
+            .collect(),
+        plan.walls
+            .reoriented
+            .iter()
+            .map(|piece| (piece.at, piece.to.to_owned()))
+            .collect(),
+    )
+}
+
+#[test]
+fn a_walled_style_previews_its_pieces_and_turns_as_enter_saves_them() {
+    let (temporary, mut app) = road_application(1, fenced);
+    app.control(Control::RoadStyle("fence".into())).unwrap();
+    click(&mut app, [1, 1]).unwrap();
+    click(&mut app, [5, 1]).unwrap();
+    let (pieces, turned) = planned_walls(&app);
+    assert_eq!(
+        pieces,
+        [
+            ([1, 1], "crate".to_owned()),
+            ([2, 1], "lamp".to_owned()),
+            ([3, 1], "lamp".to_owned()),
+            ([4, 1], "lamp".to_owned()),
+            ([5, 1], "stone".to_owned()),
+        ]
+    );
+    assert!(turned.is_empty());
+    let (green, blue) = wall_marked(&mut app);
+    assert_eq!(green, pieces.iter().map(|(at, _)| *at).collect());
+    assert!(blue.is_empty());
+    let label = app.status_label();
+    assert!(
+        label.contains(", 0 heights, 5 wall pieces and 0 turned pieces to change; Enter builds it"),
+        "{label}"
+    );
+    press(&mut app, Keycode::Return).unwrap();
+    for (at, proto) in &pieces {
+        assert_eq!(stack(&app, *at), std::slice::from_ref(proto), "{at:?}");
+    }
+    // A wall begun beside its west end joins it: the new first piece
+    // and the old end piece, turned, as planned.
+    let written = fs::read(temporary.path().join(MAIN)).unwrap();
+    click(&mut app, [5, 2]).unwrap();
+    click(&mut app, [5, 4]).unwrap();
+    let (pieces, turned) = planned_walls(&app);
+    assert_eq!(turned, [([5, 1], "crate".to_owned())]);
+    assert_eq!(pieces.len(), 3);
+    let (green, blue) = wall_marked(&mut app);
+    assert_eq!(green, pieces.iter().map(|(at, _)| *at).collect());
+    assert_eq!(blue, BTreeSet::from([[5, 1]]));
+    let label = app.status_label();
+    assert!(
+        label.contains("3 wall pieces and 1 turned piece to change"),
+        "{label}"
+    );
+    let road = recorded(&app);
+    app.capture("walled").unwrap();
+    let record: serde_json::Value =
+        serde_json::from_slice(&fs::read(temporary.path().join("evidence/walled.json")).unwrap())
+            .unwrap();
+    assert_eq!(record["road"]["wall_pieces"], 3);
+    assert_eq!(record["road"]["turned_pieces"], 1);
+    assert_eq!(record["road"]["turned"], serde_json::json!([[5, 1]]));
+    press(&mut app, Keycode::Return).unwrap();
+    let Action::DrawRoad { points, .. } = last_step(&app) else {
+        panic!("a styled road saves one draw_road");
+    };
+    assert_eq!(points, road.points);
+    for (at, proto) in &pieces {
+        assert_eq!(stack(&app, *at), std::slice::from_ref(proto), "{at:?}");
+    }
+    assert_eq!(stack(&app, [5, 1]), ["crate".to_owned()]);
+    // One Undo takes the joined wall away and turns the end back.
+    press(&mut app, Keycode::Z).unwrap();
+    assert_eq!(fs::read(temporary.path().join(MAIN)).unwrap(), written);
+    assert_eq!(stack(&app, [5, 1]), ["stone".to_owned()]);
+    // Drawn again over itself it skips the tiles, and a piece on another
+    // object is said so.
+    click(&mut app, [1, 2]).unwrap();
+    click(&mut app, [4, 2]).unwrap();
+    let label = app.status_label();
+    assert!(
+        label.contains(" 1 piece goes on top of other objects."),
+        "{label}"
+    );
+    press(&mut app, Keycode::Escape).unwrap();
+    click(&mut app, [1, 1]).unwrap();
+    click(&mut app, [4, 1]).unwrap();
+    let label = app.status_label();
+    assert!(
+        label.ends_with(
+            "Enter prepares nothing: road changes nothing: every covered cell already holds its value, 0 graded cells are already at their height and 0 in map chunks that do not exist, and all 4 wall tiles already hold a piece of this style"
+        ),
+        "{label}"
+    );
+    press(&mut app, Keycode::Escape).unwrap();
+    // Begun on a piece of the wall, that tile is skipped and said so.
+    click(&mut app, [3, 1]).unwrap();
+    click(&mut app, [3, 4]).unwrap();
+    let label = app.status_label();
+    // It also turns one existing piece to join it, and puts a piece on
+    // the sample's marker at (3, 2).
+    assert_eq!(
+        label,
+        "Road style fence by terrain: 2 points, 6 ground cells, 0 heights, 3 wall pieces and 1 turned piece to change; Enter builds it, Backspace removes a point, Esc drops it. 1 wall tile already holds a piece of the style. 1 piece goes on top of other objects."
+    );
 }

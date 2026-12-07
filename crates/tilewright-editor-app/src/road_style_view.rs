@@ -48,6 +48,8 @@ pub(super) fn style_width(name: &str, radius: u16) -> String {
 /// (or why there is none) and the engine's plan for it (or its refusal).
 pub(super) struct StyledPreview {
     pub(super) style: String,
+    /// Whether the style places wall pieces (`walls`).
+    pub(super) walled: bool,
     pub(super) road: Result<StyledRoad>,
     /// `Ok(None)` while the road has one point: nothing is planned yet.
     pub(super) plan: Result<Option<StyledPlan>>,
@@ -60,6 +62,14 @@ pub(super) struct StyledPlan {
     pub(super) grid: String,
     pub(super) ground: Vec<[i64; 2]>,
     pub(super) heights: Vec<[i64; 2]>,
+    /// The tiles the road's wall places a piece on.
+    pub(super) pieces: Vec<[i64; 2]>,
+    /// The tiles of existing pieces of the style it turns to join it.
+    pub(super) turned: Vec<[i64; 2]>,
+    /// Wall tiles that already hold a piece of the style, skipped.
+    pub(super) skipped: usize,
+    /// New pieces that land on a tile holding another object.
+    pub(super) occupied: usize,
 }
 
 /// The engine's last plan for a styled road and what it was made for:
@@ -116,6 +126,10 @@ impl Application {
                 grid: plan.grid.to_owned(),
                 ground: plan.ground.iter().map(|(at, _, _)| *at).collect(),
                 heights: plan.heights.iter().map(|(at, _, _)| *at).collect(),
+                pieces: plan.walls.pieces.iter().map(|piece| piece.at).collect(),
+                turned: plan.walls.reoriented.iter().map(|piece| piece.at).collect(),
+                skipped: plan.walls.skipped,
+                occupied: plan.walls.occupied,
             })
             .map_err(|error| error.message().to_owned());
         *self.styled_plans.plan.borrow_mut() = Some((key, plan.clone()));
@@ -148,8 +162,16 @@ impl Application {
                 .styled_plan(road.plane(), road.layer(), styled)
                 .map(Some),
         };
+        let walled = self
+            .session
+            .catalog()
+            .editing()
+            .road_styles
+            .get(&style)
+            .is_some_and(|found| found.walls.is_some());
         Some(StyledPreview {
             style,
+            walled,
             road: recorded,
             plan,
         })
@@ -177,9 +199,9 @@ impl Application {
                 )
             }
             Ok(Some(plan)) => format!(
-                "{head}: {points}, {} and {} to change; Enter builds it, Backspace removes a point, Esc drops it.{}",
-                count(plan.ground.len(), "ground cell", "ground cells"),
-                count(plan.heights.len(), "height", "heights"),
+                "{head}: {points}, {} to change; Enter builds it, Backspace removes a point, Esc drops it.{}{}",
+                changes(plan, preview.walled),
+                wall_notes(plan),
                 if self.preview_omitted {
                     " Too many cells to preview."
                 } else if self.prepared.cell_slots().is_none() {
@@ -214,6 +236,20 @@ impl Application {
             Ok(Some(plan)) => {
                 record["ground"] = plan.ground.len().into();
                 record["height_changes"] = plan.heights.len().into();
+                if preview.walled {
+                    record["wall_pieces"] = plan.pieces.len().into();
+                    record["turned_pieces"] = plan.turned.len().into();
+                    record["skipped_wall_tiles"] = plan.skipped.into();
+                    record["occupied_tiles"] = plan.occupied.into();
+                    record["first_pieces"] = plan
+                        .pieces
+                        .iter()
+                        .take(8)
+                        .copied()
+                        .collect::<Vec<_>>()
+                        .into();
+                    record["turned"] = plan.turned.clone().into();
+                }
                 record["first"] = plan
                     .ground
                     .iter()
@@ -287,6 +323,49 @@ impl Application {
     }
 }
 
+/// What a styled road would change, for its status line: ground cells and
+/// heights, and for a walled style its new and turned pieces, as a list
+/// ("12 ground cells, 6 heights, 7 wall pieces and 1 turned piece").
+fn changes(plan: &StyledPlan, walled: bool) -> String {
+    let mut parts = vec![
+        count(plan.ground.len(), "ground cell", "ground cells"),
+        count(plan.heights.len(), "height", "heights"),
+    ];
+    if walled {
+        parts.push(count(plan.pieces.len(), "wall piece", "wall pieces"));
+        parts.push(count(plan.turned.len(), "turned piece", "turned pieces"));
+    }
+    let last = parts.pop().unwrap_or_default();
+    if parts.is_empty() {
+        last
+    } else {
+        format!("{} and {last}", parts.join(", "))
+    }
+}
+
+/// The status line's notes on a wall: tiles skipped because they already
+/// hold one of the style's pieces, and pieces added on top of another
+/// object. Empty when there are none.
+fn wall_notes(plan: &StyledPlan) -> String {
+    let mut notes = String::new();
+    if plan.skipped > 0 {
+        let _ = write!(
+            notes,
+            " {} already {} a piece of the style.",
+            count(plan.skipped, "wall tile", "wall tiles"),
+            if plan.skipped == 1 { "holds" } else { "hold" }
+        );
+    }
+    if plan.occupied > 0 {
+        let _ = write!(
+            notes,
+            " {} on top of other objects.",
+            count(plan.occupied, "piece goes", "pieces go")
+        );
+    }
+    notes
+}
+
 /// `n` with the singular or plural noun.
 fn count(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
@@ -329,6 +408,25 @@ pub(super) fn styled_height_marks(app: &Application) -> Vec<tilewright_scene::Qu
     crate::workspace_render::sculpt_overlay(
         &app.prepared,
         &plan.heights.into_iter().collect(),
+        cell_shape(app),
+    )
+}
+
+/// The marks of a styled road's wall: green on the tiles it places a
+/// piece on, blue on the existing pieces it turns
+/// ([`crate::workspace_render::wall_marks`]); empty without a styled road
+/// or a plan for this frame.
+pub(super) fn styled_wall_marks(app: &Application) -> Vec<tilewright_scene::Quad> {
+    if app.prepared.frame_revision != app.view.frame_revision {
+        return Vec::new();
+    }
+    let Some(Ok(Some(plan))) = app.styled_preview().map(|preview| preview.plan) else {
+        return Vec::new();
+    };
+    crate::workspace_render::wall_marks(
+        &app.prepared,
+        &plan.pieces.into_iter().collect(),
+        &plan.turned.into_iter().collect(),
         cell_shape(app),
     )
 }

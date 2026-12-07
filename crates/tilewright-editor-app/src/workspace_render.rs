@@ -351,6 +351,37 @@ pub fn road_point_overlay(
     ringed_marks(prepared, points, shape, ROAD_POINT_MARK, SCULPT_MARK_SCALE)
 }
 
+/// The mark of a tile where a styled road would place a wall piece:
+/// green; and of an existing piece of the style it would turn to join the
+/// new wall: blue. Both are ringed like a sculpt mark and smaller, at
+/// [`WALL_MARK_SCALE`] of the tile, so on a road point's tile (amber) or a
+/// tile whose height the road changes (magenta) the wall mark sits inside
+/// that one's.
+pub const WALL_PIECE_MARK: [f32; 4] = [0.15, 0.78, 0.3, 1.0];
+pub const WALL_TURN_MARK: [f32; 4] = [0.25, 0.4, 1.0, 1.0];
+pub const WALL_MARK_SCALE: f32 = 0.26;
+
+/// The marks of a styled road's wall: on every tile of `pieces` the
+/// ringed [`WALL_PIECE_MARK`], on every tile of `turned` the ringed
+/// [`WALL_TURN_MARK`], above every tile and object like
+/// [`sculpt_overlay`]'s. Unpickable; they need no cell slots.
+pub fn wall_marks(
+    prepared: &PreparedPreview,
+    pieces: &BTreeSet<[i64; 2]>,
+    turned: &BTreeSet<[i64; 2]>,
+    shape: CellShape,
+) -> Vec<Quad> {
+    let mut marks = ringed_marks(prepared, pieces, shape, WALL_PIECE_MARK, WALL_MARK_SCALE);
+    marks.extend(ringed_marks(
+        prepared,
+        turned,
+        shape,
+        WALL_TURN_MARK,
+        WALL_MARK_SCALE,
+    ));
+    marks
+}
+
 /// The ghost of a derived tile a terrain edit would draw: the tile's own
 /// art at 70 % opacity, so the tile it replaces still shows through.
 pub const TRANSITION_GHOST_TINT: [f32; 4] = [1.0, 1.0, 1.0, 0.7];

@@ -1259,11 +1259,18 @@ While a styled road is drawn the preview is the engine's own plan for the
 step Enter saves (`Session::draw_road_changes`, the code the dispatch
 runs): the ground cells it would paint are marked white at 45 %, as a
 stroke's, the cells whose height it would change get Sculpt mode's ringed
-magenta marks, and the points keep their amber marks above both. The
-status line names the style and counts both, for example "Road style
+magenta marks, and the points keep their amber marks above both. For a
+style with walls, each tile the road places a wall piece on gets a
+smaller green ringed mark and each existing piece of the style it turns
+to join the new wall a blue one, over the points. The status line names
+the style and counts what it changes, for example "Road style
 river (seed 1234) by terrain: 2 points, 12 ground cells and 6 heights to change; Enter
 builds it, Backspace removes a point, Esc drops it." (", kept walkable"
-follows "by terrain" while the slope check is recorded). With one point it
+follows "by terrain" while the slope check is recorded). A style with
+walls adds its pieces: "... 6 ground cells, 0 heights, 3 wall pieces and
+1 turned piece to change; Enter builds it, ...", then, when there are
+any, "1 wall tile already holds a piece of the style." (those tiles are
+skipped) and "1 piece goes on top of other objects.". With one point it
 reads "Road style river: 1 point; click the next point, ...". When
 finishing would change nothing, or be refused (by the engine or by a
 point's height), nothing is marked and the line gives the reason after
@@ -1271,7 +1278,10 @@ point's height), nothing is marked and the line gives the reason after
 pointer. The frame evidence's `road` member gives the points, `style`,
 the recorded `heights`, `"radius": null`, `seed`, `check_walkable` and
 `by_terrain` when recorded, and the counts `ground` and `height_changes`
-with the first cells of each (`first`, `first_heights`), or `refused`.
+with the first cells of each (`first`, `first_heights`), and for a style
+with walls `wall_pieces`, `turned_pieces`, `skipped_wall_tiles`,
+`occupied_tiles`, the first pieces' tiles (`first_pieces`) and the turned
+pieces' tiles (`turned`), or `refused`.
 
 To try it by hand on a copy (the sample has no styles or heights grant):
 

@@ -8661,6 +8661,8 @@ fn workspace_presentation(app: &mut Application) -> Result<crate::workspace_rend
     // A styled road's height marks are Sculpt mode's, under its points.
     person.extend(road_style_view::styled_height_marks(app));
     person.extend(road_point_marks(app));
+    // Its wall marks, smaller, over the points.
+    person.extend(road_style_view::styled_wall_marks(app));
     person.extend(marks);
     person.extend(badge_overlay(app));
     person.extend(stroke);
