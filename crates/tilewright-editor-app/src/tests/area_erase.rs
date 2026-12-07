@@ -501,3 +501,21 @@ fn escape_abandons_the_stroke_and_the_frame_records_its_preview() {
     assert_eq!(app.session.applied_steps().len(), 0);
     assert!(uids(&app).contains("gate_west"));
 }
+
+#[test]
+fn a_view_only_window_refuses_the_press_in_its_words() {
+    let (_temporary, mut app) = erasing_application(|_| {});
+    // Four windows to the right: outside the edit area, the catalog's view.
+    for _ in 0..4 {
+        route(&mut app, &super::zones::key(Keycode::D)).unwrap();
+    }
+    assert!(!app.session.catalog().editable());
+    acknowledge_ui(&mut app);
+    let pixel = super::cell_pixel(&mut app, 9, 1);
+    let error =
+        crate::prototype::native_pointer(&mut app, pixel, super::BRUSH_WINDOW, super::BRUSH_WINDOW)
+            .unwrap_err();
+    assert_eq!(error, tilewright_editor_ui::VIEW_ONLY);
+    assert!(!app.tools.stroking());
+    assert_eq!(app.session.applied_steps().len(), 0);
+}
