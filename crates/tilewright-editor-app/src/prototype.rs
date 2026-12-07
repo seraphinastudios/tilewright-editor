@@ -35,7 +35,7 @@ use tilewright_render_wgpu::WgpuRenderer;
 use tilewright_scene::SemanticId;
 use tilewright_source::SourceRoot;
 
-const HELP: &str = "Select / Move / Terrain / Place (P) / Zone (N) / Anchor (K) / Sculpt (U) | / filters the palette | click a tile places | Stamp in Place: R turns, M mirrors | C copies an area in Place, Esc drops the copy | Delete removes selection | drag paints | [ ] brush size | B brush shape | F brush, fill, replace or road | Road: click points, Enter builds it, Backspace removes a point, Esc drops it | L flattens, E smooths the last road | O shows zones and badges | H shows heights | Sculpt: F raise, lower, flatten or smooth, 1 or 8 step (raise and lower) | Zone list: name, parent, new, delete | Anchors: new, move, delete | Object portal: anchor, tile, typed, clear | every edit saves at once | Z undo | Y redo | R reopen (not while stamping) | WASD pan | +/- zoom | Q quit";
+const HELP: &str = "Select / Move / Terrain / Place (P) / Zone (N) / Anchor (K) / Sculpt (U) | / filters the palette | click a tile places | Stamp in Place: R turns, M mirrors | C copies an area in Place, Esc drops the copy | Erase objects in Place: drag erases | Delete removes selection | drag paints | [ ] brush size | B brush shape | F brush, fill, replace or road | Road: click points, Enter builds it, Backspace removes a point, Esc drops it | L flattens, E smooths the last road | O shows zones and badges | H shows heights | Sculpt: F raise, lower, flatten or smooth, 1 or 8 step (raise and lower) | Zone list: name, parent, new, delete | Anchors: new, move, delete | Object portal: anchor, tile, typed, clear | every edit saves at once | Z undo | Y redo | R reopen (not while stamping) | WASD pan | +/- zoom | Q quit";
 /// Status when an overlay is wanted but the cells' places in the World's
 /// draw order could not be computed for this view.
 const OVERLAY_UNAVAILABLE: &str = "Zone overlay and stroke preview unavailable for this view.";
@@ -83,6 +83,8 @@ const ROAD_OFF_VIEW: &str =
 
 type Result<T> = std::result::Result<T, String>;
 
+#[path = "area_erase_view.rs"]
+mod area_erase_view;
 #[path = "capture_view.rs"]
 mod capture_view;
 #[path = "favourites_view.rs"]
@@ -665,6 +667,9 @@ struct Application {
     /// The engine's plans of the running height stroke, kept while nothing
     /// they depend on changes ([`Application::stroke_plan`]).
     stroke_plans: std::cell::RefCell<Vec<StrokePlan>>,
+    /// The engine's plan of the running area erase, kept while nothing it
+    /// depends on changes ([`Application::area_erase_plan`]).
+    erase_plans: area_erase_view::ErasePlans,
     /// How many times the World scene has been prepared. Pointer samples
     /// during a stroke never prepare it; presses, dispatched actions (a
     /// release among them) and view changes do.
@@ -776,6 +781,7 @@ pub fn run(arguments: &[String]) -> Result<()> {
         stroke_mask: None,
         hover: Hover::default(),
         stroke_plans: std::cell::RefCell::new(Vec::new()),
+        erase_plans: area_erase_view::ErasePlans::default(),
         prepared_scenes: 1,
         preview_omitted: false,
         zone_view: None,
@@ -2613,6 +2619,12 @@ impl Application {
         if mode == ToolMode::Place {
             self.favourite_rows(&mut rows, &mut fits, ready);
             self.place_rows(&mut rows, ready);
+            // The area eraser paints with the brush: its rows show while
+            // Erase objects is chosen, below the palette, so choosing or
+            // leaving the row never moves a row under the pointer.
+            if self.tools.erasing_objects() {
+                self.brush_rows(&mut rows);
+            }
         }
         if mode == ToolMode::Zone {
             self.zone_rows(&mut rows, &mut fits, ready);
@@ -3758,6 +3770,19 @@ impl Application {
             true,
             false,
         ));
+        // Erase objects first, as Terrain mode's Empty row is a choice in
+        // its palette: a press-drag then erases instead of a click placing.
+        rows.push((
+            if self.tools.palette_filter().is_empty() {
+                area_erase_view::ERASE_OBJECTS_ROW
+            } else {
+                area_erase_view::ERASE_FILTERED_ROW
+            }
+            .into(),
+            Some(Control::EraseObjects),
+            ready,
+            self.tools.erasing_objects(),
+        ));
         if palette.is_empty() {
             rows.push((NO_PALETTE_MATCH.into(), None, false, false));
         }
@@ -3816,7 +3841,10 @@ impl Application {
             ready,
             // While a stamp is chosen a click stamps: no prototype row, nor
             // its favourite copy, is marked.
-            !self.tools.stamp_chosen() && self.tools.placement_choice() == Some(proto),
+            // So is none while Erase objects is chosen.
+            !self.tools.stamp_chosen()
+                && !self.tools.erasing_objects()
+                && self.tools.placement_choice() == Some(proto),
         ));
     }
 
@@ -4711,6 +4739,8 @@ impl Application {
     fn placing_row(&self, ui: &mut WorkspaceUi, y: u32) -> u32 {
         let catalog = self.session.catalog();
         let (text, thumbnail) = match (self.tools.stamp_choice(), self.tools.placement_choice()) {
+            // Erasing places nothing: no thumbnail.
+            _ if self.tools.erasing_objects() => (self.area_erase_pinned(), None),
             // A copy, like a stamp, has no one thumbnail.
             _ if self.tools.copy_choice().is_some() => {
                 (self.copy_label().unwrap_or_default(), None)
@@ -4730,7 +4760,16 @@ impl Application {
             ),
             (None, None) => ("Placing: choose a type below".into(), None),
         };
-        let height = if thumbnail.is_some() {
+        // While erasing, the row keeps the height it has for the chosen
+        // prototype, so choosing or leaving Erase objects never moves the
+        // rows below it under the pointer.
+        let keeps_height = self.tools.erasing_objects()
+            && self
+                .tools
+                .placement_choice()
+                .and_then(|proto| self.session.resources().prototype_texture(catalog, proto))
+                .is_some();
+        let height = if thumbnail.is_some() || keeps_height {
             PALETTE_ROW_HEIGHT
         } else {
             TEXT_ROW_HEIGHT
@@ -4916,6 +4955,9 @@ impl Application {
                 }
             );
         }
+        if let Some(status) = self.area_erase_status() {
+            return status;
+        }
         if let Some(stroke) = self.tools.stroke() {
             let changes = self.stroke_plan(stroke).map_or(0, |cells| cells.len());
             let world = self.session.world();
@@ -5039,6 +5081,9 @@ impl Application {
         match self.session.status().phase {
             SessionPhase::Ready if self.session.status().applied == Some(true) => {
                 return saved_status(self.session.notes(), self.undone);
+            }
+            SessionPhase::Ready if self.tools.erasing_objects() && self.area_erase_ready().is_some() => {
+                return self.area_erase_ready().unwrap_or_default();
             }
             SessionPhase::Ready if self.stamping() => {
                 let name = self.stamp_name().unwrap_or_default();
@@ -5293,9 +5338,10 @@ impl Application {
                 .tools
                 .choose_placement(self.session.catalog(), &prototype)
                 .map_err(|error| error.to_string()),
-            Control::StampPalette(_) | Control::StampTurn | Control::StampMirror => {
-                self.stamp_control(&control)
-            }
+            Control::StampPalette(_)
+            | Control::StampTurn
+            | Control::StampMirror
+            | Control::EraseObjects => self.stamp_control(&control),
             Control::CopyArea | Control::DropCopy => self.capture_control(&control),
             Control::Clear => self.action(Action::ClearSelection),
             Control::Delete => self.delete_selected(),
@@ -5395,7 +5441,8 @@ impl Application {
         result
     }
 
-    /// Place mode's stamp controls: choose a stamp, turn it, mirror it.
+    /// Place mode's stamp controls: choose a stamp, turn it, mirror it;
+    /// and its Erase objects row, chosen in place of a stamp or prototype.
     /// Turning and mirroring are inert in a blocked session, like R and M.
     fn stamp_control(&mut self, control: &Control) -> Result<()> {
         if matches!(control, Control::StampTurn | Control::StampMirror)
@@ -5407,6 +5454,11 @@ impl Application {
             Control::StampPalette(name) => self
                 .tools
                 .choose_stamp(self.session.catalog(), name)
+                .map_err(|error| error.to_string()),
+            // Erase objects is a choice among the stamps and prototypes.
+            Control::EraseObjects => self
+                .tools
+                .choose_erase_objects(self.session.catalog())
                 .map_err(|error| error.to_string()),
             Control::StampTurn => self.tools.turn_stamp().map_err(|error| error.to_string()),
             _ => self
@@ -5801,7 +5853,7 @@ impl Application {
             "committed_revision":tilewright_editor_document::revision_hex(&self.session.history().document().revision()),
             "catalog_revision":tilewright_editor_document::revision_hex(&self.prepared.catalog_revision),
             "width":frame.width,"height":frame.height,"status":self.session.status().to_string(),
-            "toolkit":tilewright_editor_document::TOOLKIT_VERSION,"renderer":"0.7.3"
+            "toolkit":tilewright_editor_document::TOOLKIT_VERSION,"renderer":"0.8.0"
         });
         // Only while hovering with the Fill or Replace rule, so other frames
         // are unchanged.
@@ -5818,6 +5870,13 @@ impl Application {
         // Only while a road is drawn, so other frames are unchanged.
         if let (Some(road), Some(record)) = (self.road_frame(), frame_record.as_object_mut()) {
             record.insert("road".into(), road);
+        }
+        // Only while an area erase is dragged, so other frames are
+        // unchanged.
+        if let (Some(preview), Some(record)) =
+            (self.area_erase_frame(), frame_record.as_object_mut())
+        {
+            record.insert("erase_preview".into(), preview);
         }
         // Only while a sculpt stroke runs, so other frames are unchanged.
         if let (Some(preview), Some(record)) = (self.sculpt_frame(), frame_record.as_object_mut()) {
@@ -7504,6 +7563,8 @@ fn native_pointer_selection(
                 ToolMode::Terrain | ToolMode::Zone | ToolMode::Sculpt
             ) {
                 app.begin_stroke(x, y)
+            } else if app.tools.mode() == ToolMode::Place && app.tools.erasing_objects() {
+                app.begin_area_erase(x, y)
             } else if app.tools.mode() == ToolMode::Place {
                 app.place_at(x, y)
             } else {
@@ -7893,12 +7954,14 @@ fn view_key(app: &mut Application, key: Keycode) -> Result<()> {
 }
 
 /// Whether the brush keys apply: Terrain mode, Zone mode with the paint
-/// grant, or Sculpt mode (entered only with its grant).
+/// grant, Sculpt mode (entered only with its grant), or Place mode with
+/// Erase objects chosen.
 fn brushing(app: &Application) -> bool {
     match app.tools.mode() {
         ToolMode::Terrain => !app.tools.filling(),
         ToolMode::Zone => app.session.catalog().editing().zones.paint,
         ToolMode::Sculpt => true,
+        ToolMode::Place => app.tools.erasing_objects(),
         _ => false,
     }
 }
@@ -8014,6 +8077,11 @@ fn stroke_shape(app: &Application) -> Option<(usize, bool, [i64; 2])> {
         .stroke()
         .map(|stroke| (stroke.len(), stroke.capped(), [0, 0]))
         .or_else(|| app.tools.line_stroke().map(|line| (0, false, line.to())))
+        .or_else(|| {
+            app.tools
+                .area_erase()
+                .map(|erase| (erase.len(), erase.capped(), [0, 0]))
+        })
 }
 
 /// The frame evidence's `sculpt_preview` member while a Ramp or Cliff
@@ -8110,6 +8178,9 @@ fn stroke_overlay(app: &Application) -> Vec<tilewright_scene::Quad> {
             ),
             _ => Vec::new(),
         };
+    }
+    if app.tools.area_erase().is_some() {
+        return area_erase_view::area_erase_overlay(app);
     }
     if app.tools.stroke().is_none() {
         return fill_overlay(app);

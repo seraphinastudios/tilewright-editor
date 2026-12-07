@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 //! Local input only; every edit leaves this module as a Session action.
+use crate::area_erase::AreaErase;
 use crate::brush::{Brush, Stroke, StrokeTarget};
 use crate::cliff::Side;
 use crate::field_input::{FieldInput, SharedInput};
@@ -508,6 +509,15 @@ pub struct ToolState {
     /// layer ([`ToolState::by_terrain_in`]).
     match_terrain: MatchTerrain,
     placement: Option<String>,
+    /// Whether Place mode's Erase objects row is chosen: a press-drag then
+    /// erases the objects under the brush (one `remove_objects` per
+    /// stroke) instead of a click placing. Exclusive with a stamp or copy;
+    /// the chosen prototype stays chosen for when a prototype row is
+    /// chosen again. Kept across modes like the prototype.
+    erase_objects: bool,
+    /// The running area erase of Place mode; never together with `stroke`
+    /// or `line`.
+    area_erase: Option<AreaErase>,
     /// The catalog stamp Place mode puts down instead of the chosen
     /// prototype, while one is chosen; choosing a prototype ends it. Kept
     /// across modes like the prototype.
@@ -1624,7 +1634,65 @@ impl ToolState {
         self.placement = Some(prototype.into());
         self.stamp = None;
         self.copy = None;
+        self.erase_objects = false;
         Ok(())
+    }
+    /// Whether Place mode's Erase objects row is chosen.
+    pub fn erasing_objects(&self) -> bool {
+        self.erase_objects
+    }
+    /// Choose Place mode's Erase objects row: a press-drag then erases the
+    /// objects under the brush. The catalog must grant at least one object
+    /// prototype. It replaces a chosen stamp or copy, as a prototype row
+    /// does; the chosen prototype stays chosen underneath.
+    pub fn choose_erase_objects(&mut self, catalog: &PreviewCatalog) -> Result<(), ToolError> {
+        if object_palette(catalog).is_empty() {
+            return Err(ToolError(
+                "The catalog grants no object prototype to erase (editing.objects)",
+            ));
+        }
+        self.erase_objects = true;
+        self.stamp = None;
+        self.copy = None;
+        Ok(())
+    }
+    /// The prototype filter an area erase begun now would record: `None`
+    /// (every granted prototype) while the palette filter is empty, else
+    /// the palette's prototypes ([`object_palette`]) whose id the filter
+    /// keeps ([`palette_matches`]): exactly the rows it shows, in
+    /// increasing byte order.
+    ///
+    /// # Errors
+    /// When the filter keeps no granted prototype, or more than
+    /// [`crate::remove_objects::MAXIMUM_FILTER_PROTOS`].
+    pub fn area_erase_filter(
+        &self,
+        catalog: &PreviewCatalog,
+    ) -> Result<Option<Vec<String>>, ToolError> {
+        let filter = self.palette_filter();
+        if filter.is_empty() {
+            return Ok(None);
+        }
+        // The palette's own list ([`object_palette`], capped at
+        // [`MAX_CHOICES`]), so the filter keeps exactly the rows it shows.
+        let mut kept: Vec<String> = object_palette(catalog)
+            .into_iter()
+            .filter(|proto| palette_matches(proto, filter))
+            .map(str::to_owned)
+            .collect();
+        kept.sort_unstable();
+        kept.dedup();
+        if kept.is_empty() {
+            return Err(ToolError(
+                "No granted prototype matches the filter: clear it to erase every granted object",
+            ));
+        }
+        if kept.len() > crate::remove_objects::MAXIMUM_FILTER_PROTOS {
+            return Err(ToolError(
+                "More than 64 prototypes match the filter: narrow it, or clear it to erase every granted object",
+            ));
+        }
+        Ok(Some(kept))
     }
     /// The catalog stamp a tile click puts down, when one is chosen.
     pub fn stamp_choice(&self) -> Option<&str> {
@@ -1646,6 +1714,7 @@ impl ToolState {
         }
         self.stamp = Some(name.into());
         self.copy = None;
+        self.erase_objects = false;
         Ok(())
     }
     /// Whether a tile click in Place mode puts a stamp down: a catalog
@@ -1748,6 +1817,7 @@ impl ToolState {
         let count = copy.objects().len();
         self.copy = Some(copy);
         self.stamp = None;
+        self.erase_objects = false;
         self.stamp_turn = crate::stamps::StampTurn::NONE;
         self.capture = None;
         Some(Ok(count))
@@ -1903,6 +1973,11 @@ impl ToolState {
         if self.mode != ToolMode::Place {
             return Err(ToolError("Place tool is not active"));
         }
+        if self.erase_objects {
+            return Err(ToolError(
+                "Erase objects drags the brush over the map; it does not place",
+            ));
+        }
         if self.stamp_chosen() {
             let objects = self
                 .stamp_objects(catalog)
@@ -2019,6 +2094,7 @@ impl ToolState {
         self.portal = None;
         self.stroke = None;
         self.line = None;
+        self.area_erase = None;
     }
     /// End the current draft. A focused filter keeps its committed text.
     /// A new draft or step also ends an open portal step.
@@ -2549,7 +2625,7 @@ impl ToolState {
     /// Whether a drag gesture runs: a brush stroke or a Ramp or Cliff
     /// gesture. While one does, it owns the pointer and the keyboard.
     pub fn stroking(&self) -> bool {
-        self.stroke.is_some() || self.line.is_some()
+        self.stroke.is_some() || self.line.is_some() || self.area_erase.is_some()
     }
     /// The frame whose cell mask supplies the running gesture's samples.
     pub fn stroke_generation(&self) -> Option<u64> {
@@ -2557,6 +2633,7 @@ impl ToolState {
             .as_ref()
             .map(Stroke::generation)
             .or_else(|| self.line.as_ref().map(LineStroke::generation))
+            .or_else(|| self.area_erase.as_ref().map(AreaErase::generation))
     }
     /// End a Ramp or Cliff gesture: its one action, with the ramp's end
     /// height or the cliff's bottom sampled now from `world`, the
@@ -2740,6 +2817,26 @@ impl ToolState {
             line.reach([*x, *y]);
             return Ok(0);
         }
+        if let Some(erase) = self.area_erase.as_mut() {
+            if erase.generation() != generation {
+                self.area_erase = None;
+                return Err(ToolError(
+                    "View changed during the brush stroke; nothing was prepared",
+                ));
+            }
+            // Tiles are the same in every ground grid's mask, so a sample
+            // of any grid of the plane and layer counts.
+            let SelectionKey::Cell {
+                plane, layer, x, y, ..
+            } = cell
+            else {
+                return Err(ToolError("Brush sample is not a terrain cell"));
+            };
+            if plane != erase.plane() || *layer != erase.layer() {
+                return Err(ToolError("Brush sample is outside the stroke's layer"));
+            }
+            return Ok(erase.stamp([*x, *y]));
+        }
         let stroke = self.stroke.as_mut().ok_or(ToolError("No brush stroke"))?;
         if stroke.generation() != generation {
             self.stroke = None;
@@ -2769,6 +2866,15 @@ impl ToolState {
         generation: u64,
         paused: bool,
     ) -> Result<Option<Action>, ToolError> {
+        if let Some(erase) = self.area_erase.take() {
+            if erase.generation() != generation {
+                return Err(ToolError(
+                    "View changed during the brush stroke; nothing was prepared",
+                ));
+            }
+            available(paused)?;
+            return erase.into_action().map(Some);
+        }
         let Some(stroke) = self.stroke.take() else {
             return Ok(None);
         };
@@ -2784,7 +2890,63 @@ impl ToolState {
     /// anything.
     pub fn cancel_stroke(&mut self) -> bool {
         let line = self.line.take().is_some();
-        self.stroke.take().is_some() || line
+        let erase = self.area_erase.take().is_some();
+        self.stroke.take().is_some() || line || erase
+    }
+    /// The running area erase of Place mode, if any.
+    pub fn area_erase(&self) -> Option<&AreaErase> {
+        self.area_erase.as_ref()
+    }
+    /// The running area erase, to change in tests ([`AreaErase::cap`]).
+    #[doc(hidden)]
+    pub fn area_erase_mut(&mut self) -> Option<&mut AreaErase> {
+        self.area_erase.as_mut()
+    }
+    /// Begin an area erase at plane cell `cell`, picked from the exact cell
+    /// mask of frame `generation` and made for committed revision
+    /// `expected`: Place mode with the Erase objects row chosen, and
+    /// editing not paused. The prototype filter is fixed now
+    /// ([`Self::area_erase_filter`]); the press cell is stamped at once.
+    /// The session checks the grants, view, cap and revision again at the
+    /// release, and the preview asks it the same.
+    pub fn begin_area_erase(
+        &mut self,
+        catalog: &PreviewCatalog,
+        cell: &SelectionKey,
+        expected: [u8; 32],
+        generation: u64,
+        paused: bool,
+    ) -> Result<(), ToolError> {
+        available(paused)?;
+        if self.mode != ToolMode::Place {
+            return Err(ToolError("Place tool is not active"));
+        }
+        if !self.erase_objects {
+            return Err(ToolError("Choose Erase objects in the sidebar first"));
+        }
+        let SelectionKey::Cell {
+            plane, layer, x, y, ..
+        } = cell
+        else {
+            return Err(ToolError("Erasing objects requires a tile"));
+        };
+        let protos = self.area_erase_filter(catalog)?;
+        let (_, _, bounds) = catalog.view();
+        self.retire_draft();
+        let mut erase = AreaErase::begin(
+            plane.clone(),
+            *layer,
+            protos,
+            self.brush,
+            expected,
+            generation,
+            bounds,
+        );
+        erase.stamp([*x, *y]);
+        self.stroke = None;
+        self.line = None;
+        self.area_erase = Some(erase);
+        Ok(())
     }
 }
 

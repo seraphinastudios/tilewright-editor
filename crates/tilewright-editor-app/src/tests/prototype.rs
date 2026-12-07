@@ -93,6 +93,7 @@ fn application_with_source(prepare: impl FnOnce(&Path)) -> (tempfile::TempDir, A
         stroke_mask: None,
         hover: super::Hover::default(),
         stroke_plans: std::cell::RefCell::new(Vec::new()),
+        erase_plans: super::area_erase_view::ErasePlans::default(),
         prepared_scenes: 1,
         preview_omitted: false,
         zone_view: None,
@@ -583,7 +584,7 @@ fn cpu_evidence_png_contains_shared_workspace_ui_and_preserves_world_revision_pr
     .unwrap();
     assert_eq!(proof["format"], "tilewright.prototype-frame/1");
     assert_eq!(proof["path"], "cpu-reference");
-    assert_eq!(proof["renderer"], "0.7.3");
+    assert_eq!(proof["renderer"], "0.8.0");
     let actual_keys: std::collections::BTreeSet<_> = proof
         .as_object()
         .unwrap()
@@ -1974,9 +1975,9 @@ fn p_a_palette_row_and_a_tile_click_save_one_placement_each_that_undoes() {
     assert_eq!(app.tools.mode(), ToolMode::Place);
     // The first palette row is chosen on entry.
     assert_eq!(app.tools.placement_choice(), Some("bush"));
-    // The last palette row sits one scroll step down in this window, below
-    // the zone and height toggles.
-    app.sidebar_scroll = 1;
+    // The last palette row sits two scroll steps down in this window, below
+    // the zone and height toggles and the Erase objects row.
+    app.sidebar_scroll = 2;
     app.refresh_ui();
     let rows: Vec<_> = app
         .ui
@@ -2286,6 +2287,9 @@ mod view_window;
 
 #[path = "erase_rows.rs"]
 mod erase_rows;
+
+#[path = "area_erase.rs"]
+mod area_erase;
 
 #[path = "transition_preview.rs"]
 mod transition_preview;
