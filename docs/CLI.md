@@ -219,13 +219,13 @@ Severities are defined by the desktop editor's entry points:
 - `window` opens no world.
 - The editing entry point, `prototype`, which the provisioning helper
   starts on a private copy, opens the world with the prototype load budget
-  (`tilewright_editor_document::prototype_load_options`: at most 16,384
-  files, 32,768 directory entries and 64 MiB read, 1 MiB per document;
+  (`tilewright_editor_document::prototype_load_options`: at most 65,536
+  files, 131,072 directory entries and 64 MiB read, 1 MiB per document;
   the repository's `docs/LARGE-WORLDS.md` gives the reasons), then requires
   `preview.jsonc` to load and the catalog's view to be prepared.
 - Before that, the provisioning helper (`tools/provision-prototype.py`)
-  copies the whole tree with limits of its own: at most 65,536 directory
-  entries and 65,536 regular files, 160 MiB in total and a directory depth of
+  copies the whole tree with limits of its own: at most 131,072 directory
+  entries and 131,072 regular files, 1 GiB in total and a directory depth of
   32, and it refuses links and special files. Lint does not check these:
   these commands read only through the World loader, which sees World's
   files and none of the helper's tree walk.
@@ -245,6 +245,7 @@ wrong.
 | `catalog.stamp_unplaceable` | warning | No tile of the view can anchor a stamp in the catalog's `editing.stamps` with every object inside the view, as listed or turned (a mirror changes nothing here), so it can never be put down whole: the editor anchors a stamp on a clicked view tile and refuses one any of whose objects lands outside the view. On each axis of size `s` its offsets from `lo` to `hi` need `hi - lo + 1 <= s`, `lo >= -(s - 1)` and `hi <= s - 1`. `location.stamp` names it; the message gives the view's size and the offsets' range. A malformed `editing.stamps` is `catalog.invalid`, with the loader's message naming the stamp and object. |
 | `catalog.project_art` | info | The catalog contains project art: resources with the license `project`, under the project's own license. The message gives their number; every image the editor makes of the world is marked (see [render](#render)). |
 | `preview.placeholder-art` | warning | Objects or terrain tiles of the view use prototypes the catalog does not map, so they are drawn with placeholder art ([OFFLINE-PROTOTYPE.md](OFFLINE-PROTOTYPE.md#placeholder-art)). The message gives the counts and the first 8 prototypes in byte order. |
+| `preview.broken-art` | warning | Art files the view draws are missing, unreadable or do not match their catalog entries, so those objects and tiles are drawn with placeholder art ([OFFLINE-PROTOTYPE.md](OFFLINE-PROTOTYPE.md#placeholder-art)). The message gives the counts and the first 8 paths with their reasons. |
 | `preview.*` (others) | info | A note the preview adds when it prepares the view, such as `preview.effects-neutral`. |
 | `portal.target_own_tile` | warning | A portal leads to the tile its object stands on. |
 | `portal.target_no_chunk` | warning | A location target is in a map chunk that does not exist. |

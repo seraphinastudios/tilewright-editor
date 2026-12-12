@@ -9,7 +9,7 @@
 //! tile wide and a tile tall. Projection and drawing stay the renderer's.
 
 use crate::{PreviewError, failure, hash};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use tilewright_render_world::{Anchor, Projection, TextureRef};
 use tilewright_scene::{Digest256, ResourceId};
 
@@ -27,17 +27,75 @@ const DARK: [u8; 4] = [104, 104, 104, 255];
 const RIM: [u8; 4] = [48, 48, 48, 255];
 const CLEAR: [u8; 4] = [0, 0, 0, 0];
 
-/// The placeholder art one prepare uses, made on first use, and the
-/// prototypes it stood in for.
+/// What placeholder art stood in for, and how often: the objects and
+/// terrain tiles it drew, and the names (prototypes, or resource paths
+/// with the reason) in byte order.
+#[derive(Default)]
+pub(crate) struct Tally {
+    pub(crate) names: BTreeMap<String, String>,
+    pub(crate) objects: usize,
+    pub(crate) cells: usize,
+}
+impl Tally {
+    fn count(&mut self, name: &str, why: &str, ground: bool) {
+        if !self.names.contains_key(name) {
+            self.names.insert(name.to_owned(), why.to_owned());
+        }
+        if ground {
+            self.cells += 1;
+        } else {
+            self.objects += 1;
+        }
+    }
+    fn drawn(&self) -> String {
+        match (self.objects, self.cells) {
+            (objects, 0) => plural(objects, "object"),
+            (0, cells) => plural(cells, "terrain tile"),
+            (objects, cells) => format!(
+                "{} and {}",
+                plural(objects, "object"),
+                plural(cells, "terrain tile")
+            ),
+        }
+    }
+    /// The first [`MAXIMUM_LISTED_UNMAPPED`] names, each with its reason
+    /// when it has one, then how many more.
+    fn listed(&self) -> String {
+        let listed: Vec<String> = self
+            .names
+            .iter()
+            .take(MAXIMUM_LISTED_UNMAPPED)
+            .map(|(name, why)| {
+                if why.is_empty() {
+                    name.clone()
+                } else {
+                    format!("{name} ({why})")
+                }
+            })
+            .collect();
+        let more = self.names.len() - listed.len();
+        let names = listed.join(", ");
+        if more > 0 {
+            format!("{names} and {more} more")
+        } else {
+            names
+        }
+    }
+}
+
+/// The placeholder art one prepare uses, made on first use, what it stood
+/// in for, and the catalog art the prepare drew.
 pub(crate) struct Placeholders {
     projection: Projection,
     maximum_bytes: usize,
     pub(crate) ground: Option<(TextureRef, Vec<u8>)>,
     pub(crate) standing: Option<(TextureRef, Vec<u8>)>,
-    /// Every unmapped prototype drawn, in byte order.
-    pub(crate) names: BTreeSet<String>,
-    pub(crate) objects: usize,
-    pub(crate) cells: usize,
+    /// Prototypes the catalog does not map.
+    pub(crate) unmapped: Tally,
+    /// Catalog resources whose art is broken, by path.
+    pub(crate) broken: Tally,
+    /// The catalog resources drawn.
+    pub(crate) used: BTreeSet<u64>,
 }
 
 impl Placeholders {
@@ -47,9 +105,9 @@ impl Placeholders {
             maximum_bytes,
             ground: None,
             standing: None,
-            names: BTreeSet::new(),
-            objects: 0,
-            cells: 0,
+            unmapped: Tally::default(),
+            broken: Tally::default(),
+            used: BTreeSet::new(),
         }
     }
 
@@ -60,25 +118,40 @@ impl Placeholders {
         proto: &str,
         ground: bool,
     ) -> Result<(TextureRef, Anchor), PreviewError> {
-        if !self.names.contains(proto) {
-            self.names.insert(proto.to_owned());
+        self.unmapped.count(proto, "", ground);
+        let anchor = if ground {
+            Anchor::Ground
+        } else {
+            Anchor::Standing
+        };
+        Ok((self.texture(anchor)?, anchor))
+    }
+
+    /// The placeholder art drawn, with the resource's own anchor, for a
+    /// mapped prototype whose resource at `path` is broken (`why`).
+    pub(crate) fn stand_in_broken(
+        &mut self,
+        path: &str,
+        why: &str,
+        anchor: Anchor,
+        ground: bool,
+    ) -> Result<(TextureRef, Anchor), PreviewError> {
+        self.broken.count(path, why, ground);
+        Ok((self.texture(anchor)?, anchor))
+    }
+
+    fn texture(&mut self, anchor: Anchor) -> Result<TextureRef, PreviewError> {
+        let slot = match anchor {
+            Anchor::Ground => &mut self.ground,
+            Anchor::Standing => &mut self.standing,
+        };
+        if let Some((texture, _)) = slot {
+            return Ok(*texture);
         }
-        let (slot, anchor) = if ground {
-            self.cells += 1;
-            (&mut self.ground, Anchor::Ground)
-        } else {
-            self.objects += 1;
-            (&mut self.standing, Anchor::Standing)
-        };
-        let texture = if let Some((texture, _)) = slot {
-            *texture
-        } else {
-            let made = art(self.projection, anchor, self.maximum_bytes)?;
-            let texture = made.0;
-            *slot = Some(made);
-            texture
-        };
-        Ok((texture, anchor))
+        let made = art(self.projection, anchor, self.maximum_bytes)?;
+        let texture = made.0;
+        *slot = Some(made);
+        Ok(texture)
     }
 
     /// Adds the placeholder art drawn to `memory`, the prepared view's own
@@ -92,39 +165,41 @@ impl Placeholders {
         }
     }
 
-    /// The finding, when any placeholder was drawn.
-    pub(crate) fn finding(&self) -> Option<crate::PreviewDiagnostic> {
-        if self.names.is_empty() {
-            return None;
+    /// The findings, one for unmapped prototypes and one for broken art,
+    /// each only when that placeholder art was drawn.
+    pub(crate) fn findings(&self) -> Vec<crate::PreviewDiagnostic> {
+        let mut findings = Vec::new();
+        if !self.unmapped.names.is_empty() {
+            findings.push(crate::PreviewDiagnostic {
+                code: "preview.placeholder-art",
+                message: format!(
+                    "The catalog maps no art for {} in the view, so placeholder art draws {}: {}.",
+                    plural(self.unmapped.names.len(), "prototype"),
+                    self.unmapped.drawn(),
+                    self.unmapped.listed(),
+                ),
+            });
         }
-        let what = match (self.objects, self.cells) {
-            (objects, 0) => plural(objects, "object"),
-            (0, cells) => plural(cells, "terrain tile"),
-            (objects, cells) => format!(
-                "{} and {}",
-                plural(objects, "object"),
-                plural(cells, "terrain tile")
-            ),
-        };
-        let listed: Vec<&str> = self
-            .names
-            .iter()
-            .take(MAXIMUM_LISTED_UNMAPPED)
-            .map(String::as_str)
-            .collect();
-        let more = self.names.len() - listed.len();
-        let mut names = listed.join(", ");
-        if more > 0 {
-            names = format!("{names} and {more} more");
+        if !self.broken.names.is_empty() {
+            findings.push(crate::PreviewDiagnostic {
+                code: "preview.broken-art",
+                message: format!(
+                    "{} the view draws cannot be used, so placeholder art draws {}: {}.",
+                    capitalised(&plural(self.broken.names.len(), "art file")),
+                    self.broken.drawn(),
+                    self.broken.listed(),
+                ),
+            });
         }
-        Some(crate::PreviewDiagnostic {
-            code: "preview.placeholder-art",
-            message: format!(
-                "The catalog maps no art for {} in the view, so placeholder art draws {what}: {names}.",
-                plural(self.names.len(), "prototype"),
-            ),
-        })
+        findings
     }
+}
+
+fn capitalised(text: &str) -> String {
+    let mut chars = text.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(chars).collect()
+    })
 }
 
 fn plural(count: usize, noun: &str) -> String {
@@ -264,7 +339,7 @@ mod tests {
             placeholders.stand_in(&format!("p{n}"), false).unwrap();
         }
         placeholders.stand_in("p0", true).unwrap();
-        let finding = placeholders.finding().unwrap();
+        let finding = placeholders.findings().remove(0);
         assert_eq!(finding.code, "preview.placeholder-art");
         assert_eq!(
             finding.message,
@@ -272,8 +347,24 @@ mod tests {
         );
         assert!(
             Placeholders::new(Projection::TopDown { tile_size: 32 }, 1 << 20)
-                .finding()
-                .is_none()
+                .findings()
+                .is_empty()
+        );
+        let mut broken = Placeholders::new(Projection::TopDown { tile_size: 32 }, 1 << 20);
+        broken
+            .stand_in_broken(
+                "preview-assets/a.atx1",
+                "it is missing",
+                Anchor::Standing,
+                false,
+            )
+            .unwrap();
+        let findings = broken.findings();
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].code, "preview.broken-art");
+        assert_eq!(
+            findings[0].message,
+            "1 art file the view draws cannot be used, so placeholder art draws 1 object: preview-assets/a.atx1 (it is missing)."
         );
     }
 

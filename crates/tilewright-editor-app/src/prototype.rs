@@ -94,6 +94,19 @@ mod road_style_view;
 #[path = "transition_view.rs"]
 mod transition_view;
 type UiRows = Vec<(String, Option<Control>, bool, bool)>;
+
+/// The prototype a palette row shows, if it shows one.
+fn row_prototype(control: Option<&Control>) -> Option<&str> {
+    match control {
+        Some(
+            Control::PlacePalette(proto)
+            | Control::Palette {
+                prototype: proto, ..
+            },
+        ) => Some(proto),
+        _ => None,
+    }
+}
 /// A sidebar row's swatch colour and the outline around it.
 type RowSwatch = (Option<[f32; 4]>, Option<[f32; 4]>);
 /// The actor of every transaction the desktop app prepares, unless the
@@ -746,7 +759,8 @@ pub fn run(arguments: &[String]) -> Result<()> {
     )
     .map_err(|error| error.to_string())?;
     let view = catalog.default_view(document.world(), 1280, 800, 1);
-    let prepared = tilewright_editor_preview::prepare(
+    let prepared = loader::prepare_view(
+        document.source(),
         document.world(),
         &catalog,
         &resources,
@@ -1078,7 +1092,8 @@ impl Application {
 
     /// The one place the interactive World scene is prepared.
     fn prepare_scene(&mut self) -> Result<()> {
-        self.prepared = tilewright_editor_preview::prepare(
+        self.prepared = loader::prepare_view(
+            self.session.history().document().source(),
             self.session.world(),
             self.session.catalog(),
             self.session.resources(),
@@ -1161,9 +1176,11 @@ impl Application {
         let result = self.funnel(|app| {
             let view = &app.view;
             let refused = &mut undrawable;
+            let root = app.session.history().document().source().try_clone();
             app.session
                 .dispatch_checked(action, &mut app.recovery, |prepared| {
-                    tilewright_editor_preview::prepare(
+                    loader::prepare_view(
+                        &root,
                         prepared.change.world(),
                         prepared.catalog,
                         prepared.resources,
@@ -4596,26 +4613,19 @@ impl Application {
         let width = ui.sidebar_width();
         let bottom = ui.logical_height();
         let swatches = self.row_swatches(&rows);
+        // A row's height depends only on whether the catalog maps art for
+        // its prototype, so the layout does not move as art is read.
+        let (catalog, resources) = (self.session.catalog(), self.session.resources());
         let rows: Vec<_> = rows
             .into_iter()
             .map(|(text, control, enabled, active)| {
-                let thumbnail = match &control {
-                    Some(
-                        Control::PlacePalette(proto)
-                        | Control::Palette {
-                            prototype: proto, ..
-                        },
-                    ) => self
-                        .session
-                        .resources()
-                        .prototype_texture(self.session.catalog(), proto),
-                    _ => None,
-                };
-                (text, control, enabled, active, thumbnail)
+                let art = row_prototype(control.as_ref())
+                    .is_some_and(|proto| resources.prototype_has_art(catalog, proto));
+                (text, control, enabled, active, art)
             })
             .collect();
-        let height = |row: &(String, Option<Control>, bool, bool, Option<_>)| {
-            if row.4.is_some() {
+        let height = |row: &(String, Option<Control>, bool, bool, bool)| {
+            if row.4 {
                 PALETTE_ROW_HEIGHT
             } else if matches!(
                 row.1,
@@ -4639,13 +4649,30 @@ impl Application {
             furthest -= 1;
         }
         self.sidebar_scroll = self.sidebar_scroll.min(furthest);
+        // Read the art of the rows that can show (no more than fit at the
+        // smallest row height) before drawing them: palette thumbnails are
+        // read as they are shown (ADR 0021).
+        let shown =
+            usize::try_from(available / (TEXT_ROW_HEIGHT + ROW_GAP) + 1).unwrap_or(usize::MAX);
+        loader::ensure_prototypes(
+            self.session.history().document().source(),
+            catalog,
+            resources,
+            rows.iter()
+                .skip(self.sidebar_scroll)
+                .take(shown)
+                .filter_map(|row| row_prototype(row.1.as_ref())),
+            PreviewLimits::default(),
+        );
         for (row, swatch) in rows.into_iter().zip(swatches).skip(self.sidebar_scroll) {
             let row_height = height(&row);
             // Like the furthest scroll, a row needs its gap below it too.
             if y + row_height + ROW_GAP > bottom {
                 break;
             }
-            let (text, control, enabled, active, thumbnail) = row;
+            let thumbnail = row_prototype(row.1.as_ref())
+                .and_then(|proto| resources.prototype_texture(catalog, proto));
+            let (text, control, enabled, active, _) = row;
             let before = ui.widgets.len();
             ui.widget(
                 Rect {
@@ -4807,6 +4834,15 @@ impl Application {
 
     fn placing_row(&self, ui: &mut WorkspaceUi, y: u32) -> u32 {
         let catalog = self.session.catalog();
+        if let Some(proto) = self.tools.placement_choice() {
+            loader::ensure_prototypes(
+                self.session.history().document().source(),
+                catalog,
+                self.session.resources(),
+                [proto],
+                PreviewLimits::default(),
+            );
+        }
         let (text, thumbnail) = match (self.tools.stamp_choice(), self.tools.placement_choice()) {
             // Erasing places nothing: no thumbnail.
             _ if self.tools.erasing_objects() => (self.area_erase_pinned(), None),
@@ -4832,13 +4868,15 @@ impl Application {
         // While erasing, the row keeps the height it has for the chosen
         // prototype, so choosing or leaving Erase objects never moves the
         // rows below it under the pointer.
-        let keeps_height = self.tools.erasing_objects()
-            && self
-                .tools
-                .placement_choice()
-                .and_then(|proto| self.session.resources().prototype_texture(catalog, proto))
-                .is_some();
-        let height = if thumbnail.is_some() || keeps_height {
+        let has_art = self
+            .tools
+            .placement_choice()
+            .is_some_and(|proto| self.session.resources().prototype_has_art(catalog, proto));
+        let keeps_height = self.tools.erasing_objects() && has_art;
+        let placing = self.tools.stamp_choice().is_none()
+            && self.tools.copy_choice().is_none()
+            && !self.tools.erasing_objects();
+        let height = if (placing && has_art) || keeps_height {
             PALETTE_ROW_HEIGHT
         } else {
             TEXT_ROW_HEIGHT

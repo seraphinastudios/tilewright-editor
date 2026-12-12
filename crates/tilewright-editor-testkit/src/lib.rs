@@ -196,6 +196,17 @@ const SPRITE_LIBRARY_SIZES: [(u32, u32, &str); 8] = [
 /// nonzero.
 #[must_use]
 pub fn sprite_library(count: u32, placed: u32) -> SpriteLibrary {
+    sprite_library_scaled(count, placed, 1)
+}
+
+/// [`sprite_library`] with every sprite's sides divided by `divisor` (at
+/// least 1 pixel), for tests that need many sprites but not their bytes.
+///
+/// # Panics
+/// As [`sprite_library`], and when `divisor` is 0.
+#[must_use]
+pub fn sprite_library_scaled(count: u32, placed: u32, divisor: u32) -> SpriteLibrary {
+    assert!(divisor > 0, "a divisor of at least 1");
     assert!(placed <= 1024, "at most one object per tile");
     assert!(placed == 0 || count >= 8, "no standing prototype to place");
     let mut files = Vec::new();
@@ -205,6 +216,7 @@ pub fn sprite_library(count: u32, placed: u32) -> SpriteLibrary {
     for n in 0..count {
         let id = format!("lib_{n:05}");
         let (width, height, anchor) = SPRITE_LIBRARY_SIZES[n as usize % SPRITE_LIBRARY_SIZES.len()];
+        let (width, height) = ((width / divisor).max(1), (height / divisor).max(1));
         let path = format!("preview-assets/library/{id}.atx1");
         let bytes = library_image(n, width, height);
         let mut digest = String::with_capacity(64);
@@ -323,7 +335,8 @@ fn library_image(n: u32, width: u32, height: u32) -> Vec<u8> {
         (n.wrapping_mul(57) % 200 + 40) as u8,
         (n.wrapping_mul(31) % 200 + 40) as u8,
     ];
-    let inset = 4;
+    // Tiny scaled sprites are solid, so they draw and pick whole.
+    let inset = if width.min(height) >= 16 { 4 } else { 0 };
     for y in 0..height {
         for x in 0..width {
             let edge = x.min(width - 1 - x).min(y).min(height - 1 - y);

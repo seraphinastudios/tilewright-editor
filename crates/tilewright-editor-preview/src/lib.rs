@@ -58,7 +58,7 @@ pub use catalog::{
     MAXIMUM_ROAD_STYLE_NAME_BYTES, MAXIMUM_ROAD_STYLES, MAXIMUM_STAMP_MEMBER_OFFSET,
     MAXIMUM_STAMP_MEMBERS, MAXIMUM_STAMP_NAME_BYTES, MAXIMUM_STAMPS, ObjectGrant, Palette,
     PreviewCatalog, ROAD_WALL_MASKS, RoadBank, RoadHeights, RoadPaint, RoadStyle, RoadWalls, Stamp,
-    StampMember, ZoneGrant,
+    StampMember, ZoneGrant, catalog_parse_limits,
 };
 pub use loader::ReadyResources;
 pub use placeholder::{
@@ -104,6 +104,9 @@ pub struct PreviewLimits {
     pub maximum_catalog_values: usize,
     pub maximum_entries: usize,
     pub maximum_resource_bytes: usize,
+    /// The resident art budget: the art read and kept for views and
+    /// palette rows, least recently used first out (ADR 0021), not the
+    /// catalog's whole art.
     pub maximum_total_resource_bytes: usize,
     pub maximum_cells: usize,
     pub maximum_objects: usize,
@@ -113,9 +116,12 @@ pub struct PreviewLimits {
 impl Default for PreviewLimits {
     fn default() -> Self {
         Self {
-            maximum_catalog_bytes: 1024 * 1024,
-            maximum_catalog_values: 65536,
-            maximum_entries: 1024,
+            // About 10,000 sprites fit with room to spare: a library of
+            // 16,384 resources and prototypes, pretty-printed, is about
+            // 7.3 MB and 213,000 values (ADR 0021).
+            maximum_catalog_bytes: 8 * 1024 * 1024,
+            maximum_catalog_values: 262_144,
+            maximum_entries: 16_384,
             maximum_resource_bytes: tilewright_render_resources::DEFAULT_MAXIMUM_RESOURCE_BYTES,
             maximum_total_resource_bytes: 64 * 1024 * 1024,
             maximum_cells: 4096,
@@ -159,6 +165,11 @@ pub struct PreparedPreview {
     pub catalog_revision: [u8; 32],
     pub frame_revision: u64,
     pub diagnostics: Vec<PreviewDiagnostic>,
+    /// The catalog resources this view draws, and those of them whose art
+    /// was not resident when it was prepared ([`loader::prepare_view`]
+    /// reads them).
+    pub(crate) used: std::collections::BTreeSet<u64>,
+    pub(crate) unresident: std::collections::BTreeSet<u64>,
     /// [`PreviewCatalog::project_art_resources`] of the catalog this was
     /// prepared with: when nonzero, project art is loaded and every image
     /// made of this preview carries [`mark`]'s mark.

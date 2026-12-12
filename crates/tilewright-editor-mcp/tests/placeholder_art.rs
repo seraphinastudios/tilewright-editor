@@ -45,3 +45,29 @@ fn render_and_lint_report_placeholder_art_as_the_cli_does() {
     assert_eq!(found[0]["severity"], "warning");
     assert_eq!(found[0]["message"], message);
 }
+
+#[test]
+fn render_and_lint_report_broken_art_as_a_warning() {
+    let (_directory, root) = common::fixture_copy("prototype-neutral");
+    std::fs::write(root.join("preview-assets/marker.atx1"), b"ATX1").unwrap();
+    let mut server = common::server(&root);
+    let rendered = common::call(&mut server, "render", &json!({}));
+    assert!(!rendered.is_error(), "{}", rendered.error_text());
+    let message = "1 art file the view draws cannot be used, so placeholder art draws 2 objects: preview-assets/marker.atx1 (its SHA-256 differs from the catalog's).";
+    let diagnostics = rendered.structured()["diagnostics"].as_array().unwrap();
+    assert!(
+        diagnostics.contains(&json!({"code": "preview.broken-art", "message": message})),
+        "{diagnostics:?}"
+    );
+    let report = common::call(&mut server, "lint", &json!({}))
+        .structured()
+        .clone();
+    let found: Vec<_> = report["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|finding| finding["code"] == "preview.broken-art")
+        .collect();
+    assert_eq!(found.len(), 1, "{report}");
+    assert_eq!(found[0]["severity"], "warning");
+}

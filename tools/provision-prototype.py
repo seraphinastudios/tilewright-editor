@@ -19,14 +19,16 @@ import stat
 import subprocess
 import sys
 
-# Room for a world at the editor's load budget (16,384 files, 32,768
-# entries, 64 MiB: tilewright_editor_document::prototype_load_options), its
-# catalog's resources (64 MiB) and the catalog (up to 1 MiB), with margin
-# for what the copy takes and neither load counts: assets the catalog does
-# not name and files World does not read. The same bound covers entries and
-# files.
-MAX_FILES = 65536
-MAX_BYTES = 160 << 20
+# Room for a world at the editor's load budget (65,536 files, 131,072
+# entries, 64 MiB: tilewright_editor_document::prototype_load_options), a
+# sprite library at the catalog's bound (16,384 resources, about 640 MiB at
+# the measured 39 KiB a sprite; ADR 0021) and the catalog (up to 8 MiB),
+# with margin for what the copy takes and neither load counts: assets the
+# catalog does not name and files World does not read. The same bound covers
+# entries and files. Copying a 10,000-sprite world (20,061 files, 405 MB)
+# took 24 s here, every file synced.
+MAX_FILES = 131072
+MAX_BYTES = 1 << 30
 PERSISTENT_LOCAL = {'ext2', 'ext3', 'ext4', 'xfs', 'btrfs', 'f2fs', 'zfs', 'bcachefs'}
 PERSON_PREFIX = 'human:'
 MAX_ACTOR = 256

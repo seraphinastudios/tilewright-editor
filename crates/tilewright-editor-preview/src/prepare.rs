@@ -50,8 +50,14 @@ pub(crate) fn texture(
     proto: &str,
     ground: bool,
 ) -> Result<(TextureRef, Anchor), PreviewError> {
-    mapped(catalog, cache, proto, ground)?
-        .ok_or_else(|| failure(format!("unmapped rendered prototype: {proto}")))
+    let (texture, anchor) = mapped(catalog, cache, proto, ground)?
+        .ok_or_else(|| failure(format!("unmapped rendered prototype: {proto}")))?;
+    if !cache.lock().art.contains_key(&texture.id.0) {
+        return Err(failure(format!(
+            "art of {proto} is not resident or is broken"
+        )));
+    }
+    Ok((texture, anchor))
 }
 /// The ready art of `proto` under `catalog`, `None` when the catalog does
 /// not map it.
@@ -257,12 +263,16 @@ pub fn prepare(
     }
     let ground_ranks =
         u16::try_from(profile.ground_layers.len()).map_err(|_| failure("ground layer overflow"))?;
+    // What is resident and broken now: this prepare draws from this, so
+    // later reads and evictions do not change it.
+    let (snapshot, broken) = cache.snapshot();
     let adapter = Adapter {
         world,
         catalog,
         cache,
         view,
         limits,
+        broken: &broken,
     };
     let heights = adapter.heights()?;
     let mut objects = BTreeMap::new();
@@ -293,16 +303,7 @@ pub fn prepare(
     };
     let cell_scene = tilewright_render_world::compile(&cell_view, limits.scene)
         .map_err(|e| failure(e.to_string()))?;
-    let mut diagnostics=vec![PreviewDiagnostic{code:"preview.effects-neutral",message:"Preview v1 uses neutral effects and one-tile footprints; profile fields are retained without inferred rendering behavior.".into()}];
-    diagnostics.extend(placeholders.finding());
-    if inventory > 0 {
-        diagnostics.push(PreviewDiagnostic {
-            code: "preview.inventory-retained",
-            message: format!(
-                "{inventory} placed objects retain inventory; inventory is not a placed sprite."
-            ),
-        });
-    }
+    let diagnostics = diagnostics(&placeholders, inventory);
     Ok(PreparedPreview {
         scene,
         cell_scene,
@@ -313,9 +314,17 @@ pub fn prepare(
             cell_view,
             limits: limits.scene,
         },
+        unresident: placeholders
+            .used
+            .iter()
+            .filter(|id| !snapshot.contains_key(id))
+            .copied()
+            .collect(),
+        used: std::mem::take(&mut placeholders.used),
         resources: Arc::new(PreparedResources {
             own: memory,
-            catalog: cache.provider.clone(),
+            snapshot,
+            cache: cache.clone(),
         }),
         picks,
         cell_picks,
@@ -327,12 +336,29 @@ pub fn prepare(
     })
 }
 
+/// The preview's notes, and its findings about placeholder art.
+fn diagnostics(placeholders: &Placeholders, inventory: usize) -> Vec<PreviewDiagnostic> {
+    let mut diagnostics=vec![PreviewDiagnostic{code:"preview.effects-neutral",message:"Preview v1 uses neutral effects and one-tile footprints; profile fields are retained without inferred rendering behavior.".into()}];
+    diagnostics.extend(placeholders.findings());
+    if inventory > 0 {
+        diagnostics.push(PreviewDiagnostic {
+            code: "preview.inventory-retained",
+            message: format!(
+                "{inventory} placed objects retain inventory; inventory is not a placed sprite."
+            ),
+        });
+    }
+    diagnostics
+}
+
 struct Adapter<'a> {
     world: &'a World,
     catalog: &'a PreviewCatalog,
     cache: &'a ReadyResources,
     view: &'a ViewSpec,
     limits: PreviewLimits,
+    /// Broken catalog art, by resource identity: why.
+    broken: &'a BTreeMap<u64, String>,
 }
 impl Adapter<'_> {
     fn heights(&self) -> Result<HeightField, PreviewError> {
@@ -409,7 +435,15 @@ impl Adapter<'_> {
         placeholders: &mut Placeholders,
     ) -> Result<(TextureRef, Anchor), PreviewError> {
         match mapped(self.catalog, self.cache, proto, ground)? {
-            Some(art) => Ok(art),
+            Some((texture, anchor)) => {
+                if let Some(why) = self.broken.get(&texture.id.0) {
+                    let path = &self.cache.entries[&texture.id.0].path;
+                    placeholders.stand_in_broken(path, why, anchor, ground)
+                } else {
+                    placeholders.used.insert(texture.id.0);
+                    Ok((texture, anchor))
+                }
+            }
             None => placeholders.stand_in(proto, ground),
         }
     }

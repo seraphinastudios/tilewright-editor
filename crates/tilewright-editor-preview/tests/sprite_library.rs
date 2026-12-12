@@ -1,10 +1,12 @@
 // Copyright 2026 Seraphina Studios
 // SPDX-License-Identifier: MIT
 
-//! Large sprite libraries (ADR 0021): a generated library of several
-//! thousand prototypes loads within the preview's limits, one past them is
-//! refused with a message that names the limit, and a benchmark, ignored by
-//! default, of the catalog path at several library sizes.
+//! Large sprite libraries (ADR 0021): a catalog lists every resource, but
+//! its art is read as views draw it and kept resident under a budget. A
+//! generated library of 10,000 prototypes loads, one past the listing
+//! bounds is refused with a message that names them, broken art draws as
+//! placeholder art, and a benchmark, ignored by default, times the catalog
+//! path at several library sizes.
 
 use std::{
     fs,
@@ -12,11 +14,18 @@ use std::{
     time::Instant,
 };
 use tilewright_editor_document::WorldDocument;
-use tilewright_editor_preview::{PreviewLimits, loader, prepare};
-use tilewright_editor_testkit::{SpriteLibrary, fixture_world, sprite_library};
+use tilewright_editor_preview::{
+    PreparedPreview, PreviewCatalog, PreviewLimits, ReadyResources, ViewSpec, catalog_parse_limits,
+    loader,
+};
+use tilewright_editor_testkit::{
+    SpriteLibrary, fixture_world, sprite_library, sprite_library_scaled,
+};
 
 /// The generated library's chunk `[1, 0]`.
 const VIEW: [i64; 4] = [32, 0, 32, 32];
+/// The neutral sample's own resources and prototypes.
+const SAMPLE_ENTRIES: u32 = 23;
 
 fn copy_tree(source: &Path, destination: &Path) {
     fs::create_dir_all(destination).unwrap();
@@ -31,28 +40,237 @@ fn copy_tree(source: &Path, destination: &Path) {
     }
 }
 
-/// The neutral sample with a generated library of `count` prototypes, of
-/// which `placed` objects stand in the view, in a temporary directory.
-fn generated(count: u32, placed: u32) -> (tempfile::TempDir, PathBuf, SpriteLibrary) {
-    generated_in(count, placed, VIEW)
-}
-
-fn generated_in(
-    count: u32,
-    placed: u32,
-    view: [i64; 4],
-) -> (tempfile::TempDir, PathBuf, SpriteLibrary) {
-    let directory = tempfile::tempdir().unwrap();
-    let root = directory.path().join("world");
-    copy_tree(&fixture_world("prototype-neutral"), &root);
-    let library = sprite_library(count, placed);
+/// The neutral sample with `library` written into it, under `root`.
+fn write(root: &Path, library: &SpriteLibrary) {
+    copy_tree(&fixture_world("prototype-neutral"), root);
     fs::create_dir_all(root.join("preview-assets/library")).unwrap();
     for (path, bytes) in &library.files {
         fs::write(root.join(path), bytes).unwrap();
     }
     let catalog = fs::read_to_string(root.join("preview.jsonc")).unwrap();
-    fs::write(root.join("preview.jsonc"), library.catalog(&catalog, view)).unwrap();
-    (directory, root, library)
+    fs::write(root.join("preview.jsonc"), library.catalog(&catalog, VIEW)).unwrap();
+}
+
+/// A library of `count` prototypes, sides divided by `divisor`, with
+/// `placed` objects in the view, in a temporary directory.
+fn generated(count: u32, placed: u32, divisor: u32) -> (tempfile::TempDir, PathBuf, u64) {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("world");
+    let library = sprite_library_scaled(count, placed, divisor);
+    write(&root, &library);
+    (directory, root, library.resource_bytes())
+}
+
+fn opened(root: &Path, limits: PreviewLimits) -> (WorldDocument, PreviewCatalog, ReadyResources) {
+    let document = WorldDocument::open_prototype(root).unwrap();
+    let (catalog, resources) =
+        loader::load(document.source(), document.world(), limits).expect("catalog");
+    (document, catalog, resources)
+}
+
+fn view_of(document: &WorldDocument, catalog: &PreviewCatalog, bounds: [i64; 4]) -> ViewSpec {
+    let mut view = catalog.default_view(document.world(), 1280, 800, 1);
+    view.bounds = bounds;
+    view
+}
+
+fn shown(
+    document: &WorldDocument,
+    catalog: &PreviewCatalog,
+    resources: &ReadyResources,
+    view: &ViewSpec,
+    limits: PreviewLimits,
+) -> Result<PreparedPreview, tilewright_editor_preview::PreviewError> {
+    loader::prepare_view(
+        document.source(),
+        document.world(),
+        catalog,
+        resources,
+        view,
+        limits,
+    )
+}
+
+fn codes(prepared: &PreparedPreview) -> Vec<&'static str> {
+    prepared.diagnostics.iter().map(|d| d.code).collect()
+}
+
+#[test]
+fn a_library_of_ten_thousand_sprites_loads_and_draws_within_the_default_bounds() {
+    let limits = PreviewLimits::default();
+    let (_directory, root, _) = generated(10_000, 1024, 8);
+    let (document, catalog, resources) = opened(&root, limits);
+    assert_eq!(catalog.resource_count(), 10_000 + SAMPLE_ENTRIES as usize);
+    let prepared = shown(
+        &document,
+        &catalog,
+        &resources,
+        &catalog.default_view(document.world(), 1280, 800, 1),
+        limits,
+    )
+    .unwrap();
+    assert!(
+        !codes(&prepared).iter().any(|code| code.contains("art")),
+        "{:?}",
+        codes(&prepared)
+    );
+    let frame = prepared.reference_frame().unwrap();
+    assert!(frame.rgba8.chunks(4).any(|pixel| pixel[3] == 255));
+}
+
+#[test]
+fn the_largest_listing_loads_and_one_more_entry_is_refused_by_name() {
+    let limits = PreviewLimits::default();
+    let most = u32::try_from(limits.maximum_entries).unwrap() - SAMPLE_ENTRIES;
+    let (_directory, root, _) = generated(most, 0, 16);
+    let (_, catalog, _) = opened(&root, limits);
+    assert_eq!(catalog.resource_count(), limits.maximum_entries);
+    let (_directory, root, _) = generated(most + 1, 0, 16);
+    let document = WorldDocument::open_prototype(&root).unwrap();
+    let error = loader::load(document.source(), document.world(), limits)
+        .err()
+        .unwrap();
+    assert!(
+        error
+            .0
+            .starts_with("the catalog is over the editor's bounds (jsonc.array_limit")
+            && error
+                .0
+                .contains("at most 16384 resources, prototypes or other entries in one list"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_catalog_over_its_byte_bound_is_refused_by_name() {
+    let limits = PreviewLimits::default();
+    let (_directory, root, _) = generated(8, 0, 16);
+    let path = root.join("preview.jsonc");
+    let mut text = fs::read_to_string(&path).unwrap();
+    text.push_str(&" ".repeat(limits.maximum_catalog_bytes));
+    fs::write(&path, &text).unwrap();
+    let document = WorldDocument::open_prototype(&root).unwrap();
+    let error = loader::load(document.source(), document.world(), limits)
+        .err()
+        .unwrap();
+    assert_eq!(
+        error.0,
+        format!(
+            "preview.jsonc is {} bytes, over the editor's 8388608 byte catalog bound",
+            text.len()
+        )
+    );
+}
+
+#[test]
+fn a_compact_one_line_catalog_loads_like_a_pretty_one() {
+    let limits = PreviewLimits::default();
+    let (_directory, root, _) = generated(4_000, 0, 16);
+    let path = root.join("preview.jsonc");
+    let value: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let compact = serde_json::to_string(&value).unwrap();
+    assert!(compact.len() > 1 << 20, "{}", compact.len());
+    fs::write(&path, compact).unwrap();
+    let (_, catalog, _) = opened(&root, limits);
+    assert_eq!(catalog.resource_count(), 4_000 + SAMPLE_ENTRIES as usize);
+}
+
+/// Limits whose resident budget is `budget` bytes.
+fn budgeted(budget: usize) -> PreviewLimits {
+    PreviewLimits {
+        maximum_total_resource_bytes: budget,
+        ..PreviewLimits::default()
+    }
+}
+
+#[test]
+fn art_past_the_budget_is_read_as_views_draw_it_and_the_least_recently_used_goes() {
+    let limits = budgeted(512 << 10);
+    let (_directory, root, total) = generated(2_000, 1024, 8);
+    assert!(total > 1 << 20, "{total}");
+    let (document, catalog, resources) = opened(&root, limits);
+    // More art than the budget: nothing is read at load.
+    assert_eq!(resources.resident(), (0, 0, 0));
+    let left = view_of(&document, &catalog, [32, 0, 16, 32]);
+    let right = view_of(&document, &catalog, [48, 0, 16, 32]);
+    let first = shown(&document, &catalog, &resources, &left, limits).unwrap();
+    let (after_left, count_left, _) = resources.resident();
+    assert!(count_left > 0 && after_left <= 512 << 10, "{after_left}");
+    let frame = first.reference_frame().unwrap();
+    // The right half needs other art; the left half's goes, oldest first,
+    // until the art fits again.
+    let second = shown(&document, &catalog, &resources, &right, limits).unwrap();
+    let (after_right, _, _) = resources.resident();
+    assert!(after_right <= 512 << 10, "{after_right}");
+    assert!(!codes(&second).iter().any(|code| code.contains("art")));
+    // A view keeps drawing the art it was prepared with.
+    assert_eq!(first.reference_frame().unwrap(), frame);
+    // Revalidation rereads the art read so far, and only that: a change to
+    // art no view has drawn is noticed when a view first reads it.
+    fs::write(
+        root.join("preview-assets/library/lib_01999.atx1"),
+        b"changed",
+    )
+    .unwrap();
+    loader::revalidate(document.source(), &catalog, &resources, limits).unwrap();
+    // The object on the view's first tile draws lib_00002.
+    let corner = view_of(&document, &catalog, [32, 0, 1, 1]);
+    shown(&document, &catalog, &resources, &corner, limits).unwrap();
+    let path = root.join("preview-assets/library/lib_00002.atx1");
+    let mut bytes = fs::read(&path).unwrap();
+    *bytes.last_mut().unwrap() ^= 1;
+    fs::write(&path, bytes).unwrap();
+    assert!(loader::revalidate(document.source(), &catalog, &resources, limits).is_err());
+}
+
+#[test]
+fn a_view_whose_art_alone_passes_the_budget_is_refused_by_name() {
+    let limits = budgeted(64 << 10);
+    let (_directory, root, _) = generated(2_000, 1024, 8);
+    let (document, catalog, resources) = opened(&root, limits);
+    let view = catalog.default_view(document.world(), 1280, 800, 1);
+    let error = shown(&document, &catalog, &resources, &view, limits)
+        .err()
+        .unwrap();
+    assert!(
+        error.0.starts_with("the art this view draws needs ")
+            && error.0.ends_with(" KiB, over the 64 KiB resident budget"),
+        "{error}"
+    );
+}
+
+#[test]
+fn broken_art_draws_placeholder_art_with_a_warning_and_never_refuses_the_view() {
+    let limits = budgeted(256 << 10);
+    let (_directory, root, _) = generated(2_000, 1024, 8);
+    // lib_00002 is the first standing sprite, placed at the view's first
+    // object tile.
+    let path = root.join("preview-assets/library/lib_00002.atx1");
+    let original = fs::read(&path).unwrap();
+    let mut changed = original.clone();
+    *changed.last_mut().unwrap() ^= 1;
+    fs::write(&path, &changed).unwrap();
+    let (document, catalog, resources) = opened(&root, limits);
+    let view = view_of(&document, &catalog, [32, 0, 8, 8]);
+    let prepared = shown(&document, &catalog, &resources, &view, limits).unwrap();
+    let finding = prepared
+        .diagnostics
+        .iter()
+        .find(|d| d.code == "preview.broken-art")
+        .unwrap();
+    assert_eq!(
+        finding.message,
+        "1 art file the view draws cannot be used, so placeholder art draws 1 object: preview-assets/library/lib_00002.atx1 (its SHA-256 differs from the catalog's)."
+    );
+    assert_eq!(resources.resident().2, 1);
+    // Fixing the file is a change: the session must reopen.
+    fs::write(&path, &original).unwrap();
+    assert!(
+        loader::revalidate(document.source(), &catalog, &resources, limits)
+            .unwrap_err()
+            .0
+            .contains("lib_00002.atx1; reopen required")
+    );
 }
 
 fn milliseconds(start: Instant) -> f64 {
@@ -80,65 +298,54 @@ fn environment(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|value| !value.is_empty())
 }
 
-/// Limits wide enough for any library the benchmark generates, so it
-/// measures the loader's work rather than its refusals.
-fn unbounded() -> PreviewLimits {
-    PreviewLimits {
-        maximum_catalog_bytes: 64 * 1024 * 1024,
-        maximum_catalog_values: 4 * 1024 * 1024,
-        maximum_entries: 65_536,
-        maximum_total_resource_bytes: 4 * 1024 * 1024 * 1024,
-        ..PreviewLimits::default()
-    }
-}
-
-/// Times the catalog path on generated libraries and prints one line per
-/// size. ADR 0021 records its numbers.
+/// Times the catalog path on generated libraries under the default limits
+/// and prints one line per size. ADR 0021 records its numbers.
 ///
 /// - `TILEWRIGHT_BENCH_LIBRARY`: prototypes per library, comma separated
-///   (default `1024,4096,8192`);
+///   (default `1024,4096,10000`);
 /// - `TILEWRIGHT_BENCH_PLACED`: objects in the 32 × 32 view (default 1,024);
-/// - `TILEWRIGHT_BENCH_DEFAULT_LIMITS`: when set, loads under
-///   [`PreviewLimits::default`] instead of limits wide enough for any size.
+/// - `TILEWRIGHT_BENCH_OPEN`: when set, a world such a run kept, opened
+///   instead of generating one (its `resource_mb` prints as 0), so the
+///   memory is the editor's alone;
+/// - `TILEWRIGHT_BENCH_KEEP`: when set, a directory to write each library's
+///   world into and keep (`<dir>/library-<count>`), for timing other tools
+///   on it.
 ///
 /// Run one size alone for its own peak memory.
 #[test]
 #[ignore = "a benchmark: run it in release with --ignored (ADR 0021)"]
-#[allow(clippy::cast_precision_loss)]
+#[allow(clippy::cast_precision_loss, clippy::too_many_lines)]
 fn sprite_library_benchmark() {
     let counts: Vec<u32> = environment("TILEWRIGHT_BENCH_LIBRARY")
-        .unwrap_or_else(|| "1024,4096,8192".into())
+        .unwrap_or_else(|| "1024,4096,10000".into())
         .split(',')
         .map(|count| count.trim().parse().unwrap())
         .collect();
     let placed: u32 = environment("TILEWRIGHT_BENCH_PLACED").map_or(1024, |n| n.parse().unwrap());
-    let limits = if environment("TILEWRIGHT_BENCH_DEFAULT_LIMITS").is_some() {
-        PreviewLimits::default()
-    } else {
-        unbounded()
-    };
+    let limits = PreviewLimits::default();
     for count in counts {
-        let (_directory, root, library) = generated(count, placed);
-        let resource_bytes = library.resource_bytes();
-        drop(library);
-        let catalog_bytes = fs::metadata(root.join("preview.jsonc")).unwrap().len();
-        // The catalog text's parse alone, under the loader's own bounds:
-        // what a load that reads no resource file would still do.
+        let directory = tempfile::tempdir().unwrap();
+        let root = environment("TILEWRIGHT_BENCH_KEEP").map_or_else(
+            || directory.path().join("world"),
+            |keep| Path::new(&keep).join(format!("library-{count}")),
+        );
+        // An existing world (`TILEWRIGHT_BENCH_OPEN`) is only opened, so
+        // the process's memory is the editor's alone.
+        let (root, resource_bytes) = if let Some(open) = environment("TILEWRIGHT_BENCH_OPEN") {
+            (PathBuf::from(open), 0)
+        } else {
+            let library = sprite_library(count, placed);
+            write(&root, &library);
+            (root, library.resource_bytes())
+        };
         let text = fs::read_to_string(root.join("preview.jsonc")).unwrap();
+        let catalog_bytes = text.len();
         let parse = median(
             (0..3)
                 .map(|_| {
                     let start = Instant::now();
-                    tilewright_jsonc::Document::parse(
-                        text.clone(),
-                        &tilewright_jsonc::Limits {
-                            max_input_bytes: limits.maximum_catalog_bytes,
-                            max_values: limits.maximum_catalog_values,
-                            max_array_items: limits.maximum_entries,
-                            ..tilewright_jsonc::Limits::default()
-                        },
-                    )
-                    .unwrap();
+                    tilewright_jsonc::Document::parse(text.clone(), &catalog_parse_limits(limits))
+                        .unwrap();
                     milliseconds(start)
                 })
                 .collect(),
@@ -147,22 +354,27 @@ fn sprite_library_benchmark() {
         let start = Instant::now();
         let document = WorldDocument::open_prototype(&root).unwrap();
         let open = milliseconds(start);
-        let (before, _) = resident_megabytes().unwrap_or_default();
         let mut loaded = None;
+        let mut first_view = Vec::new();
         let load = median(
             (0..3)
                 .map(|_| {
                     loaded = None;
                     let start = Instant::now();
-                    loaded = Some(
-                        loader::load(document.source(), document.world(), limits).expect("catalog"),
-                    );
-                    milliseconds(start)
+                    let (catalog, resources) =
+                        loader::load(document.source(), document.world(), limits).expect("catalog");
+                    let elapsed = milliseconds(start);
+                    let view = catalog.default_view(document.world(), 1280, 800, 1);
+                    let start = Instant::now();
+                    shown(&document, &catalog, &resources, &view, limits).expect("view");
+                    first_view.push(milliseconds(start));
+                    loaded = Some((catalog, resources));
+                    elapsed
                 })
                 .collect(),
         );
+        let first_view = median(first_view);
         let (catalog, resources) = loaded.unwrap();
-        let (after, _) = resident_megabytes().unwrap_or_default();
         let view = catalog.default_view(document.world(), 1280, 800, 1);
         assert_eq!(view.bounds, VIEW);
         let mut quads = 0;
@@ -170,8 +382,7 @@ fn sprite_library_benchmark() {
             (0..9)
                 .map(|_| {
                     let start = Instant::now();
-                    let prepared = prepare(document.world(), &catalog, &resources, &view, limits)
-                        .expect("prepare");
+                    let prepared = shown(&document, &catalog, &resources, &view, limits).unwrap();
                     let elapsed = milliseconds(start);
                     quads = prepared.scene.quads().len();
                     elapsed
@@ -187,11 +398,45 @@ fn sprite_library_benchmark() {
                 })
                 .collect(),
         );
-        let (_, peak) = resident_megabytes().unwrap_or_default();
+        let (art, art_files, broken) = resources.resident();
+        let (rss, peak) = resident_megabytes().unwrap_or_default();
         println!(
-            "prototypes={count} resource_mb={:.1} catalog_kb={:.0} open_ms={open:.1} catalog_parse_ms={parse:.1} catalog_load_ms={load:.1} scene_build_ms={scene:.2} revalidate_ms={revalidate:.1} quads={quads} rss_before_load_mb={before} rss_after_load_mb={after} peak_rss_mb={peak}",
+            "prototypes={count} resource_mb={:.1} catalog_kb={:.0} open_ms={open:.1} catalog_parse_ms={parse:.1} catalog_load_ms={load:.1} first_view_ms={first_view:.1} view_ms={scene:.2} revalidate_ms={revalidate:.1} quads={quads} resident_mb={:.1} resident_files={art_files} broken={broken} rss_mb={rss} peak_rss_mb={peak}",
             resource_bytes as f64 / (1024.0 * 1024.0),
             catalog_bytes as f64 / 1024.0,
+            art as f64 / (1024.0 * 1024.0),
         );
     }
+}
+
+#[test]
+fn palette_thumbnails_are_read_as_their_rows_are_shown() {
+    let limits = budgeted(256 << 10);
+    let (_directory, root, _) = generated(2_000, 0, 8);
+    let (document, catalog, resources) = opened(&root, limits);
+    // Mapped, so a row keeps its thumbnail height, but not yet read.
+    assert!(resources.prototype_has_art(&catalog, "lib_01234"));
+    assert_eq!(resources.prototype_texture(&catalog, "lib_01234"), None);
+    loader::ensure_prototypes(
+        document.source(),
+        &catalog,
+        &resources,
+        ["lib_01234", "lib_01235", "unmapped"],
+        limits,
+    );
+    let texture = resources.prototype_texture(&catalog, "lib_01234").unwrap();
+    assert!(resources.prototype_texture(&catalog, "lib_01235").is_some());
+    assert_eq!(resources.resident().1, 2);
+    assert_eq!((texture.width, texture.height), (8, 8));
+    // Broken art has no thumbnail, and its row the text height.
+    fs::write(root.join("preview-assets/library/lib_01236.atx1"), b"ATX1").unwrap();
+    loader::ensure_prototypes(
+        document.source(),
+        &catalog,
+        &resources,
+        ["lib_01236"],
+        limits,
+    );
+    assert_eq!(resources.prototype_texture(&catalog, "lib_01236"), None);
+    assert!(!resources.prototype_has_art(&catalog, "lib_01236"));
 }

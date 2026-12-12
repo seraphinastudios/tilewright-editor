@@ -232,9 +232,10 @@ fn undrawable_message(grant: HeightGrant, difference: u32, limit: &BendLimit) ->
 }
 
 /// A preview diagnostic's lint severity: placeholder art draws, but the
-/// catalog is probably missing entries (ADR 0021); the others are notes.
+/// catalog is probably missing entries or art (ADR 0021); the others are
+/// notes.
 fn preview_severity(code: &str) -> Severity {
-    if code == "preview.placeholder-art" {
+    if matches!(code, "preview.placeholder-art" | "preview.broken-art") {
         Severity::Warning
     } else {
         Severity::Info
@@ -276,7 +277,8 @@ pub fn findings(observed: &Observed) -> Vec<Finding> {
             let view = || Map::new().text("plane", plane).with("layer", layer);
             // The view the desktop editor opens, prepared as it prepares it.
             let spec = catalog.default_view(world, 1280, 800, 1);
-            match tilewright_editor_preview::prepare(
+            match tilewright_editor_preview::loader::prepare_view(
+                observed.document.source(),
                 world,
                 catalog,
                 resources,

@@ -198,7 +198,10 @@ fn catalog_and_resource_edits_invalidate_without_world_revision_change() {
     )
     .unwrap();
     assert!(loader::revalidate(&root, &catalog, &cache, limits).is_err());
-    assert!(loader::load(&root, &world, limits).is_err());
+    // Art that does not match its entry no longer refuses the catalog: it
+    // is broken, and drawn with placeholder art (ADR 0021).
+    let (_, cache) = loader::load(&root, &world, limits).unwrap();
+    assert_eq!(cache.resident().2, 1);
 }
 
 #[test]
@@ -211,7 +214,7 @@ fn catalog_rejects_unknown_duplicate_capabilities_paths_and_bad_resources() {
             0 => c["extra"] = json!(true),
             1 => c["resources"][0]["path"] = json!("preview-assets/../grass.atx1"),
             2 => c["resources"][0]["license"] = json!("GPL-2.0"),
-            3 => c["resources"][0]["width"] = json!(1),
+            3 => c["resources"][0]["width"] = json!(0),
             4 => c["resources"][0]["sha256"] = json!("A".repeat(64)),
             5 => c["prototypes"][1] = c["prototypes"][0].clone(),
             6 => c["editing"]["movable_uids"] = json!(["marker_1", "marker_1"]),
@@ -238,8 +241,10 @@ fn catalog_rejects_unknown_duplicate_capabilities_paths_and_bad_resources() {
         ..limits
     };
     assert!(loader::load(&root, &world, tight).is_err());
+    // A truncated file is broken art, not a refused catalog (ADR 0021).
     fs::write(dir.path().join("preview-assets/grass.atx1"), b"ATX1").unwrap();
-    assert!(loader::load(&root, &world, limits).is_err());
+    let (_, cache) = loader::load(&root, &world, limits).unwrap();
+    assert_eq!(cache.resident().2, 1);
 }
 
 #[test]
@@ -292,7 +297,9 @@ fn retained_root_refuses_resource_symlink() {
     let p = dir.path().join("preview-assets/grass.atx1");
     fs::remove_file(&p).unwrap();
     std::os::unix::fs::symlink("marker.atx1", p).unwrap();
-    assert!(loader::load(&root, &world, PreviewLimits::default()).is_err());
+    // The link is not followed: the art is broken, not read through it.
+    let (_, cache) = loader::load(&root, &world, PreviewLimits::default()).unwrap();
+    assert_eq!(cache.resident().2, 1);
 }
 
 #[test]
