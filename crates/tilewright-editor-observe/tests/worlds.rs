@@ -443,8 +443,8 @@ fn lint_reports_portal_anchor_zone_and_catalog_findings() {
     assert_eq!(lint["findings"][3]["location"]["grid"], "floor");
     assert_eq!(lint["findings"][6]["location"]["zone"], "spare");
 
-    // An object the catalog cannot draw stops the view from being
-    // prepared: an error, so lint exits 1.
+    // An object whose prototype the catalog does not map draws with
+    // placeholder art: a warning naming the prototype, and lint exits 0.
     store_json(
         &root,
         "defs/proto/orphan.jsonc",
@@ -455,6 +455,35 @@ fn lint_reports_portal_anchor_zone_and_catalog_findings() {
             .as_array_mut()
             .unwrap()
             .push(json!({"uid": "orphan_1", "at": [2, 2], "proto": "orphan", "layer": "item"}));
+    });
+    let (lint, _) = json_of("lint", &root, &[], 0);
+    let placeholder = lint["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|finding| finding["code"] == "preview.placeholder-art")
+        .unwrap();
+    assert_eq!(placeholder["severity"], "warning");
+    assert_eq!(
+        placeholder["location"],
+        json!({"plane": "main", "layer": 0})
+    );
+    assert_eq!(
+        placeholder["message"],
+        "The catalog maps no art for 1 prototype in the view, so placeholder art draws 1 object: orphan."
+    );
+    assert_eq!(lint["counts"]["error"], 0);
+
+    // An object with no render layer stops the view from being prepared:
+    // an error, so lint exits 1.
+    edit(&root, MAIN_CHUNK, |chunk| {
+        let objects = chunk["objects"].as_array_mut().unwrap();
+        objects
+            .last_mut()
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .remove("layer");
     });
     let (lint, _) = json_of("lint", &root, &[], cli::EXIT_FINDINGS);
     assert_eq!(lint["findings"][0]["code"], "preview.unprepared");

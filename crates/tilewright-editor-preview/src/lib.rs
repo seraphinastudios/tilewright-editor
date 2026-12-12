@@ -47,6 +47,7 @@ mod bend;
 mod catalog;
 pub mod loader;
 pub mod mark;
+mod placeholder;
 mod prepare;
 mod transition;
 pub use bend::{BendLimit, LARGEST_ZOOM, bend_limit};
@@ -60,6 +61,9 @@ pub use catalog::{
     StampMember, ZoneGrant,
 };
 pub use loader::ReadyResources;
+pub use placeholder::{
+    MAXIMUM_LISTED_UNMAPPED, PLACEHOLDER_GROUND_RESOURCE, PLACEHOLDER_STANDING_RESOURCE,
+};
 pub use prepare::prepare;
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, fmt};

@@ -167,6 +167,179 @@ pub fn large_world_catalog(catalog: &str, bounds: [i64; 4]) -> String {
     })
 }
 
+/// The sizes and anchors of a generated sprite library's resources, in
+/// turn: flat ground art and standing art from 64 × 64 to 128 × 256, about
+/// 39 KiB a resource on average.
+const SPRITE_LIBRARY_SIZES: [(u32, u32, &str); 8] = [
+    (64, 32, "ground"),
+    (64, 32, "ground"),
+    (64, 64, "standing"),
+    (64, 64, "standing"),
+    (64, 96, "standing"),
+    (96, 128, "standing"),
+    (128, 128, "standing"),
+    (128, 256, "standing"),
+];
+
+/// A generated sprite library for a copy of
+/// `fixture_world("prototype-neutral")`: `count` prototypes `lib_00000`,
+/// `lib_00001`, ..., each with its own generated MIT ATX1 resource of a
+/// size from 64 × 32 to 128 × 256 (in turn, see the sizes above), and one
+/// chunk `[1, 0]` of plane `main`, layer 0, floored with the sample's
+/// `grass` and holding `placed` (at most 1,024) objects of the library's
+/// standing prototypes, in turn, on distinct tiles. Deterministic. Pure:
+/// the caller copies the sample, writes every `files` entry under it and
+/// the catalog [`SpriteLibrary::catalog`] gives.
+///
+/// # Panics
+/// When `placed` is over 1,024, or `count` is under 8 while `placed` is
+/// nonzero.
+#[must_use]
+pub fn sprite_library(count: u32, placed: u32) -> SpriteLibrary {
+    assert!(placed <= 1024, "at most one object per tile");
+    assert!(placed == 0 || count >= 8, "no standing prototype to place");
+    let mut files = Vec::new();
+    let mut resources = Vec::new();
+    let mut prototypes = Vec::new();
+    let mut standing = Vec::new();
+    for n in 0..count {
+        let id = format!("lib_{n:05}");
+        let (width, height, anchor) = SPRITE_LIBRARY_SIZES[n as usize % SPRITE_LIBRARY_SIZES.len()];
+        let path = format!("preview-assets/library/{id}.atx1");
+        let bytes = library_image(n, width, height);
+        let mut digest = String::with_capacity(64);
+        for byte in <sha2::Sha256 as sha2::Digest>::digest(&bytes) {
+            write!(digest, "{byte:02x}").unwrap();
+        }
+        resources.push(serde_json::json!({
+            "id": id,
+            "path": path,
+            "sha256": digest,
+            "width": width,
+            "height": height,
+            "license": "MIT",
+            "author": "Seraphina Studios",
+            "notice": "Copyright 2026 Seraphina Studios; generated test sprite, MIT.",
+        }));
+        prototypes.push(serde_json::json!({"proto": id, "resource": id, "anchor": anchor}));
+        if anchor == "standing" {
+            standing.push(id.clone());
+        }
+        files.push((path, bytes));
+        files.push((
+            format!("defs/proto/{id}.jsonc"),
+            serde_json::to_vec(&serde_json::json!({
+                "format": "tilewright.def/1",
+                "type": "proto",
+                "id": id,
+                "fields": {},
+            }))
+            .unwrap(),
+        ));
+    }
+    if placed > 0 {
+        let objects: Vec<serde_json::Value> = (0..placed)
+            .map(|n| {
+                // 37 is odd, so n -> 37n is one-to-one modulo 1,024.
+                let tile = (n * 37) % 1024;
+                serde_json::json!({
+                    "uid": format!("lib_o_{n}"),
+                    "at": [tile % 32, tile / 32],
+                    "proto": standing[n as usize % standing.len()],
+                    "layer": "item",
+                })
+            })
+            .collect();
+        let rows: Vec<String> = (0..32).map(|_| "g".repeat(32)).collect();
+        let chunk = serde_json::json!({
+            "format": "tilewright.chunk/1",
+            "plane": "main",
+            "layer": 0,
+            "chunk": [1, 0],
+            "terrain": {"floor": {"palette": {"g": "grass"}, "rows": rows}},
+            "objects": objects,
+        });
+        files.push((
+            "planes/main/layers/0/1_0.jsonc".into(),
+            serde_json::to_vec(&chunk).unwrap(),
+        ));
+    }
+    SpriteLibrary {
+        files,
+        resources,
+        prototypes,
+    }
+}
+
+/// See [`sprite_library`].
+pub struct SpriteLibrary {
+    /// `(path, bytes)` of every file to write under the world's root.
+    pub files: Vec<(String, Vec<u8>)>,
+    resources: Vec<serde_json::Value>,
+    prototypes: Vec<serde_json::Value>,
+}
+impl SpriteLibrary {
+    /// The sample's editor catalog text `catalog` with the library's
+    /// resources and prototypes added after its own, and its view set to
+    /// `bounds`. Pure.
+    ///
+    /// # Panics
+    /// When `catalog` is not JSON.
+    #[must_use]
+    pub fn catalog(&self, catalog: &str, bounds: [i64; 4]) -> String {
+        edited(catalog, |catalog| {
+            catalog["view"]["bounds"] = bounds.into();
+            catalog["resources"]
+                .as_array_mut()
+                .unwrap()
+                .extend(self.resources.iter().cloned());
+            catalog["prototypes"]
+                .as_array_mut()
+                .unwrap()
+                .extend(self.prototypes.iter().cloned());
+        })
+    }
+    /// The bytes of the library's resource files.
+    #[must_use]
+    pub fn resource_bytes(&self) -> u64 {
+        self.files
+            .iter()
+            .filter(|(path, _)| path.starts_with("preview-assets/"))
+            .map(|(_, bytes)| bytes.len() as u64)
+            .sum()
+    }
+}
+
+/// Generated art for library sprite `n`: a rounded block of one colour
+/// with a darker rim, transparent outside, so every sprite differs.
+fn library_image(n: u32, width: u32, height: u32) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(12 + 4 * (width * height) as usize);
+    bytes.extend_from_slice(b"ATX1");
+    bytes.extend(width.to_le_bytes());
+    bytes.extend(height.to_le_bytes());
+    #[allow(clippy::cast_possible_truncation)]
+    let colour = [
+        (n.wrapping_mul(97) % 200 + 40) as u8,
+        (n.wrapping_mul(57) % 200 + 40) as u8,
+        (n.wrapping_mul(31) % 200 + 40) as u8,
+    ];
+    let inset = 4;
+    for y in 0..height {
+        for x in 0..width {
+            let edge = x.min(width - 1 - x).min(y).min(height - 1 - y);
+            let pixel = if edge < inset / 2 {
+                [0, 0, 0, 0]
+            } else if edge < inset {
+                [colour[0] / 2, colour[1] / 2, colour[2] / 2, 255]
+            } else {
+                [colour[0], colour[1], colour[2], 255]
+            };
+            bytes.extend_from_slice(&pixel);
+        }
+    }
+    bytes
+}
+
 fn edited(catalog: &str, change: impl FnOnce(&mut serde_json::Value)) -> String {
     let mut catalog: serde_json::Value = serde_json::from_str(catalog).unwrap();
     change(&mut catalog);

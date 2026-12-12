@@ -37,19 +37,45 @@ impl ResourceProvider for MemoryResources {
         &self,
         request: ResourceRequest,
     ) -> Result<ResourceBlob, tilewright_render_resources::Error> {
-        request.validate()?;
-        let (texture, bytes) = self
+        serve(self.0.get(&request.id.0), request)
+    }
+}
+
+/// What one prepared preview serves: the art it adds itself (the cell
+/// reference art and any placeholder art), then the loaded catalog's,
+/// shared with the [`ReadyResources`] rather than copied, so preparing a
+/// view costs nothing per catalog resource.
+pub(crate) struct PreparedResources {
+    pub(crate) own: MemoryResources,
+    pub(crate) catalog: Arc<MemoryResources>,
+}
+impl ResourceProvider for PreparedResources {
+    fn load(
+        &self,
+        request: ResourceRequest,
+    ) -> Result<ResourceBlob, tilewright_render_resources::Error> {
+        let entry = self
+            .own
             .0
             .get(&request.id.0)
-            .ok_or(tilewright_render_resources::Error::NotFound)?;
-        if texture.revision != request.revision || texture.digest != request.digest {
-            return Err(tilewright_render_resources::Error::DigestMismatch);
-        }
-        if bytes.len() > request.maximum_bytes {
-            return Err(tilewright_render_resources::Error::LimitExceeded);
-        }
-        ResourceBlob::for_request(request, bytes.clone())
+            .or_else(|| self.catalog.0.get(&request.id.0));
+        serve(entry, request)
     }
+}
+
+fn serve(
+    entry: Option<&(TextureRef, Vec<u8>)>,
+    request: ResourceRequest,
+) -> Result<ResourceBlob, tilewright_render_resources::Error> {
+    request.validate()?;
+    let (texture, bytes) = entry.ok_or(tilewright_render_resources::Error::NotFound)?;
+    if texture.revision != request.revision || texture.digest != request.digest {
+        return Err(tilewright_render_resources::Error::DigestMismatch);
+    }
+    if bytes.len() > request.maximum_bytes {
+        return Err(tilewright_render_resources::Error::LimitExceeded);
+    }
+    ResourceBlob::for_request(request, bytes.clone())
 }
 
 fn read(root: &SourceRoot, path: &str, maximum: usize) -> Result<Vec<u8>, PreviewError> {

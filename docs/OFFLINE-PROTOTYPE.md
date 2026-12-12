@@ -2828,6 +2828,37 @@ works in a view-only window too: copying prepares nothing. The scripted
 demonstration
 does not pan, so its frames do not change.
 
+## Placeholder art
+
+A prototype in the view that the catalog does not map no longer stops the
+view from being prepared
+([ADR 0021](../decisions/0021-sprite-display.md)). The preview draws it
+with placeholder art the editor generates (MIT, nobody's art): a grey
+checker with a dark rim. Terrain gets the tile's own shape, a diamond in
+isometric and a square top-down; a placed object gets an upright card
+half a tile wide and a tile tall, anchored as standing art is, at the
+bottom centre of its tile. It is drawn, sorted and picked by the shared
+renderer like any other art, so selecting, moving, field edits and
+deletion work on it as on mapped objects; only the per-prototype grants
+(`editing.objects`, terrain values, stamps, road styles) still need a
+mapped prototype, as before.
+
+Each prepared view with placeholder art gives one finding,
+`preview.placeholder-art`: how many objects and terrain tiles it drew,
+how many distinct prototypes they use, and the first 8 of those
+prototypes in byte order, then "and N more". For example: "The catalog
+maps no art for 2 prototypes in the view, so placeholder art draws 1
+object and 2 terrain tiles: grass, marker." The desktop prints it with
+the other diagnostics; `render` (CLI and MCP) lists it in the report's
+`diagnostics`; `lint` reports it as a warning for the view the desktop
+opens ([docs/CLI.md](CLI.md#lint-findings)). A catalog with no prototypes at all
+still loads and draws everything with placeholder art.
+
+A mapped terrain prototype whose resource is not anchored `ground`, an
+object with no render layer and an object without a uid still refuse the
+view, with their own messages: those are mistakes in the catalog or the
+world, not missing art.
+
 ## Project art
 
 The preview draws the resources its `preview.jsonc` catalog lists: raw

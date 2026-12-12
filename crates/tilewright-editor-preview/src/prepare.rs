@@ -3,7 +3,9 @@
 
 use crate::{
     PreparedPreview, PreviewCatalog, PreviewDiagnostic, PreviewError, PreviewLimits,
-    ReadyResources, SelectionKey, ViewSpec, failure, hash, loader::MemoryResources,
+    ReadyResources, SelectionKey, ViewSpec, failure, hash,
+    loader::{MemoryResources, PreparedResources},
+    placeholder::Placeholders,
     validate_bounds,
 };
 use std::{collections::BTreeMap, sync::Arc};
@@ -48,10 +50,20 @@ pub(crate) fn texture(
     proto: &str,
     ground: bool,
 ) -> Result<(TextureRef, Anchor), PreviewError> {
-    let (name, anchor) = catalog
-        .prototypes
-        .get(proto)
-        .ok_or_else(|| failure(format!("unmapped rendered prototype: {proto}")))?;
+    mapped(catalog, cache, proto, ground)?
+        .ok_or_else(|| failure(format!("unmapped rendered prototype: {proto}")))
+}
+/// The ready art of `proto` under `catalog`, `None` when the catalog does
+/// not map it.
+fn mapped(
+    catalog: &PreviewCatalog,
+    cache: &ReadyResources,
+    proto: &str,
+    ground: bool,
+) -> Result<Option<(TextureRef, Anchor)>, PreviewError> {
+    let Some((name, anchor)) = catalog.prototypes.get(proto) else {
+        return Ok(None);
+    };
     if ground && *anchor != Anchor::Ground {
         return Err(failure(format!(
             "terrain prototype {proto} requires ground anchor"
@@ -62,7 +74,7 @@ pub(crate) fn texture(
         .get(name)
         .copied()
         .ok_or_else(|| failure("missing ready resource"))?;
-    Ok((texture, *anchor))
+    Ok(Some((texture, *anchor)))
 }
 /// Where each cell of the cell scene falls in the World scene's draw order,
 /// as the shared renderer orders it. The World's terrain objects, then the
@@ -254,8 +266,9 @@ pub fn prepare(
     };
     let heights = adapter.heights()?;
     let mut objects = BTreeMap::new();
-    adapter.terrain(&mut objects)?;
-    let inventory = adapter.objects(&mut objects)?;
+    let mut placeholders = Placeholders::new(view.camera.projection, limits.maximum_resource_bytes);
+    adapter.terrain(&mut objects, &mut placeholders)?;
+    let inventory = adapter.objects(&mut objects, &mut placeholders)?;
     let (objects, picks) = identified(objects)?;
     let terrain = terrain_prefix(&objects, &picks)?;
     let world_view_objects = objects.clone();
@@ -271,7 +284,8 @@ pub fn prepare(
     };
     let scene = tilewright_render_world::compile(&world_view, limits.scene)
         .map_err(|e| failure(e.to_string()))?;
-    let (cells, memory) = adapter.reference()?;
+    let (cells, mut memory) = adapter.reference()?;
+    placeholders.serve_from(&mut memory);
     let (objects, cell_picks) = identified(cells)?;
     let cell_view = WorldView {
         objects,
@@ -280,6 +294,7 @@ pub fn prepare(
     let cell_scene = tilewright_render_world::compile(&cell_view, limits.scene)
         .map_err(|e| failure(e.to_string()))?;
     let mut diagnostics=vec![PreviewDiagnostic{code:"preview.effects-neutral",message:"Preview v1 uses neutral effects and one-tile footprints; profile fields are retained without inferred rendering behavior.".into()}];
+    diagnostics.extend(placeholders.finding());
     if inventory > 0 {
         diagnostics.push(PreviewDiagnostic {
             code: "preview.inventory-retained",
@@ -298,7 +313,10 @@ pub fn prepare(
             cell_view,
             limits: limits.scene,
         },
-        resources: Arc::new(memory),
+        resources: Arc::new(PreparedResources {
+            own: memory,
+            catalog: cache.provider.clone(),
+        }),
         picks,
         cell_picks,
         source_revision: world.source_digest(),
@@ -382,13 +400,29 @@ impl Adapter<'_> {
             heights,
         })
     }
-    fn objects(&self, objects: &mut SceneObjects) -> Result<usize, PreviewError> {
+    /// The art of `proto`, or placeholder art when the catalog does not
+    /// map it.
+    fn art(
+        &self,
+        proto: &str,
+        ground: bool,
+        placeholders: &mut Placeholders,
+    ) -> Result<(TextureRef, Anchor), PreviewError> {
+        match mapped(self.catalog, self.cache, proto, ground)? {
+            Some(art) => Ok(art),
+            None => placeholders.stand_in(proto, ground),
+        }
+    }
+    fn objects(
+        &self,
+        objects: &mut SceneObjects,
+        placeholders: &mut Placeholders,
+    ) -> Result<usize, PreviewError> {
         let Self {
             world,
-            catalog,
-            cache,
             view,
             limits,
+            ..
         } = *self;
         let plane = &world.planes()[&view.plane];
         let mut scanned = 0usize;
@@ -433,7 +467,7 @@ impl Adapter<'_> {
                 let layer = object.layer.as_deref().ok_or_else(|| {
                     failure(format!("object {uid} missing render-layer assignment"))
                 })?;
-                let (texture, anchor) = texture(catalog, cache, &object.proto, false)?;
+                let (texture, anchor) = self.art(&object.proto, false, placeholders)?;
                 let mut rendered =
                     WorldObject::new(SemanticId(1), [x, y], rank(world, layer)?, anchor, texture);
                 rendered.sub_layer = object.sub_layer;
@@ -446,13 +480,16 @@ impl Adapter<'_> {
         }
         Ok(inventory)
     }
-    fn terrain(&self, objects: &mut SceneObjects) -> Result<(), PreviewError> {
+    fn terrain(
+        &self,
+        objects: &mut SceneObjects,
+        placeholders: &mut Placeholders,
+    ) -> Result<(), PreviewError> {
         let Self {
             world,
-            catalog,
-            cache,
             view,
             limits,
+            ..
         } = *self;
         let profile = world.profile();
         let plane = world
@@ -491,7 +528,7 @@ impl Adapter<'_> {
                                     .and_then(|g| g.value(index)),
                             };
                             if let Some(proto) = proto {
-                                let (texture, anchor) = texture(catalog, cache, proto, true)?;
+                                let (texture, anchor) = self.art(proto, true, placeholders)?;
                                 let rendered = WorldObject::new(
                                     SemanticId(1),
                                     [x, y],
@@ -522,14 +559,13 @@ impl Adapter<'_> {
     fn reference(&self) -> Result<(SceneObjects, MemoryResources), PreviewError> {
         let Self {
             world,
-            cache,
             view,
             limits,
             ..
         } = *self;
         let profile = world.profile();
         let mut cells = BTreeMap::new();
-        let mut memory = cache.provider.0.clone();
+        let mut memory = BTreeMap::new();
         if let Some(grid) = &view.grid {
             if !profile.ground_layers.contains(grid) {
                 return Err(failure("unknown cell-picking grid"));

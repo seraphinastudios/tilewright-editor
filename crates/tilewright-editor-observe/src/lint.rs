@@ -231,6 +231,16 @@ fn undrawable_message(grant: HeightGrant, difference: u32, limit: &BendLimit) ->
     )
 }
 
+/// A preview diagnostic's lint severity: placeholder art draws, but the
+/// catalog is probably missing entries (ADR 0021); the others are notes.
+fn preview_severity(code: &str) -> Severity {
+    if code == "preview.placeholder-art" {
+        Severity::Warning
+    } else {
+        Severity::Info
+    }
+}
+
 /// Every finding about `observed`, in a fixed order: the catalog, the
 /// prepared view, portals in World order, then anchors and zones by plane
 /// and id.
@@ -277,7 +287,7 @@ pub fn findings(observed: &Observed) -> Vec<Finding> {
                     for diagnostic in prepared.diagnostics {
                         found.push(Finding {
                             code: diagnostic.code,
-                            severity: Severity::Info,
+                            severity: preview_severity(diagnostic.code),
                             location: view(),
                             message: diagnostic.message,
                             detail: None,
