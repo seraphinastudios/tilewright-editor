@@ -392,6 +392,10 @@ fn ensure(
 /// names until `incoming` more bytes fit the budget. Whether they fit; when
 /// they cannot fit even with all that art gone, nothing is unloaded.
 fn make_room(loaded: &mut Loaded, keep: &BTreeSet<u64>, incoming: u64, budget: u64) -> bool {
+    // Most loads fit as they are: no scan of the loaded art.
+    if loaded.bytes + incoming <= budget {
+        return true;
+    }
     let evictable: u64 = loaded
         .art
         .iter()
@@ -545,8 +549,8 @@ pub fn check_art(cache: &ReadyResources, root: &SourceRoot) -> Vec<BrokenArt> {
 }
 
 /// Recheck capability text and the art read so far before pending,
-/// publication or picking: the art loaded now, which holds the current
-/// view's (each must still match its catalog entry), and the broken art
+/// publication or picking: the art loaded now, normally including the
+/// current view's (each must still match its catalog entry), and the broken art
 /// (each must read as it did). A mismatch is actionable: explicitly reopen
 /// before using the new capabilities. Art unloaded earlier is not checked:
 /// if it changed on disk, it is broken art when it is next shown.

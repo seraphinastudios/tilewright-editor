@@ -96,11 +96,13 @@ mod transition_view;
 type UiRows = Vec<(String, Option<Control>, bool, bool)>;
 
 /// The rows `[from, from + shown)` whose thumbnails a frame loads, of
-/// `rows` rows scrolled to `scroll` in a panel `height` high: as many as
-/// fit at the smallest row height, from the scroll as the rows will clamp
-/// it, never past the last rows that fill the panel, which these include.
+/// `rows` rows scrolled to `scroll` in a panel `height` high: one more than
+/// fit at the smallest row height (text, palette or zone rows), from the
+/// scroll as the rows will clamp it, never past the last rows that fill the
+/// panel, which these include.
 fn thumbnail_window(scroll: usize, rows: usize, height: u32) -> (usize, usize) {
-    let shown = usize::try_from(height / (TEXT_ROW_HEIGHT + ROW_GAP) + 1).unwrap_or(usize::MAX);
+    let smallest = TEXT_ROW_HEIGHT.min(PALETTE_ROW_HEIGHT).min(ZONE_ROW_HEIGHT);
+    let shown = usize::try_from(height / (smallest + ROW_GAP) + 1).unwrap_or(usize::MAX);
     (scroll.min(rows.saturating_sub(shown)), shown)
 }
 

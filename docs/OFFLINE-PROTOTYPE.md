@@ -2904,8 +2904,10 @@ path, license, digest and size. Its art is read later, as it is needed
 - The check before every edit, pick and publication rereads the art
   loaded now (normally including the current view's) and the broken art,
   not the whole library. If loaded art changed on disk, or a broken file
-  changed (fixed or not), the edit is refused with "preview resource
-  changed: ...; reopen required".
+  now reads differently, the edit is refused with "preview resource
+  changed: ...; reopen required". (A file that is missing, a link, over
+  its limit or unreadable records nothing read, so a change among those
+  is not noticed.)
 
 On the machine ADR 0021 names, a
 10,000-sprite library (381 MB of art) opens in about 55 ms, loads its

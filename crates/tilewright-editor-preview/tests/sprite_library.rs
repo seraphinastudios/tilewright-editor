@@ -642,48 +642,52 @@ fn a_changed_unloaded_thumbnail_is_broken_and_later_rows_still_load() {
 
 #[test]
 fn a_row_too_big_for_the_room_left_unloads_nothing() {
-    // The view reserves 16 KiB (lib_00002, 64 x 64) and the sample's
-    // grass, 4 KiB; two 64 x 32 ground rows take 8 KiB each. lib_00007,
-    // 128 x 256 (128 KiB), cannot fit the 64 KiB budget beside the view's
-    // art even with every row unloaded.
+    // The view reserves 20 KiB: lib_00002 (64 x 64, 16 KiB) and the
+    // sample's grass (4 KiB). Two 64 x 32 ground rows take 8 KiB each.
+    // lib_00005 (96 x 128, 48 KiB) fits the 64 KiB budget on its own, but
+    // not beside the view's art, even with every row unloaded.
     let limits = budgeted(64 << 10);
     let (_directory, root, _) = generated(2_000, 1024, 1);
     let (document, catalog, resources) = opened(&root, limits);
     let view = view_of(&document, &catalog, [32, 0, 1, 1]);
     shown(&document, &catalog, &resources, &view, limits).unwrap();
-    loader::ensure_prototypes(
-        document.source(),
-        &catalog,
-        &resources,
-        ["lib_00008", "lib_00009"],
-        limits,
-    );
+    let ensure = |protos: &[&str]| {
+        loader::ensure_prototypes(
+            document.source(),
+            &catalog,
+            &resources,
+            protos.iter().copied(),
+            limits,
+        );
+    };
+    ensure(&["lib_00008", "lib_00009"]);
     let before = resources.loaded();
-    loader::ensure_prototypes(
-        document.source(),
-        &catalog,
-        &resources,
-        ["lib_00007"],
-        limits,
-    );
+    ensure(&["lib_00005"]);
     assert_eq!(resources.loaded(), before);
-    assert!(resources.prototype_texture(&catalog, "lib_00007").is_none());
+    assert!(resources.prototype_texture(&catalog, "lib_00005").is_none());
     for proto in ["lib_00008", "lib_00009", "lib_00002"] {
         assert!(
             resources.prototype_texture(&catalog, proto).is_some(),
             "{proto}"
         );
     }
-    // A row that fits once rows are unloaded still unloads them: lib_00006,
-    // 64 KiB and 12 bytes, never fits; lib_00003 (16 KiB) does.
-    loader::ensure_prototypes(
-        document.source(),
-        &catalog,
-        &resources,
-        ["lib_00003"],
-        limits,
-    );
-    assert!(resources.prototype_texture(&catalog, "lib_00003").is_some());
+    // A row that fits once rows are unloaded does unload them: with
+    // lib_00003 (16 KiB) loaded too, lib_00004 (64 x 96, 24 KiB) fits only
+    // once lib_00008 and lib_00009, used least recently, are gone.
+    ensure(&["lib_00003"]);
+    ensure(&["lib_00004"]);
+    for proto in ["lib_00004", "lib_00003", "lib_00002"] {
+        assert!(
+            resources.prototype_texture(&catalog, proto).is_some(),
+            "{proto}"
+        );
+    }
+    for proto in ["lib_00008", "lib_00009"] {
+        assert!(
+            resources.prototype_texture(&catalog, proto).is_none(),
+            "{proto}"
+        );
+    }
 }
 
 #[test]
@@ -733,7 +737,17 @@ fn ghosts_hold_only_the_latest_plans_art() {
     );
     assert!(prepared.resources.load(request(first)).is_err());
     assert!(prepared.resources.load(request(second)).is_ok());
+    // An empty plan holds nothing.
+    assert!(
+        prepared
+            .ghost_quads(document.world(), &catalog, &resources, &[], [1.0; 4])
+            .unwrap()
+            .is_empty()
+    );
+    assert!(prepared.resources.load(request(second)).is_err());
     // A refused plan holds nothing either.
+    let second = ghost("grass_edge_10");
+    assert!(prepared.resources.load(request(second)).is_ok());
     assert!(
         prepared
             .ghost_quads(
