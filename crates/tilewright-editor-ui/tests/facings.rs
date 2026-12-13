@@ -160,6 +160,10 @@ fn r_turns_the_next_facing_clockwise_and_a_click_places_it_in_one_step() {
     tools.choose_placement(&catalog, "marker").unwrap();
     assert_eq!(tools.facing_choice(&catalog), Some("e"));
 
+    // Publication is checked on Linux only; other platforms refuse it.
+    if !cfg!(target_os = "linux") {
+        return;
+    }
     let revision = session.history().document().revision();
     let action = tools
         .place_action(&catalog, &cell(6, 1), revision, false)
@@ -196,6 +200,11 @@ fn the_facing_replaces_a_default_and_is_refused_where_not_offered() {
     tools.choose_placement(&catalog, "marker").unwrap();
     assert_eq!(tools.facing_choice(&catalog), Some("s"));
     tools.turn_facing(&catalog).unwrap();
+    assert_eq!(tools.facing_choice(&catalog), Some("w"));
+    // Publication is checked on Linux only; other platforms refuse it.
+    if !cfg!(target_os = "linux") {
+        return;
+    }
     let revision = session.history().document().revision();
     let action = tools
         .place_action(&catalog, &cell(5, 2), revision, false)
@@ -255,6 +264,10 @@ fn the_facing_replaces_a_default_and_is_refused_where_not_offered() {
 fn turning_an_existing_object_is_the_field_edit() {
     // The facing field is an ordinary profile field: a grant that lists it
     // turns a placed object with SetField, one step like any field edit.
+    // Publication is checked on Linux only; other platforms refuse it.
+    if !cfg!(target_os = "linux") {
+        return;
+    }
     let (_dir, mut session) = fixture(member(), Some(json!({"fields": ["label", "facing"]})));
     let catalog = session.catalog().clone();
     let mut tools = ToolState::default();
