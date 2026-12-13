@@ -926,3 +926,133 @@ fn a_budgeted_load_that_succeeds_gives_the_world_the_default_load_gives() {
         assert!(budgeted.world() == default.world(), "{name}");
     }
 }
+
+#[test]
+fn the_catalog_lists_placement_members_and_lint_warns_of_ground_z() {
+    let (_directory, root) = neutral_copy();
+    edit(&root, "preview.jsonc", |catalog| {
+        for entry in catalog["prototypes"].as_array_mut().unwrap() {
+            if entry["proto"] == "marker" {
+                entry["pivot"] = json!([12, 38.5]);
+                entry["scale"] = json!(1.5);
+                entry["footprint"] = json!([2, 1]);
+            }
+        }
+    });
+    edit(&root, MAIN_CHUNK, |chunk| {
+        chunk["objects"].as_array_mut().unwrap().push(
+            json!({"uid": "sand_patch", "at": [5, 5], "proto": "sand", "layer": "edge", "z": 3}),
+        );
+    });
+    let (catalog, printed_catalog) = json_of("catalog", &root, &[], 0);
+    let entry = |proto: &str| {
+        catalog["prototypes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["proto"] == proto)
+            .unwrap()
+            .clone()
+    };
+    let marker = entry("marker");
+    // Printed as written: 12, not 12.0.
+    assert_eq!(marker["pivot"], json!([12, 38.5]));
+    assert!(
+        printed_catalog.contains("\"pivot\": [12, 38.5]"),
+        "{printed_catalog}"
+    );
+    assert_eq!(marker["scale"], json!(1.5));
+    assert_eq!(marker["footprint"], json!([2, 1]));
+    // Members an entry leaves out are not listed.
+    let stone = entry("stone");
+    for member in ["pivot", "scale", "footprint"] {
+        assert!(stone.get(member).is_none(), "{member}");
+    }
+    let (lint, _) = json_of("lint", &root, &[], 0);
+    let findings = lint["findings"].as_array().unwrap();
+    let ground_z = findings
+        .iter()
+        .find(|finding| finding["code"] == "preview.ground-z-ignored")
+        .expect("a ground z finding");
+    assert_eq!(ground_z["severity"], "warning");
+    assert_eq!(
+        ground_z["message"],
+        "1 placed ground object has a nonzero z; the preview draws ground art on its tile and ignores z."
+    );
+    let note = findings
+        .iter()
+        .find(|finding| finding["code"] == "preview.effects-neutral")
+        .unwrap();
+    assert!(!note["message"].as_str().unwrap().contains("footprints"));
+    // Pivot on ground art refuses the catalog, and lint says why.
+    edit(&root, "preview.jsonc", |catalog| {
+        for entry in catalog["prototypes"].as_array_mut().unwrap() {
+            if entry["proto"] == "sand" {
+                entry["pivot"] = json!([16, 32]);
+            }
+        }
+    });
+    let (lint, printed) = json_of("lint", &root, &[], 1);
+    assert_eq!(lint["catalog"]["status"], "invalid");
+    assert!(
+        printed.contains("prototype sand: pivot applies only to standing art"),
+        "{printed}"
+    );
+}
+
+/// Adds `pole`, 32 x 511 standing art at scale 16 (8,176 pixels tall), to
+/// the neutral copy at `root`, with one object on (0, 250).
+fn with_pole(root: &Path) {
+    store_json(
+        root,
+        "defs/proto/pole.jsonc",
+        &json!({"format": "tilewright.def/1", "type": "proto", "id": "pole", "fields": {}}),
+    );
+    edit(root, "preview.jsonc", |catalog| {
+        catalog["resources"].as_array_mut().unwrap().push(json!({
+            "id": "pole", "path": "preview-assets/pole.atx1", "sha256": "00",
+            "width": 1, "height": 1, "license": "MIT", "author": "Seraphina Studios",
+            "notice": "Copyright 2026 Seraphina Studios; generated test art, MIT."
+        }));
+        catalog["prototypes"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"proto": "pole", "resource": "pole", "anchor": "standing", "scale": 16}));
+    });
+    let text = std::fs::read_to_string(root.join("preview.jsonc")).unwrap();
+    let (bytes, catalog) =
+        tilewright_editor_testkit::generated_resource(&text, "pole", 32, 511, [200, 60, 60, 255]);
+    std::fs::write(root.join("preview-assets/pole.atx1"), bytes).unwrap();
+    std::fs::write(root.join("preview.jsonc"), catalog).unwrap();
+    store_json(
+        root,
+        "planes/main/layers/0/0_7.jsonc",
+        &json!({"format": "tilewright.chunk/1", "plane": "main", "layer": 0, "chunk": [0, 7],
+            "objects": [{"uid": "pole_1", "at": [0, 26], "proto": "pole", "layer": "item"}]}),
+    );
+}
+
+#[test]
+fn lint_warns_of_art_too_large_at_the_largest_zoom() {
+    let (_directory, root) = neutral_copy();
+    let codes = |lint: &Value| -> Vec<String> {
+        lint["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|finding| finding["code"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let (lint, _) = json_of("lint", &root, &[], 0);
+    assert!(!codes(&lint).contains(&"catalog.oversized_art".to_owned()));
+    with_pole(&root);
+    let (lint, _) = json_of("lint", &root, &[], 0);
+    let finding = lint["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|finding| finding["code"] == "catalog.oversized_art")
+        .expect("an oversized art finding");
+    assert_eq!(finding["severity"], "warning");
+    assert_eq!(finding["location"]["prototypes"], json!(["pole"]));
+}

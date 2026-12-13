@@ -55,27 +55,31 @@ pub fn report_paged(observed: &Observed, filter: Option<&str>, pager: &dyn Pager
             .iter()
             .filter(|(_, values)| values.contains(proto))
             .map(|(grid, _)| grid.as_str());
-        Map::new()
-            .text("proto", proto)
-            .text("resource", resource)
-            .with("anchor", Node::Text(anchor.into()))
-            .with("placeable", grant.is_some())
-            .optional_text("layer", grant.map(|grant| grant.layer.as_str()))
-            .bounded(
-                "fields",
-                grant.into_iter().flat_map(|grant| &grant.fields),
-                MAXIMUM_FIELDS,
-                |field| Node::Text(field.clone()),
-            )
-            .bounded(
-                "defaults",
-                grant.into_iter().flat_map(|grant| &grant.defaults),
-                MAXIMUM_FIELDS,
-                |(name, _)| Node::Text(name.clone()),
-            )
-            .with("portal", grant.is_some_and(|grant| grant.portal))
-            .ids("terrain", terrain)
-            .into()
+        let placement = catalog.placement(proto).unwrap_or_default();
+        placed(
+            Map::new()
+                .text("proto", proto)
+                .text("resource", resource)
+                .with("anchor", Node::Text(anchor.into())),
+            placement,
+        )
+        .with("placeable", grant.is_some())
+        .optional_text("layer", grant.map(|grant| grant.layer.as_str()))
+        .bounded(
+            "fields",
+            grant.into_iter().flat_map(|grant| &grant.fields),
+            MAXIMUM_FIELDS,
+            |field| Node::Text(field.clone()),
+        )
+        .bounded(
+            "defaults",
+            grant.into_iter().flat_map(|grant| &grant.defaults),
+            MAXIMUM_FIELDS,
+            |(name, _)| Node::Text(name.clone()),
+        )
+        .with("portal", grant.is_some_and(|grant| grant.portal))
+        .ids("terrain", terrain)
+        .into()
     };
     // The same choices as the desktop palettes (`tools::terrain_palette`
     // and `tools::zone_palette`), filtered before they are bounded.
@@ -122,6 +126,43 @@ pub fn report_paged(observed: &Observed, filter: Option<&str>, pager: &dyn Pager
         );
     let report = palettes(report, editing, &keep, pager);
     road_styles(grants(report, editing), editing, &keep)
+}
+
+/// A prototype's placement members (ADR 0021), each only when its catalog
+/// entry sets it, so every report of another catalog is unchanged.
+fn placed(entry: Map, placement: tilewright_editor_preview::Placement) -> Map {
+    let entry = match placement.pivot {
+        Some([x, y]) => entry.with("pivot", Node::List(vec![number(x), number(y)])),
+        None => entry,
+    };
+    let entry = match placement.scale {
+        Some(scale) => entry.with("scale", number(scale)),
+        None => entry,
+    };
+    match placement.footprint {
+        Some(tiles) => entry.with(
+            "footprint",
+            Node::List(
+                tiles
+                    .iter()
+                    .map(|side| Node::Integer(i64::from(*side)))
+                    .collect(),
+            ),
+        ),
+        None => entry,
+    }
+}
+
+/// A catalog number as written: whole numbers as integers (`12`, not
+/// `12.0`).
+fn number(value: f64) -> Node {
+    // Within ±2^53 a whole f64 is an exact integer.
+    #[allow(clippy::cast_possible_truncation)]
+    if value.fract() == 0.0 && value.abs() <= 9_007_199_254_740_992.0 {
+        Node::Integer(value as i64)
+    } else {
+        Node::Number(value)
+    }
 }
 
 /// The granted height range and the grids erasing is granted on, each

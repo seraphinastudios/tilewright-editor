@@ -118,6 +118,13 @@ the view's plane, whatever the bounds. Per-prototype object grants cover
 placed objects only; an object carried in an inventory is refused with the
 code target.unsupported.
 
+Every action reasons about an object by its head tile, its `at`: whether
+it is in the view, where a move puts it, what an erase or removal matches.
+A catalog `footprint` changes how the preview draws, sorts and picks an
+object, not what the editing tools do with it
+([ADR 0021](../decisions/0021-sprite-display.md)). Footprint-aware tools
+are a later choice.
+
 Per-uid grants (`movable_uids` and `fields`) are not bounded by the view's
 tiles. A per-uid field edit applies to its object wherever it is. A per-uid
 move still needs a placed (not carried) object in the active plane and

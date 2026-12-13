@@ -229,6 +229,16 @@ fn tile(projection: Projection) -> (u32, u32) {
     }
 }
 
+/// The width and height of the placeholder art for `anchor` in
+/// `projection`.
+pub(crate) fn size(projection: Projection, anchor: Anchor) -> (u32, u32) {
+    let (tile_width, tile_height) = tile(projection);
+    match anchor {
+        Anchor::Ground => (tile_width, tile_height),
+        Anchor::Standing => ((tile_width / 2).max(8), tile_width.max(16)),
+    }
+}
+
 /// The placeholder art for `anchor` in `projection`, as an ATX1 image and
 /// the texture that names it. Deterministic: the same projection always
 /// gives the same bytes.
@@ -238,11 +248,11 @@ pub(crate) fn art(
     resources: usize,
     maximum_bytes: usize,
 ) -> Result<(TextureRef, Vec<u8>), PreviewError> {
-    let (tile_width, tile_height) = tile(projection);
     let (ground, standing) = placeholder_resources(resources);
-    let (width, height, id) = match anchor {
-        Anchor::Ground => (tile_width, tile_height, ground),
-        Anchor::Standing => ((tile_width / 2).max(8), tile_width.max(16), standing),
+    let (width, height) = size(projection, anchor);
+    let id = match anchor {
+        Anchor::Ground => ground,
+        Anchor::Standing => standing,
     };
     let payload = u64::from(width)
         .checked_mul(u64::from(height))

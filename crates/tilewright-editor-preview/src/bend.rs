@@ -104,8 +104,9 @@ pub fn bend_limit(
     limits: PreviewLimits,
 ) -> Option<BendLimit> {
     let mut art: BTreeMap<(u32, u32), Vec<String>> = BTreeMap::new();
-    for (resource, anchor) in catalog.prototypes.values() {
-        if *anchor != Anchor::Ground {
+    for entry in catalog.prototypes.values() {
+        let resource = &entry.resource;
+        if entry.anchor != Anchor::Ground {
             continue;
         }
         if let Some(texture) = resources.textures.get(resource) {

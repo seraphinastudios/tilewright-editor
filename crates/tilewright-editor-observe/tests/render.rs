@@ -641,3 +641,111 @@ fn an_unmapped_prototype_renders_with_placeholder_art_and_says_so() {
         "message": "The catalog maps no art for 1 prototype in the view, so placeholder art draws 1 object: orphan.",
     })));
 }
+
+/// Adds `pole`, 32 x 511 standing art at scale 16 (8,176 pixels tall), to
+/// the neutral copy at `root`, with one object on (0, 250).
+fn with_pole(root: &Path) {
+    with_poles(root, &[[0, 26]]);
+}
+
+/// [`with_pole`] with objects at `at` in chunk (0, 7), rows 224 to 255.
+fn with_poles(root: &Path, at: &[[u16; 2]]) {
+    let write_json = |path: &str, value: &Value| {
+        let path = root.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, serde_json::to_string_pretty(value).unwrap()).unwrap();
+    };
+    write_json(
+        "defs/proto/pole.jsonc",
+        &json!({"format": "tilewright.def/1", "type": "proto", "id": "pole", "fields": {}}),
+    );
+    let path = root.join("preview.jsonc");
+    let mut catalog: Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    catalog["resources"].as_array_mut().unwrap().push(json!({
+        "id": "pole", "path": "preview-assets/pole.atx1", "sha256": "00",
+        "width": 1, "height": 1, "license": "MIT", "author": "Seraphina Studios",
+        "notice": "Copyright 2026 Seraphina Studios; generated test art, MIT."
+    }));
+    catalog["prototypes"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"proto": "pole", "resource": "pole", "anchor": "standing", "scale": 16}));
+    let (bytes, catalog) = tilewright_editor_testkit::generated_resource(
+        &catalog.to_string(),
+        "pole",
+        32,
+        511,
+        [200, 60, 60, 255],
+    );
+    std::fs::write(root.join("preview-assets/pole.atx1"), bytes).unwrap();
+    std::fs::write(path, catalog).unwrap();
+    write_json(
+        "planes/main/layers/0/0_7.jsonc",
+        &json!({"format": "tilewright.chunk/1", "plane": "main", "layer": 0, "chunk": [0, 7],
+            "objects": at.iter().enumerate().map(|(n, at)| json!(
+                {"uid": format!("pole_{}", n + 1), "at": at, "proto": "pole", "layer": "item"}
+            )).collect::<Vec<_>>()}),
+    );
+}
+
+#[test]
+fn a_render_too_large_for_art_from_outside_its_region_names_that_art() {
+    let (_directory, root) = neutral_copy();
+    with_pole(&root);
+    let value = refusal(&root, &["--region", "0", "0", "1", "1"]);
+    assert_eq!(value["code"], "output.budget");
+    let message = value["message"].as_str().unwrap();
+    assert!(
+        !message.contains("pole_1") && message.contains(
+            "The region's own tiles fit, but art of 1 object(s) from outside it reaches in and is drawn whole, from tiles (0, 250)."
+        ),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_region_too_large_on_its_own_names_no_outside_art() {
+    // 257 tiles of 32 pixels are 8,224 pixels wide: the region alone is too
+    // wide, though the pole's art reaches it too.
+    let (_directory, root) = neutral_copy();
+    with_pole(&root);
+    set_view(&root, [0, 0, 300, 8]);
+    let value = refusal(&root, &["--region", "0", "0", "257", "1"]);
+    assert_eq!(value["code"], "output.budget");
+    let message = value["message"].as_str().unwrap();
+    assert!(!message.contains("from outside it"), "{message}");
+}
+
+#[test]
+fn a_refusal_lists_the_first_two_outside_tiles() {
+    // Nine poles reach the region's eight tiles of row 0 from rows 249 and
+    // 250.
+    let (_directory, root) = neutral_copy();
+    let mut at: Vec<[u16; 2]> = (0..8).map(|x| [x, 26]).collect();
+    at.push([0, 25]);
+    with_poles(&root, &at);
+    let value = refusal(&root, &["--region", "0", "0", "8", "1"]);
+    let message = value["message"].as_str().unwrap();
+    assert!(
+        message.contains(
+            "The region's own tiles fit, but art of 9 object(s) from outside it reaches in and is drawn whole, from tiles (0, 249), (0, 250) and others."
+        ),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_refusal_lists_each_outside_tile_once() {
+    // Three poles on one tile: three objects, one tile, nothing more.
+    let (_directory, root) = neutral_copy();
+    with_poles(&root, &[[0, 26], [0, 26], [0, 26]]);
+    let value = refusal(&root, &["--region", "0", "0", "1", "1"]);
+    let message = value["message"].as_str().unwrap();
+    assert!(
+        message.ends_with(
+            "art of 3 object(s) from outside it reaches in and is drawn whole, from tiles (0, 250)."
+        ),
+        "{message}"
+    );
+}

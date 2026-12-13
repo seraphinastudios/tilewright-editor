@@ -160,7 +160,9 @@ other worlds are unchanged. Every report with a `catalog` member has it:
   portals name each, and `arrivals`: objects anywhere whose portal leads to
   the tile, by location or through an anchor on it.
 - `tilewright.editor-catalog/1`: `match`, `prototypes` (resource, anchor,
-  whether placeable, and for placeable ones their layer, fields, default
+  `pivot`, `scale` and `footprint` each only when the entry sets it
+  ([Sprite placement](OFFLINE-PROTOTYPE.md#sprite-placement)), whether
+  placeable, and for placeable ones their layer, fields, default
   field names and portal flag, plus the terrain grids that offer them),
   `terrain_palette` (grid and value, and, for a value in one of the
   world's terrains, `terrain`, that terrain's id, with `variant: true` when
@@ -246,6 +248,8 @@ wrong.
 | `catalog.project_art` | info | The catalog contains project art: resources with the license `project`, under the project's own license. The message gives their number; every image the editor makes of the world is marked (see [render](#render)). |
 | `preview.placeholder-art` | warning | Objects or terrain tiles of the view use prototypes the catalog does not map, so they are drawn with placeholder art ([OFFLINE-PROTOTYPE.md](OFFLINE-PROTOTYPE.md#placeholder-art)). The message gives the counts and the first 8 prototypes in byte order. |
 | `catalog.broken_art` | warning | Art files of the catalog are missing, unreadable or do not match their entries, so the editor draws placeholder art wherever they appear ([OFFLINE-PROTOTYPE.md](OFFLINE-PROTOTYPE.md#placeholder-art)). Lint reads and checks every resource the catalog lists, whatever any view draws, and keeps none loaded. The message gives the counts; `location.files` lists the first 8 paths in byte order, each with its `reason`, in fixed words. It replaces `render`'s per-view `preview.broken-art` note in lint. |
+| `catalog.oversized_art` | warning | Standing prototypes whose art's larger side times its `scale` passes the renderer's 8,191-pixel quad span at the largest zoom, 8, so views that draw them cannot be shown at that zoom ([OFFLINE-PROTOTYPE.md](OFFLINE-PROTOTYPE.md#sprite-placement)). `location.prototypes` lists the first 8. |
+| `preview.ground-z-ignored` | warning | Placed objects of the view whose art is anchored `ground` have a nonzero `z`. The renderer draws ground on its tile, so the preview ignores their `z` ([OFFLINE-PROTOTYPE.md](OFFLINE-PROTOTYPE.md#sprite-placement)). The message gives the count. |
 | `preview.*` (others) | info | A note the preview adds when it prepares the view, such as `preview.effects-neutral`. |
 | `portal.target_own_tile` | warning | A portal leads to the tile its object stands on. |
 | `portal.target_no_chunk` | warning | A location target is in a map chunk that does not exist. |
@@ -336,8 +340,12 @@ from, and writes it as an RGBA PNG.
   reaches 8 pixels above its tile: a region holding the marker's tile and
   the tile above is that part of the view, while one with the marker's tile
   on its top row is framed 8 pixels taller above and, centred, below (both
-  tested). Art of a tile outside the region (a tall object, raised ground,
-  an isometric neighbour) is never drawn into it.
+  tested). Terrain of a tile outside the region is never drawn into it; a
+  placed object outside it is, whole, when its art reaches into the region
+  ([ADR 0021](../decisions/0021-sprite-display.md)), and frames the image
+  like the region's own art. When only such art makes the image too large,
+  the `output.budget` message adds how many objects it is and the first two
+  of their head tiles.
 - **Bounds.** The image is at most 8,192 pixels a side and 16,777,216 pixels
   in all, the reference renderer's own target limits, the project-art
   mark's rows and columns included; past them `render` is refused (`output.budget`). The region is first compiled in an 8,194 ×

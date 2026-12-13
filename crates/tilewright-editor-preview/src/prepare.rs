@@ -2,14 +2,17 @@
 // SPDX-License-Identifier: MIT
 
 use crate::{
-    PreparedPreview, PreviewCatalog, PreviewDiagnostic, PreviewError, PreviewLimits,
+    Placement, PreparedPreview, PreviewCatalog, PreviewDiagnostic, PreviewError, PreviewLimits,
     ReadyResources, SelectionKey, ViewSpec, failure, hash,
     loader::{MemoryResources, PreparedResources},
     placeholder::Placeholders,
+    reach::{self, Art},
     validate_bounds,
 };
 use std::{collections::BTreeMap, sync::Arc};
-use tilewright_render_world::{Anchor, HeightField, TextureRef, WorldObject, WorldView};
+use tilewright_render_world::{
+    Anchor, HeightField, Projection, TextureRef, WorldObject, WorldView,
+};
 use tilewright_scene::{Digest256, SemanticId};
 use tilewright_source::{CHUNK_SIZE, World};
 
@@ -37,12 +40,32 @@ fn chunk_span(bounds: [i64; 4]) -> ([i64; 2], [i64; 2]) {
 fn inside(bounds: [i64; 4], x: i64, y: i64) -> bool {
     x >= bounds[0] && y >= bounds[1] && x < bounds[0] + bounds[2] && y < bounds[1] + bounds[3]
 }
+/// The rank the renderer is given for render layer `name`: the ground
+/// layers first, then the other render layers, each in the profile's
+/// render-layer order. The renderer draws every rank below the number of
+/// ground layers in its top-down ground pass, so only ground layers are
+/// there whatever order the profile gives (ADR 0021); a profile whose
+/// ground layers come first keeps its own ranks.
 pub(crate) fn rank(world: &World, name: &str) -> Result<u16, PreviewError> {
-    world
-        .profile()
+    let profile = world.profile();
+    let index = profile
         .render_layer_index(name)
-        .and_then(|n| u16::try_from(n).ok())
-        .ok_or_else(|| failure(format!("unsupported render layer: {name}")))
+        .ok_or_else(|| failure(format!("unsupported render layer: {name}")))?;
+    let ground = |layer: &str| profile.ground_layers.iter().any(|g| g == layer);
+    let is_ground = ground(name);
+    let before = profile
+        .render_layers
+        .iter()
+        .take(index)
+        .filter(|layer| ground(layer) == is_ground)
+        .count();
+    let grounds = profile
+        .render_layers
+        .iter()
+        .filter(|layer| ground(layer))
+        .count();
+    let rank = if is_ground { before } else { grounds + before };
+    u16::try_from(rank).map_err(|_| failure(format!("unsupported render layer: {name}")))
 }
 /// The ready art of mapped `proto`, with its loaded art (from the view's
 /// own when it draws it, else as loaded now), for ghosts: refused when the
@@ -54,7 +77,7 @@ pub(crate) fn texture(
     proto: &str,
     ground: bool,
 ) -> Result<(TextureRef, Anchor, crate::loader::Art), PreviewError> {
-    let (texture, anchor) = mapped(catalog, cache, proto, ground)?
+    let (texture, anchor, _) = mapped(catalog, cache, proto, ground)?
         .ok_or_else(|| failure(format!("unmapped rendered prototype: {proto}")))?;
     let art = match prepared.drawn.get(&texture.id.0) {
         Some((_, art)) => art.clone(),
@@ -66,17 +89,18 @@ pub(crate) fn texture(
     };
     Ok((texture, anchor, art))
 }
-/// The ready art of `proto` under `catalog`, `None` when the catalog does
-/// not map it.
+/// The ready art of `proto` under `catalog`, with its anchor and
+/// placement, `None` when the catalog does not map it.
 fn mapped(
     catalog: &PreviewCatalog,
     cache: &ReadyResources,
     proto: &str,
     ground: bool,
-) -> Result<Option<(TextureRef, Anchor)>, PreviewError> {
-    let Some((name, anchor)) = catalog.prototypes.get(proto) else {
+) -> Result<Option<(TextureRef, Anchor, Placement)>, PreviewError> {
+    let Some(entry) = catalog.prototypes.get(proto) else {
         return Ok(None);
     };
+    let (name, anchor) = (&entry.resource, &entry.anchor);
     if ground && *anchor != Anchor::Ground {
         return Err(failure(format!(
             "terrain prototype {proto} requires ground anchor"
@@ -87,7 +111,7 @@ fn mapped(
         .get(name)
         .copied()
         .ok_or_else(|| failure("missing ready resource"))?;
-    Ok(Some((texture, *anchor)))
+    Ok(Some((texture, *anchor, entry.placement)))
 }
 /// Where each cell of the cell scene falls in the World scene's draw order,
 /// as the shared renderer orders it. The World's terrain objects, then the
@@ -255,7 +279,8 @@ pub fn prepare(
 /// [`prepare`], also when art the view draws is not loaded: that art is
 /// then in `unloaded`, and the prepared preview cannot draw it.
 /// Checks `view` against the catalog, cache and world before preparing
-/// it, and gives the number of ground render ranks.
+/// it, and gives the renderer's ground rank count, the number of ground
+/// layers.
 fn checked_view(
     world: &World,
     catalog: &PreviewCatalog,
@@ -282,16 +307,8 @@ fn checked_view(
     if plane.chunks.len() > limits.maximum_chunks {
         return Err(failure("plane chunk budget exceeded"));
     }
-    if profile
-        .ground_layers
-        .iter()
-        .enumerate()
-        .any(|(n, name)| profile.render_layers.get(n) != Some(name))
-    {
-        return Err(failure(
-            "ground layers must be the profile render-layer prefix",
-        ));
-    }
+    // The renderer's top-down ground pass holds the ranks below the number
+    // of ground layers, which [`rank`] gives the ground layers.
     let ground_ranks =
         u16::try_from(profile.ground_layers.len()).map_err(|_| failure("ground layer overflow"))?;
     Ok(ground_ranks)
@@ -323,7 +340,7 @@ pub(crate) fn prepare_with(
         limits.maximum_resource_bytes,
     );
     adapter.terrain(&mut objects, &mut placeholders)?;
-    let inventory = adapter.objects(&mut objects, &mut placeholders)?;
+    let placed = adapter.objects(&mut objects, &mut placeholders)?;
     let (objects, picks) = identified(objects)?;
     let terrain = terrain_prefix(&objects, &picks)?;
     let world_view_objects = objects.clone();
@@ -348,7 +365,7 @@ pub(crate) fn prepare_with(
     };
     let cell_scene = tilewright_render_world::compile(&cell_view, limits.scene)
         .map_err(|e| failure(e.to_string()))?;
-    let diagnostics = diagnostics(&placeholders, inventory);
+    let diagnostics = diagnostics(&placeholders, placed, catalog.sets_footprints());
     // The art this view draws, held by the prepared view: only that art, so
     // the loaded art and what views hold stay near the budget.
     let used = std::mem::take(&mut placeholders.used);
@@ -382,15 +399,62 @@ pub(crate) fn prepare_with(
     })
 }
 
-/// The preview's notes, and its findings about placeholder art.
-fn diagnostics(placeholders: &Placeholders, inventory: usize) -> Vec<PreviewDiagnostic> {
-    let mut diagnostics=vec![PreviewDiagnostic{code:"preview.effects-neutral",message:"Preview v1 uses neutral effects and one-tile footprints; profile fields are retained without inferred rendering behavior.".into()}];
+/// A placed object's tile height, the layer's stacking base, and whether
+/// its tile is in the view's height field.
+#[derive(Clone, Copy, Debug)]
+struct Lifted {
+    height: i32,
+    base: i32,
+    in_field: bool,
+}
+
+/// What preparing the placed objects found for the notes.
+#[derive(Clone, Copy, Debug, Default)]
+struct Placed {
+    /// Placed objects that hold inventory.
+    inventory: usize,
+    /// Placed ground objects whose nonzero `z` was not drawn.
+    ground_z: usize,
+}
+
+/// The preview's notes, and its findings about placeholder art. The note
+/// on neutral effects names one-tile footprints only while no catalog
+/// entry sets a footprint.
+fn diagnostics(
+    placeholders: &Placeholders,
+    placed: Placed,
+    footprints: bool,
+) -> Vec<PreviewDiagnostic> {
+    let message = if footprints {
+        "Preview v1 uses neutral effects; profile fields are retained without inferred rendering behavior."
+    } else {
+        "Preview v1 uses neutral effects and one-tile footprints; profile fields are retained without inferred rendering behavior."
+    };
+    let mut diagnostics = vec![PreviewDiagnostic {
+        code: "preview.effects-neutral",
+        message: message.into(),
+    }];
     diagnostics.extend(placeholders.findings());
-    if inventory > 0 {
+    if placed.ground_z > 0 {
+        let message = if placed.ground_z == 1 {
+            "1 placed ground object has a nonzero z; the preview draws ground art on its tile and ignores z.".to_owned()
+        } else {
+            format!(
+                "{} placed ground objects have a nonzero z; the preview draws ground art on its tile and ignores z.",
+                placed.ground_z
+            )
+        };
+        diagnostics.push(PreviewDiagnostic {
+            code: "preview.ground-z-ignored",
+            message,
+        });
+    }
+    if placed.inventory > 0 {
         diagnostics.push(PreviewDiagnostic {
             code: "preview.inventory-retained",
             message: format!(
-                "{inventory} placed objects retain inventory; inventory is not a placed sprite."
+                "{} placed objects retain inventory; inventory is not a placed sprite.",
+                placed.inventory
             ),
         });
     }
@@ -417,26 +481,10 @@ impl Adapter<'_> {
             .ok_or_else(|| failure("stacked layer height outside renderer range"))?;
         // Include neighbour heights so the shared compiler computes boundary corners
         // from the same field as interior cells, rather than flattening view edges.
-        let origin = [
-            view.bounds[0]
-                .checked_sub(1)
-                .ok_or_else(|| failure("height origin overflow"))?,
-            view.bounds[1]
-                .checked_sub(1)
-                .ok_or_else(|| failure("height origin overflow"))?,
-        ];
-        let width = u32::try_from(
-            view.bounds[2]
-                .checked_add(2)
-                .ok_or_else(|| failure("height width overflow"))?,
-        )
-        .map_err(|_| failure("height width overflow"))?;
-        let height = u32::try_from(
-            view.bounds[3]
-                .checked_add(2)
-                .ok_or_else(|| failure("height height overflow"))?,
-        )
-        .map_err(|_| failure("height height overflow"))?;
+        let [x0, y0, field_width, field_height] = self.field()?;
+        let origin = [x0, y0];
+        let width = u32::try_from(field_width).map_err(|_| failure("height width overflow"))?;
+        let height = u32::try_from(field_height).map_err(|_| failure("height height overflow"))?;
         let height_count = usize::try_from(u64::from(width) * u64::from(height))
             .map_err(|_| failure("height budget overflow"))?;
         if height_count > tilewright_render_world::MAXIMUM_HEIGHT_FIELD_CELLS {
@@ -472,6 +520,46 @@ impl Adapter<'_> {
             heights,
         })
     }
+    /// The view's height field, `[x, y, width, height]`: the view and one
+    /// tile around it, and top-down also as far left and up as the
+    /// catalog's largest ground footprint reaches into the view, so a
+    /// ground object whose footprint covers the view's first tiles has its
+    /// head tile on the field (ADR 0021). Bounded by the 64-tile footprint.
+    fn field(&self) -> Result<[i64; 4], PreviewError> {
+        let bounds = self.view.bounds;
+        let reach = self.ground_reach();
+        let low = |start: i64, reach: i64| {
+            start
+                .checked_sub(1 + reach)
+                .ok_or_else(|| failure("height origin overflow"))
+        };
+        let side = |size: i64, reach: i64| {
+            size.checked_add(2 + reach)
+                .ok_or_else(|| failure("height field overflow"))
+        };
+        Ok([
+            low(bounds[0], reach[0])?,
+            low(bounds[1], reach[1])?,
+            side(bounds[2], reach[0])?,
+            side(bounds[3], reach[1])?,
+        ])
+    }
+    /// How far left and up the height field reaches past its ring: the
+    /// catalog's largest ground footprint less one tile, top-down only
+    /// (isometric ground covers one tile).
+    fn ground_reach(&self) -> [i64; 2] {
+        match self.view.camera.projection {
+            Projection::TopDown { .. } => self
+                .catalog
+                .prototypes
+                .values()
+                .filter(|entry| entry.anchor == Anchor::Ground)
+                .map(|entry| entry.placement.tiles())
+                .map(|[w, h]| [i64::from(w) - 1, i64::from(h) - 1])
+                .fold([0, 0], |a, b| [a[0].max(b[0]), a[1].max(b[1])]),
+            Projection::Isometric { .. } => [0, 0],
+        }
+    }
     /// The art of `proto`, or placeholder art when the catalog does not
     /// map it.
     fn art(
@@ -481,7 +569,7 @@ impl Adapter<'_> {
         placeholders: &mut Placeholders,
     ) -> Result<(TextureRef, Anchor), PreviewError> {
         match mapped(self.catalog, self.cache, proto, ground)? {
-            Some((texture, anchor)) => {
+            Some((texture, anchor, _)) => {
                 if let Some(why) = self.broken.get(&texture.id.0) {
                     let path = &self.cache.entries[&texture.id.0].path;
                     placeholders.stand_in_broken(path, why, anchor, ground)
@@ -493,11 +581,224 @@ impl Adapter<'_> {
             None => placeholders.stand_in(proto, ground),
         }
     }
+    /// How a placed object of `proto` is drawn, without drawing it: its
+    /// anchor, its footprint and its art's rectangle, and the renderer's
+    /// offset and scale. Placeholder art (unmapped or broken) keeps the
+    /// neutral offset and scale; broken art keeps its entry's footprint.
+    fn placed_art(&self, proto: &str) -> Result<(Art, [f32; 2], [f32; 2]), PreviewError> {
+        let projection = self.view.camera.projection;
+        let neutral = ([0.0, 0.0], [1.0, 1.0]);
+        let (anchor, size, placement, (offset, scale)) =
+            match mapped(self.catalog, self.cache, proto, false)? {
+                Some((texture, anchor, placement)) => {
+                    if self.broken.contains_key(&texture.id.0) {
+                        let only = Placement {
+                            footprint: placement.footprint,
+                            ..Placement::default()
+                        };
+                        (
+                            anchor,
+                            crate::placeholder::size(projection, anchor),
+                            only,
+                            neutral,
+                        )
+                    } else {
+                        let size = (texture.width, texture.height);
+                        let drawn = placement.offset_and_scale(texture.width, texture.height);
+                        (anchor, size, placement, drawn)
+                    }
+                }
+                None => (
+                    Anchor::Standing,
+                    crate::placeholder::size(projection, Anchor::Standing),
+                    Placement::default(),
+                    neutral,
+                ),
+            };
+        let footprint = placement.tiles();
+        let art = match anchor {
+            Anchor::Ground => Art::ground(projection, footprint, size),
+            Anchor::Standing => Art::new(anchor, footprint, size, offset, scale),
+        };
+        Ok((art, offset, scale))
+    }
+    /// How far beyond the view the scan for placed objects reaches: as far
+    /// as the largest footprint and the tallest and widest standing art of
+    /// the catalog, and the standing placeholder art, can reach, raised or
+    /// lowered by `lift` pixels, and at least as far as the height field,
+    /// where ground objects may lie (see [`reach::margin`]).
+    fn scan_margin(&self, lift: f64) -> [i64; 4] {
+        let projection = self.view.camera.projection;
+        let mut arts = vec![Art::new(
+            Anchor::Standing,
+            [1, 1],
+            crate::placeholder::size(projection, Anchor::Standing),
+            [0.0, 0.0],
+            [1.0, 1.0],
+        )];
+        for entry in self.catalog.prototypes.values() {
+            let Some(spec) = self.catalog.resources.get(&entry.resource) else {
+                continue;
+            };
+            // Ground objects are drawn only on the height field's tiles.
+            if entry.anchor == Anchor::Ground {
+                continue;
+            }
+            let footprint = entry.placement.tiles();
+            let (offset, scale) = entry.placement.offset_and_scale(spec.width, spec.height);
+            arts.push(Art::new(
+                Anchor::Standing,
+                footprint,
+                (spec.width, spec.height),
+                offset,
+                scale,
+            ));
+            // Broken art draws as placeholder art with the entry's footprint.
+            arts.push(Art::new(
+                Anchor::Standing,
+                footprint,
+                crate::placeholder::size(projection, Anchor::Standing),
+                [0.0, 0.0],
+                [1.0, 1.0],
+            ));
+        }
+        // At least the height field, where ground objects may lie.
+        let ground = self.ground_reach();
+        let sides = reach::margin(projection, arts.iter(), lift);
+        [
+            sides[0].max(1 + ground[0]),
+            sides[1].max(1 + ground[1]),
+            sides[2].max(1),
+            sides[3].max(1),
+        ]
+    }
+    /// The largest `|height|` and the largest `|z|` of placed objects of
+    /// the view's plane and spatial layer within [`reach::MAXIMUM_REACH_TILES`]
+    /// of the view (the chunks the widest scan could visit), in height
+    /// units, for the scan margin: twice the height (an object at one sign
+    /// against view tiles at the other) plus the z. Kept with the loaded art
+    /// for the World revision, plane, layer and chunk window it was read
+    /// for, so it is read again only when one of them changes.
+    fn layer_lift(&self) -> i64 {
+        let view = self.view;
+        let window = reach::grown(view.bounds, [reach::MAXIMUM_REACH_TILES; 4]);
+        let (first, last) = chunk_span(window);
+        let key = (
+            self.world.source_digest(),
+            view.plane.clone(),
+            view.layer,
+            [first, last],
+        );
+        if let Some((cached, lift)) = &self.cache.lock().lift
+            && *cached == key
+        {
+            return *lift;
+        }
+        let mut height = 0i64;
+        let mut z = 0i64;
+        if let Some(plane) = self.world.planes().get(&view.plane) {
+            for cx in first[0]..=last[0] {
+                for cy in first[1]..=last[1] {
+                    let Some(chunk) = plane.chunks.get(&(view.layer, cx, cy)) else {
+                        continue;
+                    };
+                    for h in &chunk.heights {
+                        height = height.max(i64::from(*h).abs());
+                    }
+                    for object in &chunk.objects {
+                        z = z.max(i64::from(object.z).abs());
+                    }
+                }
+            }
+        }
+        let lift = height.saturating_mul(2).saturating_add(z);
+        self.cache.lock().lift = Some((key, lift));
+        lift
+    }
+    /// The lowest and highest height of the view's tiles, in height units
+    /// relative to the layer (the stacking base is common to everything).
+    fn view_heights(&self) -> [i32; 2] {
+        let view = self.view;
+        let Some(plane) = self.world.planes().get(&view.plane) else {
+            return [0, 0];
+        };
+        let mut range: Option<[i32; 2]> = None;
+        for y in view.bounds[1]..view.bounds[1] + view.bounds[3] {
+            for x in view.bounds[0]..view.bounds[0] + view.bounds[2] {
+                let index = usize::try_from(y.rem_euclid(32) * 32 + x.rem_euclid(32)).unwrap_or(0);
+                let h = plane
+                    .chunks
+                    .get(&(view.layer, x.div_euclid(32), y.div_euclid(32)))
+                    .and_then(|chunk| chunk.heights.get(index))
+                    .copied()
+                    .unwrap_or(0);
+                let r = range.get_or_insert([h, h]);
+                *r = [r[0].min(h), r[1].max(h)];
+            }
+        }
+        range.unwrap_or([0, 0])
+    }
+    /// The renderer's object for placed `object` at `[x, y]`, drawn with
+    /// `drawn` (from [`Self::placed_art`]), and its uid.
+    fn placed(
+        &self,
+        object: &tilewright_source::Object,
+        [x, y]: [i64; 2],
+        lifted: Lifted,
+        (art, offset, scale): (Art, [f32; 2], [f32; 2]),
+        placeholders: &mut Placeholders,
+        placed: &mut Placed,
+    ) -> Result<(String, WorldObject), PreviewError> {
+        let uid = object.uid.clone().ok_or_else(|| {
+            failure(format!(
+                "UID-less placed object {} at {x},{y} is unsupported",
+                object.proto
+            ))
+        })?;
+        let layer = object
+            .layer
+            .as_deref()
+            .ok_or_else(|| failure(format!("object {uid} missing render-layer assignment")))?;
+        let (texture, anchor) = self.art(&object.proto, false, placeholders)?;
+        let mut rendered = WorldObject::new(
+            SemanticId(1),
+            [x, y],
+            rank(self.world, layer)?,
+            anchor,
+            texture,
+        );
+        rendered.sub_layer = object.sub_layer;
+        rendered.footprint = art.footprint;
+        if anchor == Anchor::Ground {
+            // The renderer draws ground on its tile: it refuses a
+            // ground object with an offset, a scale or a `z`.
+            if object.z != 0 {
+                placed.ground_z += 1;
+            }
+        } else {
+            rendered.offset_px = offset;
+            rendered.scale = scale;
+            rendered.z = object.z;
+            // Outside the height field the renderer counts the
+            // tile as height 0, so its height goes into `z`.
+            if !lifted.in_field {
+                rendered.z = lifted
+                    .base
+                    .checked_add(lifted.height)
+                    .and_then(|h| h.checked_add(object.z))
+                    .ok_or_else(|| failure("stacked object height overflow"))?;
+            }
+        }
+        if !object.inventory.is_empty() {
+            placed.inventory += 1;
+        }
+        Ok((uid, rendered))
+    }
     fn objects(
         &self,
         objects: &mut SceneObjects,
         placeholders: &mut Placeholders,
-    ) -> Result<usize, PreviewError> {
+    ) -> Result<Placed, PreviewError> {
         let Self {
             world,
             view,
@@ -505,12 +806,29 @@ impl Adapter<'_> {
             ..
         } = *self;
         let plane = &world.planes()[&view.plane];
-        let mut scanned = 0usize;
-        let mut inventory = 0usize;
-        // Only the chunks under the view, looked up by their key rather than
-        // found by a scan of the plane, in the plane's key order (column,
-        // then row), so objects are inserted in the order a scan gave.
-        let (first, last) = chunk_span(view.bounds);
+        let projection = view.camera.projection;
+        let ppu = f64::from(crate::bend::preview_stretch().pixels_per_unit);
+        let base = i64::from(view.layer)
+            .checked_mul(i64::from(world.profile().layer_height.unwrap_or(0)))
+            .and_then(|v| i32::try_from(v).ok())
+            .ok_or_else(|| failure("stacked layer height outside renderer range"))?;
+        let field = self.field()?;
+        let mut placed = Placed::default();
+        let mut drawn = 0usize;
+        // Objects whose art can reach the view: the chunks under the view
+        // and as far around it as the catalog's art and footprints reach
+        // (ADR 0021), looked up by their key rather than found by a scan of
+        // the plane, in the plane's key order (column, then row), so
+        // objects are inserted in the order a scan gave.
+        #[allow(clippy::cast_precision_loss)]
+        let lift = self.layer_lift() as f64 * ppu;
+        let scan = reach::grown(view.bounds, self.scan_margin(lift));
+        let [low, high] = self.view_heights();
+        let culled = reach::View {
+            bounds: view.bounds,
+            rise: [f64::from(low) * ppu, f64::from(high) * ppu],
+        };
+        let (first, last) = chunk_span(scan);
         let under = (first[0]..=last[0])
             .flat_map(|cx| (first[1]..=last[1]).map(move |cy| (cx, cy)))
             .filter_map(|(cx, cy)| {
@@ -526,39 +844,53 @@ impl Adapter<'_> {
             global(cx, 31)?;
             global(cy, 31)?;
             for object in &chunk.objects {
-                scanned = scanned
-                    .checked_add(1)
-                    .filter(|n| *n <= limits.maximum_objects)
-                    .ok_or_else(|| failure("placed object budget exceeded"))?;
                 let at = object
                     .at
                     .ok_or_else(|| failure("top-level object missing position"))?;
                 let x = global(cx, at[0])?;
                 let y = global(cy, at[1])?;
-                if !inside(view.bounds, x, y) {
+                if !inside(scan, x, y) {
                     continue;
                 }
-                let uid = object.uid.clone().ok_or_else(|| {
-                    failure(format!(
-                        "UID-less placed object {} at {x},{y} is unsupported",
-                        object.proto
-                    ))
-                })?;
-                let layer = object.layer.as_deref().ok_or_else(|| {
-                    failure(format!("object {uid} missing render-layer assignment"))
-                })?;
-                let (texture, anchor) = self.art(&object.proto, false, placeholders)?;
-                let mut rendered =
-                    WorldObject::new(SemanticId(1), [x, y], rank(world, layer)?, anchor, texture);
-                rendered.sub_layer = object.sub_layer;
-                rendered.z = object.z;
-                if !object.inventory.is_empty() {
-                    inventory += 1;
+                let (art, offset, scale) = self.placed_art(&object.proto)?;
+                // The renderer bends ground against the height field and
+                // counts tiles outside it as height 0, so ground objects
+                // are drawn only on its tiles (ADR 0021).
+                if art.anchor == Anchor::Ground && !inside(field, x, y) {
+                    continue;
                 }
+                let index = usize::from(at[1]) * usize::from(CHUNK_SIZE) + usize::from(at[0]);
+                let height = chunk.heights.get(index).copied().unwrap_or(0);
+                // Ground is drawn on its tile, without its `z`.
+                let z = if art.anchor == Anchor::Ground {
+                    0
+                } else {
+                    object.z
+                };
+                let raise = (f64::from(height) + f64::from(z)) * ppu;
+                if !reach::reaches(projection, [x, y], &art, raise, culled) {
+                    continue;
+                }
+                drawn = drawn
+                    .checked_add(1)
+                    .filter(|n| *n <= limits.maximum_objects)
+                    .ok_or_else(|| failure("placed object budget exceeded"))?;
+                let (uid, rendered) = self.placed(
+                    object,
+                    [x, y],
+                    Lifted {
+                        height,
+                        base,
+                        in_field: inside(field, x, y),
+                    },
+                    (art, offset, scale),
+                    placeholders,
+                    &mut placed,
+                )?;
                 insert(objects, SelectionKey::Object { uid }, rendered, limits)?;
             }
         }
-        Ok(inventory)
+        Ok(placed)
     }
     fn terrain(
         &self,

@@ -1,6 +1,7 @@
 # ADR 0021: sprite display in the preview
 
-Status: accepted, 2026-12-12 (sprite display, editor pull request E1 of 2).
+Status: accepted, 2026-12-12 (sprite display, editor pull request E1 of 2);
+amended 2026-12-13 by E2.
 
 A world imported from a project with a large sprite library should show
 its art faithfully in the preview, in isometric views especially. Before
@@ -244,26 +245,168 @@ sandbox): room for the World budget, 16,384 sprites at the measured
 10,000-sprite world (20,061 files, 405 MB), every file synced, took 24 s,
 which is what a desktop session or sandbox start of such a world costs.
 
-## E2: pivot, scale and footprint (next pull request)
+## E2: pivot, scale and footprint
 
-To be filled by E2. Optional catalog prototype members within
-`tilewright.editor-preview/2` (format members stay closed, so an older
-editor refuses them, as [ADR 0004](0004-project-art-in-the-preview.md)
-allows): a pivot, the foot point in image pixels (default: today's
-bottom centre); a positive scale; and a footprint of 1 to 64 tiles a
-side, with the head at the minimum corner. Prepare passes them to the
-renderer's existing `offset_px`, `scale` and `footprint`; culling uses the
-drawn extent rather than the head tile. The editing tools keep reasoning
-by head tile.
+Status: accepted, 2026-12-13 (pull request E2 of 2). Built first on
+renderer 0.8.0, then moved to 0.9.0 in the same pull request once
+tilewright-ui 0.3.0, which moves the shared UI crates to renderer 0.9.0,
+was released (below).
+
+- **The members.** A catalog prototype entry may set `pivot`, `scale` and
+  `footprint`, optional members in both formats, `/1` and `/2` (a choice
+  made here: the design named `/2`): every format member is closed, so an
+  older editor refuses them, as
+  [ADR 0004](0004-project-art-in-the-preview.md) allows within a version,
+  and the `editing` members before them were added the same way. They are
+  read strictly, and a bad value refuses the catalog at load with a
+  message naming the prototype:
+  - `pivot: [x, y]`, the foot point in image pixels from the art's top left
+    corner, each a finite number from -8,192 to 8,192 (the scene's largest
+    texture side), fractions allowed. Left out: the bottom centre
+    `[width / 2, height]`, as before.
+  - `scale`, a number from 1/64 to 16 (the renderer's bound), the same
+    along both axes. Left out: 1. The art's larger side times the scale
+    must stay within the renderer's largest quad span, 8,191 pixels at
+    zoom 1 (one below the scene's largest side), or every view that drew
+    it would fail and CLI and MCP renders would refuse with
+    `output.budget`; a larger product refuses the catalog at load. The
+    check covers every standing entry, scaled or not (scale 1 by default),
+    with the scale as the `f32` the renderer is given, so 8,191-pixel art
+    loads and 8,192-pixel art is refused. Ground is checked too, unscaled:
+    isometric flat ground is drawn at its art's own size, so its larger
+    side must fit; top-down ground spans its footprint's tiles, so its
+    larger footprint side times the tile size must. Lint
+    warns with `catalog.oversized_art` for standing art past that span at
+    the editor's largest zoom, 8 (review fix, 2026-12-13).
+  - `footprint: [w, h]`, integers from 1 to 64, from the head tile, the
+    minimum corner, as the renderer counts it. Left out: `[1, 1]`.
+- **The pivot convention.** The renderer puts standing art's bottom
+  centre on the foot (the front of the footprint), scales the art about
+  that point and adds `offset_px` without scaling it. So a pivot
+  `[px, py]` at scale `s` on art `w` × `h` becomes
+  `offset_px = [(w / 2 - px) · s, (h - py) · s]`; the pivot then stays on
+  the foot at every scale. The default pivot gives `[0, 0]`, so catalogs
+  without the member draw as before. Placeholder art, for unmapped or
+  broken art, keeps the neutral offset and scale; broken art keeps its
+  entry's footprint.
+- **Refusals.** The renderer refuses ground with an offset, a scale or a
+  `z` rather than ignoring them, and isometric ground with any footprint
+  but 1 × 1. So `pivot` and `scale` are refused on a `ground` entry, and
+  a ground `footprint` other than `[1, 1]` in an isometric world, each at
+  catalog load. Top-down ground may cover a footprint. Terrain draws one
+  tile per cell whatever its entry's footprint; the footprint is for
+  placed objects. The `catalog` report lists each member an entry sets;
+  `lint` reports a refused catalog as its load error.
+- **Culling by drawn extent.** A view draws each placed object whose
+  footprint meets the view's tiles, or whose art's rectangle overlaps the
+  area those tiles cover on screen at any height between their lowest and
+  highest (a separating-axis test on the screen and lattice axes in
+  isometric views, on open intervals). Art that only touches the view's
+  edge is not drawn: the renderer fills only pixels whose centres lie
+  inside a quad, so it would cover no pixel of the view (review fix,
+  2026-12-13; a one-pixel pad tried first pulled every tile-sized
+  top-down sprite on the ring into the view and the images `render` sizes
+  to hold it). Isometric ground keeps a one-pixel pad, since bent ground,
+  mapped onto a diamond enlarged by the renderer's seam bleed, reaches
+  about a pixel past its flat rectangle. The art's rectangle follows the
+  renderer's documented anchors, offset and scale, including the
+  half-pixel lift of isometric standing art (the renderer lifts the foot
+  `0.5 · zoom` screen pixels: the model is exact at even zooms and
+  conservative to within a pixel at others, where the renderer snaps),
+  raised by the object's own tile height and, for standing
+  art, its `z`. When a CLI or MCP `render` would be too large only
+  because such art from outside the region is drawn whole (the region's
+  own tiles fit), the refusal says so, naming the objects by count and up
+  to two distinct head tiles: numbers only, never world text, and at most
+  the report's 256 characters with World's widest coordinates. This only selects what the renderer is given; it never places,
+  orders or picks (`crates/tilewright-editor-preview/src/reach.rs`). Before
+  this a view drew only the objects whose head tile lay in it, so tall art
+  standing just below or right of an isometric view vanished.
+- **The culling margin.** The chunk scan reaches beyond the view as far
+  as the catalog's largest footprint and its tallest and widest standing
+  art (each entry's rectangle after pivot and scale, and the placeholder
+  card) can reach, plus the lift heights and `z` can give: twice the
+  largest `|height|` and the largest object `|z|` of the view's plane and
+  layer in the chunks within 256 tiles of the view (an object at one sign
+  against view tiles at the other), in tiles of lift. That lift is read
+  for a World revision, plane, layer and that chunk window and kept with
+  the loaded art, so a height spike far away never widens a view's scan
+  and no whole-layer scan runs. Each side is at least as far as the
+  height field reaches and at most 256 tiles, so the scan stays bounded;
+  art reaching further than that is drawn only from heads inside it. The object
+  budget now counts the objects drawn, not every object in the chunks
+  scanned. Three library tests that assumed a one-tile view draws only its
+  own tile in a full chunk place fewer objects instead.
+- **Heights outside the height field.** The renderer counts a tile outside
+  the view's height field (the view and one tile around it; top-down also
+  as far left and up as the catalog's largest ground footprint, less one
+  tile, so ground covering the view's first tiles has its head in the
+  field and does not pop out while panning) as height 0,
+  and bends ground against the field's neighbours. A standing object drawn
+  from beyond it therefore gets its layer base and tile height added to
+  its `z`, which the renderer treats alike. **Ground objects are drawn only
+  when their head tile is in the field** (review fix, 2026-12-13): beyond
+  it the renderer drew isometric ground as a mesh hundreds of pixels tall
+  against the ring's heights, or at height 0, too low. Only standing art
+  reaches in from beyond the field.
+- **The note.** `preview.effects-neutral` says "neutral effects and
+  one-tile footprints" only while no entry sets a `footprint`; otherwise
+  "neutral effects".
+- **Ground with a `z`** (owner addition, 2026-12-12; coordinator's choice,
+  2026-12-13). Renderer 0.8.0 and 0.9.0 both refuse a lift on ground, so a
+  placed object anchored `ground` with a nonzero `z` failed the whole
+  view. It now draws on its tile with `z` ignored, and the view gives one
+  `preview.ground-z-ignored` diagnostic with the count, a warning in
+  `lint`. Standing art keeps its `z`.
+- **Ground at its own size** (owner addition; coordinator's choice
+  (a), 2026-12-13). No catalog member. The renderer already draws flat
+  isometric ground at the art's own pixel size, centred on the diamond
+  with its bottom `(tile_height - 1) / 2` below the centre, so 48 × 23 art
+  on a 48 × 24 tile draws 48 × 23; bent ground is fitted to the tile's
+  corners, and top-down ground is stretched to its tile or footprint. A
+  test pins the 48 × 23 case. Anchoring ground by a pivot would need a
+  renderer change, since ground refuses an offset.
+- **Render-layer order** (owner addition, low; review fix, 2026-12-13).
+  The preview refused any profile whose ground layers were not its first
+  render layers, while the World FORMAT example puts a `sys` layer first.
+  It now accepts any order, with the drawing of before: the renderer is
+  given remapped ranks, the ground layers first and then the other render
+  layers, each in the profile's render-layer order, with the ground rank
+  count the number of ground layers. A profile whose ground layers come
+  first keeps its ranks. A first version gave the profile's own ranks and
+  counted up to the last ground layer, which put a standing `sys` object
+  in the top-down ground pass, under its floor and unpickable, and broke
+  depth for a layer between two ground layers.
+- **The editing tools keep reasoning by head tile.** Move, erase, remove,
+  stamps, the edit area and the per-prototype grants all use an object's
+  `at`. An object drawn from outside the view is picked and selected as
+  any other, but per-prototype grants treat it as outside the view.
+  Footprint-aware tools are a later owner choice.
 
 ## Isometric order (renderer 0.9.0)
 
-To be filled when the editor adopts renderer 0.9.0. The renderer draws
-flat or lower ground in a first pass, so standing art wider or taller
-than its tile is never cut by ground it stands on or in front of; ground
-raised above the base of art in front of it still hides what is behind
-it. Picking and semantic masks follow the drawn order. The editor gains
-it by pinning the release, with no catalog change.
+The editor pins renderer 0.9.0 (every `tilewright-render-*` crate and
+`tilewright-scene` at `=0.9.0`) and tilewright-ui 0.3.0 (`tilewright-ui`
+and `tilewright-ui-render` at `=0.3.0`), which pins the same renderer, in
+the E2 pull request. The shared text field hands the editor's renderer
+text system and scene to `tilewright-ui-render`, so both had to move
+together. The renderer draws flat or lower ground in a first pass, so
+standing art wider or taller than its tile is never cut by ground it
+stands on or in front of; ground raised above the base of art in front of
+it still hides what is behind it. Picking and semantic masks follow the
+drawn order. The editor gains it by pinning the release, with no catalog
+change. 0.9.0 keeps the ground rules above (no offset, scale or `z` on
+ground; isometric ground one tile) and the flat isometric ground anchor,
+and its UI font assets are byte-identical to 0.8.0's.
+
+No committed frame or golden changed with the pin: every golden (the
+`render` PNG digests and the CLI and MCP reports) is of the top-down
+neutral sample or meadow worlds, and the order change is isometric only.
+The isometric desktop tests still pass unchanged. A new preview test
+(`isometric_standing_art_is_not_cut_by_flat_ground_in_front_of_it`) pins
+the change: 64 × 32 standing art on a 32 × 16 tile keeps every pixel of
+its rectangle on 0.9.0, while on 0.8.0 the ground of the next diagonal
+painted over its lower corners.
 
 ## Not decided here
 

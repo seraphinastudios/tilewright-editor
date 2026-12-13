@@ -8,7 +8,7 @@ use tilewright_render_api::{Error as RenderError, FrameOutput, RenderRequest, Re
 use tilewright_render_resources::ResourceProvider;
 use tilewright_scene::{SceneBundle, SceneLimits, Viewport};
 
-pub const RENDERER_COMPATIBILITY: &str = "scene-bundle-v3/0.8.0";
+pub const RENDERER_COMPATIBILITY: &str = "scene-bundle-v3/0.9.0";
 
 /// The resource identity of the cell reference art the cell scene draws
 /// (`PreparedPreview::cell_scene`): the top of the range, above every
@@ -49,16 +49,17 @@ pub mod loader;
 pub mod mark;
 mod placeholder;
 mod prepare;
+mod reach;
 mod transition;
 pub use bend::{BendLimit, LARGEST_ZOOM, bend_limit};
 pub use catalog::{
-    AnchorGrant, EditArea, EditingCapabilities, FORMAT_1, FORMAT_2, HeightGrant, MAXIMUM_HEIGHT,
-    MAXIMUM_PALETTE_ENTRIES, MAXIMUM_PALETTE_NAME_BYTES, MAXIMUM_PALETTE_WEIGHT, MAXIMUM_PALETTES,
-    MAXIMUM_ROAD_BANK_WIDTH, MAXIMUM_ROAD_CARVE_DEPTH, MAXIMUM_ROAD_RADIUS,
-    MAXIMUM_ROAD_STYLE_NAME_BYTES, MAXIMUM_ROAD_STYLES, MAXIMUM_STAMP_MEMBER_OFFSET,
+    AnchorGrant, EditArea, EditingCapabilities, FORMAT_1, FORMAT_2, HeightGrant, MAXIMUM_FOOTPRINT,
+    MAXIMUM_HEIGHT, MAXIMUM_PALETTE_ENTRIES, MAXIMUM_PALETTE_NAME_BYTES, MAXIMUM_PALETTE_WEIGHT,
+    MAXIMUM_PALETTES, MAXIMUM_ROAD_BANK_WIDTH, MAXIMUM_ROAD_CARVE_DEPTH, MAXIMUM_ROAD_RADIUS,
+    MAXIMUM_ROAD_STYLE_NAME_BYTES, MAXIMUM_ROAD_STYLES, MAXIMUM_SCALE, MAXIMUM_STAMP_MEMBER_OFFSET,
     MAXIMUM_STAMP_MEMBERS, MAXIMUM_STAMP_NAME_BYTES, MAXIMUM_STAMPS, ObjectGrant, Palette,
-    PreviewCatalog, ROAD_WALL_MASKS, RoadBank, RoadHeights, RoadPaint, RoadStyle, RoadWalls, Stamp,
-    StampMember, ZoneGrant, catalog_parse_limits,
+    Placement, PreviewCatalog, ROAD_WALL_MASKS, RoadBank, RoadHeights, RoadPaint, RoadStyle,
+    RoadWalls, Stamp, StampMember, ZoneGrant, catalog_parse_limits, placed_tile,
 };
 pub use loader::ReadyResources;
 pub use placeholder::{MAXIMUM_LISTED_UNMAPPED, placeholder_resources};

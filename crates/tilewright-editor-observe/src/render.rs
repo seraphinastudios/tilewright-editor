@@ -73,14 +73,28 @@ pub fn with_png(report: Map, png_bytes: usize, sha256: &[u8; 32]) -> Map {
 }
 
 /// Why a region cannot be drawn: a stable code and this editor's message.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Refusal {
     pub code: &'static str,
     pub message: &'static str,
+    /// More of the message, this editor's words and bounded ids, with a
+    /// leading space, when there is more to say.
+    pub detail: Option<String>,
+}
+
+impl Refusal {
+    /// The whole message.
+    pub fn text(&self) -> String {
+        format!("{}{}", self.message, self.detail.as_deref().unwrap_or(""))
+    }
 }
 
 const fn refusal(code: &'static str, message: &'static str) -> Refusal {
-    Refusal { code, message }
+    Refusal {
+        code,
+        message,
+        detail: None,
+    }
 }
 
 /// Opens the world of `request`; its load failure is the output (exit 3).
@@ -120,7 +134,7 @@ pub fn render(observed: &Observed, request: &Request) -> Result<Rendered, Outcom
     let json = request.json;
     let framed = frame_region(observed, request)?;
     let (frame, report) = draw(observed, framed, request.scale)
-        .map_err(|refusal| refused(refusal.code, refusal.message, json))?;
+        .map_err(|refusal| refused(refusal.code, &refusal.text(), json))?;
     Ok(Rendered {
         frame,
         report,
@@ -201,7 +215,7 @@ impl Framed<'_> {
 /// The refusal to print (exit 4).
 pub fn frame_region<'a>(observed: &'a Observed, request: &Request) -> Result<Framed<'a>, Outcome> {
     frame_view(observed, request.region, request.scale)
-        .map_err(|refusal| refused(refusal.code, refusal.message, request.json))
+        .map_err(|refusal| refused(refusal.code, &refusal.text(), request.json))
 }
 
 /// [`frame_region`] for `region` (`None`: the whole view) at `scale`.
@@ -289,7 +303,10 @@ pub fn frame_view(
         measuring,
     )
     .map_err(|_| unprepared())?;
-    let [width, height] = frame(measured.extent()).ok_or_else(too_large)?;
+    let [width, height] = frame(measured.extent()).ok_or_else(|| Refusal {
+        detail: outside_art(world, catalog, (region, scale), &measured),
+        ..too_large()
+    })?;
     // The project-art mark adds rows below the image, and columns right of
     // a narrow one; the marked image
     // keeps within the image bounds.
@@ -311,6 +328,85 @@ pub fn frame_view(
         prepared,
         view: (plane, layer, region, tiles),
     })
+}
+
+/// Most head tiles a refusal lists of objects whose art reaches into a
+/// region from outside it: with World's widest coordinates (14
+/// characters each) two tiles keep the whole message within the report's
+/// text bound of 256 characters.
+const LISTED_OUTSIDE: usize = 2;
+
+/// When the region's own tiles would fit the image bounds but objects
+/// whose head tile lies outside it are drawn, because their art reaches
+/// into it (ADR 0021), that art, drawn whole, set the image's size: the
+/// refusal's words naming the first of them.
+fn outside_art(
+    world: &tilewright_source::World,
+    catalog: &tilewright_editor_preview::PreviewCatalog,
+    (region, scale): ([i64; 4], u32),
+    prepared: &tilewright_editor_preview::PreparedPreview,
+) -> Option<String> {
+    let tiles = |count: i64, pixels: u32| {
+        u64::try_from(count)
+            .ok()?
+            .checked_mul(u64::from(pixels))?
+            .checked_mul(u64::from(scale))
+    };
+    let own = match world.profile().projection {
+        tilewright_source::Projection::Isometric {
+            tile_width,
+            tile_height,
+        } => tiles(region[2] + region[3], tile_width / 2)
+            .zip(tiles(region[2] + region[3], tile_height / 2)),
+        tilewright_source::Projection::TopDown { tile_size } => {
+            tiles(region[2], tile_size).zip(tiles(region[3], tile_size))
+        }
+    };
+    let own_fits = own.is_some_and(|(width, height)| {
+        u32::try_from(width)
+            .ok()
+            .zip(u32::try_from(height).ok())
+            .is_some_and(|(width, height)| fits(width, height))
+    });
+    if !own_fits {
+        return None;
+    }
+    let scoped = catalog
+        .with_view_bounds(region, PreviewLimits::default())
+        .ok()?;
+    // Only numbers: error lines never carry world text.
+    let mut outside: Vec<[i64; 2]> = prepared
+        .picks
+        .values()
+        .filter_map(|key| match key {
+            tilewright_editor_preview::SelectionKey::Object { uid }
+                if !scoped.in_active_view(world, uid) =>
+            {
+                tilewright_editor_preview::placed_tile(world, uid).map(|(_, _, tile)| tile)
+            }
+            _ => None,
+        })
+        .collect();
+    if outside.is_empty() {
+        return None;
+    }
+    let objects = outside.len();
+    outside.sort_unstable();
+    outside.dedup();
+    let listed: Vec<String> = outside
+        .iter()
+        .take(LISTED_OUTSIDE)
+        .map(|[x, y]| format!("({x}, {y})"))
+        .collect();
+    Some(format!(
+        " The region's own tiles fit, but art of {objects} object(s) from outside it reaches in and is drawn whole, from tiles {}{}.",
+        listed.join(", "),
+        if outside.len() > listed.len() {
+            " and others"
+        } else {
+            ""
+        }
+    ))
 }
 
 /// The success report without the PNG's facts, which

@@ -61,6 +61,10 @@ impl Entry {
     }
 }
 
+/// A World revision, plane, spatial layer and chunk window (first and last
+/// chunk coordinates).
+pub(crate) type LiftKey = ([u8; 32], String, i32, [[i64; 2]; 2]);
+
 /// The art loaded so far.
 #[derive(Default)]
 pub(crate) struct Loaded {
@@ -74,6 +78,9 @@ pub(crate) struct Loaded {
     /// Broken resources: why, and the SHA-256 of what was read (`None`
     /// when nothing could be), so a later change on disk is noticed.
     broken: BTreeMap<u64, (String, Option<[u8; 32]>)>,
+    /// The preview's scan-margin lift for a World revision, plane, spatial
+    /// layer and chunk window (see `prepare`), in height units.
+    pub(crate) lift: Option<(LiftKey, i64)>,
 }
 
 impl ReadyResources {
@@ -101,8 +108,8 @@ impl ReadyResources {
         if self.catalog_revision != catalog.revision() {
             return None;
         }
-        let (name, _) = catalog.prototypes.get(proto)?;
-        self.textures.get(name).copied()
+        let entry = catalog.prototypes.get(proto)?;
+        self.textures.get(&entry.resource).copied()
     }
     /// The bytes of art now loaded, how many resources are loaded, and how
     /// many are broken.
@@ -513,7 +520,7 @@ pub fn ensure_prototypes<'a>(
     let ids: BTreeSet<u64> = protos
         .into_iter()
         .filter_map(|proto| catalog.prototypes.get(proto))
-        .filter_map(|(name, _)| cache.textures.get(name))
+        .filter_map(|entry| cache.textures.get(&entry.resource))
         .map(|texture| texture.id.0)
         .collect();
     let _ = ensure(root, cache, &ids, Role::Rows, limits);

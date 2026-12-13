@@ -1166,3 +1166,51 @@ fn the_log_holds_no_world_text() {
     let (_, log) = serve_raw(&mut common::server(missing), b"");
     assert!(log.contains("the world does not load"));
 }
+
+#[test]
+fn a_render_refusal_names_outside_art_by_its_tile_and_never_by_world_text() {
+    // `zq_pole`, 32 x 511 standing art at scale 16 (8,176 pixels tall), on
+    // (0, 250): its art reaches the one-tile region (0, 0) from far below,
+    // so the image would be too large, though the region's tile fits.
+    let (_directory, root) = marked_world();
+    store_json(
+        &root,
+        "defs/proto/zq_pole.jsonc",
+        &json!({"format": "tilewright.def/1", "type": "proto", "id": "zq_pole", "fields": {}}),
+    );
+    edit(&root, "preview.jsonc", |catalog| {
+        catalog["resources"].as_array_mut().unwrap().push(json!({
+            "id": "zq_pole", "path": "preview-assets/zq_pole.atx1", "sha256": "00",
+            "width": 1, "height": 1, "license": "MIT", "author": "Seraphina Studios",
+            "notice": "Copyright 2026 Seraphina Studios; generated test art, MIT."
+        }));
+        catalog["prototypes"].as_array_mut().unwrap().push(
+            json!({"proto": "zq_pole", "resource": "zq_pole", "anchor": "standing", "scale": 16}),
+        );
+    });
+    let text = std::fs::read_to_string(root.join("preview.jsonc")).unwrap();
+    let (bytes, catalog) = tilewright_editor_testkit::generated_resource(
+        &text,
+        "zq_pole",
+        32,
+        511,
+        [200, 60, 60, 255],
+    );
+    std::fs::write(root.join("preview-assets/zq_pole.atx1"), bytes).unwrap();
+    std::fs::write(root.join("preview.jsonc"), catalog).unwrap();
+    store_json(
+        &root,
+        "planes/main/layers/0/0_7.jsonc",
+        &json!({"format": "tilewright.chunk/1", "plane": "main", "layer": 0, "chunk": [0, 7],
+            "objects": [{"uid": "zq_pole_1", "at": [0, 26], "proto": "zq_pole", "layer": "item"}]}),
+    );
+    let mut server = server(&root);
+    let called = call(&mut server, "render", &json!({"region": [0, 0, 1, 1]}));
+    let text = called.error_text();
+    assert!(text.starts_with("render failed: output.budget: "), "{text}");
+    assert!(
+        text.contains("from outside it reaches in and is drawn whole, from tiles (0, 250)."),
+        "{text}"
+    );
+    assert!(!text.contains(MARK), "{text}");
+}
