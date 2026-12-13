@@ -16,10 +16,11 @@
 //! - Whatever a frame draws, it holds by `Arc`: a prepared view holds the
 //!   art it draws (and its ghosts'), and a frame holds its thumbnails
 //!   ([`with_art`]), so unloading never takes art from a frame.
-//! - Art that cannot be read, or does not match its catalog entry, the first
-//!   time it is read is *broken*: drawn with placeholder art and reported,
-//!   never refusing a view. Art that was read once and later differs is a
-//!   change on disk: reopen.
+//! - Art that cannot be read, or does not match its catalog entry, when it
+//!   is read (first shown, or read again after it was unloaded) is
+//!   *broken*: drawn with placeholder art and reported, never refusing a
+//!   view. [`revalidate`] checks the art loaded now: loaded art that
+//!   changed on disk means reopen.
 //! - [`check_art`] reads every resource and keeps none, for `lint`.
 use crate::{
     PreparedPreview, PreviewCatalog, PreviewError, PreviewLimits, ViewSpec, failure, hash,
@@ -67,10 +68,9 @@ pub(crate) struct Loaded {
     art: BTreeMap<u64, (Art, u64)>,
     bytes: u64,
     clock: u64,
-    /// The art the last prepared view draws: reserved until the next view.
+    /// The loaded art the last prepared view draws: reserved from rows
+    /// until the next view.
     view: BTreeSet<u64>,
-    /// Every resource whose art was read and matched once.
-    verified: BTreeSet<u64>,
     /// Broken resources: why, and the SHA-256 of what was read (`None`
     /// when nothing could be), so a later change on disk is noticed.
     broken: BTreeMap<u64, (String, Option<[u8; 32]>)>,
@@ -324,8 +324,8 @@ enum Role {
 /// marks every one of them used now. Art goes, least recently used first,
 /// to make room; never art `ids` names, and for rows never the view's.
 /// A view is refused when its art alone passes the budget; rows load what
-/// fits. A resource read and matched before that now differs is refused as
-/// a change on disk; one that never matched is recorded as broken.
+/// fits. Art that fails its checks when read is recorded as broken, and the
+/// rest of `ids` still loads.
 fn ensure(
     root: &SourceRoot,
     cache: &ReadyResources,
@@ -349,6 +349,8 @@ fn ensure(
     }
     let mut loaded = cache.lock();
     if role == Role::View {
+        // Reserved while it loads, so loading part of it never unloads the
+        // rest.
         loaded.view.clone_from(ids);
     }
     for id in ids {
@@ -372,20 +374,33 @@ fn ensure(
             Ok(bytes) => {
                 loaded.bytes += bytes.len() as u64;
                 loaded.art.insert(*id, (Arc::new(bytes), clock));
-                loaded.verified.insert(*id);
             }
-            Err(_) if loaded.verified.contains(id) => return Err(changed(&entry.path)),
             Err((why, seen)) => {
                 loaded.broken.insert(*id, (why, seen));
             }
         }
     }
+    if role == Role::View {
+        // The view's art that loaded: what it draws.
+        let Loaded { view, art, .. } = &mut *loaded;
+        view.retain(|id| art.contains_key(id));
+    }
     Ok(())
 }
 
 /// Unloads the least recently used art that neither `keep` nor the view
-/// names until `incoming` more bytes fit the budget. Whether they fit.
+/// names until `incoming` more bytes fit the budget. Whether they fit; when
+/// they cannot fit even with all that art gone, nothing is unloaded.
 fn make_room(loaded: &mut Loaded, keep: &BTreeSet<u64>, incoming: u64, budget: u64) -> bool {
+    let evictable: u64 = loaded
+        .art
+        .iter()
+        .filter(|(id, _)| !keep.contains(id) && !loaded.view.contains(id))
+        .map(|(_, (art, _))| art.len() as u64)
+        .sum();
+    if loaded.bytes - evictable + incoming > budget {
+        return false;
+    }
     while loaded.bytes + incoming > budget {
         let Some(oldest) = loaded
             .art
@@ -527,11 +542,12 @@ pub fn check_art(cache: &ReadyResources, root: &SourceRoot) -> Vec<BrokenArt> {
     broken
 }
 
-/// Recheck capability text and every file read so far before pending,
-/// publication or picking: the art loaded or reserved for the view (each
-/// must still match its catalog entry) and the broken art (each must read
-/// as it did). A mismatch is actionable: explicitly reopen before using the
-/// new capabilities.
+/// Recheck capability text and the art read so far before pending,
+/// publication or picking: the art loaded now, which holds the current
+/// view's (each must still match its catalog entry), and the broken art
+/// (each must read as it did). A mismatch is actionable: explicitly reopen
+/// before using the new capabilities. Art unloaded earlier is not checked:
+/// if it changed on disk, it is broken art when it is next shown.
 pub fn revalidate(
     root: &SourceRoot,
     catalog: &PreviewCatalog,
@@ -546,7 +562,7 @@ pub fn revalidate(
     let (matched, broken): (BTreeSet<u64>, Vec<Seen>) = {
         let loaded = cache.lock();
         (
-            loaded.art.keys().chain(&loaded.view).copied().collect(),
+            loaded.art.keys().copied().collect(),
             loaded
                 .broken
                 .iter()

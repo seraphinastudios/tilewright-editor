@@ -265,6 +265,8 @@ fn broken_art_draws_placeholder_art_with_a_warning_and_never_refuses_the_view() 
         "1 art file the view draws cannot be used, so placeholder art draws 1 object: preview-assets/library/lib_00002.atx1 (its SHA-256 differs from the catalog's)."
     );
     assert_eq!(resources.loaded().2, 1);
+    // Nothing changed on disk since: editing goes on.
+    loader::revalidate(document.source(), &catalog, &resources, limits).unwrap();
     // Fixing the file is a change: the session must reopen.
     fs::write(&path, &original).unwrap();
     assert!(
@@ -568,7 +570,7 @@ fn ghosts_keep_their_art_when_rows_unload_it() {
 }
 
 #[test]
-fn art_that_changes_after_it_was_unloaded_is_a_change_not_broken_art() {
+fn art_that_changes_after_it_was_unloaded_is_broken_art_when_next_shown() {
     // Room for either view's art (about 20 and 237 KiB), not both.
     let limits = budgeted(250 << 10);
     let (_directory, root, _) = generated(2_000, 1024, 1);
@@ -583,12 +585,57 @@ fn art_that_changes_after_it_was_unloaded_is_a_change_not_broken_art() {
     let mut bytes = fs::read(&path).unwrap();
     *bytes.last_mut().unwrap() ^= 1;
     fs::write(&path, bytes).unwrap();
-    let error = shown(&document, &catalog, &resources, &corner, limits)
-        .err()
-        .unwrap();
-    assert_eq!(
-        error.0,
-        "preview resource changed: preview-assets/library/lib_00002.atx1; reopen required"
-    );
-    assert_eq!(resources.loaded().2, 0);
+    // Unloaded art is not checked: the change is not noticed yet.
+    loader::revalidate(document.source(), &catalog, &resources, limits).unwrap();
+    // Shown again, it is broken art: placeholder art and a warning.
+    let prepared = shown(&document, &catalog, &resources, &corner, limits).unwrap();
+    assert!(codes(&prepared).contains(&"preview.broken-art"));
+    assert_eq!(resources.loaded().2, 1);
+    loader::revalidate(document.source(), &catalog, &resources, limits).unwrap();
+}
+
+#[test]
+fn revalidation_passes_with_broken_art_in_an_on_demand_view() {
+    let limits = budgeted(256 << 10);
+    let (_directory, root, _) = generated(2_000, 1024, 8);
+    let path = root.join("preview-assets/library/lib_00002.atx1");
+    let mut bytes = fs::read(&path).unwrap();
+    *bytes.last_mut().unwrap() ^= 1;
+    fs::write(&path, bytes).unwrap();
+    let (document, catalog, resources) = opened(&root, limits);
+    let view = view_of(&document, &catalog, [32, 0, 8, 8]);
+    for _ in 0..2 {
+        let prepared = shown(&document, &catalog, &resources, &view, limits).unwrap();
+        assert!(codes(&prepared).contains(&"preview.broken-art"));
+        loader::revalidate(document.source(), &catalog, &resources, limits).unwrap();
+    }
+}
+
+#[test]
+fn a_changed_unloaded_thumbnail_is_broken_and_later_rows_still_load() {
+    let limits = budgeted(64 << 10);
+    let (_directory, root, _) = generated(2_000, 0, 1);
+    let (document, catalog, resources) = opened(&root, limits);
+    let ensure = |protos: &[&str]| {
+        loader::ensure_prototypes(
+            document.source(),
+            &catalog,
+            &resources,
+            protos.iter().copied(),
+            limits,
+        );
+    };
+    ensure(&["lib_00002"]);
+    assert!(resources.prototype_texture(&catalog, "lib_00002").is_some());
+    // Other rows unload it (16 KiB each, a 64 KiB budget).
+    ensure(&["lib_00003", "lib_00010", "lib_00011", "lib_00018"]);
+    assert!(resources.prototype_texture(&catalog, "lib_00002").is_none());
+    let path = root.join("preview-assets/library/lib_00002.atx1");
+    let mut bytes = fs::read(&path).unwrap();
+    *bytes.last_mut().unwrap() ^= 1;
+    fs::write(&path, bytes).unwrap();
+    ensure(&["lib_00002", "lib_00019"]);
+    assert!(resources.prototype_texture(&catalog, "lib_00002").is_none());
+    assert!(!resources.prototype_has_art(&catalog, "lib_00002"));
+    assert!(resources.prototype_texture(&catalog, "lib_00019").is_some());
 }

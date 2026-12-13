@@ -2868,10 +2868,10 @@ differs from the catalog's)." The reasons are fixed words: it is missing,
 it is a link, it cannot be read, it is over its byte limit (the size its
 entry gives), it is not a valid ATX1 image, its size differs from the
 catalog's, its SHA-256 differs from the catalog's. A broken file is not
-read again; fixing it is a change on disk, which the next check before
-an edit reports, so reopen the world to see it. Art that once matched and
-later differs, read again after it was unloaded, is such a change too,
-not broken art. A palette row whose art is broken shows no thumbnail.
+read again; reopen the world to see a fixed one. Art that changes on disk
+after it was unloaded is not checked until it is shown again, and then
+shows as broken art: the trade-off of loading art on demand. A palette
+row whose art is broken shows no thumbnail.
 `lint` (CLI and MCP) checks every art file of the catalog, whatever a
 view draws, and reports `catalog.broken_art`, a warning, so a lint run in
 CI catches bad art anywhere ([docs/CLI.md](CLI.md#lint-findings)).
@@ -2899,9 +2899,9 @@ path, license, digest and size. Its art is read later, as it is needed
   never takes art from a frame on screen.
 - A view whose art alone passes the budget is refused, with a message that
   gives both sizes in KiB.
-- The check before every edit, pick and publication rereads the art read
-  so far (loaded, reserved for the view, or broken), not the whole
-  library.
+- The check before every edit, pick and publication rereads the art
+  loaded now, the current view's included, and the broken art, not the
+  whole library: loaded art that changed on disk means reopen.
 
 On the machine ADR 0021 names, a
 10,000-sprite library (381 MB of art) opens in about 55 ms, loads its

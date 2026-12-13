@@ -473,9 +473,11 @@ impl PreparedPreview {
             .pins
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for (texture, art) in pinned {
-            pins.insert(texture.id.0, (texture, art));
-        }
+        // The current plan's ghosts only: an earlier plan's art is let go.
+        *pins = pinned
+            .into_iter()
+            .map(|(texture, art)| (texture.id.0, (texture, art)))
+            .collect();
         Ok(quads)
     }
 

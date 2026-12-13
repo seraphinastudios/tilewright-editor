@@ -4623,9 +4623,12 @@ impl Application {
     /// height. Palette thumbnails load as they are shown (ADR 0021).
     fn load_frame_art(&self, rows: &UiRows, height: u32) {
         let shown = usize::try_from(height / (TEXT_ROW_HEIGHT + ROW_GAP) + 1).unwrap_or(usize::MAX);
+        // The scroll as the rows will clamp it: never past the last rows
+        // that fill the panel, which these include.
+        let from = self.sidebar_scroll.min(rows.len().saturating_sub(shown));
         let protos = self.tools.placement_choice().into_iter().chain(
             rows.iter()
-                .skip(self.sidebar_scroll)
+                .skip(from)
                 .take(shown)
                 .filter_map(|row| row_prototype(row.1.as_ref())),
         );

@@ -18,7 +18,7 @@ pub struct Snapshot {
     /// (its own revision, 64 hex digits; `n` when there is none; `i` and a
     /// fingerprint of why it does not load), then a fingerprint of the
     /// editing budget's verdict and the catalog's broken art (each file's
-    /// path and the SHA-256 of what was read), 16 hex digits. For one that does not:
+    /// path, reason and the SHA-256 of what was read), 16 hex digits. For one that does not:
     /// `x` and a fingerprint of its diagnostics.
     pub binding: String,
     pub state: State,
@@ -68,6 +68,7 @@ impl Snapshot {
                 for broken in observed.broken_art() {
                     state.push(b"art".to_vec());
                     state.push(broken.path.as_bytes().to_vec());
+                    state.push(broken.reason.as_bytes().to_vec());
                     state.push(
                         broken
                             .seen

@@ -164,22 +164,29 @@ demand under the budget; she chose the second.
   only the art it draws, so the loaded art and what views and frames hold
   stay near the budget: at most the budget, plus a view's art that a
   newer view unloaded while the older one is still on screen, plus the
-  thumbnails of one frame.
+  thumbnails of one frame, plus the art of the current terrain edit's
+  ghosts (each plan replaces the last plan's).
 - **Revalidation** before every edit, pick and publication rereads the
-  catalog text, the art loaded or reserved for the current view (each
-  must still match its entry), and the broken art (each must read as it
-  did), not the whole library. Art that once matched is remembered: if it
-  differs when it is loaded again after it was unloaded, that is a change
-  on disk ("preview resource changed: ...; reopen required"), not broken
-  art.
+  catalog text, the art loaded now, which holds the current view's (each
+  must still match its entry: if not, "preview resource changed: ...;
+  reopen required", as before this pull request), and the broken art
+  (each must read as it did), not the whole library.
+- **The trade-off of loading on demand** (review fix, 2026-12-13): art
+  that changes on disk after it was unloaded is not checked until it is
+  read again, and then, failing its checks, it is broken art like any
+  other: drawn with placeholder art and reported, never a refusal. A
+  first design remembered art that had matched once and refused its later
+  change as a change on disk; it blocked editing whenever broken art was
+  in view and kept spawning edge cases, so it was dropped.
 - **Broken art** (missing, a link, unreadable, over the bytes its entry
   gives, not a valid ATX1 image, the wrong size or the wrong SHA-256; each
   read is bounded by the entry's own size) is recorded when first read and
   drawn with placeholder art, with its entry's anchor. One
   `preview.broken-art` diagnostic per view gives the files, the objects
   and tiles drawn, and the first 8 paths with their reasons, in fixed
-  words. A broken file is not read again; a later change to it is a change
-  on disk that revalidation reports, so the session reopens. A palette row
+  words. Art that fails while a set loads never stops the rest loading. A
+  broken file is not read again; a later change to it is a change on disk
+  that revalidation reports, so the session reopens. A palette row
   with broken art shows no thumbnail; a row's height depends only on
   whether its prototype is mapped and not known to be broken, so the
   palette does not move as art loads.
