@@ -61,6 +61,9 @@ impl Entry {
     }
 }
 
+/// A World revision, plane and spatial layer.
+pub(crate) type LiftKey = ([u8; 32], String, i32);
+
 /// The art loaded so far.
 #[derive(Default)]
 pub(crate) struct Loaded {
@@ -74,6 +77,9 @@ pub(crate) struct Loaded {
     /// Broken resources: why, and the SHA-256 of what was read (`None`
     /// when nothing could be), so a later change on disk is noticed.
     broken: BTreeMap<u64, (String, Option<[u8; 32]>)>,
+    /// The preview's scan-margin lift for a World revision, plane and
+    /// spatial layer (see `prepare`), in height units.
+    pub(crate) lift: Option<(LiftKey, i64)>,
 }
 
 impl ReadyResources {

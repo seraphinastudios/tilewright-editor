@@ -10,7 +10,7 @@
       },
       {
         "type": "image",
-        "data": "MjU2eDE5MiByZ2JhIDE5NjYwOA==",
+        "data": "MjU2eDMyMCByZ2JhIDMyNzY4MA==",
         "mimeType": "image/png"
       }
     ],
@@ -43,7 +43,7 @@
         "tiles": 12,
         "scale": 2,
         "width": 256,
-        "height": 192
+        "height": 320
       },
       "diagnostics": [
         {

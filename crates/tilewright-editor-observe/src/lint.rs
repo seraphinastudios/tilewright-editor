@@ -139,6 +139,39 @@ fn broken_art(
     })
 }
 
+/// Most prototypes the `catalog.oversized_art` finding lists.
+const LISTED_OVERSIZED: usize = 8;
+
+/// The finding for standing art drawn wider or taller than the renderer's
+/// largest quad at the editor's largest zoom ([`LARGEST_ZOOM`]): every view
+/// that draws it at that zoom fails (ADR 0021). Catalog load refuses art
+/// that is too large at zoom 1. Prototype ids are in its location.
+///
+/// [`LARGEST_ZOOM`]: tilewright_editor_preview::LARGEST_ZOOM
+fn oversized_art(catalog: &tilewright_editor_preview::PreviewCatalog) -> Option<Finding> {
+    let zoom = f64::from(tilewright_editor_preview::LARGEST_ZOOM);
+    let limit = tilewright_editor_preview::PreviewCatalog::maximum_span(PreviewLimits::default());
+    let over: Vec<&str> = catalog
+        .standing_sides()
+        .filter(|(_, side)| side * zoom > limit)
+        .map(|(proto, _)| proto)
+        .collect();
+    (!over.is_empty()).then(|| Finding {
+        code: "catalog.oversized_art",
+        severity: Severity::Warning,
+        location: Map::new().text("path", "preview.jsonc").ids(
+            "prototypes",
+            over.iter().copied().take(LISTED_OVERSIZED),
+        ),
+        message: format!(
+            "{} standing prototype(s) are drawn more than {limit} pixels a side at zoom {zoom} (the art's larger side times its scale times the zoom), so a view that draws them cannot be shown at that zoom; the first {} are listed.",
+            over.len(),
+            over.len().min(LISTED_OVERSIZED)
+        ),
+        detail: None,
+    })
+}
+
 /// The finding for a catalog whose height grant lets neighbouring heights
 /// lie further apart than its ground art can be bent over at the largest
 /// zoom ([`tilewright_editor_preview::bend_limit`]), if it does. Its text
@@ -356,6 +389,7 @@ pub fn findings(observed: &Observed) -> Vec<Finding> {
             found.extend(broken_art(observed.broken_art(), catalog.resource_count()));
             found.extend(undrawable_heights(observed));
             found.extend(unplaceable_stamps(catalog));
+            found.extend(oversized_art(catalog));
             found.extend(view_findings(observed, catalog, resources));
         }
     }

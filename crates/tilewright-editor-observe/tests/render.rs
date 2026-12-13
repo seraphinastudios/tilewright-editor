@@ -641,3 +641,66 @@ fn an_unmapped_prototype_renders_with_placeholder_art_and_says_so() {
         "message": "The catalog maps no art for 1 prototype in the view, so placeholder art draws 1 object: orphan.",
     })));
 }
+
+/// Adds `pole`, 32 x 511 standing art at scale 16 (8,176 pixels tall), to
+/// the neutral copy at `root`, with one object on (0, 250).
+fn with_pole(root: &Path) {
+    let write_json = |path: &str, value: &Value| {
+        let path = root.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, serde_json::to_string_pretty(value).unwrap()).unwrap();
+    };
+    write_json(
+        "defs/proto/pole.jsonc",
+        &json!({"format": "tilewright.def/1", "type": "proto", "id": "pole", "fields": {}}),
+    );
+    let path = root.join("preview.jsonc");
+    let mut catalog: Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    catalog["resources"].as_array_mut().unwrap().push(json!({
+        "id": "pole", "path": "preview-assets/pole.atx1", "sha256": "00",
+        "width": 1, "height": 1, "license": "MIT", "author": "Seraphina Studios",
+        "notice": "Copyright 2026 Seraphina Studios; generated test art, MIT."
+    }));
+    catalog["prototypes"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"proto": "pole", "resource": "pole", "anchor": "standing", "scale": 16}));
+    let (bytes, catalog) = tilewright_editor_testkit::generated_resource(
+        &catalog.to_string(),
+        "pole",
+        32,
+        511,
+        [200, 60, 60, 255],
+    );
+    std::fs::write(root.join("preview-assets/pole.atx1"), bytes).unwrap();
+    std::fs::write(path, catalog).unwrap();
+    write_json(
+        "planes/main/layers/0/0_7.jsonc",
+        &json!({"format": "tilewright.chunk/1", "plane": "main", "layer": 0, "chunk": [0, 7],
+            "objects": [{"uid": "pole_1", "at": [0, 26], "proto": "pole", "layer": "item"}]}),
+    );
+}
+
+#[test]
+fn a_render_too_large_for_art_from_outside_its_region_names_that_art() {
+    let (_directory, root) = neutral_copy();
+    with_pole(&root);
+    let value = refusal(&root, &["--region", "0", "0", "1", "1"]);
+    assert_eq!(value["code"], "output.budget");
+    let message = value["message"].as_str().unwrap();
+    assert!(
+        message.contains(
+            "the art of 1 object(s) outside the region reaches into it and is drawn whole: pole_1."
+        ),
+        "{message}"
+    );
+    // A region too large on its own names nothing more.
+    let value = refusal(&root, &["--region", "0", "0", "8", "6", "--scale", "8"]);
+    assert!(
+        !value["message"]
+            .as_str()
+            .unwrap()
+            .contains("outside the region")
+    );
+}

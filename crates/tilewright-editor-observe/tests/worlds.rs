@@ -944,7 +944,7 @@ fn the_catalog_lists_placement_members_and_lint_warns_of_ground_z() {
             json!({"uid": "sand_patch", "at": [5, 5], "proto": "sand", "layer": "edge", "z": 3}),
         );
     });
-    let (catalog, _) = json_of("catalog", &root, &[], 0);
+    let (catalog, printed_catalog) = json_of("catalog", &root, &[], 0);
     let entry = |proto: &str| {
         catalog["prototypes"]
             .as_array()
@@ -955,7 +955,12 @@ fn the_catalog_lists_placement_members_and_lint_warns_of_ground_z() {
             .clone()
     };
     let marker = entry("marker");
-    assert_eq!(marker["pivot"], json!([12.0, 38.5]));
+    // Printed as written: 12, not 12.0.
+    assert_eq!(marker["pivot"], json!([12, 38.5]));
+    assert!(
+        printed_catalog.contains("\"pivot\": [12, 38.5]"),
+        "{printed_catalog}"
+    );
     assert_eq!(marker["scale"], json!(1.5));
     assert_eq!(marker["footprint"], json!([2, 1]));
     // Members an entry leaves out are not listed.
@@ -993,4 +998,61 @@ fn the_catalog_lists_placement_members_and_lint_warns_of_ground_z() {
         printed.contains("prototype sand: pivot applies only to standing art"),
         "{printed}"
     );
+}
+
+/// Adds `pole`, 32 x 511 standing art at scale 16 (8,176 pixels tall), to
+/// the neutral copy at `root`, with one object on (0, 250).
+fn with_pole(root: &Path) {
+    store_json(
+        root,
+        "defs/proto/pole.jsonc",
+        &json!({"format": "tilewright.def/1", "type": "proto", "id": "pole", "fields": {}}),
+    );
+    edit(root, "preview.jsonc", |catalog| {
+        catalog["resources"].as_array_mut().unwrap().push(json!({
+            "id": "pole", "path": "preview-assets/pole.atx1", "sha256": "00",
+            "width": 1, "height": 1, "license": "MIT", "author": "Seraphina Studios",
+            "notice": "Copyright 2026 Seraphina Studios; generated test art, MIT."
+        }));
+        catalog["prototypes"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"proto": "pole", "resource": "pole", "anchor": "standing", "scale": 16}));
+    });
+    let text = std::fs::read_to_string(root.join("preview.jsonc")).unwrap();
+    let (bytes, catalog) =
+        tilewright_editor_testkit::generated_resource(&text, "pole", 32, 511, [200, 60, 60, 255]);
+    std::fs::write(root.join("preview-assets/pole.atx1"), bytes).unwrap();
+    std::fs::write(root.join("preview.jsonc"), catalog).unwrap();
+    store_json(
+        root,
+        "planes/main/layers/0/0_7.jsonc",
+        &json!({"format": "tilewright.chunk/1", "plane": "main", "layer": 0, "chunk": [0, 7],
+            "objects": [{"uid": "pole_1", "at": [0, 26], "proto": "pole", "layer": "item"}]}),
+    );
+}
+
+#[test]
+fn lint_warns_of_art_too_large_at_the_largest_zoom() {
+    let (_directory, root) = neutral_copy();
+    let codes = |lint: &Value| -> Vec<String> {
+        lint["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|finding| finding["code"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let (lint, _) = json_of("lint", &root, &[], 0);
+    assert!(!codes(&lint).contains(&"catalog.oversized_art".to_owned()));
+    with_pole(&root);
+    let (lint, _) = json_of("lint", &root, &[], 0);
+    let finding = lint["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|finding| finding["code"] == "catalog.oversized_art")
+        .expect("an oversized art finding");
+    assert_eq!(finding["severity"], "warning");
+    assert_eq!(finding["location"]["prototypes"], json!(["pole"]));
 }

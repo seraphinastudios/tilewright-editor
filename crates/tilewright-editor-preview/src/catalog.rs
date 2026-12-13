@@ -315,6 +315,13 @@ pub struct PreviewCatalog {
 pub const MAXIMUM_FOOTPRINT: u16 = 64;
 /// The largest catalog `scale`, the renderer's bound.
 pub const MAXIMUM_SCALE: f64 = 16.0;
+/// The smallest catalog `scale`, 1/64.
+pub const MINIMUM_SCALE: f64 = 1.0 / 64.0;
+/// The renderer's largest quad span, in screen pixels: a quad must stay
+/// one pixel below the scene's largest side (render-world `SPAN_MARGIN_PX`).
+pub(crate) fn maximum_span(limits: PreviewLimits) -> f64 {
+    f64::from(limits.scene.maximum_dimension) - 1.0
+}
 
 /// A catalog prototype entry: the resource it draws with, its anchor and
 /// where its art sits (ADR 0021).
@@ -332,7 +339,7 @@ pub struct Placement {
     /// The foot point in image pixels, from the art's top left corner.
     /// The default is the bottom centre, `[width / 2, height]`.
     pub pivot: Option<[f64; 2]>,
-    /// A uniform scale, above 0 and at most [`MAXIMUM_SCALE`]. The default
+    /// A uniform scale, from [`MINIMUM_SCALE`] to [`MAXIMUM_SCALE`]. The default
     /// is 1.
     pub scale: Option<f64>,
     /// The tiles covered along x and y, each 1 to [`MAXIMUM_FOOTPRINT`],
@@ -434,6 +441,24 @@ impl PreviewCatalog {
     /// catalog does not map it.
     pub fn placement(&self, proto: &str) -> Option<Placement> {
         self.prototypes.get(proto).map(|entry| entry.placement)
+    }
+    /// Each standing prototype with the largest side its art is drawn at,
+    /// in screen pixels at zoom 1: the resource's larger side times the
+    /// entry's scale.
+    pub fn standing_sides(&self) -> impl Iterator<Item = (&str, f64)> {
+        self.prototypes.iter().filter_map(|(proto, entry)| {
+            let spec = self.resources.get(&entry.resource)?;
+            (entry.anchor == Anchor::Standing).then(|| {
+                (
+                    proto.as_str(),
+                    f64::from(spec.width.max(spec.height)) * entry.placement.scale.unwrap_or(1.0),
+                )
+            })
+        })
+    }
+    /// The renderer's largest quad span under `limits`, in screen pixels.
+    pub fn maximum_span(limits: PreviewLimits) -> f64 {
+        maximum_span(limits)
     }
     /// Whether any prototype entry sets a `footprint`.
     pub fn sets_footprints(&self) -> bool {
@@ -920,7 +945,10 @@ fn prototype_specs(
         {
             return Err(failure("unresolved prototype/resource"));
         }
-        let placement = placement(p, &proto, anchor, isometric, limits)?;
+        let size = resources
+            .get(&resource)
+            .map_or((1, 1), |spec| (spec.width, spec.height));
+        let placement = placement(p, &proto, anchor, isometric, size, limits)?;
         let entry = PrototypeEntry {
             resource,
             anchor,
@@ -943,6 +971,7 @@ fn placement(
     proto: &str,
     anchor: Anchor,
     isometric: bool,
+    art_size: (u32, u32),
     limits: PreviewLimits,
 ) -> Result<Placement, PreviewError> {
     let ground = anchor == Anchor::Ground;
@@ -956,10 +985,14 @@ fn placement(
         None => None,
         Some(_) if ground => return Err(refuse("pivot")),
         Some(value) => {
-            let point: [f64; 2] = array(value)?
-                .iter()
-                .map(|v| v.as_f64().filter(|v| v.is_finite() && v.abs() <= side))
-                .collect::<Option<Vec<_>>>()
+            let point: [f64; 2] = value
+                .as_array()
+                .and_then(|items| {
+                    items
+                        .iter()
+                        .map(|v| v.as_f64().filter(|v| v.is_finite() && v.abs() <= side))
+                        .collect::<Option<Vec<_>>>()
+                })
                 .and_then(|v| v.try_into().ok())
                 .ok_or_else(|| {
                     failure(format!(
@@ -973,30 +1006,41 @@ fn placement(
         None => None,
         Some(_) if ground => return Err(refuse("scale")),
         Some(value) => {
-            // Positive also as the renderer's `f32`.
-            #[allow(clippy::cast_possible_truncation)]
             let scale = value
                 .as_f64()
-                .filter(|v| v.is_finite() && *v <= MAXIMUM_SCALE && (*v as f32) > 0.0)
+                .filter(|v| (MINIMUM_SCALE..=MAXIMUM_SCALE).contains(v))
                 .ok_or_else(|| {
                     failure(format!(
-                        "prototype {proto}: scale must be a number above 0 and at most {MAXIMUM_SCALE}"
+                        "prototype {proto}: scale must be a number from 1/64 (0.015625) to {MAXIMUM_SCALE}"
                     ))
                 })?;
+            // The renderer refuses a quad wider or taller than its span
+            // limit, which would make every view that draws the art fail.
+            let drawn = f64::from(art_size.0.max(art_size.1)) * scale;
+            let limit = maximum_span(limits);
+            if drawn > limit {
+                return Err(failure(format!(
+                    "prototype {proto}: at scale {scale} its art is {drawn} pixels a side, over the renderer's limit of {limit} pixels"
+                )));
+            }
             Some(scale)
         }
     };
     let footprint = match p.get("footprint") {
         None => None,
         Some(value) => {
-            let tiles: [u16; 2] = array(value)?
-                .iter()
-                .map(|v| {
-                    v.as_i64()
-                        .and_then(|v| u16::try_from(v).ok())
-                        .filter(|v| (1..=MAXIMUM_FOOTPRINT).contains(v))
+            let tiles: [u16; 2] = value
+                .as_array()
+                .and_then(|items| {
+                    items
+                        .iter()
+                        .map(|v| {
+                            v.as_i64()
+                                .and_then(|v| u16::try_from(v).ok())
+                                .filter(|v| (1..=MAXIMUM_FOOTPRINT).contains(v))
+                        })
+                        .collect::<Option<Vec<_>>>()
                 })
-                .collect::<Option<Vec<_>>>()
                 .and_then(|v| v.try_into().ok())
                 .ok_or_else(|| {
                     failure(format!(

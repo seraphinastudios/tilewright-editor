@@ -7,15 +7,20 @@
 //! This decides only which objects are handed to the shared renderer; it
 //! never places, orders or picks anything. It follows the renderer's
 //! documented anchors: standing art has its bottom centre at the front of
-//! its footprint (the front corner in isometric projection, the middle of
-//! the front edge top-down), moved by `offset_px` and scaled about that
-//! point, and raised by its tile's height and `z`; isometric ground art is
-//! centred on its diamond with its bottom `(tile_height - 1) / 2` pixels
-//! below the centre; top-down ground covers its footprint. An object is
-//! drawn when its footprint meets the view's tiles or its art's rectangle
-//! overlaps the area those tiles cover on screen; art that only touches
-//! that area's edge is not. That area is taken at height 0: the heights of
-//! the view's own tiles are not counted, only the object's own lift.
+//! its footprint (the front corner in isometric projection, half a pixel
+//! above it, the middle of the front edge top-down), moved by `offset_px`
+//! and scaled about that point, and raised by its tile's height and `z`;
+//! isometric ground art is centred on its diamond with its bottom
+//! `(tile_height - 1) / 2` pixels below the centre, raised by its tile's
+//! height; top-down ground covers its footprint. An object is drawn when
+//! its footprint meets the view's tiles or its art's rectangle, padded by
+//! one art pixel on each side, overlaps the area those tiles cover on
+//! screen at any height between the lowest and the highest of them. The
+//! test is conservative by up to that pixel: art that misses the view by
+//! less may still be drawn, art that reaches in never is missed. Bent
+//! ground can reach a little further than its flat rectangle; the padding
+//! covers the one-pixel seam bleed, and ground is only drawn on tiles of
+//! the view's height field.
 
 use tilewright_render_world::{Anchor, Projection};
 
@@ -27,6 +32,9 @@ pub const MAXIMUM_REACH_TILES: i64 = 256;
 /// Offsets in tiles are clamped to this, far beyond any reach counted, so
 /// nothing overflows.
 const CLAMP_TILES: f64 = 2048.0;
+/// The art pixels the art's rectangle is padded by on each side, against
+/// the renderer's snapping and seam bleed.
+const PAD_PX: f64 = 1.0;
 
 /// An object's art: the anchor and the footprint it is drawn with, and
 /// the rectangle its art covers relative to the anchor point in art
@@ -77,19 +85,27 @@ impl Art {
     }
 }
 
-/// Whether `art` at head tile `tile`, raised by its tile height and `z`
-/// by `raise` pixels, draws over the view `bounds` (`[x, y, width,
-/// height]`): its footprint meets the bounds, or its art's rectangle
-/// meets the area the bounds' tiles cover on screen at height 0. Art that
-/// only touches that area's edge does not count. Ground art ignores
-/// `raise`, as the renderer draws it on its tile.
+/// The view culling is against: its tile bounds `[x, y, width, height]`
+/// and the lowest and highest rise of its tiles, in pixels.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct View {
+    pub bounds: [i64; 4],
+    pub rise: [f64; 2],
+}
+
+/// Whether `art` at head tile `tile`, raised by `raise` pixels (its tile's
+/// height and, for standing art, its `z`), draws over `view`: its
+/// footprint meets the view's bounds, or its padded rectangle meets the
+/// area the bounds' tiles cover on screen at some height of the view's.
+/// Art that only touches that area's edge does not count.
 pub(crate) fn reaches(
     projection: Projection,
     tile: [i64; 2],
     art: &Art,
     raise: f64,
-    bounds: [i64; 4],
+    view: View,
 ) -> bool {
+    let bounds = view.bounds;
     let [fw, fh] = art.footprint.map(i64::from);
     let footprint = [tile[0], tile[1], tile[0] + fw, tile[1] + fh];
     if meets(footprint, bounds) {
@@ -100,22 +116,31 @@ pub(crate) fn reaches(
     };
     // Relative to the head tile, so the arithmetic stays small.
     #[allow(clippy::cast_precision_loss)]
-    let view = [
+    let tiles = [
         (bounds[0] - tile[0]) as f64,
         (bounds[1] - tile[1]) as f64,
         (bounds[0] + bounds[2] - tile[0]) as f64,
         (bounds[1] + bounds[3] - tile[1]) as f64,
     ];
-    if view.iter().any(|value| value.abs() > CLAMP_TILES) {
+    if tiles.iter().any(|value| value.abs() > CLAMP_TILES) {
         return false;
     }
-    let raise = if art.anchor == Anchor::Ground {
-        0.0
-    } else {
-        raise
+    // Standing on the isometric front corner, the renderer lifts the foot
+    // half a pixel (at zoom 1).
+    let foot = match (art.anchor, projection) {
+        (Anchor::Standing, Projection::Isometric { .. }) => 0.5,
+        _ => 0.0,
     };
+    // The view's tiles risen by `h` meet the art exactly where the view at
+    // height 0 meets the art lowered by `h`: lowered by every rise of the
+    // view's, the rectangle sweeps down from its lowest to its highest.
     let [left, top, right, bottom] = art.rect;
-    let (top, bottom) = (top - raise, bottom - raise);
+    let lower = |y: f64, by: f64| y - raise - foot + by;
+    let (left, right) = (left - PAD_PX, right + PAD_PX);
+    let (top, bottom) = (
+        lower(top, view.rise[0]) - PAD_PX,
+        lower(bottom, view.rise[1]) + PAD_PX,
+    );
     let open = |a: [f64; 2], b: [f64; 2]| a[0] < b[1] && b[0] < a[1];
     match projection {
         Projection::Isometric {
@@ -133,10 +158,10 @@ pub(crate) fn reaches(
                 anchor[1] + bottom,
             ];
             let corners = [
-                screen(view[0], view[1]),
-                screen(view[2], view[1]),
-                screen(view[2], view[3]),
-                screen(view[0], view[3]),
+                screen(tiles[0], tiles[1]),
+                screen(tiles[2], tiles[1]),
+                screen(tiles[2], tiles[3]),
+                screen(tiles[0], tiles[3]),
             ];
             let span = |axis: usize| {
                 corners
@@ -161,22 +186,22 @@ pub(crate) fn reaches(
                         [lo.min(corner[axis]), hi.max(corner[axis])]
                     })
             };
-            // Two convex shapes meet exactly when they overlap along every
-            // edge normal: the screen axes and the lattice axes.
+            // Two convex shapes meet when they overlap along every edge
+            // normal: the screen axes and the lattice axes.
             open([art[0], art[2]], span(0))
                 && open([art[1], art[3]], span(1))
-                && open(art_span(0), [view[0], view[2]])
-                && open(art_span(1), [view[1], view[3]])
+                && open(art_span(0), [tiles[0], tiles[2]])
+                && open(art_span(1), [tiles[1], tiles[3]])
         }
         Projection::TopDown { tile_size } => {
             let size = f64::from(tile_size);
             let anchor = [origin[0] * size, origin[1] * size];
             open(
                 [anchor[0] + left, anchor[0] + right],
-                [view[0] * size, view[2] * size],
+                [tiles[0] * size, tiles[2] * size],
             ) && open(
                 [anchor[1] + top, anchor[1] + bottom],
-                [view[1] * size, view[3] * size],
+                [tiles[1] * size, tiles[3] * size],
             )
         }
     }
@@ -204,6 +229,12 @@ fn extent(projection: Projection, art: &Art) -> [i64; 4] {
         return footprint;
     };
     let [left, top, right, bottom] = art.rect;
+    let (left, top, right, bottom) = (
+        left - PAD_PX,
+        top - PAD_PX - 0.5,
+        right + PAD_PX,
+        bottom + PAD_PX,
+    );
     let (low, high) = match projection {
         Projection::Isometric {
             tile_width,
@@ -256,10 +287,16 @@ fn meets(tiles: [i64; 4], bounds: [i64; 4]) -> bool {
 }
 
 /// How far beyond each side of a view the scan for objects must reach,
-/// `[left, top, right, bottom]` in tiles, for objects of `arts` drawn with
-/// no lift: the largest footprint and the tallest and widest art. Each
-/// side is at most [`MAXIMUM_REACH_TILES`].
-pub(crate) fn margin<'a>(projection: Projection, arts: impl Iterator<Item = &'a Art>) -> [i64; 4] {
+/// `[left, top, right, bottom]` in tiles, for objects of `arts`: the
+/// largest footprint and the tallest and widest art, padded as
+/// [`reaches`] pads it, and `lift` pixels further on every side for art
+/// raised or lowered against the view by heights and `z`. Each side is at
+/// most [`MAXIMUM_REACH_TILES`].
+pub(crate) fn margin<'a>(
+    projection: Projection,
+    arts: impl Iterator<Item = &'a Art>,
+    lift: f64,
+) -> [i64; 4] {
     let mut margin = [0_i64; 4];
     for art in arts {
         // The head at the origin: a head x reaches the view when
@@ -270,7 +307,19 @@ pub(crate) fn margin<'a>(projection: Projection, arts: impl Iterator<Item = &'a 
         margin[2] = margin[2].max(-x0);
         margin[3] = margin[3].max(-y0);
     }
-    margin.map(|side| side.clamp(0, MAXIMUM_REACH_TILES))
+    // A lift of one tile's height (isometric: one diagonal step, which is
+    // one tile along both axes) moves art one tile.
+    let step = match projection {
+        Projection::Isometric { tile_height, .. } => f64::from(tile_height),
+        Projection::TopDown { tile_size } => f64::from(tile_size),
+    };
+    #[allow(clippy::cast_possible_truncation)]
+    let lifted = if lift.is_finite() {
+        (lift.abs() / step).ceil().min(CLAMP_TILES) as i64
+    } else {
+        MAXIMUM_REACH_TILES
+    };
+    margin.map(|side| side.saturating_add(lifted).clamp(0, MAXIMUM_REACH_TILES))
 }
 
 /// `bounds` grown by `margin` (see [`margin`]), saturating.
@@ -295,18 +344,24 @@ mod tests {
         tile_height: 16,
     };
     const TOP: Projection = Projection::TopDown { tile_size: 32 };
-    const VIEW: [i64; 4] = [0, 0, 3, 3];
+    const VIEW: View = View {
+        bounds: [0, 0, 3, 3],
+        rise: [0.0, 0.0],
+    };
 
     fn standing(size: (u32, u32)) -> Art {
         Art::new(Anchor::Standing, [1, 1], size, [0.0, 0.0], [1.0, 1.0])
     }
 
+    // Isometric, a diagonal step is 16 px; the view's far corner, the
+    // front corner of (2, 2), is at y = 48 from the top corner of (0, 0).
+
     #[test]
     fn tall_isometric_art_reaches_back_along_the_diagonal() {
-        // Each diagonal step is 16 px up: art 32 px tall standing on (3, 3)
-        // reaches into the view's far tile (2, 2); on (4, 4) its top only
-        // touches the view's far corner.
-        let art = standing((16, 32));
+        // 28 px art on (3, 3) stands at y = 64 and reaches up to y = 34.5
+        // (with the foot's half pixel and the one-pixel pad); on (4, 4) only
+        // to 50.5, short of the corner.
+        let art = standing((16, 28));
         assert!(reaches(ISO, [3, 3], &art, 0.0, VIEW));
         assert!(!reaches(ISO, [4, 4], &art, 0.0, VIEW));
         // Lift by height and z reaches further.
@@ -320,29 +375,101 @@ mod tests {
     }
 
     #[test]
+    fn offset_and_scale_move_the_art_that_reaches() {
+        let plain = standing((16, 16));
+        assert!(!reaches(ISO, [6, 6], &plain, 0.0, VIEW));
+        let raised = Art::new(Anchor::Standing, [1, 1], (16, 16), [0.0, -80.0], [1.0, 1.0]);
+        assert!(reaches(ISO, [6, 6], &raised, 0.0, VIEW));
+        assert!(!reaches(ISO, [5, 5], &plain, 0.0, VIEW));
+        let big = Art::new(Anchor::Standing, [1, 1], (16, 16), [0.0, 0.0], [6.0, 6.0]);
+        assert!(reaches(ISO, [5, 5], &big, 0.0, VIEW));
+    }
+
+    #[test]
+    fn an_isometric_footprint_moves_the_foot_to_its_front_corner() {
+        // A 3 x 1 footprint on (-3, 0) stands on the view's left edge.
+        let wide = Art::new(Anchor::Standing, [3, 1], (32, 32), [0.0, 0.0], [1.0, 1.0]);
+        assert!(reaches(ISO, [-3, 0], &wide, 0.0, VIEW));
+        assert!(!reaches(ISO, [-3, 0], &standing((32, 32)), 0.0, VIEW));
+    }
+
+    #[test]
+    fn the_view_s_own_heights_count() {
+        let art = standing((16, 16));
+        assert!(!reaches(ISO, [4, 4], &art, 0.0, VIEW));
+        let sunk = View {
+            rise: [-40.0, -40.0],
+            ..VIEW
+        };
+        assert!(reaches(ISO, [4, 4], &art, 0.0, sunk));
+        let raised = View {
+            rise: [0.0, 40.0],
+            ..VIEW
+        };
+        // Raised view tiles move away from art in front of them.
+        assert!(!reaches(ISO, [4, 4], &art, 0.0, raised));
+    }
+
+    #[test]
+    fn isometric_ground_hangs_below_its_centre_and_rises_with_its_tile() {
+        // Wide, flat ground art on (-1, 0) reaches into the view only with
+        // its bottom, which is 7.5 px below its diamond's centre.
+        let view = View {
+            bounds: [0, 0, 2, 2],
+            rise: [0.0, 0.0],
+        };
+        let flat = Art::ground(ISO, [1, 1], (96, 4));
+        assert!(reaches(ISO, [-1, 0], &flat, 0.0, view));
+        // Tall ground in front of the view reaches in when its tile is high.
+        let tile = Art::ground(ISO, [1, 1], (32, 16));
+        assert!(!reaches(ISO, [4, 4], &tile, 0.0, VIEW));
+        assert!(reaches(ISO, [4, 4], &tile, 40.0, VIEW));
+    }
+
+    #[test]
     fn top_down_art_reaches_up_rows_and_footprints_cover_their_tiles() {
-        let art = standing((32, 96));
+        let art = standing((32, 94));
         assert!(reaches(TOP, [1, 4], &art, 0.0, VIEW));
         assert!(!reaches(TOP, [1, 5], &art, 0.0, VIEW));
-        // Exactly one tile wide art beside the view only touches its edge.
-        assert!(!reaches(TOP, [3, 1], &standing((32, 32)), 0.0, VIEW));
+        // Narrower than its tile, art beside the view does not reach in.
+        assert!(!reaches(TOP, [3, 1], &standing((28, 32)), 0.0, VIEW));
         let wide = Art::new(Anchor::Ground, [4, 4], (32, 32), [0.0, 0.0], [1.0, 1.0]);
         assert!(reaches(TOP, [-3, -3], &wide, 0.0, VIEW));
         assert!(!reaches(TOP, [-4, -4], &wide, 0.0, VIEW));
     }
 
     #[test]
+    fn top_down_standing_art_is_centred_on_its_footprint() {
+        // A 4 x 1 footprint on (-4, 1), just left of the view, is centred
+        // on x = -2 tiles: 160 px art reaches 16 px into the view; on
+        // (-6, 1) it does not.
+        let art = Art::new(Anchor::Standing, [4, 1], (160, 32), [0.0, 0.0], [1.0, 1.0]);
+        assert!(reaches(TOP, [-4, 1], &art, 0.0, VIEW));
+        assert!(!reaches(TOP, [-6, 1], &art, 0.0, VIEW));
+    }
+
+    #[test]
     fn the_margin_covers_what_reaches_and_is_bounded() {
         let tall = standing((16, 160));
-        let [left, top, right, bottom] = margin(ISO, [tall].iter());
-        // Every head that reaches lies within the margin.
-        for x in -40..40 {
-            for y in -40..40 {
-                if reaches(ISO, [x, y], &tall, 0.0, VIEW) {
-                    assert!(x >= -left && y >= -top && x < 3 + right && y < 3 + bottom);
+        for lift in [0.0, 64.0] {
+            let [left, top, right, bottom] = margin(ISO, [tall].iter(), lift);
+            // Every head that reaches lies within the margin.
+            for x in -40..40 {
+                for y in -40..40 {
+                    for raise in [-lift, lift] {
+                        if reaches(ISO, [x, y], &tall, raise, VIEW) {
+                            assert!(
+                                x >= -left && y >= -top && x < 3 + right && y < 3 + bottom,
+                                "{x} {y} {raise}"
+                            );
+                        }
+                    }
                 }
             }
         }
+        let still = margin(ISO, [tall].iter(), 0.0);
+        let lifted = margin(ISO, [tall].iter(), 64.0);
+        assert_eq!(lifted, still.map(|side| side + 4));
         let huge = standing((8192, 8192));
         let huge_margin = margin(
             Projection::Isometric {
@@ -350,6 +477,7 @@ mod tests {
                 tile_height: 2,
             },
             [huge].iter(),
+            0.0,
         );
         assert!(huge_margin.iter().all(|side| *side == MAXIMUM_REACH_TILES));
         assert_eq!(grown([0, 0, 4, 4], [1, 2, 3, 4]), [-1, -2, 8, 10]);

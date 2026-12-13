@@ -861,7 +861,10 @@ impl From<CursorError> for ToolError {
 
 impl From<render::Refusal> for ToolError {
     fn from(refusal: render::Refusal) -> Self {
-        tool_error(refusal.code, refusal.message)
+        ToolError {
+            detail: refusal.detail,
+            ..tool_error(refusal.code, refusal.message)
+        }
     }
 }
 

@@ -2937,9 +2937,13 @@ prototype, and `lint` reports that as the catalog's load error.
   puts art's bottom centre on the foot, scales it about that point and
   moves it by an offset it does not scale, so the preview gives the
   renderer the offset `[(width / 2 - x) × scale, (height - y) × scale]`.
-- **`scale`**, standing art only: a number above 0 and at most 16, the
-  renderer's bound, the same along both axes. Left out, it is 1. The pivot
-  stays on the foot at every scale.
+- **`scale`**, standing art only: a number from 1/64 to 16, the same
+  along both axes. Left out, it is 1. The pivot stays on the foot at every
+  scale. The art's larger side times its scale must be at most 8,191
+  pixels, the renderer's largest quad at zoom 1, or the catalog is
+  refused; `lint` warns (`catalog.oversized_art`) about standing art past
+  that at the largest zoom, 8, since views that draw it cannot be shown
+  there.
 - **`footprint: [w, h]`**: the tiles the object covers along x and y,
   integers from 1 to 64, from its head tile, the minimum corner, as the
   renderer counts them. Left out, it is `[1, 1]`. Standing art stands at
@@ -2962,17 +2966,22 @@ later choice. Picking follows what is drawn, so a click on any of the
 art selects the object.
 
 **Culling by what is drawn.** A view draws every placed object whose
-footprint meets its tiles or whose art's rectangle overlaps the area those
-tiles cover on screen, not only the objects whose head tile lies in the
-view. Tall art standing just below or right of an isometric view, or
-a footprint that starts before the view, therefore still draws. Art that
-only touches the view's edge does not. The search for such objects looks
-beyond the view as far as the catalog's largest footprint and its tallest
-and widest art reach, at most 256 tiles on each side, so it stays
+footprint meets its tiles or whose art's rectangle, padded by one pixel,
+overlaps the area those tiles cover on screen, not only the objects whose
+head tile lies in the view. Tall art standing just below or right of an
+isometric view, or a footprint that starts before the view, therefore
+still draws; so does art that only touches the view's edge, and `render`
+images grow to hold it whole. The object's own tile height and `z` count,
+and so do the heights of the view's own tiles. The search for such
+objects looks beyond the view as far as the catalog's largest footprint
+and its tallest and widest art reach, and as far again as the layer's
+heights and `z` can lift art, at most 256 tiles on each side, so it stays
 bounded; art that reaches further than that is drawn only when its head
-tile is within those 256 tiles. The object's own tile height and `z`
-count; the heights of the view's own tiles do not. Terrain is still drawn
-for the view's tiles only. An object drawn this way is selected as any
+tile is within those 256 tiles. Ground objects are drawn only on the view
+and the one tile around it, where the preview knows the ground's heights.
+Terrain is still drawn for the view's tiles only. When a `render` region's
+image would be too large only because of art from outside the region, the
+refusal names those objects. An object drawn this way is selected as any
 other, but the per-prototype grants (`editing.objects`) treat it as
 outside the view, since its head tile is; per-uid grants apply to it as
 anywhere.
@@ -2995,12 +3004,12 @@ this.
 
 **Render-layer order.** A profile may order render layers before its
 ground layers, as the World FORMAT example does with a `sys` layer first.
-The preview draws them in the profile's order. Top-down, the renderer's
-ground pass holds every render layer up to the last ground layer, so a
-layer ranked before a ground layer draws with the ground, under the
-ground ranked after it; isometric views order by diagonal and anchor,
-then by rank. Before this, the preview refused any view of a profile whose
-ground layers were not the first render layers.
+The preview draws them as it draws a profile whose ground layers come
+first: the ground layers are drawn as ground (top-down, in the ground pass
+before everything else), and every other render layer after them, each in
+the profile's order. A standing object on a `sys` layer stands over its
+floor and is picked as any other. Before this, the preview refused any
+view of a profile whose ground layers were not the first render layers.
 
 ## Project art
 

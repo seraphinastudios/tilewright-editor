@@ -132,11 +132,11 @@ pub fn report_paged(observed: &Observed, filter: Option<&str>, pager: &dyn Pager
 /// entry sets it, so every report of another catalog is unchanged.
 fn placed(entry: Map, placement: tilewright_editor_preview::Placement) -> Map {
     let entry = match placement.pivot {
-        Some([x, y]) => entry.with("pivot", Node::List(vec![Node::Number(x), Node::Number(y)])),
+        Some([x, y]) => entry.with("pivot", Node::List(vec![number(x), number(y)])),
         None => entry,
     };
     let entry = match placement.scale {
-        Some(scale) => entry.with("scale", Node::Number(scale)),
+        Some(scale) => entry.with("scale", number(scale)),
         None => entry,
     };
     match placement.footprint {
@@ -150,6 +150,18 @@ fn placed(entry: Map, placement: tilewright_editor_preview::Placement) -> Map {
             ),
         ),
         None => entry,
+    }
+}
+
+/// A catalog number as written: whole numbers as integers (`12`, not
+/// `12.0`).
+fn number(value: f64) -> Node {
+    // Within ±2^53 a whole f64 is an exact integer.
+    #[allow(clippy::cast_possible_truncation)]
+    if value.fract() == 0.0 && value.abs() <= 9_007_199_254_740_992.0 {
+        Node::Integer(value as i64)
+    } else {
+        Node::Number(value)
     }
 }
 
