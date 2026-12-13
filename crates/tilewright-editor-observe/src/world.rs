@@ -32,6 +32,8 @@ pub struct Observed {
     /// load budget refused a world that loads with World's default bounds.
     /// `None` when the world fits the budget or was not checked.
     pub over_editor_budget: Option<Vec<&'static str>>,
+    /// Every catalog resource checked ([`loader::check_art`]), on first use.
+    art: std::sync::OnceLock<Vec<loader::BrokenArt>>,
 }
 
 fn diagnostics(error: tilewright_editor_document::Error) -> Vec<Diagnostic> {
@@ -102,7 +104,18 @@ impl Observed {
             document,
             catalog,
             over_editor_budget,
+            art: std::sync::OnceLock::new(),
         }
+    }
+
+    /// The loaded catalog's resources that cannot be used, each read and
+    /// checked once, on first use, and none kept loaded; empty without a
+    /// loaded catalog.
+    pub fn broken_art(&self) -> &[loader::BrokenArt] {
+        self.art.get_or_init(|| match &self.catalog {
+            Catalog::Loaded(loaded) => loader::check_art(&loaded.1, self.document.source()),
+            _ => Vec::new(),
+        })
     }
 
     pub fn world(&self) -> &World {

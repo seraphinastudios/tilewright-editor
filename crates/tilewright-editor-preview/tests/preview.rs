@@ -5,9 +5,9 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{fmt::Write, fs, path::Path};
 use tilewright_editor_preview::{
-    AnchorGrant, HeightGrant, MAXIMUM_HEIGHT, ObjectGrant, PLACEHOLDER_GROUND_RESOURCE,
-    PLACEHOLDER_STANDING_RESOURCE, Palette, PreviewLimits, RoadBank, RoadHeights, RoadPaint,
-    RoadStyle, SelectionKey, ZoneGrant, loader, prepare, render_scene,
+    AnchorGrant, HeightGrant, MAXIMUM_HEIGHT, ObjectGrant, Palette, PreviewLimits, RoadBank,
+    RoadHeights, RoadPaint, RoadStyle, SelectionKey, ZoneGrant, loader, placeholder_resources,
+    prepare, render_scene,
 };
 use tilewright_render_api::{BackendPreference, TargetDescriptor, TargetKind};
 use tilewright_render_resources::ResourceRequest;
@@ -201,7 +201,7 @@ fn catalog_and_resource_edits_invalidate_without_world_revision_change() {
     // Art that does not match its entry no longer refuses the catalog: it
     // is broken, and drawn with placeholder art (ADR 0021).
     let (_, cache) = loader::load(&root, &world, limits).unwrap();
-    assert_eq!(cache.resident().2, 1);
+    assert_eq!(cache.loaded().2, 1);
 }
 
 #[test]
@@ -244,7 +244,7 @@ fn catalog_rejects_unknown_duplicate_capabilities_paths_and_bad_resources() {
     // A truncated file is broken art, not a refused catalog (ADR 0021).
     fs::write(dir.path().join("preview-assets/grass.atx1"), b"ATX1").unwrap();
     let (_, cache) = loader::load(&root, &world, limits).unwrap();
-    assert_eq!(cache.resident().2, 1);
+    assert_eq!(cache.loaded().2, 1);
 }
 
 #[test]
@@ -299,7 +299,7 @@ fn retained_root_refuses_resource_symlink() {
     std::os::unix::fs::symlink("marker.atx1", p).unwrap();
     // The link is not followed: the art is broken, not read through it.
     let (_, cache) = loader::load(&root, &world, PreviewLimits::default()).unwrap();
-    assert_eq!(cache.resident().2, 1);
+    assert_eq!(cache.loaded().2, 1);
 }
 
 #[test]
@@ -2131,7 +2131,7 @@ fn an_unmapped_object_draws_placeholder_art_picks_and_reports_one_finding() {
             .scene
             .quads()
             .iter()
-            .filter(|q| q.resource_id == PLACEHOLDER_STANDING_RESOURCE)
+            .filter(|q| q.resource_id == placeholder_resources(catalog.resource_count()).1)
             .collect();
         assert_eq!(quads.len(), 1);
         let frame = prepared.reference_frame().unwrap();
@@ -2194,9 +2194,14 @@ fn a_catalog_with_no_prototypes_loads_and_draws_only_placeholders() {
             .collect();
         assert_eq!(
             ids,
-            [PLACEHOLDER_STANDING_RESOURCE, PLACEHOLDER_GROUND_RESOURCE]
-                .into_iter()
-                .collect()
+            {
+                let (ground, standing) = placeholder_resources(catalog.resource_count());
+                // After the catalog's own two resources.
+                assert_eq!((ground.0, standing.0), (3, 4));
+                [standing, ground]
+            }
+            .into_iter()
+            .collect()
         );
         // A placeholder tile picks as its cell, in both scenes.
         let (x, y) = if iso { (80, 52) } else { (80, 48) };
@@ -2224,5 +2229,30 @@ fn a_mapped_view_reports_no_placeholder_finding() {
             .diagnostics
             .iter()
             .all(|d| d.code != "preview.placeholder-art")
+    );
+}
+
+#[test]
+fn art_whose_atx1_size_differs_from_its_entry_is_broken() {
+    let (dir, root, world, text) = fixture(false, false);
+    // 32 x 16 pixels where the catalog says 16 x 32: the same bytes, the
+    // catalog's digest, the wrong size.
+    let bytes = atx(32, 16, [220, 30, 40, 255]);
+    fs::write(dir.path().join("preview-assets/marker.atx1"), &bytes).unwrap();
+    let mut catalog = text.clone();
+    catalog["resources"][1]["sha256"] = json!(digest(&bytes));
+    put(dir.path(), "preview.jsonc", &catalog.to_string());
+    let limits = PreviewLimits::default();
+    let (catalog, cache) = loader::load(&root, &world, limits).unwrap();
+    let view = catalog.default_view(&world, 128, 96, 1);
+    let prepared = prepare(&world, &catalog, &cache, &view, limits).unwrap();
+    let finding = prepared
+        .diagnostics
+        .iter()
+        .find(|d| d.code == "preview.broken-art")
+        .unwrap();
+    assert_eq!(
+        finding.message,
+        "1 art file the view draws cannot be used, so placeholder art draws 1 object: preview-assets/marker.atx1 (its size differs from the catalog's)."
     );
 }

@@ -61,9 +61,7 @@ pub use catalog::{
     StampMember, ZoneGrant, catalog_parse_limits,
 };
 pub use loader::ReadyResources;
-pub use placeholder::{
-    MAXIMUM_LISTED_UNMAPPED, PLACEHOLDER_GROUND_RESOURCE, PLACEHOLDER_STANDING_RESOURCE,
-};
+pub use placeholder::{MAXIMUM_LISTED_UNMAPPED, placeholder_resources};
 pub use prepare::prepare;
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, fmt};
@@ -104,7 +102,7 @@ pub struct PreviewLimits {
     pub maximum_catalog_values: usize,
     pub maximum_entries: usize,
     pub maximum_resource_bytes: usize,
-    /// The resident art budget: the art read and kept for views and
+    /// The budget for loaded art: the art read and kept for views and
     /// palette rows, least recently used first out (ADR 0021), not the
     /// catalog's whole art.
     pub maximum_total_resource_bytes: usize,
@@ -166,10 +164,13 @@ pub struct PreparedPreview {
     pub frame_revision: u64,
     pub diagnostics: Vec<PreviewDiagnostic>,
     /// The catalog resources this view draws, and those of them whose art
-    /// was not resident when it was prepared ([`loader::prepare_view`]
-    /// reads them).
+    /// was not loaded when it was prepared ([`loader::prepare_view`] loads
+    /// them).
     pub(crate) used: std::collections::BTreeSet<u64>,
-    pub(crate) unresident: std::collections::BTreeSet<u64>,
+    pub(crate) unloaded: Vec<u64>,
+    /// The art `resources` serves, held by this preview: the catalog art
+    /// it draws and its ghosts' (see [`PreparedPreview::ghost_quads`]).
+    pub(crate) art: Arc<loader::PreparedResources>,
     /// [`PreviewCatalog::project_art_resources`] of the catalog this was
     /// prepared with: when nonzero, project art is loaded and every image
     /// made of this preview carries [`mark`]'s mark.

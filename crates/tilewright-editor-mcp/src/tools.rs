@@ -731,6 +731,15 @@ fn finding_schema() -> Schema {
         .maybe("codes", Schema::Text.list())
         // `catalog.heights_undrawable`: the ids of the limiting art.
         .maybe("resources", Schema::World.list())
+        // `catalog.broken_art`: the first art files and why each is broken.
+        .maybe(
+            "files",
+            Shape::new()
+                .world("path")
+                .with("reason", Schema::Text)
+                .build()
+                .list(),
+        )
         .build();
     Shape::new()
         .with("code", Schema::Text)

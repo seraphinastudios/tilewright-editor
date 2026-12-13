@@ -13,11 +13,16 @@ use std::collections::{BTreeMap, BTreeSet};
 use tilewright_render_world::{Anchor, Projection, TextureRef};
 use tilewright_scene::{Digest256, ResourceId};
 
-/// The resource identity of the `ground` placeholder art, below the cell
-/// reference art and above every catalog resource.
-pub const PLACEHOLDER_GROUND_RESOURCE: ResourceId = ResourceId(u64::MAX - 1);
-/// The resource identity of the `standing` placeholder art.
-pub const PLACEHOLDER_STANDING_RESOURCE: ResourceId = ResourceId(u64::MAX - 2);
+/// The resource identities of the `ground` and `standing` placeholder art
+/// under a catalog of `resources` resources: the two after the catalog's
+/// own (`1..=resources`), so an interface composed above the highest
+/// identity a frame draws still has room (the reserved top of the range
+/// stays the cell reference art's alone).
+#[must_use]
+pub fn placeholder_resources(resources: usize) -> (ResourceId, ResourceId) {
+    let base = resources as u64;
+    (ResourceId(base + 1), ResourceId(base + 2))
+}
 /// Most prototype names the placeholder finding lists; the rest are
 /// counted.
 pub const MAXIMUM_LISTED_UNMAPPED: usize = 8;
@@ -87,6 +92,8 @@ impl Tally {
 /// in for, and the catalog art the prepare drew.
 pub(crate) struct Placeholders {
     projection: Projection,
+    /// The catalog's resource count: see [`placeholder_resources`].
+    resources: usize,
     maximum_bytes: usize,
     pub(crate) ground: Option<(TextureRef, Vec<u8>)>,
     pub(crate) standing: Option<(TextureRef, Vec<u8>)>,
@@ -99,9 +106,10 @@ pub(crate) struct Placeholders {
 }
 
 impl Placeholders {
-    pub(crate) fn new(projection: Projection, maximum_bytes: usize) -> Self {
+    pub(crate) fn new(projection: Projection, resources: usize, maximum_bytes: usize) -> Self {
         Self {
             projection,
+            resources,
             maximum_bytes,
             ground: None,
             standing: None,
@@ -148,7 +156,7 @@ impl Placeholders {
         if let Some((texture, _)) = slot {
             return Ok(*texture);
         }
-        let made = art(self.projection, anchor, self.maximum_bytes)?;
+        let made = art(self.projection, anchor, self.resources, self.maximum_bytes)?;
         let texture = made.0;
         *slot = Some(made);
         Ok(texture)
@@ -227,16 +235,14 @@ fn tile(projection: Projection) -> (u32, u32) {
 pub(crate) fn art(
     projection: Projection,
     anchor: Anchor,
+    resources: usize,
     maximum_bytes: usize,
 ) -> Result<(TextureRef, Vec<u8>), PreviewError> {
     let (tile_width, tile_height) = tile(projection);
+    let (ground, standing) = placeholder_resources(resources);
     let (width, height, id) = match anchor {
-        Anchor::Ground => (tile_width, tile_height, PLACEHOLDER_GROUND_RESOURCE),
-        Anchor::Standing => (
-            (tile_width / 2).max(8),
-            tile_width.max(16),
-            PLACEHOLDER_STANDING_RESOURCE,
-        ),
+        Anchor::Ground => (tile_width, tile_height, ground),
+        Anchor::Standing => ((tile_width / 2).max(8), tile_width.max(16), standing),
     };
     let payload = u64::from(width)
         .checked_mul(u64::from(height))
@@ -317,13 +323,17 @@ mod tests {
                 tile_height: 32,
             },
         ] {
-            let (ground, bytes) = art(projection, Anchor::Ground, 1 << 20).unwrap();
-            let (standing, standing_bytes) = art(projection, Anchor::Standing, 1 << 20).unwrap();
-            assert_eq!(ground.id, PLACEHOLDER_GROUND_RESOURCE);
-            assert_eq!(standing.id, PLACEHOLDER_STANDING_RESOURCE);
+            let (ground, bytes) = art(projection, Anchor::Ground, 23, 1 << 20).unwrap();
+            let (standing, standing_bytes) =
+                art(projection, Anchor::Standing, 23, 1 << 20).unwrap();
+            assert_eq!(ground.id, ResourceId(24));
+            assert_eq!(standing.id, ResourceId(25));
             assert_eq!((ground.width, ground.height), tile(projection));
             assert_eq!(standing.height, tile(projection).0);
-            assert_eq!(art(projection, Anchor::Ground, 1 << 20).unwrap().1, bytes);
+            assert_eq!(
+                art(projection, Anchor::Ground, 23, 1 << 20).unwrap().1,
+                bytes
+            );
             assert_ne!(bytes, standing_bytes);
             // Opaque checker and rim, both shades present.
             let pixels: Vec<&[u8]> = bytes[12..].chunks(4).collect();
@@ -334,7 +344,8 @@ mod tests {
 
     #[test]
     fn the_finding_counts_and_lists_a_bounded_number_of_names() {
-        let mut placeholders = Placeholders::new(Projection::TopDown { tile_size: 32 }, 1 << 20);
+        let mut placeholders =
+            Placeholders::new(Projection::TopDown { tile_size: 32 }, 23, 1 << 20);
         for n in 0..10 {
             placeholders.stand_in(&format!("p{n}"), false).unwrap();
         }
@@ -346,11 +357,11 @@ mod tests {
             "The catalog maps no art for 10 prototypes in the view, so placeholder art draws 10 objects and 1 terrain tile: p0, p1, p2, p3, p4, p5, p6, p7 and 2 more."
         );
         assert!(
-            Placeholders::new(Projection::TopDown { tile_size: 32 }, 1 << 20)
+            Placeholders::new(Projection::TopDown { tile_size: 32 }, 23, 1 << 20)
                 .findings()
                 .is_empty()
         );
-        let mut broken = Placeholders::new(Projection::TopDown { tile_size: 32 }, 1 << 20);
+        let mut broken = Placeholders::new(Projection::TopDown { tile_size: 32 }, 23, 1 << 20);
         broken
             .stand_in_broken(
                 "preview-assets/a.atx1",
@@ -370,6 +381,14 @@ mod tests {
 
     #[test]
     fn art_over_the_resource_bound_is_refused() {
-        assert!(art(Projection::TopDown { tile_size: 32 }, Anchor::Ground, 64).is_err());
+        assert!(
+            art(
+                Projection::TopDown { tile_size: 32 },
+                Anchor::Ground,
+                23,
+                64
+            )
+            .is_err()
+        );
     }
 }

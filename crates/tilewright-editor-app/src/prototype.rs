@@ -665,6 +665,12 @@ struct Application {
     notice: Option<String>,
     sidebar_scroll: usize,
     details_scroll: usize,
+    /// The catalog art this frame's interface draws besides the World
+    /// scene (thumbnails), held for the frame so unloading never takes it
+    /// (ADR 0021). Rebuilt by each [`Application::refresh_ui`].
+    frame_art: std::cell::RefCell<
+        std::collections::BTreeMap<u64, (tilewright_render_world::TextureRef, loader::Art)>,
+    >,
     unsupported_runs: usize,
     presented_generation: Option<u64>,
     /// Why editing is blocked by rendering: the frame of the session's World
@@ -793,6 +799,7 @@ pub fn run(arguments: &[String]) -> Result<()> {
         notice: None,
         sidebar_scroll: 0,
         details_scroll: 0,
+        frame_art: std::cell::RefCell::default(),
         unsupported_runs: 0,
         presented_generation: None,
         blocked: None,
@@ -2471,6 +2478,7 @@ impl Application {
             self.zone_view = Some(ZoneView { key, tiles });
         }
         let mut ui = WorkspaceUi::new(self.ui.logical_size(), self.ui.size);
+        self.frame_art.borrow_mut().clear();
         self.toolbar(&mut ui);
         self.sidebar(&mut ui);
         self.status_panel(&mut ui);
@@ -4418,6 +4426,7 @@ impl Application {
                 }
             };
         }
+        self.load_frame_art(&rows, ui.logical_height());
         let mut y = self.pinned_rows(ui, 56);
         if let Some(snapshot) = self
             .tools
@@ -4608,6 +4617,39 @@ impl Application {
             .collect()
     }
 
+    /// Loads, in one call for the frame, the art of every thumbnail the
+    /// sidebar can show: the prototype being placed and the palette rows
+    /// from the scroll position on, no more than fit at the smallest row
+    /// height. Palette thumbnails load as they are shown (ADR 0021).
+    fn load_frame_art(&self, rows: &UiRows, height: u32) {
+        let shown = usize::try_from(height / (TEXT_ROW_HEIGHT + ROW_GAP) + 1).unwrap_or(usize::MAX);
+        let protos = self.tools.placement_choice().into_iter().chain(
+            rows.iter()
+                .skip(self.sidebar_scroll)
+                .take(shown)
+                .filter_map(|row| row_prototype(row.1.as_ref())),
+        );
+        loader::ensure_prototypes(
+            self.session.history().document().source(),
+            self.session.catalog(),
+            self.session.resources(),
+            protos,
+            PreviewLimits::default(),
+        );
+    }
+
+    /// Holds a thumbnail's art for this frame and gives its texture.
+    fn hold(
+        &self,
+        art: Option<(tilewright_render_world::TextureRef, loader::Art)>,
+    ) -> Option<tilewright_render_world::TextureRef> {
+        let (texture, art) = art?;
+        self.frame_art
+            .borrow_mut()
+            .insert(texture.id.0, (texture, art));
+        Some(texture)
+    }
+
     fn sidebar_rows(&mut self, ui: &mut WorkspaceUi, rows: UiRows, mut y: u32) {
         let x = ui.sidebar_x();
         let width = ui.sidebar_width();
@@ -4649,21 +4691,6 @@ impl Application {
             furthest -= 1;
         }
         self.sidebar_scroll = self.sidebar_scroll.min(furthest);
-        // Read the art of the rows that can show (no more than fit at the
-        // smallest row height) before drawing them: palette thumbnails are
-        // read as they are shown (ADR 0021).
-        let shown =
-            usize::try_from(available / (TEXT_ROW_HEIGHT + ROW_GAP) + 1).unwrap_or(usize::MAX);
-        loader::ensure_prototypes(
-            self.session.history().document().source(),
-            catalog,
-            resources,
-            rows.iter()
-                .skip(self.sidebar_scroll)
-                .take(shown)
-                .filter_map(|row| row_prototype(row.1.as_ref())),
-            PreviewLimits::default(),
-        );
         for (row, swatch) in rows.into_iter().zip(swatches).skip(self.sidebar_scroll) {
             let row_height = height(&row);
             // Like the furthest scroll, a row needs its gap below it too.
@@ -4671,7 +4698,7 @@ impl Application {
                 break;
             }
             let thumbnail = row_prototype(row.1.as_ref())
-                .and_then(|proto| resources.prototype_texture(catalog, proto));
+                .and_then(|proto| self.hold(resources.prototype_texture(catalog, proto)));
             let (text, control, enabled, active, _) = row;
             let before = ui.widgets.len();
             ui.widget(
@@ -4834,15 +4861,6 @@ impl Application {
 
     fn placing_row(&self, ui: &mut WorkspaceUi, y: u32) -> u32 {
         let catalog = self.session.catalog();
-        if let Some(proto) = self.tools.placement_choice() {
-            loader::ensure_prototypes(
-                self.session.history().document().source(),
-                catalog,
-                self.session.resources(),
-                [proto],
-                PreviewLimits::default(),
-            );
-        }
         let (text, thumbnail) = match (self.tools.stamp_choice(), self.tools.placement_choice()) {
             // Erasing places nothing: no thumbnail.
             _ if self.tools.erasing_objects() => (self.area_erase_pinned(), None),
@@ -4861,7 +4879,7 @@ impl Application {
             }
             (None, Some(proto)) => (
                 format!("Placing: {proto}"),
-                self.session.resources().prototype_texture(catalog, proto),
+                self.hold(self.session.resources().prototype_texture(catalog, proto)),
             ),
             (None, None) => ("Placing: choose a type below".into(), None),
         };
@@ -8741,7 +8759,10 @@ fn workspace_presentation(app: &mut Application) -> Result<crate::workspace_rend
                 &mut app.text,
                 &app.ui,
                 &app.prepared.scene,
-                app.prepared.resources.clone(),
+                loader::with_art(
+                    app.prepared.resources.clone(),
+                    app.frame_art.borrow().clone(),
+                ),
                 overlay,
                 limits,
             )

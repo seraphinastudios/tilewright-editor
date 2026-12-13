@@ -3,14 +3,24 @@
 
 //! The only preview I/O seam. All reads use the caller's retained rooted authority.
 //!
-//! A loaded catalog lists every resource, but its art is read on demand
-//! (ADR 0021): a resource is read, hashed and checked when a view or a
-//! palette row first needs it, and stays resident under
-//! [`PreviewLimits::maximum_total_resource_bytes`], least recently used
-//! first out. A catalog whose art fits that budget whole is read whole at
-//! load, as before. Art that cannot be read or does not match its catalog
-//! entry is *broken*: it is drawn with placeholder art and reported,
-//! never refusing a view.
+//! A loaded catalog lists every resource, but the editor's views load its
+//! art on demand (ADR 0021):
+//!
+//! - A catalog whose art fits the art budget
+//!   ([`PreviewLimits::maximum_total_resource_bytes`]) is read whole at
+//!   load, as before; a larger one reads none.
+//! - [`prepare_view`] loads the art a view draws; that art is reserved
+//!   until the next view replaces it. [`ensure_prototypes`] loads palette
+//!   thumbnails in the room the view leaves, best effort, and only ever
+//!   unloads other thumbnails. Least recently used art goes first.
+//! - Whatever a frame draws, it holds by `Arc`: a prepared view holds the
+//!   art it draws (and its ghosts'), and a frame holds its thumbnails
+//!   ([`with_art`]), so unloading never takes art from a frame.
+//! - Art that cannot be read, or does not match its catalog entry, the first
+//!   time it is read is *broken*: drawn with placeholder art and reported,
+//!   never refusing a view. Art that was read once and later differs is a
+//!   change on disk: reopen.
+//! - [`check_art`] reads every resource and keeps none, for `lint`.
 use crate::{
     PreparedPreview, PreviewCatalog, PreviewError, PreviewLimits, ViewSpec, failure, hash,
 };
@@ -21,22 +31,21 @@ use std::{
 use tilewright_render_resources::{ResourceBlob, ResourceProvider, ResourceRequest, Rgba8Image};
 use tilewright_render_world::TextureRef;
 use tilewright_scene::{Digest256, ResourceId};
-use tilewright_source::{SourceRoot, World};
+use tilewright_source::{AccessError, SourceRoot, World};
 
-/// One resident resource's bytes, shared with every prepared preview that
-/// drew it.
-pub(crate) type Art = Arc<Vec<u8>>;
+/// One loaded resource's bytes, shared with every view and frame that
+/// draws it.
+pub type Art = Arc<Vec<u8>>;
 
 #[derive(Clone)]
 pub struct ReadyResources {
     pub(crate) catalog_revision: [u8; 32],
-    /// Every catalog resource's texture, by resource name, whether its art
-    /// is resident or not: its identity, digest and size come from the
-    /// catalog.
+    /// Every catalog resource's texture, by resource name, loaded or not:
+    /// its identity, digest and size come from the catalog.
     pub(crate) textures: BTreeMap<String, TextureRef>,
     /// Each resource identity's catalog path, digest and size.
     pub(crate) entries: Arc<BTreeMap<u64, Entry>>,
-    pub(crate) resident: Arc<Mutex<Resident>>,
+    pub(crate) loaded: Arc<Mutex<Loaded>>,
 }
 
 #[derive(Clone, Debug)]
@@ -46,107 +55,121 @@ pub(crate) struct Entry {
 }
 impl Entry {
     /// The bytes of the ATX1 file its catalog entry promises.
-    fn bytes(&self) -> u64 {
+    pub(crate) fn bytes(&self) -> u64 {
         u64::from(self.texture.width) * u64::from(self.texture.height) * 4 + 12
     }
 }
 
-/// The art read so far.
+/// The art loaded so far.
 #[derive(Default)]
-pub(crate) struct Resident {
-    pub(crate) art: BTreeMap<u64, (Art, u64)>,
-    pub(crate) bytes: u64,
+pub(crate) struct Loaded {
+    /// Each loaded resource's art and when it was last asked for.
+    art: BTreeMap<u64, (Art, u64)>,
+    bytes: u64,
     clock: u64,
+    /// The art the last prepared view draws: reserved until the next view.
+    view: BTreeSet<u64>,
+    /// Every resource whose art was read and matched once.
+    verified: BTreeSet<u64>,
     /// Broken resources: why, and the SHA-256 of what was read (`None`
     /// when nothing could be), so a later change on disk is noticed.
-    pub(crate) broken: BTreeMap<u64, (String, Option<[u8; 32]>)>,
+    broken: BTreeMap<u64, (String, Option<[u8; 32]>)>,
 }
 
 impl ReadyResources {
-    /// The ready texture `proto` is drawn with under `catalog`, for UI
-    /// previews such as palette thumbnails: the identity the prepared scene
-    /// uses, served by every prepared preview's provider. `None` for an
-    /// unmapped prototype, a different catalog, or art that is not
-    /// resident ([`ensure_prototypes`] reads it) or is broken.
-    pub fn prototype_texture(&self, catalog: &PreviewCatalog, proto: &str) -> Option<TextureRef> {
+    /// The texture `proto` is drawn with under `catalog` and its loaded
+    /// art, for UI previews such as palette thumbnails: the caller holds the
+    /// art for as long as it draws the texture ([`with_art`]). `None` for
+    /// an unmapped prototype, a different catalog, or art that is not loaded
+    /// ([`ensure_prototypes`] loads it) or is broken.
+    pub fn prototype_texture(
+        &self,
+        catalog: &PreviewCatalog,
+        proto: &str,
+    ) -> Option<(TextureRef, Art)> {
+        let texture = self.mapped_texture(catalog, proto)?;
+        let art = self.lock().art.get(&texture.id.0)?.0.clone();
+        Some((texture, art))
+    }
+    /// Whether the catalog maps art for `proto` that is not known to be
+    /// broken, loaded or not: for layout that must not move as art loads.
+    pub fn prototype_has_art(&self, catalog: &PreviewCatalog, proto: &str) -> bool {
+        self.mapped_texture(catalog, proto)
+            .is_some_and(|texture| !self.lock().broken.contains_key(&texture.id.0))
+    }
+    fn mapped_texture(&self, catalog: &PreviewCatalog, proto: &str) -> Option<TextureRef> {
         if self.catalog_revision != catalog.revision() {
             return None;
         }
         let (name, _) = catalog.prototypes.get(proto)?;
-        let texture = self.textures.get(name).copied()?;
-        self.lock()
-            .art
-            .contains_key(&texture.id.0)
-            .then_some(texture)
+        self.textures.get(name).copied()
     }
-    /// Whether the catalog maps art for `proto` that is not known to be
-    /// broken, resident or not: for layout that must not move as art is
-    /// read.
-    pub fn prototype_has_art(&self, catalog: &PreviewCatalog, proto: &str) -> bool {
-        if self.catalog_revision != catalog.revision() {
-            return false;
+    /// The bytes of art now loaded, how many resources are loaded, and how
+    /// many are broken.
+    pub fn loaded(&self) -> (u64, usize, usize) {
+        let loaded = self.lock();
+        (loaded.bytes, loaded.art.len(), loaded.broken.len())
+    }
+    /// The loaded art of `ids`, shared, and why each broken one of them is
+    /// broken; the rest are not loaded.
+    pub(crate) fn art_of<'a>(
+        &self,
+        ids: impl IntoIterator<Item = &'a u64>,
+    ) -> (BTreeMap<u64, Art>, BTreeMap<u64, String>) {
+        let loaded = self.lock();
+        let mut art = BTreeMap::new();
+        let mut broken = BTreeMap::new();
+        for id in ids {
+            if let Some((bytes, _)) = loaded.art.get(id) {
+                art.insert(*id, bytes.clone());
+            } else if let Some((why, _)) = loaded.broken.get(id) {
+                broken.insert(*id, why.clone());
+            }
         }
-        catalog
-            .prototypes
-            .get(proto)
-            .and_then(|(name, _)| self.textures.get(name))
-            .is_some_and(|texture| !self.lock().broken.contains_key(&texture.id.0))
+        (art, broken)
     }
-    /// The bytes of art now resident, and how many resources are resident
-    /// and broken.
-    pub fn resident(&self) -> (u64, usize, usize) {
-        let resident = self.lock();
-        (resident.bytes, resident.art.len(), resident.broken.len())
+    /// The loaded art of `ids` with its textures, shared, for a view that
+    /// draws them, and the ones not loaded.
+    pub(crate) fn held(&self, ids: &BTreeSet<u64>) -> (BTreeMap<u64, (TextureRef, Art)>, Vec<u64>) {
+        let (art, _) = self.art_of(ids);
+        let unloaded = ids
+            .iter()
+            .filter(|id| !art.contains_key(id))
+            .copied()
+            .collect();
+        let held = art
+            .into_iter()
+            .map(|(id, art)| (id, (self.entries[&id].texture, art)))
+            .collect();
+        (held, unloaded)
     }
-    /// The resident art, shared, and why each broken resource is broken.
-    pub(crate) fn snapshot(&self) -> (BTreeMap<u64, Art>, BTreeMap<u64, String>) {
-        let resident = self.lock();
-        (
-            resident
-                .art
-                .iter()
-                .map(|(id, (art, _))| (*id, art.clone()))
-                .collect(),
-            resident
-                .broken
-                .iter()
-                .map(|(id, (why, _))| (*id, why.clone()))
-                .collect(),
-        )
+    /// Why each broken resource is broken.
+    pub(crate) fn broken(&self) -> BTreeMap<u64, String> {
+        self.lock()
+            .broken
+            .iter()
+            .map(|(id, (why, _))| (*id, why.clone()))
+            .collect()
     }
-    pub(crate) fn lock(&self) -> MutexGuard<'_, Resident> {
+    pub(crate) fn lock(&self) -> MutexGuard<'_, Loaded> {
         // A panic while the lock was held leaves art that was checked
         // whole: nothing is half-written into the map.
-        self.resident
+        self.loaded
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 
 pub(crate) struct MemoryResources(pub(crate) BTreeMap<u64, (TextureRef, Vec<u8>)>);
-impl ResourceProvider for MemoryResources {
-    fn load(
-        &self,
-        request: ResourceRequest,
-    ) -> Result<ResourceBlob, tilewright_render_resources::Error> {
-        serve(
-            self.0
-                .get(&request.id.0)
-                .map(|(texture, bytes)| (texture, bytes.as_slice())),
-            request,
-        )
-    }
-}
 
 /// What one prepared preview serves: the art it adds itself (the cell
-/// reference art and any placeholder art); then the catalog art that was
-/// resident when it was prepared, shared rather than copied, so eviction
-/// never takes art from a view that draws it; then whatever is resident
-/// now, for palette thumbnails read after it was prepared.
+/// reference art and any placeholder art), the catalog art it draws, and
+/// the art of its ghosts (`pins`), all held here, so unloading never takes
+/// art from it.
 pub(crate) struct PreparedResources {
     pub(crate) own: MemoryResources,
-    pub(crate) snapshot: BTreeMap<u64, Art>,
-    pub(crate) cache: ReadyResources,
+    pub(crate) drawn: BTreeMap<u64, (TextureRef, Art)>,
+    pub(crate) pins: Mutex<BTreeMap<u64, (TextureRef, Art)>>,
 }
 impl ResourceProvider for PreparedResources {
     fn load(
@@ -156,17 +179,46 @@ impl ResourceProvider for PreparedResources {
         if let Some((texture, bytes)) = self.own.0.get(&request.id.0) {
             return serve(Some((texture, bytes.as_slice())), request);
         }
-        let entry = self.cache.entries.get(&request.id.0);
-        let art = self.snapshot.get(&request.id.0).cloned().or_else(|| {
-            self.cache
-                .lock()
-                .art
-                .get(&request.id.0)
-                .map(|(art, _)| art.clone())
-        });
-        match (entry, art) {
-            (Some(entry), Some(art)) => serve(Some((&entry.texture, art.as_slice())), request),
-            _ => serve(None, request),
+        if let Some((texture, art)) = self.drawn.get(&request.id.0) {
+            return serve(Some((texture, art.as_slice())), request);
+        }
+        let pins = self
+            .pins
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        serve(
+            pins.get(&request.id.0)
+                .map(|(texture, art)| (texture, art.as_slice())),
+            request,
+        )
+    }
+}
+
+/// A frame's resources: `base` (a prepared view's), and the catalog art
+/// `art` the frame draws besides, such as thumbnails, held for the frame.
+#[must_use]
+pub fn with_art(
+    base: Arc<dyn ResourceProvider>,
+    art: BTreeMap<u64, (TextureRef, Art)>,
+) -> Arc<dyn ResourceProvider> {
+    if art.is_empty() {
+        return base;
+    }
+    Arc::new(FrameResources { base, art })
+}
+
+struct FrameResources {
+    base: Arc<dyn ResourceProvider>,
+    art: BTreeMap<u64, (TextureRef, Art)>,
+}
+impl ResourceProvider for FrameResources {
+    fn load(
+        &self,
+        request: ResourceRequest,
+    ) -> Result<ResourceBlob, tilewright_render_resources::Error> {
+        match self.art.get(&request.id.0) {
+            Some((texture, art)) => serve(Some((texture, art.as_slice())), request),
+            None => self.base.load(request),
         }
     }
 }
@@ -195,8 +247,8 @@ fn read(root: &SourceRoot, path: &str, maximum: usize) -> Result<Vec<u8>, Previe
     .ok_or_else(|| failure(format!("missing preview file: {path}")))
 }
 
-/// Loads the catalog. Its art is read now only when all of it fits the
-/// resident budget; otherwise as views need it ([`prepare_view`]).
+/// Loads the catalog. Its art is read now only when all of it fits the art
+/// budget; otherwise as views need it ([`prepare_view`]).
 pub fn load(
     root: &SourceRoot,
     world: &World,
@@ -245,12 +297,12 @@ pub fn load(
         catalog_revision: catalog.revision(),
         textures,
         entries: Arc::new(entries),
-        resident: Arc::default(),
+        loaded: Arc::default(),
     };
     let whole: u64 = cache.entries.values().map(Entry::bytes).sum();
     if whole <= budget(limits) {
         let all: BTreeSet<u64> = cache.entries.keys().copied().collect();
-        ensure(root, &cache, &all, limits)?;
+        ensure(root, &cache, &all, Role::Rows, limits)?;
     }
     Ok((catalog, cache))
 }
@@ -259,84 +311,118 @@ fn budget(limits: PreviewLimits) -> u64 {
     u64::try_from(limits.maximum_total_resource_bytes).unwrap_or(u64::MAX)
 }
 
-/// Reads, checks and keeps resident every resource of `ids` that is
-/// neither resident nor broken, then drops the least recently used other
-/// art until the resident art fits the budget. Art that cannot be read or
-/// does not match its catalog entry is recorded as broken, not refused.
-/// Refused only when the art of `ids` alone exceeds the budget. Returns the
-/// identities that broke in this call.
-pub(crate) fn ensure(
+/// Who asks for art: a view, whose art is reserved and must all load, or
+/// rows of thumbnails (and the load of a whole small catalog), which load
+/// what fits beside the view's art.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Role {
+    View,
+    Rows,
+}
+
+/// Loads every resource of `ids` that is neither loaded nor broken, and
+/// marks every one of them used now. Art goes, least recently used first,
+/// to make room; never art `ids` names, and for rows never the view's.
+/// A view is refused when its art alone passes the budget; rows load what
+/// fits. A resource read and matched before that now differs is refused as
+/// a change on disk; one that never matched is recorded as broken.
+fn ensure(
     root: &SourceRoot,
     cache: &ReadyResources,
     ids: &BTreeSet<u64>,
+    role: Role,
     limits: PreviewLimits,
-) -> Result<BTreeSet<u64>, PreviewError> {
-    let needed: u64 = ids
-        .iter()
-        .filter_map(|id| cache.entries.get(id))
-        .map(Entry::bytes)
-        .sum();
-    if needed > budget(limits) {
-        return Err(failure(format!(
-            "the art this view draws needs {} KiB, over the {} KiB resident budget",
-            needed.div_ceil(1 << 10),
-            budget(limits) >> 10
-        )));
+) -> Result<(), PreviewError> {
+    if role == Role::View {
+        let needed: u64 = ids
+            .iter()
+            .filter_map(|id| cache.entries.get(id))
+            .map(Entry::bytes)
+            .sum();
+        if needed > budget(limits) {
+            return Err(failure(format!(
+                "the art this view draws needs {} KiB, over the {} KiB budget for loaded art",
+                needed.div_ceil(1 << 10),
+                budget(limits) >> 10
+            )));
+        }
     }
-    let mut resident = cache.lock();
-    let mut broke = BTreeSet::new();
+    let mut loaded = cache.lock();
+    if role == Role::View {
+        loaded.view.clone_from(ids);
+    }
     for id in ids {
         let Some(entry) = cache.entries.get(id) else {
             continue;
         };
-        resident.clock += 1;
-        let clock = resident.clock;
-        if let Some((_, used)) = resident.art.get_mut(id) {
+        loaded.clock += 1;
+        let clock = loaded.clock;
+        if let Some((_, used)) = loaded.art.get_mut(id) {
             *used = clock;
             continue;
         }
-        if resident.broken.contains_key(id) {
+        if loaded.broken.contains_key(id) {
             continue;
         }
-        match checked(root, entry, limits) {
+        if !make_room(&mut loaded, ids, entry.bytes(), budget(limits)) {
+            // Only rows can find no room: the view's art is reserved.
+            continue;
+        }
+        match checked(root, entry) {
             Ok(bytes) => {
-                resident.bytes += bytes.len() as u64;
-                resident.art.insert(*id, (Arc::new(bytes), clock));
+                loaded.bytes += bytes.len() as u64;
+                loaded.art.insert(*id, (Arc::new(bytes), clock));
+                loaded.verified.insert(*id);
             }
-            Err((reason, seen)) => {
-                resident.broken.insert(*id, (reason, seen));
-                broke.insert(*id);
+            Err(_) if loaded.verified.contains(id) => return Err(changed(&entry.path)),
+            Err((why, seen)) => {
+                loaded.broken.insert(*id, (why, seen));
             }
         }
     }
-    while resident.bytes > budget(limits) {
-        let Some(oldest) = resident
+    Ok(())
+}
+
+/// Unloads the least recently used art that neither `keep` nor the view
+/// names until `incoming` more bytes fit the budget. Whether they fit.
+fn make_room(loaded: &mut Loaded, keep: &BTreeSet<u64>, incoming: u64, budget: u64) -> bool {
+    while loaded.bytes + incoming > budget {
+        let Some(oldest) = loaded
             .art
             .iter()
-            .filter(|(id, _)| !ids.contains(id))
+            .filter(|(id, _)| !keep.contains(id) && !loaded.view.contains(id))
             .min_by_key(|(_, (_, used))| *used)
             .map(|(id, _)| *id)
         else {
-            break;
+            return false;
         };
-        if let Some((art, _)) = resident.art.remove(&oldest) {
-            resident.bytes -= art.len() as u64;
+        if let Some((art, _)) = loaded.art.remove(&oldest) {
+            loaded.bytes -= art.len() as u64;
         }
     }
-    Ok(broke)
+    true
 }
 
-/// One resource's file, read and checked against its catalog entry: why
-/// not, and the digest of what was read, when it cannot be used.
-#[allow(clippy::type_complexity)]
-fn checked(
-    root: &SourceRoot,
-    entry: &Entry,
-    limits: PreviewLimits,
-) -> Result<Vec<u8>, (String, Option<[u8; 32]>)> {
-    let bytes = read(root, &entry.path, limits.maximum_resource_bytes).map_err(|e| (e.0, None))?;
+fn changed(path: &str) -> PreviewError {
+    failure(format!("preview resource changed: {path}; reopen required"))
+}
+
+/// One resource's file, read within its entry's declared bytes and checked
+/// against the entry: why not, in fixed words, and the digest of what was
+/// read, when it cannot be used.
+fn checked(root: &SourceRoot, entry: &Entry) -> Result<Vec<u8>, (String, Option<[u8; 32]>)> {
+    let declared = entry.bytes();
+    let bytes = match root.read(&entry.path, declared) {
+        Ok(Some(bytes)) => bytes,
+        Ok(None) => return Err(("it is missing".into(), None)),
+        Err(AccessError::Link(_)) => return Err(("it is a link".into(), None)),
+        Err(AccessError::TooLarge(_)) => {
+            return Err((format!("it is over the {declared} byte limit"), None));
+        }
+        Err(_) => return Err(("it cannot be read".into(), None)),
+    };
     let digest = hash(&bytes);
-    let refuse = |reason: &str| (reason.to_owned(), Some(digest));
+    let refuse = |why: &str| (why.to_owned(), Some(digest));
     if digest != entry.texture.digest.0 {
         return Err(refuse("its SHA-256 differs from the catalog's"));
     }
@@ -344,22 +430,29 @@ fn checked(
         id: entry.texture.id,
         revision: 1,
         digest: entry.texture.digest,
-        maximum_bytes: limits.maximum_resource_bytes,
+        maximum_bytes: usize::try_from(declared).unwrap_or(usize::MAX),
     };
-    let blob = ResourceBlob::for_request(request, bytes).map_err(|e| refuse(&e.to_string()))?;
-    let dimensions = Rgba8Image::envelope_dimensions(
-        &blob,
-        limits.scene.maximum_dimension,
-        limits.scene.maximum_pixels,
-    )
-    .map_err(|e| refuse(&e.to_string()))?;
+    let dimensions = ResourceBlob::for_request(request, bytes)
+        .ok()
+        .and_then(|blob| {
+            let dimensions = Rgba8Image::envelope_dimensions(
+                &blob,
+                crate::PreviewLimits::default().scene.maximum_dimension,
+                crate::PreviewLimits::default().scene.maximum_pixels,
+            )
+            .ok()?;
+            Some((dimensions, blob.bytes().to_vec()))
+        });
+    let Some((dimensions, bytes)) = dimensions else {
+        return Err(refuse("it is not a valid ATX1 image"));
+    };
     if dimensions != (entry.texture.width, entry.texture.height) {
-        return Err(refuse("its ATX1 size differs from the catalog's"));
+        return Err(refuse("its size differs from the catalog's"));
     }
-    Ok(blob.bytes().to_vec())
+    Ok(bytes)
 }
 
-/// Prepares `view` as [`crate::prepare`] does, after reading the art it
+/// Prepares `view` as [`crate::prepare`] does, after loading the art it
 /// draws: the entry point for every caller with a source root. Art that
 /// turns out broken is drawn with placeholder art and reported.
 pub fn prepare_view(
@@ -370,18 +463,22 @@ pub fn prepare_view(
     view: &ViewSpec,
     limits: PreviewLimits,
 ) -> Result<PreparedPreview, PreviewError> {
-    let prepared = crate::prepare(world, catalog, cache, view, limits)?;
-    if prepared.unresident.is_empty() {
+    let prepared = crate::prepare::prepare_with(world, catalog, cache, view, limits)?;
+    // Always, so the view's art is reserved and marked used now.
+    ensure(root, cache, &prepared.used, Role::View, limits)?;
+    if prepared.unloaded.is_empty() {
         return Ok(prepared);
     }
-    ensure(root, cache, &prepared.used, limits)?;
-    // Now every art it draws is resident or broken.
+    // Now every art it draws is loaded or broken.
     crate::prepare(world, catalog, cache, view, limits)
 }
 
-/// Reads the art of `protos` for palette thumbnails, as many as the budget
-/// holds beside the art they would displace: best effort, never refused;
-/// [`ReadyResources::prototype_texture`] then gives the ones resident.
+/// Loads the art of `protos` for palette thumbnails, as much as fits beside
+/// the current view's art, and marks it used now: call it once per frame
+/// for every thumbnail the frame shows. It only ever unloads other
+/// thumbnails, never a view's art. Never refused; a broken change on disk
+/// is left for the next revalidation.
+/// [`ReadyResources::prototype_texture`] then gives the art loaded.
 pub fn ensure_prototypes<'a>(
     root: &SourceRoot,
     catalog: &PreviewCatalog,
@@ -398,24 +495,43 @@ pub fn ensure_prototypes<'a>(
         .filter_map(|(name, _)| cache.textures.get(name))
         .map(|texture| texture.id.0)
         .collect();
-    let missing = {
-        let resident = cache.lock();
-        ids.iter()
-            .any(|id| !resident.art.contains_key(id) && !resident.broken.contains_key(id))
-    };
-    if missing {
-        // Over budget only when the rows' art alone exceeds it; then the
-        // rows show without thumbnails.
-        let _ = ensure(root, cache, &ids, limits);
-    }
+    let _ = ensure(root, cache, &ids, Role::Rows, limits);
 }
 
-/// A broken resource and the digest of what was read.
-type Seen = (u64, Option<[u8; 32]>);
+/// A resource [`check_art`] found unusable.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BrokenArt {
+    pub path: String,
+    /// Why, in fixed words.
+    pub reason: String,
+    /// The SHA-256 of what was read, when anything was.
+    pub seen: Option<[u8; 32]>,
+}
 
-/// Recheck capability text and every file read so far (resident art and
-/// broken art) before pending, publication or picking. A mismatch is
-/// actionable: explicitly reopen before using the new capabilities.
+/// Reads and checks every resource of the catalog in turn, keeping none
+/// loaded: the art `lint` covers, whatever any view draws. The unusable
+/// ones, in catalog path order.
+pub fn check_art(cache: &ReadyResources, root: &SourceRoot) -> Vec<BrokenArt> {
+    let mut broken: Vec<BrokenArt> = cache
+        .entries
+        .values()
+        .filter_map(|entry| {
+            checked(root, entry).err().map(|(reason, seen)| BrokenArt {
+                path: entry.path.clone(),
+                reason,
+                seen,
+            })
+        })
+        .collect();
+    broken.sort_by(|a, b| a.path.cmp(&b.path));
+    broken
+}
+
+/// Recheck capability text and every file read so far before pending,
+/// publication or picking: the art loaded or reserved for the view (each
+/// must still match its catalog entry) and the broken art (each must read
+/// as it did). A mismatch is actionable: explicitly reopen before using the
+/// new capabilities.
 pub fn revalidate(
     root: &SourceRoot,
     catalog: &PreviewCatalog,
@@ -427,30 +543,31 @@ pub fn revalidate(
     {
         return Err(failure("preview catalog changed; reopen required"));
     }
-    let (resident, broken): (Vec<u64>, Vec<Seen>) = {
-        let resident = cache.lock();
+    let (matched, broken): (BTreeSet<u64>, Vec<Seen>) = {
+        let loaded = cache.lock();
         (
-            resident.art.keys().copied().collect(),
-            resident
+            loaded.art.keys().chain(&loaded.view).copied().collect(),
+            loaded
                 .broken
                 .iter()
                 .map(|(id, (_, seen))| (*id, *seen))
                 .collect(),
         )
     };
-    let changed =
-        |path: &str| failure(format!("preview resource changed: {path}; reopen required"));
-    for id in resident {
+    for id in matched {
+        // Its catalog digest is what matched before: the same bytes.
         let entry = &cache.entries[&id];
-        if hash(&read(root, &entry.path, limits.maximum_resource_bytes)?) != entry.texture.digest.0
-        {
+        let now = root.read(&entry.path, entry.bytes()).ok().flatten();
+        if now.is_none_or(|bytes| hash(&bytes) != entry.texture.digest.0) {
             return Err(changed(&entry.path));
         }
     }
     for (id, seen) in broken {
         let entry = &cache.entries[&id];
-        let now = read(root, &entry.path, limits.maximum_resource_bytes)
+        let now = root
+            .read(&entry.path, entry.bytes())
             .ok()
+            .flatten()
             .map(|bytes| hash(&bytes));
         if now != seen {
             return Err(changed(&entry.path));
@@ -458,3 +575,6 @@ pub fn revalidate(
     }
     Ok(())
 }
+
+/// A broken resource and the digest of what was read.
+type Seen = (u64, Option<[u8; 32]>);

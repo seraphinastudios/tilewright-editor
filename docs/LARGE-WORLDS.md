@@ -39,7 +39,7 @@ prints the world's files and source bytes, then:
 | `open_ms` | `WorldDocument::open_prototype`, the app's open (median of 3) |
 | `edit_preview_ms` | `tilewright_editor_commands::preview` of a one-tile paint: plan plus baseline reload (median of 3) |
 | `commit_ms` | `History::commit` of that paint: freshness check, publish, reopen (median of 3; each is undone untimed) |
-| `catalog_load_ms` | `loader::load` of the catalog and, since the sample's art fits the resident budget, all its resources (median of 3) |
+| `catalog_load_ms` | `loader::load` of the catalog and, since the sample's art fits the budget for loaded art, all its resources (median of 3) |
 | `scene_build_ms` | `prepare` of the catalog's 64 × 64 view: the World and cell-pick scenes (median of 9) |
 | `quads`, `cell_quads` | the World scene's and the cell-pick scene's quads |
 | `transition_{stroke,fill,view}_*` | the result preview of painting sand on a 3-row stroke across the view, a 32 × 32 fill and the whole view ([OFFLINE-PROTOTYPE.md](OFFLINE-PROTOTYPE.md#result-preview-of-terrain-edits)): the cells, the derived tiles that change, the what-if resolution and comparison (`resolve_ms`) and the ghosts' compile (`ghost_ms`, median of 9 each), and the ghost quads |

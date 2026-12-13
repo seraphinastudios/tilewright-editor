@@ -21,7 +21,7 @@ preview behaviour; none changes the World format.
    ground first, not by a per-prototype flag that draws art twice.
 3. **Large libraries: on-demand art** (after the measurement below). The
    catalog lists every entry, but only the art views and palette rows
-   use is read and kept resident, under the 64 MiB budget, least
+   use is loaded, under the 64 MiB budget, least
    recently used first out. The listing stays bounded, at measured values
    that fit about 10,000 sprites with room to spare.
 4. **Broken art is found when first shown**, and drawn with placeholder
@@ -45,8 +45,11 @@ preview behaviour; none changes the World format.
   generated in `crates/tilewright-editor-preview/src/placeholder.rs`, MIT,
   nobody's art, and neutral grey, so it reads as "art missing" in both
   projections and against any palette. Each prepared view serves it under
-  two reserved resource identities just below the cell reference art's,
-  above every catalog resource.
+  the two resource identities after the catalog's own (`count + 1` for
+  ground, `count + 2` for standing art; `placeholder_resources`), not
+  reserved ones at the top of the range: the desktop composes its
+  interface's textures above the highest identity a frame draws, and the
+  top is the cell reference art's (review fix, 2026-12-12).
 - **It is ordinary art to everything else.** The shared renderer
   projects, sorts, draws and picks it, so selecting, moving, field edits
   and deletion work on a placeholder object as on any other. Grants that
@@ -123,7 +126,7 @@ preparing a view did not. The limits then (1,024 resources and
 prototypes, 64 MiB of art, a 1 MiB catalog) refused every row past the
 first. At 4,096 prototypes the one-time load was short, but every click
 paid about 90 ms to recheck art the view did not draw. The owner chose
-between raising the caps with everything resident, and reading art on
+between raising the caps with everything loaded, and reading art on
 demand under the budget; she chose the second.
 
 ## Library size: the design
@@ -139,31 +142,58 @@ demand under the budget; she chose the second.
   loads like a pretty one (the toolkit's default refused a line over
   1 MiB). Past any bound the load is refused with a message that names
   the bounds.
-- **The art.** A catalog whose declared art fits the resident budget
+- **The art.** A catalog whose declared art fits the budget for loaded art
   (`maximum_total_resource_bytes`, 64 MiB) is read whole at load, as
   before, so small catalogs behave exactly as they did. A larger one reads
   nothing at load. `loader::prepare_view`, which the desktop, CLI and MCP
-  now use instead of `prepare`, prepares the view, reads, hashes and
-  checks the art it draws, and prepares again if any was missing; the
-  desktop reads the art of the palette rows it shows
-  (`loader::ensure_prototypes`) before drawing their thumbnails. When the
-  resident art passes the budget, the least recently used art not needed
-  now is dropped. A prepared view keeps the art it was drawn with (shared,
-  not copied), so dropping never breaks a frame on screen. A view whose
-  art alone passes the budget is refused with both sizes; that needs over
+  now use instead of `prepare`, prepares the view, loads (reads, hashes
+  and checks) the art it draws, reserves that art until the next view,
+  and prepares again if any was missing. The public `prepare` refuses a
+  view whose art is not loaded, naming the first file. The desktop loads
+  the art of the thumbnails a frame can show (the prototype being placed
+  and the palette rows from the scroll position on) in one
+  `loader::ensure_prototypes` call per frame, in the room the view's art
+  leaves: rows only ever unload other rows' art, least recently used
+  first, and a row that does not fit shows no thumbnail. A view whose art
+  alone passes the budget is refused with both sizes; that needs over
   64 MiB of distinct art in one view of at most 4,096 cells.
+- **Whatever a frame draws, it holds by `Arc`** (review fix): a prepared
+  view holds the catalog art it draws and its ghosts' art, and a frame
+  holds its thumbnails (`loader::with_art`), so unloading never takes art
+  from a frame, and nothing reads art while drawing. A prepared view holds
+  only the art it draws, so the loaded art and what views and frames hold
+  stay near the budget: at most the budget, plus a view's art that a
+  newer view unloaded while the older one is still on screen, plus the
+  thumbnails of one frame.
 - **Revalidation** before every edit, pick and publication rereads the
-  catalog text and the art read so far, resident or broken, not the whole
-  library.
-- **Broken art** (missing, unreadable, a link, the wrong SHA-256 or ATX1
-  size) is recorded when first read and drawn with placeholder art, with
-  its entry's anchor. One `preview.broken-art` finding per view, a lint
-  warning, gives the files, the objects and tiles drawn, and the first 8
-  paths with reasons. A broken file is not read again; a later change to
-  it is a change on disk that revalidation reports, so the session
-  reopens. A palette row with broken art shows no thumbnail; a row's
-  height depends only on whether its prototype is mapped and not known to
-  be broken, so the palette does not move as art is read.
+  catalog text, the art loaded or reserved for the current view (each
+  must still match its entry), and the broken art (each must read as it
+  did), not the whole library. Art that once matched is remembered: if it
+  differs when it is loaded again after it was unloaded, that is a change
+  on disk ("preview resource changed: ...; reopen required"), not broken
+  art.
+- **Broken art** (missing, a link, unreadable, over the bytes its entry
+  gives, not a valid ATX1 image, the wrong size or the wrong SHA-256; each
+  read is bounded by the entry's own size) is recorded when first read and
+  drawn with placeholder art, with its entry's anchor. One
+  `preview.broken-art` diagnostic per view gives the files, the objects
+  and tiles drawn, and the first 8 paths with their reasons, in fixed
+  words. A broken file is not read again; a later change to it is a change
+  on disk that revalidation reports, so the session reopens. A palette row
+  with broken art shows no thumbnail; a row's height depends only on
+  whether its prototype is mapped and not known to be broken, so the
+  palette does not move as art loads.
+- **Lint checks every art file** (coordinator's decision, 2026-12-12).
+  Loading on demand is for the editor's views. CLI and MCP `lint` read
+  and check every resource the catalog lists, one at a time, keeping none
+  loaded, and report one `catalog.broken_art` warning with the count and
+  the first 8 paths and reasons; it replaces the view's
+  `preview.broken-art` in lint. So a lint run in CI catches bad art
+  anywhere in the library, not only in the default view. It costs one
+  read of the whole library per lint (about 380 MB at 10,000 sprites).
+  The MCP snapshot folds the broken art (paths and the SHA-256 of what was
+  read) into its binding, so `refresh` reports a change when art on disk
+  changes.
 - **Before this, a missing or mismatched art file refused the whole
   catalog at load.** Tests that relied on that now expect broken art, and
   two MCP tests use an oversized resource for an invalid catalog instead.
@@ -173,15 +203,15 @@ size run alone, two runs each. "First view" is the first `prepare_view`
 after load, reading the view's art (1,024 distinct sprites, 49 MB, for
 the larger libraries); "view" is a later one:
 
-| Prototypes | Art | Catalog text | World open | Catalog load | First view | View | Revalidate | Resident art |
+| Prototypes | Art | Catalog text | World open | Catalog load | First view | View | Revalidate | Loaded art |
 |---|---|---|---|---|---|---|---|---|
 | 1,024 | 39 MB | 468 KB | 7 ms | 43 ms (all read) | 2.3-2.5 ms | 1.9 ms | 21-22 ms | 39 MB |
 | 4,096 | 156 MB | 1.8 MB | 24 ms | 11 ms | 53-54 ms | 1.9 ms | 26-27 ms | 49 MB |
-| 10,000 | 381 MB | 4.5 MB | 52-60 ms | 30-40 ms | 54-61 ms | 2.0-2.8 ms | 28-31 ms | 49 MB |
+| 10,000 | 381 MB | 4.5 MB | 52-60 ms | 30-40 ms | 54-61 ms | 2.0-2.8 ms | 28-33 ms | 49 MB |
 | 16,000 | 610 MB | 7.1 MB | 91-93 ms | 50-53 ms | 56-59 ms | 2.2 ms | 29-30 ms | 49 MB |
 
 Opening only an existing 10,000-sprite world (`TILEWRIGHT_BENCH_OPEN`),
-the process's memory peaked at 82-85 MB. With the old eager loader the
+the process's memory peaked at 80-85 MB (also after the review fixes). With the old eager loader the
 same library would have needed about 480 ms to load, about 400 MB
 resident and about 220 ms per revalidation (extrapolated from the 8,192
 row above). Load, memory and per-click cost now follow the view.

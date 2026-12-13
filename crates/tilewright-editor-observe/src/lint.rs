@@ -100,6 +100,45 @@ fn project_art(resources: usize) -> Option<Finding> {
     })
 }
 
+/// Most broken art files the `catalog.broken_art` finding lists.
+const LISTED_BROKEN_ART: usize = 8;
+
+/// The finding for catalog art that cannot be used, checked file by file
+/// whatever any view draws (ADR 0021): a warning, since the editor draws
+/// placeholder art for it. Its text is all this editor's; the first
+/// [`LISTED_BROKEN_ART`] paths, in byte order, and their reasons are in its
+/// location.
+fn broken_art(
+    broken: &[tilewright_editor_preview::loader::BrokenArt],
+    resources: usize,
+) -> Option<Finding> {
+    (!broken.is_empty()).then(|| {
+        let files: Vec<Node> = broken
+            .iter()
+            .take(LISTED_BROKEN_ART)
+            .map(|art| {
+                Map::new()
+                    .text("path", &art.path)
+                    .text("reason", &art.reason)
+                    .into()
+            })
+            .collect();
+        Finding {
+            code: "catalog.broken_art",
+            severity: Severity::Warning,
+            location: Map::new()
+                .text("path", "preview.jsonc")
+                .with("files", Node::List(files)),
+            message: format!(
+                "{} of the catalog's {resources} art files cannot be used: missing, unreadable, or not matching their entries. The editor draws placeholder art for them; the first {} are listed.",
+                broken.len(),
+                broken.len().min(LISTED_BROKEN_ART)
+            ),
+            detail: None,
+        }
+    })
+}
+
 /// The finding for a catalog whose height grant lets neighbouring heights
 /// lie further apart than its ground art can be bent over at the largest
 /// zoom ([`tilewright_editor_preview::bend_limit`]), if it does. Its text
@@ -232,13 +271,55 @@ fn undrawable_message(grant: HeightGrant, difference: u32, limit: &BendLimit) ->
 }
 
 /// A preview diagnostic's lint severity: placeholder art draws, but the
-/// catalog is probably missing entries or art (ADR 0021); the others are
-/// notes.
+/// catalog is probably missing entries (ADR 0021); the others are notes.
 fn preview_severity(code: &str) -> Severity {
-    if matches!(code, "preview.placeholder-art" | "preview.broken-art") {
+    if code == "preview.placeholder-art" {
         Severity::Warning
     } else {
         Severity::Info
+    }
+}
+
+/// The findings of the view the desktop editor opens, prepared as it
+/// prepares it: the preview's notes and placeholder art, or why it cannot
+/// be prepared. The view's broken art is left to `catalog.broken_art`,
+/// which covers every resource.
+fn view_findings(
+    observed: &Observed,
+    catalog: &tilewright_editor_preview::PreviewCatalog,
+    resources: &tilewright_editor_preview::ReadyResources,
+) -> Vec<Finding> {
+    let world = observed.world();
+    let (plane, layer, _) = catalog.view();
+    let view = || Map::new().text("plane", plane).with("layer", layer);
+    let spec = catalog.default_view(world, 1280, 800, 1);
+    match tilewright_editor_preview::loader::prepare_view(
+        observed.document.source(),
+        world,
+        catalog,
+        resources,
+        &spec,
+        PreviewLimits::default(),
+    ) {
+        Ok(prepared) => prepared
+            .diagnostics
+            .into_iter()
+            .filter(|diagnostic| diagnostic.code != "preview.broken-art")
+            .map(|diagnostic| Finding {
+                code: diagnostic.code,
+                severity: preview_severity(diagnostic.code),
+                location: view(),
+                message: diagnostic.message,
+                detail: None,
+            })
+            .collect(),
+        Err(error) => vec![Finding {
+            code: "preview.unprepared",
+            severity: Severity::Error,
+            location: view(),
+            message: "The catalog's view cannot be prepared for display, so the desktop editor's editing entry point cannot open this world.".into(),
+            detail: Some(error.to_string()),
+        }],
     }
 }
 
@@ -271,39 +352,10 @@ pub fn findings(observed: &Observed) -> Vec<Finding> {
         Catalog::Loaded(loaded) => {
             let (catalog, resources) = &**loaded;
             found.extend(project_art(catalog.project_art_resources()));
+            found.extend(broken_art(observed.broken_art(), catalog.resource_count()));
             found.extend(undrawable_heights(observed));
             found.extend(unplaceable_stamps(catalog));
-            let (plane, layer, _) = catalog.view();
-            let view = || Map::new().text("plane", plane).with("layer", layer);
-            // The view the desktop editor opens, prepared as it prepares it.
-            let spec = catalog.default_view(world, 1280, 800, 1);
-            match tilewright_editor_preview::loader::prepare_view(
-                observed.document.source(),
-                world,
-                catalog,
-                resources,
-                &spec,
-                PreviewLimits::default(),
-            ) {
-                Ok(prepared) => {
-                    for diagnostic in prepared.diagnostics {
-                        found.push(Finding {
-                            code: diagnostic.code,
-                            severity: preview_severity(diagnostic.code),
-                            location: view(),
-                            message: diagnostic.message,
-                            detail: None,
-                        });
-                    }
-                }
-                Err(error) => found.push(Finding {
-                    code: "preview.unprepared",
-                    severity: Severity::Error,
-                    location: view(),
-                    message: "The catalog's view cannot be prepared for display, so the desktop editor's editing entry point cannot open this world.".into(),
-                    detail: Some(error.to_string()),
-                }),
-            }
+            found.extend(view_findings(observed, catalog, resources));
         }
     }
     portal_findings(observed, &mut found);

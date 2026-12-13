@@ -241,6 +241,7 @@ fn thumbnail_quads(app: &mut Application) -> Vec<Quad> {
             app.session
                 .resources()
                 .prototype_texture(app.session.catalog(), proto)
+                .map(|(texture, _)| texture)
         })
         .map(|texture| (texture.id, texture.revision, texture.digest))
         .collect();
@@ -302,6 +303,7 @@ fn a_thumbnail_click_chooses_its_row_and_never_reaches_the_world_mask() {
         .session
         .resources()
         .prototype_texture(app.session.catalog(), "lamp")
+        .map(|(texture, _)| texture)
         .unwrap();
     let target = crate::workspace_render::thumbnail_rect(
         &app.ui,
@@ -575,6 +577,7 @@ fn the_pinned_placing_row_names_a_hidden_choice_after_a_save_and_a_notice() {
         .session
         .resources()
         .prototype_texture(app.session.catalog(), "lamp")
+        .map(|(texture, _)| texture)
         .unwrap();
     let quads = thumbnail_quads(&mut app);
     let dimmed = quads

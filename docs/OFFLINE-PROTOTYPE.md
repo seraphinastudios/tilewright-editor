@@ -2857,17 +2857,24 @@ still loads and draws everything with placeholder art.
 **Broken art.** A mapped prototype whose art file is missing, cannot be
 read, or does not match its catalog entry (its SHA-256 or its ATX1 size)
 is drawn with the same placeholder art, with the anchor its entry gives,
-and never refuses the view. Art is read when a view or a palette row first
-needs it ([below](#large-sprite-libraries)), so this is found then, not
+and never refuses the view. The desktop loads art when a view or a palette row first
+needs it ([below](#large-sprite-libraries)), so it finds this then, not
 when the world opens. Each prepared view with broken art gives one
-finding, `preview.broken-art`, a warning in `lint`: how many art files,
-how many objects and terrain tiles they draw, and the first 8 paths in
-byte order, each with its reason. For example: "1 art file the view draws
-cannot be used, so placeholder art draws 1 object:
-preview-assets/crate.atx1 (its SHA-256 differs from the catalog's)." A
-broken file is not read again; fixing it is a change on disk, which the
-next check before an edit reports, so reopen the world to see it. A
-palette row whose art is broken shows no thumbnail.
+diagnostic, `preview.broken-art`: how many art files, how many objects
+and terrain tiles they draw, and the first 8 paths in byte order, each
+with its reason. For example: "1 art file the view draws cannot be used,
+so placeholder art draws 1 object: preview-assets/crate.atx1 (its SHA-256
+differs from the catalog's)." The reasons are fixed words: it is missing,
+it is a link, it cannot be read, it is over its byte limit (the size its
+entry gives), it is not a valid ATX1 image, its size differs from the
+catalog's, its SHA-256 differs from the catalog's. A broken file is not
+read again; fixing it is a change on disk, which the next check before
+an edit reports, so reopen the world to see it. Art that once matched and
+later differs, read again after it was unloaded, is such a change too,
+not broken art. A palette row whose art is broken shows no thumbnail.
+`lint` (CLI and MCP) checks every art file of the catalog, whatever a
+view draws, and reports `catalog.broken_art`, a warning, so a lint run in
+CI catches bad art anywhere ([docs/CLI.md](CLI.md#lint-findings)).
 
 A mapped terrain prototype whose resource is not anchored `ground`, an
 object with no render layer and an object without a uid still refuse the
@@ -2881,17 +2888,20 @@ and 8 MiB of text, and every entry is checked when the world opens: its
 path, license, digest and size. Its art is read later, as it is needed
 ([ADR 0021](../decisions/0021-sprite-display.md)):
 
-- A catalog whose art fits the 64 MiB resident budget whole is read whole
-  when the world opens, as before.
+- A catalog whose art fits the 64 MiB budget for loaded art whole is read
+  whole when the world opens, as before.
 - A larger catalog reads none at open. Preparing a view reads, hashes and
-  checks the art that view draws and keeps it resident; the palette reads
-  the art of the rows it shows, for their thumbnails. When the resident
-  art passes 64 MiB, the art used least recently is dropped first; a view
-  already drawn keeps the art it was drawn with.
+  checks the art that view draws, keeps it loaded and reserves it until the
+  next view; the palette loads the art of the rows it shows, for their
+  thumbnails, in the room the view leaves. When the loaded art would pass
+  64 MiB, the art used least recently is unloaded first, never the view's
+  for a thumbnail. Whatever a frame draws it holds itself, so unloading
+  never takes art from a frame on screen.
 - A view whose art alone passes the budget is refused, with a message that
   gives both sizes in KiB.
 - The check before every edit, pick and publication rereads the art read
-  so far (resident or broken), not the whole library.
+  so far (loaded, reserved for the view, or broken), not the whole
+  library.
 
 On the machine ADR 0021 names, a
 10,000-sprite library (381 MB of art) opens in about 55 ms, loads its
@@ -2950,7 +2960,7 @@ alone; 2,048 × 2,047 fits); at most 16,384 resources, 16,384 prototypes
 (8,388,608 bytes) per catalog, compact or pretty-printed. A catalog past
 them is refused with a message that names the bounds. The catalog's art
 as a whole has no bound: it is read as views draw it and kept under a
-64 MiB resident budget ([Large sprite libraries](#large-sprite-libraries)).
+64 MiB budget for loaded art ([Large sprite libraries](#large-sprite-libraries)).
 The provisioning helpers copy the whole world, `preview-assets/`
 included, within their own limits (131,072 entries, 1 GiB, depth 32), so
 uncompressed art reaches them sooner than compressed files would. Each

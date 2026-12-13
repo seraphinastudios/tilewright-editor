@@ -66,8 +66,60 @@ fn render_and_lint_report_broken_art_as_a_warning() {
         .as_array()
         .unwrap()
         .iter()
-        .filter(|finding| finding["code"] == "preview.broken-art")
+        .filter(|finding| {
+            finding["code"].as_str().unwrap().ends_with("broken-art")
+                || finding["code"] == "catalog.broken_art"
+        })
+        .collect();
+    // One finding, over the whole catalog: the view's is folded into it.
+    assert_eq!(found.len(), 1, "{report}");
+    assert_eq!(found[0]["code"], "catalog.broken_art");
+    assert_eq!(found[0]["severity"], "warning");
+    assert_eq!(
+        found[0]["location"]["files"],
+        json!([{"path": "preview-assets/marker.atx1", "reason": "its SHA-256 differs from the catalog's"}])
+    );
+}
+
+#[test]
+fn lint_checks_art_no_view_draws_and_refresh_sees_it_change() {
+    let (_directory, root) = common::fixture_copy("prototype-neutral");
+    let mut server = common::server(&root);
+    let clean = common::call(&mut server, "lint", &json!({}))
+        .structured()
+        .clone();
+    assert!(!clean.to_string().contains("broken_art"));
+    // An edge tile the default view does not draw goes missing.
+    std::fs::remove_file(root.join("preview-assets/grass_edge_9.atx1")).unwrap();
+    let refreshed = common::call(&mut server, "refresh", &json!({}));
+    assert_eq!(refreshed.structured()["changed"], true);
+    let report = common::call(&mut server, "lint", &json!({}))
+        .structured()
+        .clone();
+    let found: Vec<_> = report["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|finding| finding["code"] == "catalog.broken_art")
         .collect();
     assert_eq!(found.len(), 1, "{report}");
-    assert_eq!(found[0]["severity"], "warning");
+    assert_eq!(
+        found[0]["location"]["files"],
+        json!([{"path": "preview-assets/grass_edge_9.atx1", "reason": "it is missing"}])
+    );
+    // A different wrong file is a change too.
+    std::fs::write(root.join("preview-assets/grass_edge_9.atx1"), b"ATX1").unwrap();
+    assert_eq!(
+        common::call(&mut server, "refresh", &json!({})).structured()["changed"],
+        true
+    );
+    std::fs::write(root.join("preview-assets/grass_edge_9.atx1"), b"ATX2").unwrap();
+    assert_eq!(
+        common::call(&mut server, "refresh", &json!({})).structured()["changed"],
+        true
+    );
+    assert_eq!(
+        common::call(&mut server, "refresh", &json!({})).structured()["changed"],
+        false
+    );
 }

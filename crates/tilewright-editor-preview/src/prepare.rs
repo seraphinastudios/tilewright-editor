@@ -44,20 +44,27 @@ pub(crate) fn rank(world: &World, name: &str) -> Result<u16, PreviewError> {
         .and_then(|n| u16::try_from(n).ok())
         .ok_or_else(|| failure(format!("unsupported render layer: {name}")))
 }
+/// The ready art of mapped `proto`, with its loaded art (from the view's
+/// own when it draws it, else as loaded now), for ghosts: refused when the
+/// art is unmapped, not loaded or broken.
 pub(crate) fn texture(
     catalog: &PreviewCatalog,
     cache: &ReadyResources,
+    prepared: &PreparedResources,
     proto: &str,
     ground: bool,
-) -> Result<(TextureRef, Anchor), PreviewError> {
+) -> Result<(TextureRef, Anchor, crate::loader::Art), PreviewError> {
     let (texture, anchor) = mapped(catalog, cache, proto, ground)?
         .ok_or_else(|| failure(format!("unmapped rendered prototype: {proto}")))?;
-    if !cache.lock().art.contains_key(&texture.id.0) {
-        return Err(failure(format!(
-            "art of {proto} is not resident or is broken"
-        )));
-    }
-    Ok((texture, anchor))
+    let art = match prepared.drawn.get(&texture.id.0) {
+        Some((_, art)) => art.clone(),
+        None => cache
+            .art_of([&texture.id.0])
+            .0
+            .remove(&texture.id.0)
+            .ok_or_else(|| failure(format!("art of {proto} is not loaded or is broken")))?,
+    };
+    Ok((texture, anchor, art))
 }
 /// The ready art of `proto` under `catalog`, `None` when the catalog does
 /// not map it.
@@ -225,6 +232,9 @@ fn insert(
 }
 
 /// Pure adaptation. No source reads or rendering callbacks occur here.
+/// Refused when art the view draws is not loaded: callers with a source
+/// root use [`crate::loader::prepare_view`], which loads it first. (A
+/// catalog whose art fits the art budget is loaded whole at load.)
 pub fn prepare(
     world: &World,
     catalog: &PreviewCatalog,
@@ -232,6 +242,27 @@ pub fn prepare(
     view: &ViewSpec,
     limits: PreviewLimits,
 ) -> Result<PreparedPreview, PreviewError> {
+    let prepared = prepare_with(world, catalog, cache, view, limits)?;
+    if let Some(id) = prepared.unloaded.first() {
+        return Err(failure(format!(
+            "art the view draws is not loaded ({}); use loader::prepare_view",
+            cache.entries[id].path
+        )));
+    }
+    Ok(prepared)
+}
+
+/// [`prepare`], also when art the view draws is not loaded: that art is
+/// then in `unloaded`, and the prepared preview cannot draw it.
+/// Checks `view` against the catalog, cache and world before preparing
+/// it, and gives the number of ground render ranks.
+fn checked_view(
+    world: &World,
+    catalog: &PreviewCatalog,
+    cache: &ReadyResources,
+    view: &ViewSpec,
+    limits: PreviewLimits,
+) -> Result<u16, PreviewError> {
     validate_bounds(view.bounds, limits)?;
     if view.frame_revision == 0
         || cache.catalog_revision != catalog.revision()
@@ -263,9 +294,19 @@ pub fn prepare(
     }
     let ground_ranks =
         u16::try_from(profile.ground_layers.len()).map_err(|_| failure("ground layer overflow"))?;
-    // What is resident and broken now: this prepare draws from this, so
-    // later reads and evictions do not change it.
-    let (snapshot, broken) = cache.snapshot();
+    Ok(ground_ranks)
+}
+
+pub(crate) fn prepare_with(
+    world: &World,
+    catalog: &PreviewCatalog,
+    cache: &ReadyResources,
+    view: &ViewSpec,
+    limits: PreviewLimits,
+) -> Result<PreparedPreview, PreviewError> {
+    let ground_ranks = checked_view(world, catalog, cache, view, limits)?;
+    // The art known broken now; the art drawn is taken below, by Arc.
+    let broken = cache.broken();
     let adapter = Adapter {
         world,
         catalog,
@@ -276,7 +317,11 @@ pub fn prepare(
     };
     let heights = adapter.heights()?;
     let mut objects = BTreeMap::new();
-    let mut placeholders = Placeholders::new(view.camera.projection, limits.maximum_resource_bytes);
+    let mut placeholders = Placeholders::new(
+        view.camera.projection,
+        catalog.resource_count(),
+        limits.maximum_resource_bytes,
+    );
     adapter.terrain(&mut objects, &mut placeholders)?;
     let inventory = adapter.objects(&mut objects, &mut placeholders)?;
     let (objects, picks) = identified(objects)?;
@@ -304,6 +349,15 @@ pub fn prepare(
     let cell_scene = tilewright_render_world::compile(&cell_view, limits.scene)
         .map_err(|e| failure(e.to_string()))?;
     let diagnostics = diagnostics(&placeholders, inventory);
+    // The art this view draws, held by the prepared view: only that art, so
+    // the loaded art and what views hold stay near the budget.
+    let used = std::mem::take(&mut placeholders.used);
+    let (drawn, unloaded) = cache.held(&used);
+    let resources = Arc::new(PreparedResources {
+        own: memory,
+        drawn,
+        pins: std::sync::Mutex::default(),
+    });
     Ok(PreparedPreview {
         scene,
         cell_scene,
@@ -314,18 +368,10 @@ pub fn prepare(
             cell_view,
             limits: limits.scene,
         },
-        unresident: placeholders
-            .used
-            .iter()
-            .filter(|id| !snapshot.contains_key(id))
-            .copied()
-            .collect(),
-        used: std::mem::take(&mut placeholders.used),
-        resources: Arc::new(PreparedResources {
-            own: memory,
-            snapshot,
-            cache: cache.clone(),
-        }),
+        unloaded,
+        used,
+        art: resources.clone(),
+        resources,
         picks,
         cell_picks,
         source_revision: world.source_digest(),

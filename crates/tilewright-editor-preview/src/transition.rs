@@ -371,7 +371,9 @@ impl PreparedPreview {
     /// covers it. A ghost before every World quad draws first. Nothing is
     /// projected or ordered here.
     ///
-    /// Refused when a prototype has no ready art, a grid is not a ground
+    /// The ghosts' art is held by this preview's resources from then on.
+    ///
+    /// Refused when a prototype has no loaded art, a grid is not a ground
     /// layer, or the ghosts cannot be compiled within the scene limits; the
     /// caller then marks the tiles instead.
     pub fn ghost_quads(
@@ -401,8 +403,10 @@ impl PreparedPreview {
             .unwrap_or(0);
         let (ground, placed) = inputs.world_objects.split_at(inputs.terrain);
         let mut objects = ground.to_vec();
+        let mut pinned = Vec::new();
         for (index, &(grid, at, proto)) in ghosts.iter().enumerate() {
-            let (texture, anchor) = texture(catalog, cache, proto, true)?;
+            let (texture, anchor, art) = texture(catalog, cache, &self.art, proto, true)?;
+            pinned.push((texture, art));
             let id = u32::try_from(index + 1)
                 .ok()
                 .and_then(|index| offset.checked_add(index))
@@ -461,6 +465,16 @@ impl PreparedPreview {
         }
         if quads.len() > inputs.limits.maximum_quads {
             return Err(failure("ghost quads exceed the scene limits"));
+        }
+        // This preview's resources now hold the ghosts' art, so a frame that
+        // draws them never loses it to unloading.
+        let mut pins = self
+            .art
+            .pins
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (texture, art) in pinned {
+            pins.insert(texture.id.0, (texture, art));
         }
         Ok(quads)
     }

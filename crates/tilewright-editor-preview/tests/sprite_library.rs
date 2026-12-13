@@ -175,7 +175,7 @@ fn a_compact_one_line_catalog_loads_like_a_pretty_one() {
     assert_eq!(catalog.resource_count(), 4_000 + SAMPLE_ENTRIES as usize);
 }
 
-/// Limits whose resident budget is `budget` bytes.
+/// Limits whose budget for loaded art is `budget` bytes.
 fn budgeted(budget: usize) -> PreviewLimits {
     PreviewLimits {
         maximum_total_resource_bytes: budget,
@@ -190,17 +190,17 @@ fn art_past_the_budget_is_read_as_views_draw_it_and_the_least_recently_used_goes
     assert!(total > 1 << 20, "{total}");
     let (document, catalog, resources) = opened(&root, limits);
     // More art than the budget: nothing is read at load.
-    assert_eq!(resources.resident(), (0, 0, 0));
+    assert_eq!(resources.loaded(), (0, 0, 0));
     let left = view_of(&document, &catalog, [32, 0, 16, 32]);
     let right = view_of(&document, &catalog, [48, 0, 16, 32]);
     let first = shown(&document, &catalog, &resources, &left, limits).unwrap();
-    let (after_left, count_left, _) = resources.resident();
+    let (after_left, count_left, _) = resources.loaded();
     assert!(count_left > 0 && after_left <= 512 << 10, "{after_left}");
     let frame = first.reference_frame().unwrap();
     // The right half needs other art; the left half's goes, oldest first,
     // until the art fits again.
     let second = shown(&document, &catalog, &resources, &right, limits).unwrap();
-    let (after_right, _, _) = resources.resident();
+    let (after_right, _, _) = resources.loaded();
     assert!(after_right <= 512 << 10, "{after_right}");
     assert!(!codes(&second).iter().any(|code| code.contains("art")));
     // A view keeps drawing the art it was prepared with.
@@ -234,7 +234,9 @@ fn a_view_whose_art_alone_passes_the_budget_is_refused_by_name() {
         .unwrap();
     assert!(
         error.0.starts_with("the art this view draws needs ")
-            && error.0.ends_with(" KiB, over the 64 KiB resident budget"),
+            && error
+                .0
+                .ends_with(" KiB, over the 64 KiB budget for loaded art"),
         "{error}"
     );
 }
@@ -262,7 +264,7 @@ fn broken_art_draws_placeholder_art_with_a_warning_and_never_refuses_the_view() 
         finding.message,
         "1 art file the view draws cannot be used, so placeholder art draws 1 object: preview-assets/library/lib_00002.atx1 (its SHA-256 differs from the catalog's)."
     );
-    assert_eq!(resources.resident().2, 1);
+    assert_eq!(resources.loaded().2, 1);
     // Fixing the file is a change: the session must reopen.
     fs::write(&path, &original).unwrap();
     assert!(
@@ -398,10 +400,10 @@ fn sprite_library_benchmark() {
                 })
                 .collect(),
         );
-        let (art, art_files, broken) = resources.resident();
+        let (art, art_files, broken) = resources.loaded();
         let (rss, peak) = resident_megabytes().unwrap_or_default();
         println!(
-            "prototypes={count} resource_mb={:.1} catalog_kb={:.0} open_ms={open:.1} catalog_parse_ms={parse:.1} catalog_load_ms={load:.1} first_view_ms={first_view:.1} view_ms={scene:.2} revalidate_ms={revalidate:.1} quads={quads} resident_mb={:.1} resident_files={art_files} broken={broken} rss_mb={rss} peak_rss_mb={peak}",
+            "prototypes={count} resource_mb={:.1} catalog_kb={:.0} open_ms={open:.1} catalog_parse_ms={parse:.1} catalog_load_ms={load:.1} first_view_ms={first_view:.1} view_ms={scene:.2} revalidate_ms={revalidate:.1} quads={quads} loaded_mb={:.1} loaded_files={art_files} broken={broken} rss_mb={rss} peak_rss_mb={peak}",
             resource_bytes as f64 / (1024.0 * 1024.0),
             catalog_bytes as f64 / 1024.0,
             art as f64 / (1024.0 * 1024.0),
@@ -416,7 +418,7 @@ fn palette_thumbnails_are_read_as_their_rows_are_shown() {
     let (document, catalog, resources) = opened(&root, limits);
     // Mapped, so a row keeps its thumbnail height, but not yet read.
     assert!(resources.prototype_has_art(&catalog, "lib_01234"));
-    assert_eq!(resources.prototype_texture(&catalog, "lib_01234"), None);
+    assert!(resources.prototype_texture(&catalog, "lib_01234").is_none());
     loader::ensure_prototypes(
         document.source(),
         &catalog,
@@ -424,9 +426,9 @@ fn palette_thumbnails_are_read_as_their_rows_are_shown() {
         ["lib_01234", "lib_01235", "unmapped"],
         limits,
     );
-    let texture = resources.prototype_texture(&catalog, "lib_01234").unwrap();
+    let (texture, _) = resources.prototype_texture(&catalog, "lib_01234").unwrap();
     assert!(resources.prototype_texture(&catalog, "lib_01235").is_some());
-    assert_eq!(resources.resident().1, 2);
+    assert_eq!(resources.loaded().1, 2);
     assert_eq!((texture.width, texture.height), (8, 8));
     // Broken art has no thumbnail, and its row the text height.
     fs::write(root.join("preview-assets/library/lib_01236.atx1"), b"ATX1").unwrap();
@@ -437,6 +439,156 @@ fn palette_thumbnails_are_read_as_their_rows_are_shown() {
         ["lib_01236"],
         limits,
     );
-    assert_eq!(resources.prototype_texture(&catalog, "lib_01236"), None);
+    assert!(resources.prototype_texture(&catalog, "lib_01236").is_none());
     assert!(!resources.prototype_has_art(&catalog, "lib_01236"));
+}
+
+/// A request for `texture` as the renderer makes it.
+fn request(
+    texture: tilewright_render_world::TextureRef,
+) -> tilewright_render_resources::ResourceRequest {
+    tilewright_render_resources::ResourceRequest {
+        id: texture.id,
+        revision: texture.revision,
+        digest: texture.digest,
+        maximum_bytes: PreviewLimits::default().maximum_resource_bytes,
+    }
+}
+
+#[test]
+fn a_frame_keeps_the_thumbnails_it_took_when_later_rows_unload_them() {
+    let limits = budgeted(64 << 10);
+    let (_directory, root, _) = generated(2_000, 0, 1);
+    let (document, catalog, resources) = opened(&root, limits);
+    let view = view_of(&document, &catalog, [32, 0, 1, 1]);
+    let prepared = shown(&document, &catalog, &resources, &view, limits).unwrap();
+    // lib_00006 is 128 x 128 (64 KiB and 12 bytes): over the budget alone,
+    // so a row of it never loads; lib_00002 and lib_00003 are 64 x 64.
+    loader::ensure_prototypes(
+        document.source(),
+        &catalog,
+        &resources,
+        ["lib_00002"],
+        limits,
+    );
+    let (texture, art) = resources.prototype_texture(&catalog, "lib_00002").unwrap();
+    let frame = loader::with_art(
+        prepared.resources.clone(),
+        [(texture.id.0, (texture, art))].into_iter().collect(),
+    );
+    // Later rows in the same frame take the room: lib_00002 is unloaded,
+    // but the frame still serves it.
+    for proto in ["lib_00003", "lib_00010", "lib_00011", "lib_00018"] {
+        loader::ensure_prototypes(document.source(), &catalog, &resources, [proto], limits);
+    }
+    assert!(resources.prototype_texture(&catalog, "lib_00002").is_none());
+    assert!(frame.load(request(texture)).is_ok());
+    assert!(prepared.resources.load(request(texture)).is_err());
+    loader::ensure_prototypes(
+        document.source(),
+        &catalog,
+        &resources,
+        ["lib_00006"],
+        limits,
+    );
+    assert!(resources.prototype_texture(&catalog, "lib_00006").is_none());
+}
+
+#[test]
+fn rows_never_unload_the_views_art() {
+    let limits = budgeted(48 << 10);
+    let (_directory, root, _) = generated(2_000, 1024, 1);
+    let (document, catalog, resources) = opened(&root, limits);
+    // The view's first tile draws lib_00002, 16 KiB.
+    let view = view_of(&document, &catalog, [32, 0, 1, 1]);
+    shown(&document, &catalog, &resources, &view, limits).unwrap();
+    for proto in [
+        "lib_00003",
+        "lib_00010",
+        "lib_00011",
+        "lib_00018",
+        "lib_00019",
+    ] {
+        loader::ensure_prototypes(document.source(), &catalog, &resources, [proto], limits);
+    }
+    assert!(resources.prototype_texture(&catalog, "lib_00002").is_some());
+    assert!(resources.loaded().0 <= 48 << 10);
+}
+
+#[test]
+fn ghosts_keep_their_art_when_rows_unload_it() {
+    // The sample's whole art is 93 KiB: with a budget below it, nothing
+    // loads at open.
+    let limits = budgeted(40 << 10);
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("world");
+    copy_tree(&fixture_world("prototype-neutral"), &root);
+    let (document, catalog, resources) = opened(&root, limits);
+    let view = catalog.default_view(document.world(), 1280, 800, 1);
+    let prepared = shown(&document, &catalog, &resources, &view, limits).unwrap();
+    // An edge tile the view does not draw, loaded as a palette row would.
+    loader::ensure_prototypes(
+        document.source(),
+        &catalog,
+        &resources,
+        ["grass_edge_9"],
+        limits,
+    );
+    let (texture, _) = resources
+        .prototype_texture(&catalog, "grass_edge_9")
+        .unwrap();
+    let quads = prepared
+        .ghost_quads(
+            document.world(),
+            &catalog,
+            &resources,
+            &[("edge", [1, 1], "grass_edge_9")],
+            [1.0; 4],
+        )
+        .unwrap();
+    assert!(!quads.is_empty());
+    let others: Vec<String> = (1..=15)
+        .filter(|n| *n != 9)
+        .map(|n| format!("grass_edge_{n}"))
+        .collect();
+    loader::ensure_prototypes(
+        document.source(),
+        &catalog,
+        &resources,
+        others.iter().map(String::as_str),
+        limits,
+    );
+    assert!(
+        resources
+            .prototype_texture(&catalog, "grass_edge_9")
+            .is_none()
+    );
+    // The prepared view holds the ghost's art.
+    assert!(prepared.resources.load(request(texture)).is_ok());
+}
+
+#[test]
+fn art_that_changes_after_it_was_unloaded_is_a_change_not_broken_art() {
+    // Room for either view's art (about 20 and 237 KiB), not both.
+    let limits = budgeted(250 << 10);
+    let (_directory, root, _) = generated(2_000, 1024, 1);
+    let (document, catalog, resources) = opened(&root, limits);
+    let corner = view_of(&document, &catalog, [32, 0, 1, 1]);
+    shown(&document, &catalog, &resources, &corner, limits).unwrap();
+    // A view elsewhere unloads lib_00002.
+    let other = view_of(&document, &catalog, [40, 8, 2, 2]);
+    shown(&document, &catalog, &resources, &other, limits).unwrap();
+    assert!(resources.prototype_texture(&catalog, "lib_00002").is_none());
+    let path = root.join("preview-assets/library/lib_00002.atx1");
+    let mut bytes = fs::read(&path).unwrap();
+    *bytes.last_mut().unwrap() ^= 1;
+    fs::write(&path, bytes).unwrap();
+    let error = shown(&document, &catalog, &resources, &corner, limits)
+        .err()
+        .unwrap();
+    assert_eq!(
+        error.0,
+        "preview resource changed: preview-assets/library/lib_00002.atx1; reopen required"
+    );
+    assert_eq!(resources.loaded().2, 0);
 }
