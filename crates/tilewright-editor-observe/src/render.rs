@@ -382,7 +382,7 @@ fn outside_art(
             tilewright_editor_preview::SelectionKey::Object { uid }
                 if !scoped.in_active_view(world, uid) =>
             {
-                head_tile(world, uid)
+                tilewright_editor_preview::placed_tile(world, uid).map(|(_, _, tile)| tile)
             }
             _ => None,
         })
@@ -390,41 +390,23 @@ fn outside_art(
     if outside.is_empty() {
         return None;
     }
+    let objects = outside.len();
     outside.sort_unstable();
+    outside.dedup();
     let listed: Vec<String> = outside
         .iter()
         .take(LISTED_OUTSIDE)
         .map(|[x, y]| format!("({x}, {y})"))
         .collect();
     Some(format!(
-        " The region fits, but art of {} object(s) from outside it reaches in and is drawn whole, from tiles {}{}.",
-        outside.len(),
+        " The region's own tiles fit, but art of {objects} object(s) from outside it reaches in and is drawn whole, from tiles {}{}.",
         listed.join(", "),
         if outside.len() > listed.len() {
-            ", ..."
+            " and others"
         } else {
             ""
         }
     ))
-}
-
-/// The plane tile `uid`'s object stands on.
-fn head_tile(world: &tilewright_source::World, uid: &str) -> Option<[i64; 2]> {
-    let location = world.object_location(uid)?;
-    let [x, y] = world.object(uid)?.at?;
-    let size = i64::from(world.planes().get(&location.plane)?.chunk_size);
-    Some([
-        location
-            .chunk
-            .1
-            .checked_mul(size)?
-            .checked_add(i64::from(x))?,
-        location
-            .chunk
-            .2
-            .checked_mul(size)?
-            .checked_add(i64::from(y))?,
-    ])
 }
 
 /// The success report without the PNG's facts, which

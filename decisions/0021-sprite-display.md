@@ -272,7 +272,10 @@ was released (below).
     `output.budget`; a larger product refuses the catalog at load. The
     check covers every standing entry, scaled or not (scale 1 by default),
     with the scale as the `f32` the renderer is given, so 8,191-pixel art
-    loads and 8,192-pixel art is refused. Lint
+    loads and 8,192-pixel art is refused. Ground is checked too, unscaled:
+    isometric flat ground is drawn at its art's own size, so its larger
+    side must fit; top-down ground spans its footprint's tiles, so its
+    larger footprint side times the tile size must. Lint
     warns with `catalog.oversized_art` for standing art past that span at
     the editor's largest zoom, 8 (review fix, 2026-12-13).
   - `footprint: [w, h]`, integers from 1 to 64, from the head tile, the
@@ -303,14 +306,19 @@ was released (below).
   inside a quad, so it would cover no pixel of the view (review fix,
   2026-12-13; a one-pixel pad tried first pulled every tile-sized
   top-down sprite on the ring into the view and the images `render` sizes
-  to hold it). Isometric ground keeps a one-pixel pad for the bent mesh's
-  seam bleed. The art's rectangle follows the renderer's documented
-  anchors, offset and scale, including the half-pixel lift of isometric
-  standing art, raised by the object's own tile height and, for standing
+  to hold it). Isometric ground keeps a one-pixel pad, since bent ground,
+  mapped onto a diamond enlarged by the renderer's seam bleed, reaches
+  about a pixel past its flat rectangle. The art's rectangle follows the
+  renderer's documented anchors, offset and scale, including the
+  half-pixel lift of isometric standing art (the renderer lifts the foot
+  `0.5 · zoom` screen pixels: the model is exact at even zooms and
+  conservative to within a pixel at others, where the renderer snaps),
+  raised by the object's own tile height and, for standing
   art, its `z`. When a CLI or MCP `render` would be too large only
   because such art from outside the region is drawn whole (the region's
   own tiles fit), the refusal says so, naming the objects by count and up
-  to two head tiles: numbers only, never world text. This only selects what the renderer is given; it never places,
+  to two distinct head tiles: numbers only, never world text, and at most
+  the report's 256 characters with World's widest coordinates. This only selects what the renderer is given; it never places,
   orders or picks (`crates/tilewright-editor-preview/src/reach.rs`). Before
   this a view drew only the objects whose head tile lay in it, so tall art
   standing just below or right of an isometric view vanished.

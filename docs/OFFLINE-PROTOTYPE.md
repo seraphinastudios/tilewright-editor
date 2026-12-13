@@ -2941,7 +2941,9 @@ prototype, and `lint` reports that as the catalog's load error.
   along both axes. Left out, it is 1. The pivot stays on the foot at every
   scale. The art's larger side times its scale (1 when left out) must
   be at most 8,191 pixels, the renderer's largest quad at zoom 1, or the
-  catalog is refused; `lint` warns (`catalog.oversized_art`) about standing art past
+  catalog is refused (ground is checked unscaled: isometric ground art at
+  its own size, top-down ground across its footprint's tiles); `lint` warns
+  (`catalog.oversized_art`) about standing art past
   that at the largest zoom, 8, since views that draw it cannot be shown
   there.
 - **`footprint: [w, h]`**: the tiles the object covers along x and y,
@@ -2986,7 +2988,9 @@ rug covering the view's first tiles stays drawn as the view moves.
 Terrain is still drawn for the view's tiles only. When a `render` region's
 image would be too large only because of art from outside the region, the
 refusal says so with the number of those objects and the first two of
-their head tiles. An object drawn this way is selected as any
+their head tiles: "The region's own tiles fit, but art of 3 object(s) from
+outside it reaches in and is drawn whole, from tiles (0, 250) and
+others." An object drawn this way is selected as any
 other, but the per-prototype grants (`editing.objects`) treat it as
 outside the view, since its head tile is; per-uid grants apply to it as
 anywhere.

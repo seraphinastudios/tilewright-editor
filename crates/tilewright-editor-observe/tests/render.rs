@@ -698,7 +698,7 @@ fn a_render_too_large_for_art_from_outside_its_region_names_that_art() {
     let message = value["message"].as_str().unwrap();
     assert!(
         !message.contains("pole_1") && message.contains(
-            "The region fits, but art of 1 object(s) from outside it reaches in and is drawn whole, from tiles (0, 250)."
+            "The region's own tiles fit, but art of 1 object(s) from outside it reaches in and is drawn whole, from tiles (0, 250)."
         ),
         "{message}"
     );
@@ -729,7 +729,22 @@ fn a_refusal_lists_the_first_two_outside_tiles() {
     let message = value["message"].as_str().unwrap();
     assert!(
         message.contains(
-            "The region fits, but art of 9 object(s) from outside it reaches in and is drawn whole, from tiles (0, 249), (0, 250), ...."
+            "The region's own tiles fit, but art of 9 object(s) from outside it reaches in and is drawn whole, from tiles (0, 249), (0, 250) and others."
+        ),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_refusal_lists_each_outside_tile_once() {
+    // Three poles on one tile: three objects, one tile, nothing more.
+    let (_directory, root) = neutral_copy();
+    with_poles(&root, &[[0, 26], [0, 26], [0, 26]]);
+    let value = refusal(&root, &["--region", "0", "0", "1", "1"]);
+    let message = value["message"].as_str().unwrap();
+    assert!(
+        message.ends_with(
+            "art of 3 object(s) from outside it reaches in and is drawn whole, from tiles (0, 250)."
         ),
         "{message}"
     );

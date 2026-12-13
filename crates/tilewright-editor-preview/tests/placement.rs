@@ -534,8 +534,9 @@ fn a_two_by_two_footprint_sorts_and_picks_by_its_front_tile() {
 fn objects_whose_head_lies_outside_the_view_draw_when_their_art_reaches_in() {
     // A 2 x 2 view. Tall art standing on (3, 3) reaches back two diagonals
     // into it; the same art on (6, 6), and short art on (2, 2), do not.
-    // (On (5, 5) its top, lifted half a pixel by the renderer, is half a
-    // pixel inside the view's far corner.)
+    // (On (5, 5) its top, lifted by the modelled half-pixel foot, is half a
+    // pixel inside the view's far corner and counts, so the far test uses
+    // (6, 6).)
     let mut fixture = Fixture::new(
         true,
         vec![
@@ -950,9 +951,46 @@ fn every_standing_entry_stays_within_the_renderer_s_span() {
     // The renderer scales by the f32 it is given: a scale a hair above 1
     // in f64 is exactly 1 as f32, and fits.
     assert!(loaded(&side(8191, json!({"scale": 1.000_000_01}))).is_ok());
-    // Ground art is stretched to its tile, not scaled: no span check.
-    let ground = Fixture::new(true, vec![proto("floor_strip", (8192, 1), BLUE, "ground")]);
-    assert!(loaded(&ground).is_ok());
+}
+
+/// Whether `fixture`'s catalog loads, without preparing a view.
+fn catalog_loads(fixture: &Fixture) -> Result<(), String> {
+    let (_dir, root, world, _) = fixture.write();
+    loader::load(&root, &world, PreviewLimits::default())
+        .map(|_| ())
+        .map_err(|e| e.0)
+}
+
+#[test]
+fn ground_art_stays_within_the_renderer_s_span() {
+    // Isometric flat ground is drawn at its art's own size.
+    let iso =
+        |width: u32| Fixture::new(true, vec![proto("floor_strip", (width, 1), BLUE, "ground")]);
+    assert!(catalog_loads(&iso(8191)).is_ok());
+    let error = catalog_loads(&iso(8192)).unwrap_err();
+    assert!(
+        error.contains("prototype floor_strip: as ground its art is 8192 pixels a side"),
+        "{error}"
+    );
+    // Top-down ground is drawn across its footprint's tiles, whatever its
+    // art's size: two tiles of 4,095 fit, two of 4,096 do not.
+    let top = |tile: u32| {
+        let mut fixture = Fixture::new(
+            false,
+            vec![with(
+                proto("rug", (4, 4), BLUE, "ground"),
+                json!({"footprint": [2, 1]}),
+            )],
+        );
+        fixture.projection = json!({"kind": "top_down", "tile_size": tile});
+        fixture
+    };
+    assert!(catalog_loads(&top(4095)).is_ok());
+    let error = catalog_loads(&top(4096)).unwrap_err();
+    assert!(
+        error.contains("prototype rug: as ground its footprint's tiles are 8192 pixels a side"),
+        "{error}"
+    );
 }
 
 /// The top-down 3 x 3 view at the origin with 32 x 32 standing art on
@@ -1077,4 +1115,64 @@ fn top_down_ground_footprints_reaching_the_view_s_first_tiles_draw() {
     assert!(id_of(&p, "rug_1").is_some());
     // One tile further, its footprint misses the view.
     assert!(id_of(&p, "rug_2").is_none());
+}
+
+#[test]
+fn a_neighbouring_chunk_s_z_widens_the_scan() {
+    // Art on (1, 40), in chunk (0, 1), lifted 1,200 px by its z, reaches
+    // the 3 x 3 view at the origin from 38 rows below: the lift is read
+    // from every chunk within the scan's reach, not only the view's.
+    let mut fixture = Fixture::new(false, vec![proto("kite", (32, 32), RED, "standing")]);
+    fixture.bounds = [0, 0, 3, 3];
+    let (_dir, _world, _catalog, p) = loaded_with(&fixture, PreviewLimits::default(), |root| {
+        put(
+            root,
+            "planes/main/layers/0/0_1.jsonc",
+            &json!({"format":"tilewright.chunk/1","plane":"main","layer":0,"chunk":[0,1],
+                "objects":[{"uid":"kite_1","at":[1,8],"proto":"kite","layer":"item","z":1200}]})
+            .to_string(),
+        );
+    })
+    .unwrap();
+    assert!(id_of(&p, "kite_1").is_some());
+}
+
+#[test]
+fn the_lift_follows_the_view_across_chunk_windows() {
+    // One loaded catalog and art. View A at the origin has nothing to lift
+    // within 256 tiles; view B, 320 tiles to the right, has art on
+    // (321, 40) lifted 1,200 px into it. A, B, A, B: the lift is read for
+    // each window, so B draws the art each time.
+    let mut fixture = Fixture::new(false, vec![proto("kite", (32, 32), RED, "standing")]);
+    fixture.bounds = [0, 0, 3, 3];
+    let (dir, _, _, _) = fixture.write();
+    put(
+        dir.path(),
+        "planes/main/layers/0/10_1.jsonc",
+        &json!({"format":"tilewright.chunk/1","plane":"main","layer":0,"chunk":[10,1],
+            "objects":[{"uid":"kite_1","at":[1,8],"proto":"kite","layer":"item","z":1200}]})
+        .to_string(),
+    );
+    let root = SourceRoot::new(dir.path());
+    let world = tilewright_source::load(dir.path()).unwrap();
+    let limits = PreviewLimits::default();
+    let (catalog, cache) = loader::load(&root, &world, limits).unwrap();
+    let at = |bounds: [i64; 4]| {
+        let mut view = catalog.default_view(&world, 320, 240, 1);
+        view.bounds = bounds;
+        #[allow(clippy::cast_precision_loss)]
+        {
+            view.camera.center = [bounds[0] as f64 + 1.5, bounds[1] as f64 + 1.5];
+        }
+        view
+    };
+    for (bounds, drawn) in [
+        ([0, 0, 3, 3], false),
+        ([320, 0, 3, 3], true),
+        ([0, 0, 3, 3], false),
+        ([320, 0, 3, 3], true),
+    ] {
+        let p = prepare(&world, &catalog, &cache, &at(bounds), limits).unwrap();
+        assert_eq!(id_of(&p, "kite_1").is_some(), drawn, "{bounds:?}");
+    }
 }

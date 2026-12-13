@@ -490,23 +490,8 @@ impl PreviewCatalog {
     /// spatial layer whose tile lies inside the view bounds. Per-prototype
     /// grants reach only such objects; per-uid grants keep their own reach.
     pub fn in_active_view(&self, world: &World, uid: &str) -> bool {
-        let (Some(location), Some(object)) = (world.object_location(uid), world.object(uid)) else {
-            return false;
-        };
-        let Some([x, y]) = object.at else {
-            return false;
-        };
-        let Some(plane) = world.planes().get(&location.plane) else {
-            return false;
-        };
-        let size = i64::from(plane.chunk_size);
-        let global =
-            |chunk: i64, local: u16| chunk.checked_mul(size)?.checked_add(i64::from(local));
-        let (Some(x), Some(y)) = (global(location.chunk.1, x), global(location.chunk.2, y)) else {
-            return false;
-        };
-        location.path.len() == 1
-            && self.tile_in_active_view(&location.plane, location.chunk.0, x, y)
+        placed_tile(world, uid)
+            .is_some_and(|(plane, layer, [x, y])| self.tile_in_active_view(plane, layer, x, y))
     }
     /// Whether plane tile `x, y` of spatial `layer` in `plane` is inside the
     /// active view: the catalog's plane and spatial layer, with the tile in
@@ -603,6 +588,25 @@ impl PreviewCatalog {
                 .or_else(|| world.profile().ground_layers.first().cloned()),
         }
     }
+}
+
+/// Where top-level object `uid` stands: its plane, spatial layer and head
+/// tile in plane coordinates. `None` for a carried object, one without a
+/// position, or coordinates past the `i64` range.
+pub fn placed_tile<'a>(world: &'a World, uid: &str) -> Option<(&'a str, i32, [i64; 2])> {
+    let location = world.object_location(uid)?;
+    let [x, y] = world.object(uid)?.at?;
+    let (plane_id, plane) = world.planes().get_key_value(&location.plane)?;
+    if location.path.len() != 1 {
+        return None;
+    }
+    let size = i64::from(plane.chunk_size);
+    let global = |chunk: i64, local: u16| chunk.checked_mul(size)?.checked_add(i64::from(local));
+    Some((
+        plane_id.as_str(),
+        location.chunk.0,
+        [global(location.chunk.1, x)?, global(location.chunk.2, y)?],
+    ))
 }
 
 pub(crate) fn projection(world: &World) -> Projection {
@@ -923,7 +927,7 @@ fn prototype_specs(
     resources: &BTreeMap<String, ResourceSpec>,
     limits: PreviewLimits,
 ) -> Result<BTreeMap<String, PrototypeEntry>, PreviewError> {
-    let isometric = matches!(projection(world), Projection::Isometric { .. });
+    let projection = projection(world);
     let mut prototypes = BTreeMap::new();
     for p in array(value)? {
         closed_optional(
@@ -948,7 +952,7 @@ fn prototype_specs(
         let size = resources
             .get(&resource)
             .map_or((1, 1), |spec| (spec.width, spec.height));
-        let placement = placement(p, &proto, anchor, isometric, size, limits)?;
+        let placement = placement(p, &proto, anchor, projection, size, limits)?;
         let entry = PrototypeEntry {
             resource,
             anchor,
@@ -970,11 +974,12 @@ fn placement(
     p: &Value,
     proto: &str,
     anchor: Anchor,
-    isometric: bool,
+    projection: Projection,
     art_size: (u32, u32),
     limits: PreviewLimits,
 ) -> Result<Placement, PreviewError> {
     let ground = anchor == Anchor::Ground;
+    let isometric = matches!(projection, Projection::Isometric { .. });
     let refuse = |what: &str| {
         failure(format!(
             "prototype {proto}: {what} applies only to standing art; ground art is drawn on its tile, with no offset or scale"
@@ -1017,20 +1022,6 @@ fn placement(
             Some(scale)
         }
     };
-    // The renderer refuses a quad wider or taller than its span limit,
-    // which would make every view that draws the art fail. It scales by
-    // the `f32` it is given.
-    if !ground {
-        #[allow(clippy::cast_possible_truncation)]
-        let given = scale.unwrap_or(1.0) as f32;
-        let drawn = f64::from(art_size.0.max(art_size.1)) * f64::from(given);
-        let limit = maximum_span(limits);
-        if drawn > limit {
-            return Err(failure(format!(
-                "prototype {proto}: at scale {given} its art is {drawn} pixels a side, over the renderer's limit of {limit} pixels"
-            )));
-        }
-    }
     let footprint = match p.get("footprint") {
         None => None,
         Some(value) => {
@@ -1060,11 +1051,54 @@ fn placement(
             Some(tiles)
         }
     };
-    Ok(Placement {
+    let placement = Placement {
         pivot,
         scale,
         footprint,
-    })
+    };
+    check_span(proto, anchor, projection, art_size, placement, limits)?;
+    Ok(placement)
+}
+
+/// Refuses an entry whose art the renderer would draw wider or taller than
+/// its span limit at zoom 1, which would make every view that draws it
+/// fail. Standing art is scaled by the `f32` the renderer is given;
+/// ground is drawn unscaled, isometric flat ground at its art's own size
+/// and top-down ground across its footprint's tiles.
+fn check_span(
+    proto: &str,
+    anchor: Anchor,
+    projection: Projection,
+    art_size: (u32, u32),
+    placement: Placement,
+    limits: PreviewLimits,
+) -> Result<(), PreviewError> {
+    let limit = maximum_span(limits);
+    let side = f64::from(art_size.0.max(art_size.1));
+    let (drawn, what) = match (anchor, projection) {
+        (Anchor::Standing, _) => {
+            #[allow(clippy::cast_possible_truncation)]
+            let given = placement.scale.unwrap_or(1.0) as f32;
+            (
+                side * f64::from(given),
+                format!("at scale {given} its art is"),
+            )
+        }
+        (Anchor::Ground, Projection::Isometric { .. }) => (side, "as ground its art is".into()),
+        (Anchor::Ground, Projection::TopDown { tile_size }) => {
+            let [w, h] = placement.tiles();
+            (
+                f64::from(w.max(h)) * f64::from(tile_size),
+                "as ground its footprint's tiles are".into(),
+            )
+        }
+    };
+    if drawn > limit {
+        return Err(failure(format!(
+            "prototype {proto}: {what} {drawn} pixels a side, over the renderer's limit of {limit} pixels"
+        )));
+    }
+    Ok(())
 }
 
 fn editing_specs(

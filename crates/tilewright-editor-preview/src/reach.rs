@@ -8,7 +8,9 @@
 //! never places, orders or picks anything. It follows the renderer's
 //! documented anchors: standing art has its bottom centre at the front of
 //! its footprint (the front corner in isometric projection, half a pixel
-//! above it, the middle of the front edge top-down), moved by `offset_px`
+//! above it: exact at even zooms, where the renderer's `0.5 · zoom` lift
+//! lands on whole pixels, and conservative to within a pixel otherwise,
+//! where it snaps; the middle of the front edge top-down), moved by `offset_px`
 //! and scaled about that point, and raised by its tile's height and `z`;
 //! isometric ground art is centred on its diamond with its bottom
 //! `(tile_height - 1) / 2` pixels below the centre, raised by its tile's
@@ -19,8 +21,9 @@
 //! drawn: the renderer fills only the pixels whose centres lie inside a
 //! quad, so such art covers no pixel of the view. Isometric ground's
 //! rectangle is padded by one art pixel on each side, for bent ground,
-//! which reaches a pixel past its flat rectangle (the seam bleed); ground is
-//! only drawn on tiles of the view's height field.
+//! which reaches about a pixel past its flat rectangle (the renderer maps
+//! bent art onto a diamond enlarged by its seam bleed); ground is only
+//! drawn on tiles of the view's height field.
 
 use tilewright_render_world::{Anchor, Projection};
 
@@ -33,8 +36,8 @@ pub const MAXIMUM_REACH_TILES: i64 = 256;
 /// nothing overflows.
 const CLAMP_TILES: f64 = 2048.0;
 /// The art pixels an isometric ground rectangle is padded by on each side:
-/// bent ground maps its art onto a diamond one art pixel larger than its
-/// cell.
+/// bent ground maps its art onto a diamond enlarged by the renderer's seam
+/// bleed, so it reaches about a pixel past its flat rectangle.
 const GROUND_PAD_PX: f64 = 1.0;
 
 /// An object's art: the anchor and the footprint it is drawn with, and
@@ -128,7 +131,8 @@ pub(crate) fn reaches(
         return false;
     }
     // Standing on the isometric front corner, the renderer lifts the foot
-    // half a pixel (at zoom 1).
+    // `0.5 · zoom` screen pixels, half an art pixel: exact at even zooms,
+    // snapped to within a pixel at others.
     let foot = match (art.anchor, projection) {
         (Anchor::Standing, Projection::Isometric { .. }) => 0.5,
         _ => 0.0,
@@ -371,8 +375,9 @@ mod tests {
     #[test]
     fn tall_isometric_art_reaches_back_along_the_diagonal() {
         // 32 px art on (3, 3) stands at y = 64 and reaches up to 31.5. On
-        // (4, 4) its top, at 80 - 32 lifted by the renderer's half-pixel
-        // foot, is at 47.5: half a pixel inside the far corner's 48.
+        // (4, 4) its top is at 80 - 32 lifted by the modelled half-pixel
+        // foot, 47.5, half a pixel inside the far corner's 48, so it counts;
+        // the renderer, snapping, may draw it on that corner exactly.
         let art = standing((16, 32));
         assert!(reaches(ISO, [3, 3], &art, 0.0, VIEW));
         assert!(reaches(ISO, [4, 4], &art, 0.0, VIEW));
@@ -454,6 +459,16 @@ mod tests {
         let tile = Art::ground(ISO, [1, 1], (32, 16));
         assert!(!reaches(ISO, [4, 4], &tile, 0.0, VIEW));
         assert!(reaches(ISO, [4, 4], &tile, 40.0, VIEW));
+    }
+
+    #[test]
+    fn isometric_ground_on_a_corner_ring_tile_is_padded_for_bent_edges() {
+        // 32 x 15 ground art on (3, 3), the ring tile beyond the view's far
+        // corner (y = 48), is centred at y = 56 with its bottom 7.5 below:
+        // its top is at 48.5, half a pixel short of the corner. Bent, it
+        // can reach about a pixel further, so it counts.
+        let tile = Art::ground(ISO, [1, 1], (32, 15));
+        assert!(reaches(ISO, [3, 3], &tile, 0.0, VIEW));
     }
 
     #[test]
