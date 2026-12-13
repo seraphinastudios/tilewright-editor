@@ -390,10 +390,10 @@ fn only_wholly_visible_rows_get_thumbnails_inside_the_sidebar_while_scrolling() 
             // "Placing" row, never more.
             assert_eq!(quads.len(), rows.len(), "scroll {scroll} scale {scale}");
             assert_eq!(rows.len(), palette + 1, "scroll {scroll} scale {scale}");
-            // The first palette row is laid out from scroll 5, under the
-            // Erase objects row.
-            above |= palette > 0 && palette < 5 && app.sidebar_scroll > 5;
-            below |= palette > 0 && palette < 5 && app.sidebar_scroll <= 5;
+            // The first palette row is laid out from scroll 6, under the
+            // Layers and Erase objects rows.
+            above |= palette > 0 && palette < 5 && app.sidebar_scroll > 6;
+            below |= palette > 0 && palette < 5 && app.sidebar_scroll <= 6;
             let sidebar = app.ui.sidebar;
             for quad in &quads {
                 assert!(!quad.pickable);
@@ -476,12 +476,11 @@ fn a_shrinking_filter_pulls_the_scroll_back_so_rows_stay_laid_out() {
                 );
             }
         }
-        // At the end of the unfiltered list the last row is laid out: the
-        // Layers row, after the palette's last row.
+        // At the end of the unfiltered list the last row is laid out.
         app.sidebar_scroll = usize::MAX;
         let rows = scrolled_rows(&mut app);
         let last = rows.last().unwrap();
-        assert_eq!(last.control, Some(Control::LayerList));
+        assert_eq!(last.control, Some(Control::PlacePalette("stone".into())));
         assert!(last.layout.y + last.layout.height + 2 <= height);
     }
 }

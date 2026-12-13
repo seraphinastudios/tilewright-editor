@@ -1869,6 +1869,16 @@ impl ToolState {
         world: &World,
         catalog: &PreviewCatalog,
     ) -> Option<Result<usize, crate::capture::CaptureRefusal>> {
+        self.finish_capture_shown(world, catalog, &std::collections::BTreeSet::new())
+    }
+    /// [`Self::finish_capture`] leaving out the objects on the `hidden`
+    /// render layers ([`crate::capture::Contents::of_shown`]).
+    pub fn finish_capture_shown(
+        &mut self,
+        world: &World,
+        catalog: &PreviewCatalog,
+        hidden: &std::collections::BTreeSet<String>,
+    ) -> Option<Result<usize, crate::capture::CaptureRefusal>> {
         let area = self.capture_area(catalog);
         if !matches!(
             self.capture?,
@@ -1877,12 +1887,13 @@ impl ToolState {
             return None;
         }
         self.capture = Some(crate::capture::CaptureGesture::Armed);
-        let copy =
-            match area.map(|area| crate::capture::CapturedCopy::capture(world, catalog, area)) {
-                Some(Ok(copy)) => copy,
-                Some(Err(refusal)) => return Some(Err(refusal)),
-                None => return Some(Err(crate::capture::CaptureRefusal::Empty)),
-            };
+        let copy = match area
+            .map(|area| crate::capture::CapturedCopy::capture_shown(world, catalog, area, hidden))
+        {
+            Some(Ok(copy)) => copy,
+            Some(Err(refusal)) => return Some(Err(refusal)),
+            None => return Some(Err(crate::capture::CaptureRefusal::Empty)),
+        };
         let count = copy.objects().len();
         self.copy = Some(copy);
         self.stamp = None;

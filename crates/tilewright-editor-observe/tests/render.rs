@@ -799,6 +799,10 @@ fn hide_layers_reads_names_and_long_lists_are_usage_errors() {
             "--hide-layers takes render layer names",
         ),
         (
+            &["--out", "a", "--hide-layers", "--json", "ROOT"][..],
+            "--hide-layers NAME may not start with --",
+        ),
+        (
             &["--out", "a", "--hide-layers", "", "ROOT"][..],
             "--hide-layers names must be 1 to 128 bytes",
         ),

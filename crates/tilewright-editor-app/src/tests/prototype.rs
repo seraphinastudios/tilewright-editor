@@ -106,7 +106,7 @@ fn application_with_source(prepare: impl FnOnce(&Path)) -> (tempfile::TempDir, A
         roads: tilewright_editor_ui::road::RoadMemory::default(),
         undone: false,
         transitions: super::transition_view::TransitionCache::default(),
-        layers_listed: false,
+        layers: super::layers_view::LayersState::default(),
     };
     (temporary, app)
 }
@@ -2018,9 +2018,9 @@ fn p_a_palette_row_and_a_tile_click_save_one_placement_each_that_undoes() {
     assert_eq!(app.tools.mode(), ToolMode::Place);
     // The first palette row is chosen on entry.
     assert_eq!(app.tools.placement_choice(), Some("bush"));
-    // The last palette row sits two scroll steps down in this window, below
-    // the zone and height toggles and the Erase objects row.
-    app.sidebar_scroll = 2;
+    // The last palette row sits three scroll steps down in this window,
+    // below the zone, height and Layers toggles and the Erase objects row.
+    app.sidebar_scroll = 3;
     app.refresh_ui();
     let rows: Vec<_> = app
         .ui

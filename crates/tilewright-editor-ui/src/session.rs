@@ -671,6 +671,10 @@ pub struct Session {
     steps: Vec<Option<StepOrigin>>,
     /// The origin of every redo stack entry, in the same order.
     undone: Vec<Option<StepOrigin>>,
+    /// Render layers the window shows hidden (view state, never written):
+    /// an area removal leaves their objects where they are
+    /// ([`crate::remove_objects::plan`]). Empty unless the window sets it.
+    hidden_layers: std::collections::BTreeSet<String>,
 }
 impl Session {
     /// A session whose transactions all carry `actor`.
@@ -702,6 +706,7 @@ impl Session {
             uids: Box::new(OsUidSource),
             placing: None,
             placing_objects: Vec::new(),
+            hidden_layers: std::collections::BTreeSet::new(),
             road_notes: Vec::new(),
         }
     }
@@ -1292,6 +1297,18 @@ impl Session {
             road,
         )
     }
+    /// Sets the render layers the window shows hidden: an area removal
+    /// then leaves their objects in place and counts them in a note, in its
+    /// preview ([`Self::remove_objects_changes`]) and its dispatch alike.
+    /// View state only: nothing is written, and the sandbox never sets it.
+    pub fn set_hidden_layers(&mut self, hidden: std::collections::BTreeSet<String>) {
+        self.hidden_layers = hidden;
+    }
+    /// The render layers set by [`Self::set_hidden_layers`].
+    #[must_use]
+    pub fn hidden_layers(&self) -> &std::collections::BTreeSet<String> {
+        &self.hidden_layers
+    }
     /// The objects an area removal would remove if it were dispatched now,
     /// in the order of its `object.remove` operations, with the count of
     /// objects on the covered tiles the catalog does not grant: exactly
@@ -1320,6 +1337,7 @@ impl Session {
             layer,
             cells,
             protos,
+            &self.hidden_layers,
         )
     }
     /// The cells of one scatter stroke that its `terrain.set` changes, each
@@ -1852,6 +1870,7 @@ impl Session {
                     *layer,
                     cells,
                     protos.as_deref(),
+                    &self.hidden_layers,
                 )
                 .map(|found| crate::remove_objects::notes(committed, plane, *layer, &found))
                 .unwrap_or_default(),
@@ -2372,6 +2391,7 @@ impl Session {
                     layer,
                     &cells,
                     protos.as_deref(),
+                    &self.hidden_layers,
                 )?;
                 let operations: Vec<Value> = found
                     .removals

@@ -26,7 +26,7 @@ later command spell it the same way: a positional `ROOT` right after the
 command. Options (`--json`, `--match TEXT`, `--out FILE`, `--region X Y W H`,
 `--scale N`, `--hide-layers NAME[,NAME...]`) may come anywhere after the command, each at most once; an
 argument starting with `--` is always an option, so a root cannot start with
-`--`, and `--match` and `--out` refuse a value that starts with `--` (a usage
+`--`, and `--match`, `--out` and `--hide-layers` refuse a value that starts with `--` (a usage
 error, so `catalog --match --json ROOT` is not a search for `--json`). `LAYER` is
 a spatial layer (32-bit) and `X Y` are plane tile coordinates (64-bit).
 

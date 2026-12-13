@@ -42,7 +42,7 @@ pub(super) struct ErasePlans {
 
 /// Everything the engine's plan depends on: the session generation (it
 /// moves with every prepared, cancelled or published change), the
-/// committed revision, the active view, and the gesture.
+/// committed revision, the active view, the gesture and the hidden layers.
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct PlanKey {
     generation: u64,
@@ -53,6 +53,8 @@ struct PlanKey {
     protos: Option<Vec<String>>,
     expected: [u8; 32],
     cells: Vec<[i64; 2]>,
+    /// The hidden render layers, whose objects stay.
+    hidden: BTreeSet<String>,
 }
 
 struct ErasePlan {
@@ -150,6 +152,7 @@ impl Application {
             protos: erase.protos().map(<[String]>::to_vec),
             expected: erase.expected(),
             cells: erase.cells().collect(),
+            hidden: self.session.hidden_layers().clone(),
         };
         if let Some(cached) = self
             .erase_plans
@@ -202,11 +205,19 @@ impl Application {
         Some(match plan {
             Err(reason) => format!("{head} refused: {reason}.{limit}"),
             Ok(plan) => {
-                let stay = match plan.ungranted {
+                let mut stay = match plan.ungranted {
                     0 => String::new(),
                     1 => ", 1 not granted stays".to_owned(),
                     count => format!(", {count} not granted stay"),
                 };
+                // Objects of hidden layers are not drawn, so they stay.
+                match plan.hidden {
+                    0 => {}
+                    1 => stay.push_str(", 1 on a hidden layer stays"),
+                    count => {
+                        let _ = write!(stay, ", {count} on hidden layers stay");
+                    }
+                }
                 format!(
                     "{head}: {} to remove ({}){stay}; release to apply.{limit}{}",
                     objects_words(plan.removals.len()),
@@ -281,6 +292,10 @@ impl Application {
                 record["removes"] = plan.removals.len().into();
                 record["by_proto"] = serde_json::json!(counts);
                 record["ungranted"] = plan.ungranted.into();
+                // Only while layers hide objects, so other records are unchanged.
+                if plan.hidden > 0 {
+                    record["hidden"] = plan.hidden.into();
+                }
                 let tiles: Vec<[i64; 2]> = plan
                     .removals
                     .iter()

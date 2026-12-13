@@ -22,6 +22,10 @@
 //!   stack index), so the indices of the objects below stay valid while
 //!   World carries the removals out in order;
 //! - objects the catalog does not grant stay, and a note counts them;
+//! - granted objects on a render layer the window hides
+//!   ([`crate::Session::set_hidden_layers`], view state the sandbox never
+//!   sets) stay too, and a note counts them, so the person removes only
+//!   what is drawn (ADR 0021, E3);
 //! - more than [`MAXIMUM_REMOVED_OBJECTS`] objects refuse the whole action
 //!   with `input.budget`, never cut short; none refuse it with
 //!   `change.none`.
@@ -66,6 +70,9 @@ pub struct Removal {
 pub struct RemovalPlan {
     pub removals: Vec<Removal>,
     pub ungranted: usize,
+    /// Granted objects the filter holds on a hidden render layer, which
+    /// stay.
+    pub hidden: usize,
 }
 
 /// A filter's shape: 1 to [`MAXIMUM_FILTER_PROTOS`] prototypes, distinct
@@ -121,6 +128,7 @@ pub fn plan(
     layer: i32,
     cells: &[[i64; 2]],
     protos: Option<&[String]>,
+    hidden: &std::collections::BTreeSet<String>,
 ) -> Result<RemovalPlan, SessionError> {
     crate::session::stroke_cells(cells)?;
     if !cells
@@ -175,6 +183,14 @@ pub fn plan(
             if protos.is_some_and(|protos| protos.binary_search(&object.proto).is_err()) {
                 continue;
             }
+            if object
+                .layer
+                .as_ref()
+                .is_some_and(|layer| hidden.contains(layer))
+            {
+                found.hidden += 1;
+                continue;
+            }
             found.removals.push(Removal {
                 at,
                 index,
@@ -193,7 +209,7 @@ pub fn plan(
         ));
     }
     if found.removals.is_empty() {
-        let message = match found.ungranted {
+        let mut message = match found.ungranted {
             0 => "object removal changes nothing: the covered tiles hold no object to remove"
                 .to_owned(),
             count => format!(
@@ -202,6 +218,9 @@ pub fn plan(
                 if count == 1 { "stays" } else { "stay" }
             ),
         };
+        if found.hidden > 0 {
+            let _ = write!(message, "; {}", hidden_words(found.hidden));
+        }
         return Err(SessionError::new(RefusalCode::ChangeNone, message));
     }
     Ok(found)
@@ -218,6 +237,16 @@ pub fn operation(plane: &str, layer: i32, removal: &Removal) -> serde_json::Valu
     }
     serde_json::json!({"op": "object.remove", "plane": plane, "layer": layer,
         "at": removal.at, "index": removal.index, "expect": expect})
+}
+
+/// The words for `count` objects of hidden layers that stay.
+#[must_use]
+pub fn hidden_words(count: usize) -> String {
+    format!(
+        "{count} object{} on hidden layers {}",
+        plural(count),
+        if count == 1 { "stays" } else { "stay" }
+    )
 }
 
 /// At most this many names are listed in the summary per kind.
@@ -315,6 +344,12 @@ pub(crate) fn notes(
         );
     }
     let mut lines = vec![line];
+    if found.hidden > 0 {
+        lines.push(format!(
+            "{}: they are not drawn, so they are not removed.",
+            hidden_words(found.hidden)
+        ));
+    }
     if found.ungranted > 0 {
         lines.push(format!(
             "{} object{} on the covered tiles {} not granted by the catalog and {}.",

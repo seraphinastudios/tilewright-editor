@@ -1019,12 +1019,16 @@ prototypes. When it is prepared, the engine
 4. collects, cell by cell in order and on each tile from the top of its
    stack down (descending stack index among the tile's top-level objects),
    every object whose prototype is granted and in the filter; objects the
-   catalog does not grant stay and are counted. Cells of chunks that do
-   not exist hold nothing;
+   catalog does not grant stay and are counted. So do granted objects on a
+   render layer the window hides (`Session::set_hidden_layers`, view state
+   the desktop sets and the sandbox never does; ADR 0021, E3): they are not
+   drawn, so they are not removed, and a note says "1 object on hidden
+   layers stays: they are not drawn, so they are not removed." Cells of
+   chunks that do not exist hold nothing;
 5. refuses more than 1,024 objects (`MAXIMUM_REMOVED_OBJECTS`) whole with
    input.budget, naming the count, never cutting the list short; then
    refuses an empty list with change.none, saying how many ungranted
-   objects stay;
+   objects, and objects of hidden layers, stay;
 6. refuses a stale revision with revision.stale;
 7. prepares one transaction of one `object.remove` per object, in that
    order, each addressed by `plane`, `layer`, `at` and `index` and
@@ -1033,7 +1037,9 @@ prototypes. When it is prepared, the engine
    first keeps each lower object's index, so every index is the object's
    index in the committed World. Objects without a uid are removed alike.
 
-No refusal code is new. The rule is frozen for `remove_objects`. Undo is
+No refusal code is new. The rule is frozen for `remove_objects`; with no
+hidden layer, the default and the sandbox's only state, it is the rule
+above without the hidden layers' clause. Undo is
 World's exact inverse: every object, inventory included, back at its
 index, byte for byte, in one step. The cap is measured against World's
 4 GiB work limit with chunk files at the editor's 1 MiB per-document load
@@ -1042,8 +1048,8 @@ bound: a full 1,024 removals from one such chunk take 46.9 % of it (ADR
 
 `Session::remove_objects_changes(plane, layer, cells, protos, expected)`
 returns what the dispatch would remove (the removals in order, each its
-tile, index, prototype and uid, and the count of ungranted objects that
-stay) from the same code, reading only the committed World; its refusals
+tile, index, prototype and uid, and the counts of ungranted objects and
+objects of hidden layers that stay) from the same code, reading only the committed World; its refusals
 are the dispatch's.
 
 The change's notes start with a summary: "Removes 5 objects from 3 tiles:

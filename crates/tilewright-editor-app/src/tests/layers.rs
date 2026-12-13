@@ -9,7 +9,7 @@
 use super::zones::{key, route, sidebar_texts};
 use super::{BRUSH_WINDOW, cell_pixel, delete_application, widget_point};
 use crate::prototype::Application;
-use crate::prototype::layers_view::{hidden_line, hidden_refusal};
+use crate::prototype::layers_view::{HIDDEN_CHANGED, hidden_line, hidden_refusal};
 use crate::workspace_ui::Control;
 use sdl3::keyboard::Keycode;
 use std::{collections::BTreeSet, fs, path::Path};
@@ -38,11 +38,11 @@ fn files(root: &Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
 /// A click on the Layers row of `name`, through the real pointer path,
 /// first opening the Layers list when it is folded.
 fn toggle(app: &mut Application, name: &str) {
-    if !app.layers_listed {
+    if !app.layers.listed {
         super::acknowledge_ui(app);
         let row = widget_point(app, &Control::LayerList);
         crate::prototype::native_pointer(app, row, BRUSH_WINDOW, BRUSH_WINDOW).unwrap();
-        assert!(app.layers_listed);
+        assert!(app.layers.listed);
     }
     super::acknowledge_ui(app);
     let row = widget_point(app, &Control::LayerVisibility(name.into()));
@@ -58,6 +58,16 @@ fn layer_rows(app: &mut Application) -> Vec<(String, bool)> {
         .filter(|widget| matches!(widget.control, Some(Control::LayerVisibility(_))))
         .map(|widget| (widget.text.clone(), widget.active))
         .collect()
+}
+
+/// The `count` sidebar rows after the height toggle.
+fn after_heights(app: &mut Application, count: usize) -> Vec<String> {
+    let texts = sidebar_texts(app);
+    let heights = texts
+        .iter()
+        .position(|text| text.starts_with("Show heights") || text.starts_with("Hide heights"))
+        .unwrap();
+    texts[heights + 1..heights + 1 + count].to_vec()
 }
 
 /// The object uids the World scene can pick.
@@ -80,18 +90,14 @@ fn each_layers_row_shows_or_hides_its_layer_for_the_session_and_writes_nothing()
     let frame = app.prepared.reference_frame().unwrap();
     let objects = picked_objects(&app);
     assert_eq!(objects.len(), 4);
-    // One folded row, last in the sidebar; opened, it lists each render
-    // layer in the profile's order.
-    assert_eq!(
-        sidebar_texts(&mut app).last().map(String::as_str),
-        Some("Layers: all shown")
-    );
+    // One folded row with the view toggles, right after the height
+    // toggle; opened, it lists each render layer in the profile's order.
+    assert_eq!(after_heights(&mut app, 1), ["Layers: all shown"]);
     assert!(layer_rows(&mut app).is_empty());
     assert!(app.details_lines(1000).is_empty());
     app.control(Control::LayerList).unwrap();
-    let texts = sidebar_texts(&mut app);
     assert_eq!(
-        texts[texts.len() - 4..],
+        after_heights(&mut app, 4),
         [
             "Layers: all shown",
             "floor: shown",
@@ -100,23 +106,22 @@ fn each_layers_row_shows_or_hides_its_layer_for_the_session_and_writes_nothing()
         ]
     );
     app.control(Control::LayerList).unwrap();
-    assert!(!app.layers_listed);
-    // While the Place palette filter narrows the palette the row is left
-    // out, so the matches stay in view; it is back once the filter clears.
-    app.control(Control::Place).unwrap();
+    assert!(!app.layers.listed);
+    // There in every mode, the Place palette filter's too.
+    for mode in [
+        Control::Terrain,
+        Control::Zone,
+        Control::Anchor,
+        Control::Place,
+    ] {
+        app.control(mode).unwrap();
+        assert_eq!(after_heights(&mut app, 1), ["Layers: all shown"]);
+    }
     app.control(Control::PaletteFilter).unwrap();
     app.tools.input("lamp").unwrap();
-    assert!(
-        !sidebar_texts(&mut app)
-            .iter()
-            .any(|text| text.starts_with("Layers"))
-    );
+    assert_eq!(after_heights(&mut app, 1), ["Layers: all shown"]);
     app.tools.clear_filter();
     app.control(Control::Select).unwrap();
-    assert_eq!(
-        sidebar_texts(&mut app).last().map(String::as_str),
-        Some("Layers: all shown")
-    );
 
     toggle(&mut app, "item");
     assert_eq!(app.view.hidden_layers, BTreeSet::from(["item".to_owned()]));
@@ -132,20 +137,14 @@ fn each_layers_row_shows_or_hides_its_layer_for_the_session_and_writes_nothing()
         app.status_label(),
         "Layer item hidden: it is not drawn or picked until shown again."
     );
+    assert_eq!(app.details_lines(1000), [hidden_line(&["item"])]);
     assert_eq!(
-        app.details_lines(1000),
-        [hidden_line(&app.view.hidden_layers)]
-    );
-    assert_eq!(
-        hidden_line(&app.view.hidden_layers),
+        hidden_line(&["item"]),
         "Hidden layers, not drawn or picked: item. The Layers row lists them to show."
     );
     // Folded, the row counts them.
     app.control(Control::LayerList).unwrap();
-    assert_eq!(
-        sidebar_texts(&mut app).last().map(String::as_str),
-        Some("Layers: 1 of 3 hidden")
-    );
+    assert_eq!(after_heights(&mut app, 1), ["Layers: 1 of 3 hidden"]);
     app.control(Control::LayerList).unwrap();
     assert!(picked_objects(&app).is_empty());
     assert_ne!(app.prepared.reference_frame().unwrap(), frame);
@@ -169,9 +168,11 @@ fn each_layers_row_shows_or_hides_its_layer_for_the_session_and_writes_nothing()
     assert_eq!(app.prepared.reference_frame().unwrap(), frame);
     assert!(app.details_lines(1000).is_empty());
 
-    // A ground layer hides its terrain cells; two hidden layers are named
-    // in the profile's order.
+    // A ground layer hides its terrain cells; hidden layers are named in
+    // the profile's order, whatever order they were hidden in.
     toggle(&mut app, "item");
+    toggle(&mut app, "edge");
+    toggle(&mut app, "edge");
     toggle(&mut app, "floor");
     assert!(app.prepared.picks.values().all(|key| matches!(
         key,
@@ -345,17 +346,6 @@ fn every_edit_that_writes_a_hidden_layer_is_refused_and_others_are_not() {
             },
             "floor",
         ),
-        // marker_1 stands on (3, 2), on item.
-        (
-            Action::RemoveObjects {
-                plane: plane.clone(),
-                layer,
-                cells: vec![[6, 1], [3, 2]],
-                protos: None,
-                expected,
-            },
-            "item",
-        ),
     ] {
         assert_eq!(
             app.action(action.clone()),
@@ -364,24 +354,6 @@ fn every_edit_that_writes_a_hidden_layer_is_refused_and_others_are_not() {
         );
     }
     assert_eq!(app.session.history().depths(), (0, 0));
-    // An erase over tiles with no object of a hidden layer is not refused
-    // for it, nor is an erase the filter keeps off the hidden objects.
-    let empty = app.action(Action::RemoveObjects {
-        plane: plane.clone(),
-        layer,
-        cells: vec![[6, 1]],
-        protos: None,
-        expected,
-    });
-    assert_ne!(empty, Err(refused_on("item")));
-    let filtered = app.action(Action::RemoveObjects {
-        plane: plane.clone(),
-        layer,
-        cells: vec![[3, 2]],
-        protos: Some(vec!["stone".into()]),
-        expected,
-    });
-    assert_ne!(filtered, Err(refused_on("item")));
     // Heights and zones write no render layer.
     let zones = app.action(Action::PaintZones {
         plane,
@@ -391,4 +363,375 @@ fn every_edit_that_writes_a_hidden_layer_is_refused_and_others_are_not() {
         expected: super::fixtures::revision(&app.session),
     });
     assert_ne!(zones, Err(refused_on("floor")));
+}
+
+/// The sample with a fourth render layer, `sys`, after `item`: `marker_1`
+/// on (3, 2) moves to it, and that tile also holds `stone_1` on `item` and
+/// `lamp_1` on `sys`, whose prototype the catalog no longer grants.
+fn with_sys(root: &Path) {
+    use super::fixtures::edit_json;
+    edit_json(root, "profile/profile.jsonc", |profile| {
+        profile["render_layers"]
+            .as_array_mut()
+            .unwrap()
+            .push("sys".into());
+    });
+    edit_json(root, "planes/main/layers/0/0_0.jsonc", |chunk| {
+        let objects = chunk["objects"].as_array_mut().unwrap();
+        objects[0]["layer"] = "sys".into();
+        objects.push(
+            serde_json::json!({"uid": "stone_1", "at": [3, 2], "proto": "stone", "layer": "item"}),
+        );
+        objects.push(
+            serde_json::json!({"uid": "lamp_1", "at": [3, 2], "proto": "lamp", "layer": "sys"}),
+        );
+    });
+    edit_json(root, "preview.jsonc", |catalog| {
+        catalog["editing"]["objects"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|grant| grant["proto"] != "lamp");
+    });
+}
+
+#[test]
+fn an_area_erase_leaves_the_objects_of_hidden_layers_and_says_so() {
+    let (_temporary, mut app) = delete_application(with_sys);
+    toggle(&mut app, "sys");
+    assert_eq!(app.session.hidden_layers(), &app.view.hidden_layers);
+    let expected = super::fixtures::revision(&app.session);
+    // The preview and the release share one plan: stone_1 goes; marker_1
+    // (granted, on the hidden layer) and lamp_1 (not granted, which
+    // counts first) stay.
+    let plan = app
+        .session
+        .remove_objects_changes("main", 0, &[[3, 2]], None, expected)
+        .unwrap();
+    assert_eq!(plan.removals.len(), 1);
+    assert_eq!(plan.removals[0].uid.as_deref(), Some("stone_1"));
+    assert_eq!((plan.hidden, plan.ungranted), (1, 1));
+    // The drag's status line counts them.
+    app.control(Control::Place).unwrap();
+    app.control(Control::EraseObjects).unwrap();
+    app.tools
+        .set_brush(tilewright_editor_ui::brush::Brush::default());
+    super::acknowledge_ui(&mut app);
+    super::sculpt_mode::drag(&mut app, [3, 2], &[]);
+    let status = app.status_label();
+    assert!(
+        status.contains("1 to remove") || status.contains("1 object to remove"),
+        "{status}"
+    );
+    assert!(
+        status.contains(", 1 not granted stays, 1 on a hidden layer stays;"),
+        "{status}"
+    );
+    assert_eq!(app.area_erase_frame().unwrap()["hidden"], 1);
+    super::sculpt_mode::release(&mut app, [3, 2]).unwrap();
+    assert_eq!(app.session.history().depths(), (1, 0));
+    let world = app.session.world();
+    assert!(world.object("stone_1").is_none());
+    assert!(world.object("marker_1").is_some());
+    assert!(world.object("lamp_1").is_some());
+    assert!(
+        app.session.notes().iter().any(|note| note
+            == "1 object on hidden layers stays: they are not drawn, so they are not removed."),
+        "{:?}",
+        app.session.notes()
+    );
+    // Only hidden objects left: nothing to remove, and the refusal says why.
+    let refused = app
+        .action(Action::RemoveObjects {
+            plane: "main".into(),
+            layer: 0,
+            cells: vec![[3, 2]],
+            protos: Some(vec!["marker".into()]),
+            expected: super::fixtures::revision(&app.session),
+        })
+        .unwrap_err();
+    assert!(
+        refused.ends_with("; 1 object on hidden layers stays"),
+        "{refused}"
+    );
+    assert_eq!(app.session.history().depths(), (1, 0));
+}
+
+#[test]
+fn a_copy_leaves_the_objects_of_hidden_layers_out_and_says_so() {
+    let (_temporary, mut app) = delete_application(with_sys);
+    // lamp_1 is not granted, so a copy holding it would be refused; with
+    // sys hidden it is left out, with marker_1.
+    toggle(&mut app, "sys");
+    app.control(Control::Place).unwrap();
+    super::capture::copy(&mut app, [0, 0], [7, 5]);
+    let copy = app.tools.copy_choice().unwrap();
+    assert_eq!(copy.hidden(), 2);
+    assert!(
+        copy.objects()
+            .iter()
+            .all(|object| object.offset != [3, 2] || object.proto == "stone")
+    );
+    assert!(
+        app.status_label()
+            .ends_with("Esc drops it. 2 objects on hidden layers left out."),
+        "{}",
+        app.status_label()
+    );
+}
+
+#[test]
+fn a_stamp_with_a_member_on_a_hidden_layer_says_so_before_the_click() {
+    let (_temporary, mut app) = delete_application(|root| {
+        super::fixtures::edit_json(root, "preview.jsonc", |catalog| {
+            catalog["editing"]["stamps"] = serde_json::json!([
+                {"name": "pair", "objects": [
+                    {"proto": "marker", "offset": [0, 0]},
+                    {"proto": "stone", "offset": [1, 0]}]},
+            ]);
+        });
+    });
+    app.control(Control::Place).unwrap();
+    app.control(Control::StampPalette("pair".into())).unwrap();
+    assert!(
+        app.status_label()
+            .starts_with("Ready. Click a tile to stamp pair"),
+        "{}",
+        app.status_label()
+    );
+    app.control(Control::LayerVisibility("item".into()))
+        .unwrap();
+    app.view_note = None;
+    assert_eq!(
+        app.status_label(),
+        "Layer item is hidden: show it in the Layers list to stamp pair."
+    );
+    super::acknowledge_ui(&mut app);
+    let tile = cell_pixel(&mut app, 5, 1);
+    assert_eq!(
+        crate::prototype::native_pointer(&mut app, tile, BRUSH_WINDOW, BRUSH_WINDOW),
+        Err(hidden_refusal("item"))
+    );
+    assert_eq!(app.session.history().depths(), (0, 0));
+}
+
+#[test]
+fn a_road_on_a_hidden_ground_layer_is_refused() {
+    let (_temporary, mut app) = delete_application(|root| {
+        super::fixtures::edit_json(root, "preview.jsonc", |catalog| {
+            catalog["editing"]["road_styles"] = serde_json::json!([
+                {"name": "trail", "grid": "floor", "center": {"value": "sand"}, "radius": 1},
+            ]);
+        });
+    });
+    let road = |app: &Application| Action::DrawRoad {
+        plane: "main".into(),
+        layer: 0,
+        points: vec![[1, 1], [4, 1]],
+        heights: None,
+        style: "trail".into(),
+        radius: None,
+        seed: None,
+        check_walkable: false,
+        by_terrain: false,
+        expected: super::fixtures::revision(&app.session),
+    };
+    app.control(Control::LayerVisibility("floor".into()))
+        .unwrap();
+    assert_eq!(app.action(road(&app)), Err(hidden_refusal("floor")));
+    assert_eq!(app.session.history().depths(), (0, 0));
+    // Shown, the same road is drawn.
+    app.control(Control::LayerVisibility("floor".into()))
+        .unwrap();
+    app.action(road(&app)).unwrap();
+    assert_eq!(app.session.history().depths(), (1, 0));
+}
+
+#[test]
+fn terrain_mode_on_a_hidden_grid_says_so_before_a_stroke_and_refuses_it() {
+    let (_temporary, mut app) = super::transition_preview::terrain_application(|_| {}, "sand");
+    app.control(Control::LayerVisibility("floor".into()))
+        .unwrap();
+    app.view_note = None;
+    assert_eq!(
+        app.status_label(),
+        "Layer floor is hidden: show it in the Layers list to paint it."
+    );
+    super::acknowledge_ui(&mut app);
+    super::sculpt_mode::drag(&mut app, [3, 1], &[[3, 2]]);
+    assert_eq!(
+        super::sculpt_mode::release(&mut app, [3, 2]),
+        Err(hidden_refusal("floor"))
+    );
+    assert_eq!(app.session.history().depths(), (0, 0));
+}
+
+#[test]
+fn derived_tiles_of_a_hidden_layer_get_no_ghost() {
+    use crate::prototype::transition_view::transition_ghosts;
+    let cells = [[3, 1], [3, 2], [3, 3]];
+    // Shown: the stroke's derived edge tiles are ghosted.
+    let (_temporary, mut app) = super::transition_preview::terrain_application(|_| {}, "sand");
+    super::acknowledge_ui(&mut app);
+    super::sculpt_mode::drag(&mut app, cells[0], &cells[1..]);
+    let shown = transition_ghosts(&app).len();
+    assert!(shown > 0);
+    let marks = app.transition_plan().unwrap().marks.len();
+    // Hidden: the same stroke ghosts nothing, and its marks stay.
+    let (_temporary, mut app) = super::transition_preview::terrain_application(|_| {}, "sand");
+    app.control(Control::LayerVisibility("edge".into()))
+        .unwrap();
+    super::acknowledge_ui(&mut app);
+    super::sculpt_mode::drag(&mut app, cells[0], &cells[1..]);
+    assert!(transition_ghosts(&app).is_empty());
+    assert_eq!(app.transition_plan().unwrap().marks.len(), marks);
+}
+
+#[test]
+fn hidden_layers_never_let_an_undrawable_change_be_saved() {
+    use super::height_steps::{STEEP_HIGH, steep};
+    let (_person, mut app) = super::fixtures::person_application(steep);
+    let high: Vec<[i64; 2]> = (1..4_i64)
+        .flat_map(|x| (1..4_i64).map(move |y| [x, y]))
+        .filter(|&[x, y]| {
+            STEEP_HIGH[usize::try_from(y - 1).unwrap()][usize::try_from(x - 1).unwrap()] == 1
+        })
+        .collect();
+    app.view.camera.zoom = 8.0;
+    app.rebuild().unwrap();
+    for layer in ["floor", "edge", "item"] {
+        app.control(Control::LayerVisibility(layer.into())).unwrap();
+    }
+    let error = app
+        .action(Action::AdjustHeights {
+            plane: "main".into(),
+            layer: 0,
+            cells: high,
+            amount: 512,
+            walkable: false,
+            expected: super::fixtures::revision(&app.session),
+        })
+        .unwrap_err();
+    assert!(
+        error.starts_with(crate::prototype::UNDRAWABLE_CHANGE),
+        "{error}"
+    );
+    assert_eq!(app.session.history().depths(), (0, 0));
+    assert!(app.recovery.records().is_empty());
+}
+
+#[test]
+fn a_layer_that_cannot_be_drawn_when_shown_stays_hidden() {
+    use super::height_steps::{STEEP_HIGH, steep};
+    let (_person, mut app) = super::fixtures::person_application(steep);
+    let high: Vec<[i64; 2]> = (1..4_i64)
+        .flat_map(|x| (1..4_i64).map(move |y| [x, y]))
+        .filter(|&[x, y]| {
+            STEEP_HIGH[usize::try_from(y - 1).unwrap()][usize::try_from(x - 1).unwrap()] == 1
+        })
+        .collect();
+    // Saved at zoom 1, where it is drawn; zoom 8 cannot draw its ground.
+    app.action(Action::AdjustHeights {
+        plane: "main".into(),
+        layer: 0,
+        cells: high,
+        amount: 512,
+        walkable: false,
+        expected: super::fixtures::revision(&app.session),
+    })
+    .unwrap();
+    for layer in ["floor", "edge", "item"] {
+        app.control(Control::LayerVisibility(layer.into())).unwrap();
+    }
+    app.view.camera.zoom = 8.0;
+    app.rebuild().unwrap();
+    let frame = app.prepared.reference_frame().unwrap();
+    let refused = app
+        .control(Control::LayerVisibility("floor".into()))
+        .unwrap_err();
+    assert!(
+        refused.starts_with("Layer floor stays hidden: the view cannot be drawn with it shown."),
+        "{refused}"
+    );
+    assert!(app.view.hidden_layers.contains("floor"));
+    assert_eq!(app.session.hidden_layers(), &app.view.hidden_layers);
+    assert!(app.blocked.is_none());
+    assert_eq!(app.prepared.reference_frame().unwrap(), frame);
+}
+
+#[test]
+fn a_toggle_keeps_an_open_draft_and_portal_step() {
+    let (_temporary, mut app) = delete_application(|_| {});
+    app.select_object("gate_west").unwrap();
+    app.control(Control::PortalPick).unwrap();
+    assert!(app.tools.portal_picking());
+    app.control(Control::LayerVisibility("edge".into()))
+        .unwrap();
+    assert!(app.tools.portal_picking());
+    app.control(Control::LayerVisibility("edge".into()))
+        .unwrap();
+    app.control(Control::CancelDraft).unwrap();
+    app.select_object("marker_1").unwrap();
+    app.control(Control::Field("label".into())).unwrap();
+    assert_eq!(app.tools.draft_text(), Some("Trail marker"));
+    app.control(Control::LayerVisibility("floor".into()))
+        .unwrap();
+    assert_eq!(app.tools.draft_text(), Some("Trail marker"));
+    // Hiding the selected object's own layer clears it, and with it the
+    // draft.
+    app.control(Control::LayerVisibility("item".into()))
+        .unwrap();
+    assert_eq!(app.session.selection(), None);
+    assert_eq!(app.tools.draft_text(), None);
+}
+
+#[test]
+fn portal_badges_leave_out_objects_of_hidden_layers() {
+    let (_temporary, mut app) = delete_application(|_| {});
+    assert!(!app.anchor_view().portal_tiles.is_empty());
+    app.control(Control::LayerVisibility("item".into()))
+        .unwrap();
+    assert!(app.anchor_view().portal_tiles.is_empty());
+    // Anchors are not objects: their badges stay.
+    let anchors = app.anchor_view().anchor_tiles.clone();
+    app.control(Control::LayerVisibility("item".into()))
+        .unwrap();
+    assert_eq!(app.anchor_view().anchor_tiles, anchors);
+    assert!(!app.anchor_view().portal_tiles.is_empty());
+}
+
+#[test]
+fn an_undo_that_changes_a_hidden_layer_says_so() {
+    let (_temporary, mut app) = delete_application(|_| {});
+    app.session
+        .set_uid_source(Box::new(tilewright_editor_ui::uid::SeededUidSource::new(7)));
+    app.action(Action::Place {
+        plane: "main".into(),
+        layer: 0,
+        x: 6,
+        y: 1,
+        proto: "stone".into(),
+        expected: super::fixtures::revision(&app.session),
+    })
+    .unwrap();
+    assert!(!app.status_label().ends_with(HIDDEN_CHANGED));
+    app.control(Control::LayerVisibility("item".into()))
+        .unwrap();
+    app.action(Action::Undo).unwrap();
+    assert!(
+        app.status_label().ends_with(HIDDEN_CHANGED),
+        "{}",
+        app.status_label()
+    );
+    // It stays through a selection, as the saved status does.
+    app.action(Action::ClearSelection).unwrap();
+    assert!(app.status_label().ends_with(HIDDEN_CHANGED));
+    app.action(Action::Redo).unwrap();
+    assert!(app.status_label().ends_with(HIDDEN_CHANGED));
+    // An Undo of a change to shown layers only says nothing more.
+    app.control(Control::LayerVisibility("item".into()))
+        .unwrap();
+    app.control(Control::LayerVisibility("edge".into()))
+        .unwrap();
+    app.action(Action::Undo).unwrap();
+    assert!(!app.status_label().ends_with(HIDDEN_CHANGED));
 }

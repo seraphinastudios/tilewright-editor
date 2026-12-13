@@ -78,8 +78,11 @@ fn masked(prepared: &PreparedPreview) -> BTreeSet<SelectionKey> {
     keys
 }
 
+/// The default draws every layer. That this is exactly the output before
+/// hidden layers existed is pinned by the unchanged `render` goldens
+/// (`crates/tilewright-editor-app/tests/golden`) and MCP report goldens.
 #[test]
-fn by_default_every_layer_is_drawn_exactly_as_before() {
+fn the_default_hides_nothing_and_an_empty_set_draws_the_same_scene_each_time() {
     let (document, catalog, _) = sample();
     assert!(
         catalog

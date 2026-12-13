@@ -403,26 +403,32 @@ lets a person hide any render layer of the World profile in the view.
   layers draw exactly as before. The default, the empty set, gives the
   same scene and frame as before E3 (tested; no golden changed). The cell
   reference scene, which the tools aim at, is not art and is unchanged.
-- **Desktop.** The Layers row, last in the sidebar in every mode so no
-  other row moves, says "Layers: all shown" or "Layers: 1 of 3 hidden" and
-  lists or folds one row per render layer, "item: shown" or "item:
-  hidden", which hides or shows it. No key: every free letter is taken.
-  The row is left out while the Place palette filter narrows the palette,
-  so the filter's matches stay in view when it pulls the scroll back at
-  small window heights. A click says what it did on the status line, and
-  while any layer is hidden the details say which. Hiding the layer of the
+- **Desktop.** The Layers row sits with the other view toggles, right
+  after the height toggle, in every mode, and says "Layers: all shown" or
+  "Layers: 1 of 3 hidden"; it lists or folds one row per render layer,
+  "item: shown" or "item: hidden", which hides or shows it. No key: every
+  free letter is taken. A first version put the row last in the sidebar,
+  where the Place palette filter's pull-back scrolled it into the matches'
+  place; with the toggles it is always where they are. A toggle draws the
+  view again as a resize does, so an open draft or portal step stays. A
+  click says what it did on the status line, and while any layer is hidden
+  the details name them in the profile's order. Hiding the layer of the
   selected object, or the ground layer of the selected cell, clears the
-  selection.
-- **Editing a hidden layer is refused, never shown first.** An edit that
-  would write to a hidden layer is refused before anything is prepared:
-  placing an object or a stamp whose grant's render layer is hidden,
-  terrain painted, filled, scattered or drawn as a road on a hidden ground
-  layer, and an area erase that would remove an object of a hidden layer.
-  Showing the layer by itself would change the view without being asked,
-  and an invisible edit could not be checked by eye; a refusal names the
-  layer to show. Place mode's status line says so before any click.
-  Heights, zones, anchors, Undo and Redo write no render layer and are not
-  refused, so an Undo may change a hidden layer.
+  selection. Portal badges leave out objects of hidden layers.
+- **What is shown is what is edited.** Placing, stamping or copying onto a
+  hidden render layer (by the grant's layer of each prototype), and
+  painting, filling, scattering or drawing a road on a hidden ground layer,
+  are refused before anything is prepared, naming the layer to show; the
+  status line says so before any click or stroke in Place and Terrain
+  mode. Showing the layer by itself would change the view without being
+  asked. An area erase and a copy leave the objects of hidden layers out
+  and count them: the engine's removal plan takes the window's hidden
+  layers (`Session::set_hidden_layers`, view state the sandbox never sets),
+  so the erase's preview and its release always agree. Every change is
+  checked drawable with every layer shown, so hiding layers never lets an
+  undrawable change be saved (review fix, 2026-12-13). Undo and Redo are
+  never refused and may change a hidden layer; the status line then says
+  so. Heights, zones and anchors write no render layer.
 - **CLI and MCP.** `render --hide-layers NAME[,NAME...]` and the MCP
   `render` tool's `hidden_layers` take the same set, read strictly (1 to
   64 distinct names, each 1 to 128 bytes or characters, and each a render

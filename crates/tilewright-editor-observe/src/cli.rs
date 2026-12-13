@@ -233,6 +233,9 @@ pub fn render_request(arguments: &[OsString]) -> Result<crate::render::Request, 
                 let list = rest.next().and_then(|text| text.to_str()).ok_or_else(|| {
                     usage("--hide-layers takes render layer names NAME[,NAME...]")
                 })?;
+                if list.starts_with("--") {
+                    return Err(usage("--hide-layers NAME may not start with --"));
+                }
                 hidden = Some(hidden_layers(list)?);
             }
             Some(flag) if flag.starts_with("--") => {

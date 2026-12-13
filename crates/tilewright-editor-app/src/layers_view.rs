@@ -12,10 +12,19 @@
 //! hidden is cleared.
 use super::{Application, Result, UiRows, ViewNote};
 use crate::workspace_ui::Control;
-use std::collections::BTreeSet;
 use tilewright_editor_preview::SelectionKey;
 use tilewright_editor_ui::Action;
 use tilewright_editor_ui::tools::ToolMode;
+
+/// The Layers row's session state.
+#[derive(Debug, Default)]
+pub(super) struct LayersState {
+    /// Whether the row lists the render layers' rows.
+    pub(super) listed: bool,
+    /// Whether the last saved Undo or Redo changed a hidden layer, so the
+    /// status line says so.
+    pub(super) changed: bool,
+}
 
 /// The Layers row, which lists or folds the rows of the render layers:
 /// how many of `total` are hidden.
@@ -39,9 +48,8 @@ pub(super) fn hidden_refusal(name: &str) -> String {
     )
 }
 
-/// The details line while render layers are hidden.
-pub(super) fn hidden_line(hidden: &BTreeSet<String>) -> String {
-    let names: Vec<&str> = hidden.iter().map(String::as_str).collect();
+/// The details line while the render layers `names` are hidden.
+pub(super) fn hidden_line(names: &[&str]) -> String {
     format!(
         "Hidden layers, not drawn or picked: {}. The Layers row lists them to show.",
         names.join(", ")
@@ -49,24 +57,20 @@ pub(super) fn hidden_line(hidden: &BTreeSet<String>) -> String {
 }
 
 impl Application {
-    /// The Layers row, last in every mode so no other row moves, and
+    /// The Layers row, with the zone and height toggles in every mode, and
     /// while it is open each render layer's row, in the profile's order.
-    /// Left out while the Place palette filter narrows the palette, so the
-    /// filter's matches stay in view when it pulls the scroll back.
     pub(super) fn layer_rows(&self, rows: &mut UiRows) {
         let layers = &self.session.world().profile().render_layers;
-        let filtering =
-            self.tools.mode() == ToolMode::Place && !self.tools.palette_filter().is_empty();
-        if layers.is_empty() || filtering {
+        if layers.is_empty() {
             return;
         }
         rows.push((
             layers_row(self.view.hidden_layers.len(), layers.len()),
             Some(Control::LayerList),
             true,
-            self.layers_listed,
+            self.layers.listed,
         ));
-        if !self.layers_listed {
+        if !self.layers.listed {
             return;
         }
         for name in layers {
@@ -82,8 +86,9 @@ impl Application {
 
     /// A Layers row: show render layer `name` if it is hidden, else hide
     /// it, and draw the view again. Hiding the layer the selection is on
-    /// clears the selection. A view that cannot be drawn with the layer
-    /// shown keeps it hidden, and says so.
+    /// clears the selection; otherwise the view is drawn again as after a
+    /// resize, so an open draft or portal step stays. A view that cannot
+    /// be drawn with the layer shown keeps it hidden, and says so.
     pub(super) fn toggle_layer(&mut self, name: &str) -> Result<()> {
         if self
             .session
@@ -95,37 +100,63 @@ impl Application {
             return Err(format!("{name} is not a render layer of the profile."));
         }
         let hide = !self.view.hidden_layers.contains(name);
-        if hide {
-            self.view.hidden_layers.insert(name.to_owned());
-        } else {
-            self.view.hidden_layers.remove(name);
-        }
+        self.set_layer_hidden(name, hide);
         let result = if hide && self.selection_hidden() {
             self.action(Action::ClearSelection)
         } else {
-            self.rebuild()
+            self.reflow()
         };
         if let Err(reason) = result {
-            // Only showing adds to what is drawn, so only showing can fail:
-            // the layer stays hidden and the view is drawn as it was.
-            if hide {
-                self.view.hidden_layers.remove(name);
-            } else {
-                self.view.hidden_layers.insert(name.to_owned());
-            }
-            self.rebuild()?;
+            // Only showing adds to what is drawn, so in practice only
+            // showing fails: the layer goes back and the view is drawn as
+            // it was.
+            self.set_layer_hidden(name, !hide);
+            self.reflow()?;
             return Err(format!(
                 "Layer {name} stays {}: the view cannot be drawn with it {}. {reason}",
                 if hide { "shown" } else { "hidden" },
                 if hide { "hidden" } else { "shown" },
             ));
         }
+        // The portal badges leave out the objects of hidden layers.
+        self.anchor_view = Some(super::AnchorView::of(
+            self.session.world(),
+            self.session.catalog(),
+            &self.view.hidden_layers,
+        ));
         self.view_note = Some(ViewNote::Layer(if hide {
             format!("Layer {name} hidden: it is not drawn or picked until shown again.")
         } else {
             format!("Layer {name} shown.")
         }));
         Ok(())
+    }
+
+    /// Hides or shows render layer `name` in the view and, for area
+    /// erases, in the session.
+    fn set_layer_hidden(&mut self, name: &str, hide: bool) {
+        if hide {
+            self.view.hidden_layers.insert(name.to_owned());
+        } else {
+            self.view.hidden_layers.remove(name);
+        }
+        self.session
+            .set_hidden_layers(self.view.hidden_layers.clone());
+    }
+
+    /// The details line while render layers are hidden, naming them in the
+    /// profile's render-layer order.
+    pub(super) fn hidden_line(&self) -> String {
+        let names: Vec<&str> = self
+            .session
+            .world()
+            .profile()
+            .render_layers
+            .iter()
+            .filter(|name| self.view.hidden_layers.contains(*name))
+            .map(String::as_str)
+            .collect();
+        hidden_line(&names)
     }
 
     /// Whether the selection is on a hidden layer: an object on a hidden
@@ -161,11 +192,34 @@ impl Application {
             .filter(|layer| self.view.hidden_layers.contains(*layer))
     }
 
+    /// Terrain mode's status line while the grid it paints is hidden.
+    pub(super) fn terrain_hidden_status(&self) -> Option<String> {
+        if self.tools.mode() != ToolMode::Terrain {
+            return None;
+        }
+        let grid = self.view.grid.as_deref()?;
+        self.view
+            .hidden_layers
+            .contains(grid)
+            .then(|| format!("Layer {grid} is hidden: show it in the Layers list to paint it."))
+    }
+
+    /// The first hidden render layer a member of the chosen stamp or copy
+    /// would be placed on, for Place mode's status line.
+    pub(super) fn stamp_hidden(&self) -> Option<String> {
+        let objects = self.tools.stamp_objects(self.session.catalog())?;
+        objects
+            .iter()
+            .find_map(|object| self.placement_hidden(&object.proto))
+            .map(str::to_owned)
+    }
+
     /// The refusal of `action` when it would write to a hidden layer: a
     /// placement or stamp whose grant's layer is hidden, terrain painted,
-    /// filled, scattered or drawn as a road on a hidden ground layer, or an
-    /// area erase that would remove objects of a hidden layer. Selecting,
-    /// heights, zones, anchors, Undo and Redo are not refused.
+    /// filled, scattered or drawn as a road on a hidden ground layer. An
+    /// area erase is not refused: it leaves the objects of hidden layers in
+    /// place ([`tilewright_editor_ui::Session::set_hidden_layers`]).
+    /// Selecting, heights, zones, anchors, Undo and Redo are not refused.
     pub(super) fn refuse_hidden(&self, action: &Action) -> Result<()> {
         let hidden = &self.view.hidden_layers;
         if hidden.is_empty() {
@@ -195,51 +249,61 @@ impl Application {
                 .road_styles
                 .get(style)
                 .map_or(Ok(()), |style| refuse(&style.grid)),
-            Action::RemoveObjects {
-                plane,
-                layer,
-                cells,
-                protos,
-                ..
-            } => self
-                .hidden_removal(plane, *layer, cells, protos.as_deref())
-                .map_or(Ok(()), |layer| Err(hidden_refusal(&layer))),
             _ => Ok(()),
         }
     }
 
-    /// The first hidden render layer an area erase over `cells` would
-    /// remove a granted object of (`protos` narrowing them), if any.
-    fn hidden_removal(
-        &self,
-        plane: &str,
-        layer: i32,
-        cells: &[[i64; 2]],
-        protos: Option<&[String]>,
-    ) -> Option<String> {
+    /// What the hidden layers hold on the view's plane and spatial layer:
+    /// each chunk's objects on a hidden render layer and its grids of hidden
+    /// ground layers, to tell whether an Undo or Redo changed a hidden
+    /// layer. Empty while no layer is hidden.
+    pub(super) fn hidden_content(&self) -> Vec<HiddenChunk> {
+        let hidden = &self.view.hidden_layers;
+        if hidden.is_empty() {
+            return Vec::new();
+        }
         let world = self.session.world();
-        let chunks = &world.planes().get(plane)?.chunks;
-        let granted = &self.session.catalog().editing().objects;
-        let side = i64::from(tilewright_source::CHUNK_SIZE);
-        cells.iter().find_map(|[x, y]| {
-            let chunk = chunks.get(&(layer, x.div_euclid(side), y.div_euclid(side)))?;
-            let local = [
-                u16::try_from(x.rem_euclid(side)).ok()?,
-                u16::try_from(y.rem_euclid(side)).ok()?,
-            ];
-            chunk
-                .objects
-                .iter()
-                .filter(|object| object.at == Some(local))
-                .filter(|object| granted.contains_key(&object.proto))
-                .filter(|object| protos.is_none_or(|protos| protos.contains(&object.proto)))
-                .find_map(|object| {
-                    object
-                        .layer
-                        .as_ref()
-                        .filter(|layer| self.view.hidden_layers.contains(*layer))
-                        .cloned()
-                })
-        })
+        let grids: Vec<usize> = world
+            .profile()
+            .ground_layers
+            .iter()
+            .enumerate()
+            .filter(|(_, grid)| hidden.contains(*grid))
+            .map(|(index, _)| index)
+            .collect();
+        let Some(plane) = world.planes().get(&self.view.plane) else {
+            return Vec::new();
+        };
+        plane
+            .chunks
+            .iter()
+            .filter(|(key, _)| key.0 == self.view.layer)
+            .map(|(key, chunk)| HiddenChunk {
+                key: *key,
+                objects: chunk
+                    .objects
+                    .iter()
+                    .filter(|object| object.layer.as_ref().is_some_and(|l| hidden.contains(l)))
+                    .cloned()
+                    .collect(),
+                grids: grids
+                    .iter()
+                    .map(|index| chunk.ground.get(*index).cloned())
+                    .collect(),
+            })
+            .filter(|chunk| !chunk.objects.is_empty() || chunk.grids.iter().any(Option::is_some))
+            .collect()
     }
 }
+
+/// One chunk's content on hidden layers ([`Application::hidden_content`]).
+#[derive(Debug, PartialEq)]
+pub(super) struct HiddenChunk {
+    key: (i32, i64, i64),
+    objects: Vec<tilewright_source::Object>,
+    grids: Vec<Option<tilewright_source::Grid>>,
+}
+
+/// The status line's addition after an Undo or Redo that changed a hidden
+/// layer.
+pub(super) const HIDDEN_CHANGED: &str = " It changed a hidden layer: the Layers list shows it.";

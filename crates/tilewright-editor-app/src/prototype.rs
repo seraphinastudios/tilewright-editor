@@ -232,9 +232,12 @@ struct AnchorView {
     portal_tiles: std::collections::BTreeSet<[i64; 2]>,
 }
 impl AnchorView {
+    /// The facts of the shown World, the portal badges leaving out the
+    /// objects of the `hidden` render layers, which are not drawn.
     fn of(
         world: &tilewright_source::World,
         catalog: &tilewright_editor_preview::PreviewCatalog,
+        hidden: &std::collections::BTreeSet<String>,
     ) -> Self {
         let plane = catalog.view().0;
         let mut named = std::collections::BTreeMap::<String, Vec<String>>::new();
@@ -258,7 +261,7 @@ impl AnchorView {
                 .into_iter()
                 .map(|(_, at)| at)
                 .collect(),
-            portal_tiles: anchors::view_portal_tiles(world, catalog),
+            portal_tiles: anchors::view_portal_tiles_shown(world, catalog, hidden),
         }
     }
     /// How many portals name anchor `id` of the view's plane.
@@ -745,9 +748,9 @@ struct Application {
     /// The result preview of a terrain edit on the transitions' terrain
     /// layer: the derived tiles it changes, cached per plan.
     transitions: transition_view::TransitionCache,
-    /// Whether the sidebar's Layers row lists the render layers' rows
-    /// (session only; the hidden layers themselves are `view.hidden_layers`).
-    layers_listed: bool,
+    /// The Layers row's own state (the hidden layers themselves are
+    /// `view.hidden_layers`).
+    layers: layers_view::LayersState,
 }
 
 /// This command is intentionally a deployment seam, not arbitrary recovery-path
@@ -841,7 +844,7 @@ pub fn run(arguments: &[String]) -> Result<()> {
         roads: RoadMemory::default(),
         undone: false,
         transitions: transition_view::TransitionCache::default(),
-        layers_listed: false,
+        layers: layers_view::LayersState::default(),
     };
     if let Some(root) = palettes_root {
         let personal = favourites_view::Personal::open(SourceRoot::new(&root))?;
@@ -1113,7 +1116,13 @@ impl Application {
             .revalidate_zones(self.session.world(), self.session.catalog());
         self.tools
             .revalidate_anchors(self.session.world(), self.session.catalog());
-        self.anchor_view = Some(AnchorView::of(self.session.world(), self.session.catalog()));
+        self.session
+            .set_hidden_layers(self.view.hidden_layers.clone());
+        self.anchor_view = Some(AnchorView::of(
+            self.session.world(),
+            self.session.catalog(),
+            &self.view.hidden_layers,
+        ));
         self.prepare_scene().map_err(view)
     }
 
@@ -1202,9 +1211,19 @@ impl Application {
         self.refuse_hidden(&action)?;
         let undo = matches!(action, Action::Undo);
         let depths = self.session.history().depths();
+        // What the hidden layers hold, to say when an Undo or Redo changed
+        // them; empty while none is hidden.
+        let history = matches!(action, Action::Undo | Action::Redo);
+        let hidden_before = history.then(|| self.hidden_content());
         let mut undrawable = None;
+        // The change must be drawable with every layer shown, whatever the
+        // window hides: hiding never lets an undrawable change be saved.
+        let shown = ViewSpec {
+            hidden_layers: std::collections::BTreeSet::new(),
+            ..self.view.clone()
+        };
         let result = self.funnel(|app| {
-            let view = &app.view;
+            let view = &shown;
             let refused = &mut undrawable;
             let root = app.session.history().document().source().try_clone();
             app.session
@@ -1239,6 +1258,8 @@ impl Application {
         // What the status line says reverses the last saved change.
         if self.session.history().depths() != depths {
             self.undone = undo;
+            self.layers.changed =
+                hidden_before.is_some_and(|before| before != self.hidden_content());
         }
         result
     }
@@ -2684,6 +2705,8 @@ impl Application {
         }
         self.zone_toggle_row(&mut rows);
         self.height_rows(&mut rows);
+        // With the other view toggles, in every mode.
+        self.layer_rows(&mut rows);
         self.sculpt_rows(&mut rows);
         if mode == ToolMode::Terrain {
             self.brush_rows(&mut rows);
@@ -2728,8 +2751,6 @@ impl Application {
         if mode == ToolMode::Anchor {
             self.anchor_rows(&mut rows, &mut fits, ready);
         }
-        // Last in every mode, so showing them moves no other row.
-        self.layer_rows(&mut rows);
         (rows, fits)
     }
 
@@ -3443,6 +3464,7 @@ impl Application {
             _ => std::borrow::Cow::Owned(AnchorView::of(
                 self.session.world(),
                 self.session.catalog(),
+                &self.view.hidden_layers,
             )),
         }
     }
@@ -5177,6 +5199,10 @@ impl Application {
         if !self.session.catalog().editable() {
             return VIEW_ONLY_STATUS.into();
         }
+        // Terrain mode on a hidden grid: a stroke or click would be refused.
+        if let Some(status) = self.terrain_hidden_status() {
+            return status;
+        }
         if let Some(status) = self.road_status() {
             return status;
         }
@@ -5231,15 +5257,30 @@ impl Application {
         }
         match self.session.status().phase {
             SessionPhase::Ready if self.session.status().applied == Some(true) => {
-                return saved_status(self.session.notes(), self.undone);
+                let status = saved_status(self.session.notes(), self.undone);
+                return if self.layers.changed {
+                    status + layers_view::HIDDEN_CHANGED
+                } else {
+                    status
+                };
             }
             SessionPhase::Ready if self.tools.erasing_objects() && self.area_erase_ready().is_some() => {
                 return self.area_erase_ready().unwrap_or_default();
             }
             SessionPhase::Ready if self.stamping() => {
                 let name = self.stamp_name().unwrap_or_default();
+                // A member on a hidden layer: the click would be refused.
+                if let Some(layer) = self.stamp_hidden() {
+                    return format!(
+                        "Layer {layer} is hidden: show it in the Layers list to stamp {name}."
+                    );
+                }
+                let left_out = match self.tools.copy_choice().map(tilewright_editor_ui::capture::CapturedCopy::hidden) {
+                    None | Some(0) => String::new(),
+                    Some(count) => format!(" {}", capture_view::hidden_left_out(count)),
+                };
                 return format!(
-                    "Ready. Click a tile to stamp {name} ({}); R turns, M mirrors{}.",
+                    "Ready. Click a tile to stamp {name} ({}); R turns, M mirrors{}.{left_out}",
                     objects_words(self.stamp_count()),
                     if self.tools.copy_choice().is_some() {
                         ", Esc drops it"
@@ -5353,7 +5394,7 @@ impl Application {
         }
         // While layers are hidden the details always say so.
         if !self.view.hidden_layers.is_empty() {
-            details.push(layers_view::hidden_line(&self.view.hidden_layers));
+            details.push(self.hidden_line());
         }
         // The status line may cut a refusal of the running sculpt stroke;
         // the details give it whole.
@@ -5461,7 +5502,7 @@ impl Application {
                 Ok(())
             }
             Control::LayerList => {
-                self.layers_listed = !self.layers_listed;
+                self.layers.listed = !self.layers.listed;
                 Ok(())
             }
             Control::LayerVisibility(name) => self.toggle_layer(&name),

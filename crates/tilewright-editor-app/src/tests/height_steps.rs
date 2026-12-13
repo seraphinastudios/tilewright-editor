@@ -29,7 +29,7 @@ fn the_advice_for_an_undrawable_smooth_is_to_zoom_out() {
 /// unchanged), with the range -512 to 512 and, around tile (2, 2), the
 /// reviewer's worst pattern for tall art half built: the "low" tiles at
 /// -512, the "high" ones still at 0.
-fn steep(root: &Path) {
+pub(super) fn steep(root: &Path) {
     edit_json(root, "preview.jsonc", |catalog| {
         catalog["editing"]["heights"] = json!({"min": -512, "max": 512});
     });
@@ -52,7 +52,7 @@ fn steep(root: &Path) {
     });
 }
 /// 1 where the pattern is high (rows are y = 1..3, columns x = 1..3).
-const STEEP_HIGH: [[u8; 3]; 3] = [[1, 1, 0], [1, 0, 0], [0, 0, 1]];
+pub(super) const STEEP_HIGH: [[u8; 3]; 3] = [[1, 1, 0], [1, 0, 0], [0, 0, 1]];
 
 #[test]
 fn a_change_that_cannot_be_drawn_at_this_zoom_is_refused_not_blocking() {
