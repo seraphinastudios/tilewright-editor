@@ -2828,6 +2828,61 @@ works in a view-only window too: copying prepares nothing. The scripted
 demonstration
 does not pan, so its frames do not change.
 
+### Layers
+
+Imported worlds often carry objects on render layers that only editors
+show, such as system markers, drawn over the art. The sidebar's Layers row
+shows and hides each render layer of the World profile in the view
+([ADR 0021](../decisions/0021-sprite-display.md), E3). Hiding is view
+state only: it lasts for the session, is never written to the World, its
+catalog or any file, and each window starts with every layer shown.
+
+- **Rows.** The Layers row is last in the sidebar in every mode, so no
+  other row moves: "Layers: all shown", or "Layers: 1 of 3 hidden". A
+  click lists one row per render layer below it, in the profile's order,
+  "floor: shown" or "floor: hidden", lit while the layer is shown, and a
+  second click folds them. A click on a layer's row hides or shows it.
+  There is no key: every free letter is taken. While the Place palette
+  filter narrows the palette the Layers row is left out, so the matches
+  stay in view; it is back once the filter is cleared. While a road is
+  drawn the rows still work and keep the road.
+- **What hiding does.** A hidden ground layer draws none of its terrain
+  cells, and a hidden render layer none of its placed objects; neither is
+  picked, so a click in Select mode reaches what is drawn below. Everything
+  else is drawn and ordered as with every layer shown, and showing the
+  layer again draws exactly the frame from before (tested). The cell grid
+  that Terrain, Place, Zone, Anchor and Sculpt mode aim at is not art and
+  stays, so tiles are still targeted with a ground layer hidden; the
+  result preview's ghosts of derived tiles on a hidden layer are left out.
+- **Status lines.** A click on a layer's row says "Layer item hidden: it
+  is not drawn or picked until shown again." or "Layer item shown." on the
+  status line; while any layer is hidden the details below it say "Hidden
+  layers, not drawn or picked: floor, item. The Layers row lists them to
+  show." A view that cannot be drawn with the layer shown keeps it hidden
+  and says why.
+- **Selection.** Hiding the layer of the selected object, or the ground
+  layer of the selected cell, clears the selection. Selecting a tile in
+  Zone, Anchor or Sculpt mode still works with its ground layer hidden.
+- **Editing a hidden layer is refused.** An edit that would write to a
+  hidden layer is refused before anything is prepared, and nothing is
+  saved: placing an object or a stamp (or a copied area) whose grant's
+  render layer is hidden, painting, filling, replacing, scattering or
+  drawing a road on a hidden ground layer, and an area erase that would
+  remove an object of a hidden layer. The details say "Layer item is
+  hidden: show it in the sidebar's Layers list to edit it. Nothing was
+  saved.", and in Place mode the status line says so before any click:
+  "Layer item is hidden: show it in the Layers list to place bush." The
+  layer is never shown by itself, so nothing appears that the person did
+  not ask for. Heights, zones, anchors, Undo and Redo write no render
+  layer and are not refused; an Undo or Redo may change a hidden layer.
+- **CLI and MCP.** `render --hide-layers NAME[,NAME...]`
+  ([docs/CLI.md](CLI.md#render)) and the MCP `render` tool's
+  `hidden_layers` ([docs/MCP.md](MCP.md#tools)) draw the same way; `lint`
+  is unaffected.
+- **Evidence.** The scripted demonstration hides no layer, so its World
+  pixels are unchanged; a frame whose sidebar has room below its other
+  rows shows the folded Layers row there.
+
 ## Placeholder art
 
 A prototype in the view that the catalog does not map no longer stops the

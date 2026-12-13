@@ -181,8 +181,18 @@ fn discover_and_tools_list_match_their_goldens() {
         for property in properties.keys() {
             assert!(
                 [
-                    "section", "limit", "cursor", "revision", "plane", "layer", "x", "y", "match",
-                    "region", "scale"
+                    "section",
+                    "limit",
+                    "cursor",
+                    "revision",
+                    "plane",
+                    "layer",
+                    "x",
+                    "y",
+                    "match",
+                    "region",
+                    "scale",
+                    "hidden_layers"
                 ]
                 .contains(&property.as_str()),
                 "{name}: {property}"
@@ -252,6 +262,23 @@ fn every_tool_on_the_fixtures_matches_its_golden() {
     let image = &rendered.result()["content"][1];
     assert_eq!(image["type"], "image");
     assert_eq!(image["mimeType"], "image/png");
+    // The same region with the placed objects' layer hidden: the report
+    // lists it, in the profile's order.
+    let hidden = check(
+        "prototype-neutral",
+        "render",
+        &json!({"region": [0, 0, 4, 3], "scale": 2, "hidden_layers": ["item", "edge"]}),
+        "neutral-render-hidden.json",
+    );
+    assert_eq!(
+        hidden.structured()["image"]["hidden_layers"],
+        json!(["edge", "item"])
+    );
+    assert!(
+        rendered.structured()["image"]
+            .get("hidden_layers")
+            .is_none()
+    );
     let absent = check("meadow", "render", &json!({}), "meadow-render.json");
     assert!(
         absent
@@ -596,6 +623,12 @@ fn tool_arguments_are_checked() {
         ("render", json!({"scale": 5})),
         ("render", json!({"section": "planes"})),
         ("render", json!({"out": "image.png"})),
+        ("render", json!({"hidden_layers": []})),
+        ("render", json!({"hidden_layers": "item"})),
+        ("render", json!({"hidden_layers": ["item", "item"]})),
+        ("render", json!({"hidden_layers": [""]})),
+        ("render", json!({"hidden_layers": [3]})),
+        ("render", json!({"hidden_layers": null})),
         ("refresh", json!({"revision": "a".repeat(64)})),
     ] {
         let called = call(&mut server, tool, &arguments);
@@ -616,6 +649,17 @@ fn tool_arguments_are_checked() {
         unknown
             .error_text()
             .starts_with("tile failed: target.unknown: ")
+    );
+    // A name that is not a render layer is the world's to refuse, by its
+    // place in the list, never by the name.
+    let unknown = call(
+        &mut server,
+        "render",
+        &json!({"hidden_layers": ["item", "sys"]}),
+    );
+    assert_eq!(
+        unknown.error_text(),
+        "render failed: target.unknown: A hidden layer must be a render layer of the world's profile. Name 2 of 2 is not one."
     );
     for (region, code) in [
         (json!([0, 0, 65, 64]), "output.budget"),
@@ -989,6 +1033,37 @@ fn the_input_schemas_accept_exactly_what_the_server_accepts_at_their_bounds() {
         );
     }
     cases.push(("overview", json!({"cursor": "tw1.x"}), false));
+    // `hidden_layers`: distinct strings, as many and as long as the schema
+    // says. Names that are not render layers are the world's refusal
+    // (`target.unknown`), not an argument error.
+    let most = usize::try_from(bound("render", "hidden_layers", "maxItems")).unwrap();
+    let least = usize::try_from(bound("render", "hidden_layers", "minItems")).unwrap();
+    let hidden = schema("render")["properties"]["hidden_layers"].clone();
+    assert_eq!(hidden["uniqueItems"], true);
+    let longest = usize::try_from(hidden["items"]["maxLength"].as_i64().unwrap()).unwrap();
+    let shortest = usize::try_from(hidden["items"]["minLength"].as_i64().unwrap()).unwrap();
+    let names =
+        |count: usize| -> Vec<String> { (0..count).map(|index| format!("l{index}")).collect() };
+    cases.push(("render", json!({"hidden_layers": names(most)}), true));
+    cases.push(("render", json!({"hidden_layers": names(most + 1)}), false));
+    cases.push(("render", json!({"hidden_layers": names(least)}), true));
+    cases.push(("render", json!({"hidden_layers": names(least - 1)}), false));
+    cases.push((
+        "render",
+        json!({"hidden_layers": ["é".repeat(longest)]}),
+        true,
+    ));
+    cases.push((
+        "render",
+        json!({"hidden_layers": ["é".repeat(longest + 1)]}),
+        false,
+    ));
+    cases.push((
+        "render",
+        json!({"hidden_layers": ["l".repeat(shortest - 1)]}),
+        false,
+    ));
+    cases.push(("render", json!({"hidden_layers": ["a", "a"]}), false));
     for (tool, arguments, accepted) in cases {
         let called = call(&mut server, tool, &arguments);
         assert_eq!(

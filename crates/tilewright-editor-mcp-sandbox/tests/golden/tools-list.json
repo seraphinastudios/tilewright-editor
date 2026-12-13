@@ -6699,6 +6699,18 @@
               "default": 1,
               "description": "Screen pixels per art pixel."
             },
+            "hidden_layers": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "minItems": 1,
+              "maxItems": 64,
+              "uniqueItems": true,
+              "description": "Render layers of the world's profile not to draw: their terrain and objects are left out of the image, which is framed to the region and what is still drawn; each must be a render layer, which the server checks. Every layer is drawn by default."
+            },
             "revision": {
               "type": "string",
               "pattern": "^[0-9a-f]{64}$",
@@ -6845,6 +6857,13 @@
                 },
                 "height": {
                   "type": "integer"
+                },
+                "hidden_layers": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "x-world-text": true
+                  }
                 },
                 "mark_rows": {
                   "type": "integer"

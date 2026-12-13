@@ -476,11 +476,12 @@ fn a_shrinking_filter_pulls_the_scroll_back_so_rows_stay_laid_out() {
                 );
             }
         }
-        // At the end of the unfiltered list the last row is laid out.
+        // At the end of the unfiltered list the last row is laid out: the
+        // Layers row, after the palette's last row.
         app.sidebar_scroll = usize::MAX;
         let rows = scrolled_rows(&mut app);
         let last = rows.last().unwrap();
-        assert_eq!(last.control, Some(Control::PlacePalette("stone".into())));
+        assert_eq!(last.control, Some(Control::LayerList));
         assert!(last.layout.y + last.layout.height + 2 <= height);
     }
 }

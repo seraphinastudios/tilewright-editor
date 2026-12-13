@@ -89,6 +89,8 @@ mod area_erase_view;
 mod capture_view;
 #[path = "favourites_view.rs"]
 mod favourites_view;
+#[path = "layers_view.rs"]
+mod layers_view;
 #[path = "road_style_view.rs"]
 mod road_style_view;
 #[path = "transition_view.rs"]
@@ -587,6 +589,9 @@ enum ViewNote {
     /// A pan stopped at the edge of a held view window; the status line
     /// says what holds it.
     Held(&'static str),
+    /// A Layers row showed or hid a render layer; the status line says
+    /// which.
+    Layer(String),
 }
 
 /// The status line after a rebuild ended a rendering block.
@@ -740,6 +745,9 @@ struct Application {
     /// The result preview of a terrain edit on the transitions' terrain
     /// layer: the derived tiles it changes, cached per plan.
     transitions: transition_view::TransitionCache,
+    /// Whether the sidebar's Layers row lists the render layers' rows
+    /// (session only; the hidden layers themselves are `view.hidden_layers`).
+    layers_listed: bool,
 }
 
 /// This command is intentionally a deployment seam, not arbitrary recovery-path
@@ -833,6 +841,7 @@ pub fn run(arguments: &[String]) -> Result<()> {
         roads: RoadMemory::default(),
         undone: false,
         transitions: transition_view::TransitionCache::default(),
+        layers_listed: false,
     };
     if let Some(root) = palettes_root {
         let personal = favourites_view::Personal::open(SourceRoot::new(&root))?;
@@ -1188,6 +1197,9 @@ impl Application {
     /// a change that cannot be drawn is refused before anything is saved.
     fn advised_action(&mut self, action: Action, advice: &str) -> Result<()> {
         self.refuse_while_paused()?;
+        // An edit that would write to a hidden layer is refused before
+        // anything is prepared (ADR 0021, E3).
+        self.refuse_hidden(&action)?;
         let undo = matches!(action, Action::Undo);
         let depths = self.session.history().depths();
         let mut undrawable = None;
@@ -2716,6 +2728,8 @@ impl Application {
         if mode == ToolMode::Anchor {
             self.anchor_rows(&mut rows, &mut fits, ready);
         }
+        // Last in every mode, so showing them moves no other row.
+        self.layer_rows(&mut rows);
         (rows, fits)
     }
 
@@ -5157,6 +5171,7 @@ impl Application {
                     .unwrap_or_else(|| (*status).into());
             }
             Some(ViewNote::Resumed) => return VIEW_RESUMED.into(),
+            Some(ViewNote::Layer(status)) => return status.clone(),
             None => {}
         }
         if !self.session.catalog().editable() {
@@ -5237,7 +5252,11 @@ impl Application {
                 return self.tools.placement_choice().map_or_else(
                     || "Choose a type to place in the sidebar.".into(),
                     |proto| {
-                        if self
+                        if let Some(layer) = self.placement_hidden(proto) {
+                            format!(
+                                "Layer {layer} is hidden: show it in the Layers list to place {proto}."
+                            )
+                        } else if self
                             .tools
                             .filtered_palette(self.session.catalog())
                             .contains(&proto)
@@ -5331,6 +5350,10 @@ impl Application {
         }
         if let Some(reason) = &self.notice {
             details.push(reason.clone());
+        }
+        // While layers are hidden the details always say so.
+        if !self.view.hidden_layers.is_empty() {
+            details.push(layers_view::hidden_line(&self.view.hidden_layers));
         }
         // The status line may cut a refusal of the running sculpt stroke;
         // the details give it whole.
@@ -5437,6 +5460,11 @@ impl Application {
                 self.tools.toggle_heights();
                 Ok(())
             }
+            Control::LayerList => {
+                self.layers_listed = !self.layers_listed;
+                Ok(())
+            }
+            Control::LayerVisibility(name) => self.toggle_layer(&name),
             Control::KeepWalkable => self.toggle_keep_walkable(),
             Control::CliffSide => {
                 if !self.cliff_chosen() {
@@ -8008,6 +8036,8 @@ fn road_allows(control: &Control) -> bool {
             | Control::MatchTerrain
             | Control::ZoneOverlay
             | Control::HeightOverlay
+            | Control::LayerList
+            | Control::LayerVisibility(_)
             | Control::BrushSize(_)
             | Control::BrushShape
             | Control::TerrainRule(_)

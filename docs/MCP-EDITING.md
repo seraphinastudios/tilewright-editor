@@ -147,7 +147,9 @@ these depths. The byte-for-byte comparison with the runner holds for
 requests within both readers' limits.
 
 The observe tools are the read-only server's: the same reports, paging,
-cursors, `revision` argument, `render` image and caps, and errors, which
+cursors, `revision` argument, `render` image, caps and `hidden_layers`
+argument (render layers left out of the image, view state only, never
+written to the sandbox world), and errors, which
 are the read-only server's one line `<tool> failed: <code>: <message>`
 without structured content ([docs/MCP.md](MCP.md#errors)). `refresh` is
 not offered: the snapshot follows the sandbox on its own (below). A sandbox

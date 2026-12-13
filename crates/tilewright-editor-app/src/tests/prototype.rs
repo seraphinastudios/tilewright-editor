@@ -106,6 +106,7 @@ fn application_with_source(prepare: impl FnOnce(&Path)) -> (tempfile::TempDir, A
         roads: tilewright_editor_ui::road::RoadMemory::default(),
         undone: false,
         transitions: super::transition_view::TransitionCache::default(),
+        layers_listed: false,
     };
     (temporary, app)
 }
@@ -2338,6 +2339,9 @@ mod area_erase;
 
 #[path = "transition_preview.rs"]
 mod transition_preview;
+
+#[path = "layers.rs"]
+mod layers;
 
 fn decoded_png(path: &Path) -> (u32, u32, Vec<u8>) {
     let mut reader = png::Decoder::new(std::io::Cursor::new(fs::read(path).unwrap()))
