@@ -376,6 +376,26 @@ pub fn erase_label(world: &World, grid: &str) -> String {
     format!("{grid} / {}", erase_words(world, grid))
 }
 
+/// The facing a newly chosen prototype starts with (ADR 0022): the
+/// grant's default for the facing field when the member offers it, else
+/// the member's first value; `None` without a `facing` member.
+fn initial_facing(catalog: &PreviewCatalog, proto: &str) -> Option<String> {
+    let member = catalog.facing(proto)?;
+    let default = catalog
+        .editing()
+        .objects
+        .get(proto)
+        .and_then(|grant| {
+            grant
+                .defaults
+                .iter()
+                .find(|(name, _)| *name == member.field)
+        })
+        .and_then(|(_, value)| serde_json::from_str::<String>(value).ok())
+        .filter(|value| member.offers(value));
+    Some(default.unwrap_or_else(|| member.next(None)))
+}
+
 /// The prototypes `editing.objects` lets the author place, sorted by
 /// prototype id. Only explicit grants appear.
 pub fn object_palette(catalog: &PreviewCatalog) -> Vec<&str> {
@@ -526,6 +546,11 @@ pub struct ToolState {
     /// How the chosen stamp is turned and mirrored (R and M); back to the
     /// catalog layout when another stamp is chosen.
     stamp_turn: crate::stamps::StampTurn,
+    /// The facing the next placement of the chosen prototype gets, while
+    /// that prototype has a catalog `facing` member (ADR 0022); R turns it.
+    /// Set when such a prototype is chosen: the grant's default for the
+    /// field when the member offers it, else the member's first value.
+    facing: Option<String>,
     /// A copy captured from the map, put down instead of the chosen
     /// prototype like a catalog stamp: the session clipboard. Choosing a
     /// prototype or a catalog stamp ends it, and a new copy replaces it.
@@ -1700,10 +1725,42 @@ impl ToolState {
                 "The catalog does not allow placing this prototype",
             ));
         }
+        if self.placement.as_deref() != Some(prototype) || self.facing.is_none() {
+            self.facing = initial_facing(catalog, prototype);
+        }
         self.placement = Some(prototype.into());
         self.stamp = None;
         self.copy = None;
         self.erase_objects = false;
+        Ok(())
+    }
+    /// The facing the next placement gets: while the chosen prototype has
+    /// a catalog `facing` member and no stamp or copy is chosen.
+    pub fn facing_choice(&self, catalog: &PreviewCatalog) -> Option<&str> {
+        let proto = self.placement.as_deref()?;
+        catalog.facing(proto)?;
+        if self.stamp_chosen() || self.erase_objects {
+            return None;
+        }
+        self.facing.as_deref()
+    }
+    /// R in Place mode with a prototype with a catalog `facing` member
+    /// chosen: the next placement's facing turns one step clockwise, to
+    /// the member's next value (`order`, or its values in byte order).
+    /// Local view state: it touches no World, so paused editing does not
+    /// block it.
+    pub fn turn_facing(&mut self, catalog: &PreviewCatalog) -> Result<(), ToolError> {
+        if self.mode != ToolMode::Place {
+            return Err(ToolError("Facings are only in Place mode"));
+        }
+        let member = self
+            .facing_choice(catalog)
+            .and(self.placement.as_deref())
+            .and_then(|proto| catalog.facing(proto))
+            .ok_or(ToolError(
+                "Choose a prototype with facings in the palette first",
+            ))?;
+        self.facing = Some(member.next(self.facing.as_deref()));
         Ok(())
     }
     /// Whether Place mode's Erase objects row is chosen.
@@ -2088,12 +2145,17 @@ impl ToolState {
         else {
             return Err(ToolError("Place requires a tile"));
         };
+        let facing = catalog
+            .facing(proto)
+            .and(self.facing.clone())
+            .or_else(|| initial_facing(catalog, proto));
         Ok(Action::Place {
             plane: plane.clone(),
             layer: *layer,
             x: *x,
             y: *y,
             proto: proto.clone(),
+            facing,
             expected,
         })
     }

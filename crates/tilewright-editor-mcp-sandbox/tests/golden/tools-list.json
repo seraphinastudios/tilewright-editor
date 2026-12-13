@@ -1263,6 +1263,16 @@
                       "maxLength": 4096,
                       "pattern": "^[^\\u0000]*$"
                     },
+                    "facing": {
+                      "allOf": [
+                        {
+                          "type": "string",
+                          "maxLength": 4096,
+                          "pattern": "^[^\\u0000]*$"
+                        }
+                      ],
+                      "description": "The new object's facing: a value the prototype's catalog facing member offers (the catalog tool's prototypes list each member), written to the member's field in the same insert in place of any default. Refused with input.invalid when the prototype has no facing member or the member does not offer the value. Omit it to write the grant's defaults only."
+                    },
                     "expected": {
                       "type": "string",
                       "pattern": "^[0-9a-f]{64}$",
@@ -1733,7 +1743,7 @@
                   "additionalProperties": false
                 }
               ],
-              "description": "One Action in the Action JSON form (docs/SANDBOX.md): kind and exactly that kind's members, every one present (but a height edit's walkable, a ramp's or road's check_walkable, a stroke's, fill's or road's by_terrain and a remove_objects's skip_layers, which may be left out), null for an absent option. Strings count UTF-8 bytes on the server: at most 4096 bytes."
+              "description": "One Action in the Action JSON form (docs/SANDBOX.md): kind and exactly that kind's members, every one present (but a height edit's walkable, a ramp's or road's check_walkable, a stroke's, fill's or road's by_terrain, a remove_objects's skip_layers and a place's facing, which may be left out), null for an absent option. Strings count UTF-8 bytes on the server: at most 4096 bytes."
             }
           },
           "required": [
@@ -6723,6 +6733,17 @@
               "uniqueItems": true,
               "description": "Render layers of the world's profile not to draw: their terrain and objects are left out of the image, which is framed to the region and what is still drawn; each must be a render layer, which the server checks. Every layer is drawn by default."
             },
+            "rotation": {
+              "type": "integer",
+              "enum": [
+                0,
+                90,
+                180,
+                270
+              ],
+              "default": 0,
+              "description": "Turn the view clockwise by this many degrees, isometric views only (the server refuses a turned top-down view with target.unknown): the plane turns about the vertical, so walls and tall objects are seen from another side, and objects with a catalog facing draw the art of their facing as seen from there. The region stays in plane tiles."
+            },
             "revision": {
               "type": "string",
               "pattern": "^[0-9a-f]{64}$",
@@ -6876,6 +6897,9 @@
                     "type": "string",
                     "x-world-text": true
                   }
+                },
+                "rotation": {
+                  "type": "integer"
                 },
                 "mark_rows": {
                   "type": "integer"

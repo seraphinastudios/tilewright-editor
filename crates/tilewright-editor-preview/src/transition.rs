@@ -421,7 +421,7 @@ impl PreparedPreview {
                 .ok_or_else(|| failure("ghost identity overflow"))?;
             objects.push(WorldObject::new(
                 SemanticId(id),
-                at,
+                inputs.turn.tile(at)?,
                 ground_rank(grid)?,
                 anchor,
                 texture,

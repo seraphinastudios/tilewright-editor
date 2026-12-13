@@ -321,6 +321,7 @@ fn edits(expected: [u8; 32]) -> Vec<Action> {
             x: 2,
             y: 2,
             proto: "marker".into(),
+            facing: None,
             expected,
         },
         Action::PlaceObjects {
@@ -465,6 +466,7 @@ fn the_apps_transactions_are_byte_identical_to_the_fixed_actor_text() {
             x: 2,
             y: 2,
             proto: "marker".into(),
+            facing: None,
             expected,
         },
         Box::new(|sealed| {
@@ -1043,6 +1045,7 @@ fn granted_refusals(expected: [u8; 32]) -> Vec<(Action, RefusalCode)> {
                 x: 100,
                 y: 0,
                 proto: "marker".into(),
+                facing: None,
                 expected,
             },
             RefusalCode::ScopeOutsideView,
@@ -1054,6 +1057,7 @@ fn granted_refusals(expected: [u8; 32]) -> Vec<(Action, RefusalCode)> {
                 x: 1,
                 y: 1,
                 proto: "grass".into(),
+                facing: None,
                 expected,
             },
             RefusalCode::GrantMissing,
@@ -1549,6 +1553,7 @@ fn notes_stay_through_selections_until_the_next_published_change() {
         x: 2,
         y: 2,
         proto: "stone".into(),
+        facing: None,
         expected: revision(&session),
     };
     session.dispatch(place, &mut records).unwrap();

@@ -287,6 +287,7 @@ fn every_edit_that_writes_a_hidden_layer_is_refused_and_others_are_not() {
                 x: 6,
                 y: 1,
                 proto: "bush".into(),
+                facing: None,
                 expected,
             },
             "item",
@@ -725,6 +726,7 @@ fn an_undo_that_changes_a_hidden_layer_says_so() {
         x: 6,
         y: 1,
         proto: "stone".into(),
+        facing: None,
         expected: super::fixtures::revision(&app.session),
     })
     .unwrap();

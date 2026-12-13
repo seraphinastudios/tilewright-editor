@@ -68,6 +68,7 @@ fn place(session: &Session) -> Action {
         x: 2,
         y: 2,
         proto: "marker".into(),
+        facing: None,
         expected: revision(session),
     }
 }

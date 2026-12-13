@@ -74,6 +74,7 @@ fn place_on(session: &Session, plane: &str, layer: i32, x: i64, y: i64, proto: &
         x,
         y,
         proto: proto.into(),
+        facing: None,
         expected: session.history().document().revision(),
     }
 }
@@ -162,6 +163,7 @@ fn placement_needs_a_grant_and_a_tile_of_the_active_view() {
                 x: 6,
                 y: 1,
                 proto: "marker".into(),
+                facing: None,
                 expected: [7; 32],
             },
             &mut records,
@@ -591,6 +593,7 @@ fn the_place_tool_builds_one_action_from_a_picked_tile_and_a_granted_choice() {
         x,
         y,
         proto,
+        facing: None,
         expected,
     } = tools.place_action(catalog, &cell, revision, false).unwrap()
     else {

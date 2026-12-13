@@ -106,6 +106,14 @@ fn skip_layers() -> String {
     )
 }
 
+/// The schema of a `place`'s optional `facing` (ADR 0022).
+fn facing() -> String {
+    format!(
+        r#"{{"allOf":[{}],"description":"The new object's facing: a value the prototype's catalog facing member offers (the catalog tool's prototypes list each member), written to the member's field in the same insert in place of any default. Refused with input.invalid when the prototype has no facing member or the member does not offer the value. Omit it to write the grant's defaults only."}}"#,
+        text()
+    )
+}
+
 /// A string of an action: at most [`limits::TEXT_BYTES`] bytes (the
 /// schema can only count characters) and no NUL.
 fn text() -> String {
@@ -283,8 +291,9 @@ fn member(kind: &str, name: &str) -> String {
 /// The schema of the `action` argument: one choice per kind, each with
 /// exactly its members, all required (`null` for an absent option) but a
 /// height edit's optional `walkable`, a ramp's or road's optional
-/// `check_walkable`, a stroke's, fill's or road's optional `by_terrain`
-/// and a `remove_objects`'s optional `skip_layers`. The
+/// `check_walkable`, a stroke's, fill's or road's optional `by_terrain`,
+/// a `remove_objects`'s optional `skip_layers` and a `place`'s optional
+/// `facing`. The
 /// choices are an `anyOf`, which more hosts take than `oneOf`; their `kind`
 /// consts already exclude each other. Fixed-length arrays are `items` with
 /// `minItems` and `maxItems`, which draft-07 and 2020-12 read alike.
@@ -326,6 +335,9 @@ pub fn action_schema() -> String {
         if *kind == "remove_objects" {
             let _ = write!(properties, r#","skip_layers":{}"#, skip_layers());
         }
+        if *kind == "place" {
+            let _ = write!(properties, r#","facing":{}"#, facing());
+        }
         let _ = write!(properties, r#","expected":{revision}"#);
         required.push_str(r#","expected""#);
         let _ = write!(
@@ -334,7 +346,7 @@ pub fn action_schema() -> String {
         );
     }
     format!(
-        r#"{{"type":"object","properties":{{"kind":{{"enum":[{kinds}]}}}},"required":["kind","expected"],"anyOf":[{choices}],"description":"One Action in the Action JSON form (docs/SANDBOX.md): kind and exactly that kind's members, every one present (but a height edit's walkable, a ramp's or road's check_walkable, a stroke's, fill's or road's by_terrain and a remove_objects's skip_layers, which may be left out), null for an absent option. Strings count UTF-8 bytes on the server: at most {} bytes."}}"#,
+        r#"{{"type":"object","properties":{{"kind":{{"enum":[{kinds}]}}}},"required":["kind","expected"],"anyOf":[{choices}],"description":"One Action in the Action JSON form (docs/SANDBOX.md): kind and exactly that kind's members, every one present (but a height edit's walkable, a ramp's or road's check_walkable, a stroke's, fill's or road's by_terrain, a remove_objects's skip_layers and a place's facing, which may be left out), null for an absent option. Strings count UTF-8 bytes on the server: at most {} bytes."}}"#,
         limits::TEXT_BYTES
     )
 }

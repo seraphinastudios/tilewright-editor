@@ -51,15 +51,17 @@ mod placeholder;
 mod prepare;
 mod reach;
 mod transition;
+mod turn;
 pub use bend::{BendLimit, LARGEST_ZOOM, bend_limit};
 pub use catalog::{
-    AnchorGrant, EditArea, EditingCapabilities, FORMAT_1, FORMAT_2, HeightGrant, MAXIMUM_FOOTPRINT,
-    MAXIMUM_HEIGHT, MAXIMUM_PALETTE_ENTRIES, MAXIMUM_PALETTE_NAME_BYTES, MAXIMUM_PALETTE_WEIGHT,
-    MAXIMUM_PALETTES, MAXIMUM_ROAD_BANK_WIDTH, MAXIMUM_ROAD_CARVE_DEPTH, MAXIMUM_ROAD_RADIUS,
-    MAXIMUM_ROAD_STYLE_NAME_BYTES, MAXIMUM_ROAD_STYLES, MAXIMUM_SCALE, MAXIMUM_STAMP_MEMBER_OFFSET,
-    MAXIMUM_STAMP_MEMBERS, MAXIMUM_STAMP_NAME_BYTES, MAXIMUM_STAMPS, ObjectGrant, Palette,
-    Placement, PreviewCatalog, ROAD_WALL_MASKS, RoadBank, RoadHeights, RoadPaint, RoadStyle,
-    RoadWalls, Stamp, StampMember, ZoneGrant, catalog_parse_limits, placed_tile,
+    AnchorGrant, EditArea, EditingCapabilities, FORMAT_1, FORMAT_2, Facing, HeightGrant,
+    MAXIMUM_FACINGS, MAXIMUM_FOOTPRINT, MAXIMUM_HEIGHT, MAXIMUM_PALETTE_ENTRIES,
+    MAXIMUM_PALETTE_NAME_BYTES, MAXIMUM_PALETTE_WEIGHT, MAXIMUM_PALETTES, MAXIMUM_ROAD_BANK_WIDTH,
+    MAXIMUM_ROAD_CARVE_DEPTH, MAXIMUM_ROAD_RADIUS, MAXIMUM_ROAD_STYLE_NAME_BYTES,
+    MAXIMUM_ROAD_STYLES, MAXIMUM_SCALE, MAXIMUM_STAMP_MEMBER_OFFSET, MAXIMUM_STAMP_MEMBERS,
+    MAXIMUM_STAMP_NAME_BYTES, MAXIMUM_STAMPS, ObjectGrant, Palette, Placement, PreviewCatalog,
+    ROAD_WALL_MASKS, RoadBank, RoadHeights, RoadPaint, RoadStyle, RoadWalls, Stamp, StampMember,
+    ZoneGrant, catalog_parse_limits, placed_tile,
 };
 pub use loader::ReadyResources;
 pub use placeholder::{MAXIMUM_LISTED_UNMAPPED, placeholder_resources};
@@ -71,6 +73,7 @@ use tilewright_scene::SemanticId;
 pub use transition::{
     DerivedChange, StaleOverride, TerrainEdit, TransitionPreview, WhatIf, transition_preview,
 };
+pub use turn::{Turn, turned_pan};
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum SelectionKey {
@@ -103,6 +106,13 @@ pub struct ViewSpec {
     /// default, draws every layer. Each name must be a render layer of
     /// the profile, or preparing the view is refused.
     pub hidden_layers: std::collections::BTreeSet<String>,
+    /// Quarter turns clockwise the view is turned (ADR 0022), 0 to 3:
+    /// view state only, never written to the World. Isometric views only;
+    /// a top-down view with a nonzero turn is refused. Everything else in
+    /// the view, `bounds` and the camera's centre included, stays in plane
+    /// tile coordinates; the preview turns the plane before the renderer
+    /// projects it. 0, the default, is the view as before.
+    pub rotation: u8,
 }
 
 #[derive(Clone, Copy, Debug)]

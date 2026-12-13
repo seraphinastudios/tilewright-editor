@@ -4377,6 +4377,17 @@
               "uniqueItems": true,
               "description": "Render layers of the world's profile not to draw: their terrain and objects are left out of the image, which is framed to the region and what is still drawn; each must be a render layer, which the server checks. Every layer is drawn by default."
             },
+            "rotation": {
+              "type": "integer",
+              "enum": [
+                0,
+                90,
+                180,
+                270
+              ],
+              "default": 0,
+              "description": "Turn the view clockwise by this many degrees, isometric views only (the server refuses a turned top-down view with target.unknown): the plane turns about the vertical, so walls and tall objects are seen from another side, and objects with a catalog facing draw the art of their facing as seen from there. The region stays in plane tiles."
+            },
             "revision": {
               "type": "string",
               "pattern": "^[0-9a-f]{64}$",
@@ -4530,6 +4541,9 @@
                     "type": "string",
                     "x-world-text": true
                   }
+                },
+                "rotation": {
+                  "type": "integer"
                 },
                 "mark_rows": {
                   "type": "integer"

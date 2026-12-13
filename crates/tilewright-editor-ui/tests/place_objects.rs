@@ -507,6 +507,7 @@ fn occupied_tiles_warn_and_never_refuse() {
         x: 1,
         y: 4,
         proto: "stone".into(),
+        facing: None,
         expected: session.history().document().revision(),
     };
     let lines = notes(&mut session, action);

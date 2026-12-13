@@ -56,12 +56,15 @@ pub fn report_paged(observed: &Observed, filter: Option<&str>, pager: &dyn Pager
             .filter(|(_, values)| values.contains(proto))
             .map(|(grid, _)| grid.as_str());
         let placement = catalog.placement(proto).unwrap_or_default();
-        placed(
-            Map::new()
-                .text("proto", proto)
-                .text("resource", resource)
-                .with("anchor", Node::Text(anchor.into())),
-            placement,
+        faced(
+            placed(
+                Map::new()
+                    .text("proto", proto)
+                    .text("resource", resource)
+                    .with("anchor", Node::Text(anchor.into())),
+                placement,
+            ),
+            catalog.facing(proto),
         )
         .with("placeable", grant.is_some())
         .optional_text("layer", grant.map(|grant| grant.layer.as_str()))
@@ -151,6 +154,37 @@ fn placed(entry: Map, placement: tilewright_editor_preview::Placement) -> Map {
         ),
         None => entry,
     }
+}
+
+/// A prototype's `facing` member (ADR 0022), only when its catalog entry
+/// sets it, so every report of another catalog is unchanged: the field,
+/// each mapped value with its resource in byte order, and the clockwise
+/// order when the entry gives one. A member holds at most
+/// [`tilewright_editor_preview::MAXIMUM_FACINGS`] values, so the lists
+/// stay bounded.
+fn faced(entry: Map, facing: Option<&tilewright_editor_preview::Facing>) -> Map {
+    let Some(facing) = facing else {
+        return entry;
+    };
+    let resources = facing
+        .resources
+        .iter()
+        .map(|(value, resource)| {
+            Map::new()
+                .text("value", value)
+                .text("resource", resource)
+                .into()
+        })
+        .collect();
+    let member = Map::new()
+        .text("field", &facing.field)
+        .with("resources", Node::List(resources));
+    let member = if facing.order.is_empty() {
+        member
+    } else {
+        member.ids("order", facing.order.iter().map(String::as_str))
+    };
+    entry.with("facing", Node::Map(member))
 }
 
 /// A catalog number as written: whole numbers as integers (`12`, not

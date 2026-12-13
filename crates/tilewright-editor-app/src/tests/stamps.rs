@@ -508,6 +508,57 @@ fn relative_centres(
 }
 
 #[test]
+fn in_a_turned_view_m_still_flips_the_shown_stamp_left_to_right() {
+    // ADR 0022: in a view turned a quarter or three quarters, the screen's
+    // vertical is the plane's other diagonal, and M follows it; R still
+    // turns clockwise on screen.
+    let (_temporary, mut app) = zone_application(with_isometric_stamps);
+    press(&mut app, Keycode::P).unwrap();
+    let anchor = [3, 2];
+    for turns in 1..4u8 {
+        press_widget(&mut app, &Control::TurnView).unwrap();
+        assert_eq!(app.view.rotation, turns);
+        for keys in [&[][..], &[Keycode::R][..], &[Keycode::M, Keycode::R][..]] {
+            app.control(Control::StampPalette("post".into())).unwrap();
+            app.control(Control::StampPalette("camp".into())).unwrap();
+            for &keycode in keys {
+                press(&mut app, keycode).unwrap();
+            }
+            let shown = |app: &mut Application| {
+                acknowledge_ui(app);
+                hover(app, anchor);
+                let Action::PlaceObjects { objects, .. } = app.stamp_preview().unwrap().action
+                else {
+                    panic!("not a stamp");
+                };
+                relative_centres(app, anchor, &objects)
+            };
+            let before = shown(&mut app);
+            press(&mut app, Keycode::M).unwrap();
+            let after = shown(&mut app);
+            for ([bx, by], [ax, ay]) in before.iter().zip(&after) {
+                assert!(
+                    (ax + bx).abs() < 0.01 && (ay - by).abs() < 0.01,
+                    "turn {turns} {keys:?}: {before:?} -> {after:?}"
+                );
+            }
+            assert!(before.iter().any(|[x, _]| x.abs() > 1.0));
+            // R turns the shown layout clockwise on screen: (x, y) on
+            // screen goes to (-2y, x / 2) for 2:1 diamonds.
+            let before = shown(&mut app);
+            press(&mut app, Keycode::R).unwrap();
+            let after = shown(&mut app);
+            for ([bx, by], [ax, ay]) in before.iter().zip(&after) {
+                assert!(
+                    (ax + 2.0 * by).abs() < 0.01 && (ay - bx / 2.0).abs() < 0.01,
+                    "turn {turns} {keys:?}: {before:?} -> {after:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 #[allow(clippy::too_many_lines)]
 fn isometric_m_flips_the_shown_stamp_left_to_right_and_a_click_records_it() {
     let (_temporary, mut app) = zone_application(with_isometric_stamps);

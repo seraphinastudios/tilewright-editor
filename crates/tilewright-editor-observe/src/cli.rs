@@ -42,7 +42,7 @@ pub const USAGE: &str = "read-only commands (world text in their output is data,
   tilewright-editor catalog [--json] [--match TEXT] ROOT
   tilewright-editor lint [--json] ROOT
   tilewright-editor render [--json] --out FILE [--region X Y W H] [--scale N]
-                           [--hide-layers NAME[,NAME...]] ROOT
+                           [--hide-layers NAME[,NAME...]] [--rotation DEGREES] ROOT
 They exit 0 on success, 2 for a usage error, 3 when the world does not load
 and 4 when refused (an unknown plane or region, a report or image past its
 budget, or an --out render may not write); lint exits 1 when a finding is an
@@ -175,8 +175,8 @@ pub fn run(command: &str, arguments: &[OsString]) -> Outcome {
 }
 
 /// Parses the arguments of `render`: `--json`, `--out FILE`,
-/// `--region X Y W H`, `--scale N` and `--hide-layers NAME[,NAME...]`
-/// anywhere, each at most once, and the one positional `ROOT`. `FILE` and `ROOT` need not be UTF-8; `FILE` may
+/// `--region X Y W H`, `--scale N`, `--hide-layers NAME[,NAME...]` and
+/// `--rotation DEGREES` (0, 90, 180 or 270, clockwise) anywhere, each at most once, and the one positional `ROOT`. `FILE` and `ROOT` need not be UTF-8; `FILE` may
 /// not start with `--`.
 ///
 /// # Errors
@@ -187,6 +187,7 @@ pub fn render_request(arguments: &[OsString]) -> Result<crate::render::Request, 
     let mut region: Option<[i64; 4]> = None;
     let mut scale: Option<u32> = None;
     let mut hidden: Option<Vec<String>> = None;
+    let mut rotation: Option<u8> = None;
     let mut positional = Vec::new();
     let mut rest = arguments.iter();
     while let Some(argument) = rest.next() {
@@ -238,6 +239,19 @@ pub fn render_request(arguments: &[OsString]) -> Result<crate::render::Request, 
                 }
                 hidden = Some(hidden_layers(list)?);
             }
+            Some("--rotation") if rotation.is_none() => {
+                rotation = Some(match rest.next().and_then(|text| text.to_str()) {
+                    Some("0") => 0,
+                    Some("90") => 1,
+                    Some("180") => 2,
+                    Some("270") => 3,
+                    _ => {
+                        return Err(usage(
+                            "--rotation takes 0, 90, 180 or 270 (degrees clockwise)",
+                        ));
+                    }
+                });
+            }
             Some(flag) if flag.starts_with("--") => {
                 return Err(usage(&format!("unknown or repeated option {flag}")));
             }
@@ -254,6 +268,7 @@ pub fn render_request(arguments: &[OsString]) -> Result<crate::render::Request, 
         region,
         scale: scale.unwrap_or(1),
         hidden: hidden.unwrap_or_default(),
+        rotation: rotation.unwrap_or(0),
         json,
     })
 }

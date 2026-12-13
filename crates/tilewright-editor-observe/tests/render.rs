@@ -481,6 +481,7 @@ fn render_arguments_are_checked() {
             region: Some([-3, 4, 5, 6]),
             scale: 8,
             hidden: Vec::new(),
+            rotation: 0,
             json: true,
         }
     );
@@ -925,4 +926,118 @@ fn a_hidden_layer_must_be_a_render_layer_of_the_profile() {
             "{list}"
         );
     }
+}
+
+/// The desktop's default view of `root` turned `rotation` quarter turns
+/// (ADR 0022), as the CPU reference renderer draws it.
+fn desktop_frame_turned(root: &Path, rotation: u8) -> ReferenceFrame {
+    let document = tilewright_editor_document::WorldDocument::open(root).unwrap();
+    let (catalog, resources) = loader::load(
+        document.source(),
+        document.world(),
+        PreviewLimits::default(),
+    )
+    .unwrap();
+    let mut view = catalog.default_view(document.world(), 1280, 800, 1);
+    view.rotation = rotation;
+    tilewright_editor_preview::prepare(
+        document.world(),
+        &catalog,
+        &resources,
+        &view,
+        PreviewLimits::default(),
+    )
+    .unwrap()
+    .reference_frame()
+    .unwrap()
+}
+
+#[test]
+fn rotation_turns_an_isometric_view_and_the_report_says_so() {
+    let (_directory, root) = neutral_copy();
+    set_projection(
+        &root,
+        json!({"kind": "isometric", "tile_width": 64, "tile_height": 32}),
+    );
+    let still = draw(&root, &[]).unwrap();
+    let zero = draw(&root, &["--rotation", "0"]).unwrap();
+    // A turn of 0 is the render as before, report and all.
+    assert_eq!(zero.frame, still.frame);
+    let plain = report(still);
+    assert!(plain["image"].get("rotation").is_none());
+    assert_eq!(report(zero), plain);
+    for (degrees, rotation) in [("90", 1), ("180", 2), ("270", 3)] {
+        let rendered = draw(&root, &["--rotation", degrees]).unwrap();
+        let frame = rendered.frame.clone();
+        assert_ne!(frame.rgba8, plain_frame(&root), "{degrees}");
+        // The middle of the desktop's view turned the same way.
+        assert_eq!(
+            frame.rgba8,
+            crop(
+                &desktop_frame_turned(&root, rotation),
+                (1280 - frame.width) / 2,
+                (800 - frame.height) / 2,
+                frame.width,
+                frame.height
+            ),
+            "{degrees}"
+        );
+        let value = report(rendered);
+        assert_eq!(
+            value["image"]["rotation"],
+            json!(u32::from(rotation) * 90),
+            "{degrees}"
+        );
+    }
+}
+
+fn plain_frame(root: &Path) -> Vec<u8> {
+    draw(root, &[]).unwrap().frame.rgba8
+}
+
+#[test]
+fn rotation_reads_degrees_and_turns_only_an_isometric_view() {
+    for bad in ["45", "-90", "360", "1", "ninety", ""] {
+        let outcome = request(&["--out", "x.png", "--rotation", bad, "root"]).unwrap_err();
+        assert_eq!(outcome.code, cli::EXIT_USAGE, "{bad}");
+        assert!(
+            outcome
+                .stderr
+                .contains("--rotation takes 0, 90, 180 or 270"),
+            "{bad}: {}",
+            outcome.stderr
+        );
+    }
+    let outcome = request(&["--out", "x.png", "--rotation"]).unwrap_err();
+    assert_eq!(outcome.code, cli::EXIT_USAGE);
+    let twice = request(&[
+        "--out",
+        "x.png",
+        "--rotation",
+        "90",
+        "--rotation",
+        "90",
+        "root",
+    ])
+    .unwrap_err();
+    assert!(
+        twice
+            .stderr
+            .contains("unknown or repeated option --rotation")
+    );
+    assert_eq!(
+        request(&["--rotation", "270", "--out", "x.png", "root"])
+            .unwrap()
+            .rotation,
+        3
+    );
+    // The sample is top-down: it cannot turn.
+    let root = fixture_world("prototype-neutral");
+    let value = refusal(&root, &["--rotation", "90"]);
+    assert_eq!(value["code"], "target.unknown");
+    assert_eq!(
+        value["message"],
+        "Only an isometric view can be turned, by 0, 90, 180 or 270 degrees."
+    );
+    assert!(draw(&root, &["--rotation", "0"]).is_ok());
 }

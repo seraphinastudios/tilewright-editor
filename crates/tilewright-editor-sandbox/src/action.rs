@@ -375,9 +375,19 @@ pub fn encode_action(action: &Action) -> Result<Value, ActionError> {
             x,
             y,
             proto,
+            facing,
             expected,
-        } => json!({"kind": "place", "plane": text(plane)?, "layer": layer, "x": integer(*x)?,
-            "y": integer(*y)?, "proto": text(proto)?, "expected": hex(expected)}),
+        } => {
+            let mut value = json!({"kind": "place", "plane": text(plane)?, "layer": layer,
+                "x": integer(*x)?, "y": integer(*y)?, "proto": text(proto)?,
+                "expected": hex(expected)});
+            // Only with a facing (ADR 0022), so other placements are as
+            // before.
+            if let Some(facing) = facing {
+                value["facing"] = Value::from(text(facing)?);
+            }
+            value
+        }
         Action::PlaceObjects {
             plane,
             layer,
@@ -531,6 +541,7 @@ pub fn decode_action(value: &jsonc::Value) -> Result<Action, ActionError> {
         "paint_stroke" | "fill_terrain" => &["by_terrain"],
         "draw_road" => &["check_walkable", "by_terrain"],
         "remove_objects" => &["skip_layers"],
+        "place" => &["facing"],
         _ => &[],
     };
     let present: Vec<&str> = optional_members
@@ -541,7 +552,10 @@ pub fn decode_action(value: &jsonc::Value) -> Result<Action, ActionError> {
     let mut common = vec!["kind", "expected"];
     common.extend(&present);
     let fields = Fields::of(value, members, &common)?;
-    for name in present.iter().filter(|name| **name != "skip_layers") {
+    for name in present
+        .iter()
+        .filter(|name| !matches!(**name, "skip_layers" | "facing"))
+    {
         if !matches!(fields.get(name), jsonc::Value::Bool { value: true, .. }) {
             return Err(invalid(format!(
                 "action member {name} is written only as true: leave it out for false"
@@ -733,6 +747,11 @@ pub fn decode_action(value: &jsonc::Value) -> Result<Action, ActionError> {
             x: fields.integer("x")?,
             y: fields.integer("y")?,
             proto: fields.text("proto")?,
+            facing: if present.contains(&"facing") {
+                Some(fields.text("facing")?)
+            } else {
+                None
+            },
             expected,
         },
         "place_objects" => Action::PlaceObjects {

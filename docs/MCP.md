@@ -109,7 +109,7 @@ A tool that is called correctly but cannot answer returns a result with
 | `revision.changed` | The `revision` argument is not the snapshot's World revision; the line ends with the current revision, or says the world does not load |
 | `cursor.invalid` | A cursor not issued for this tool, these arguments and this section, or past the end of the list |
 | `cursor.stale` | A cursor issued for another snapshot of the world |
-| `target.unknown` | `tile`: the world has no plane with that id. `render`: the region is not inside the catalog's view, or `hidden_layers` names a layer that is not a render layer of the profile (by its place in the list, never by the name) |
+| `target.unknown` | `tile`: the world has no plane with that id. `render`: the region is not inside the catalog's view, `hidden_layers` names a layer that is not a render layer of the profile (by its place in the list, never by the name), or `rotation` turns a top-down view |
 | `output.budget` | The result would exceed its budget (see [Limits](#limits)); for `render`, a region past 4,096 tiles, an image past its pixel bounds or a PNG past its byte bound, each with its own message |
 | `catalog.absent`, `catalog.invalid`, `preview.unprepared`, `render.failed` | `render` only, as for the CLI: no view to draw, or the reference renderer failed; `render.failed` also when the drawn image could not be encoded as a PNG |
 
@@ -132,7 +132,7 @@ the text to a model passes the data. No tool takes a path.
 | `tile` | `plane`, `layer`, `x`, `y` (all required), `section`, `limit`, `cursor`, `revision` | `tilewright.editor-tile/1`, as `tile --json ROOT PLANE LAYER X Y` prints it |
 | `catalog` | `match`, `section`, `limit`, `cursor`, `revision` | `tilewright.editor-catalog/1`, as `catalog --json [--match TEXT]` prints it |
 | `lint` | `section`, `limit`, `cursor`, `revision` | `tilewright.editor-lint/1`, as `lint --json` prints it |
-| `render` | `region`, `scale`, `hidden_layers`, `revision` | `tilewright.editor-render/1`, as `render --json` prints it, and the PNG as image content |
+| `render` | `region`, `scale`, `hidden_layers`, `rotation`, `revision` | `tilewright.editor-render/1`, as `render --json` prints it, and the PNG as image content |
 | `refresh` | none | Reloads the world: its `revision`, `valid`, the diagnostic count, the `previous_revision`, and whether the snapshot `changed` |
 
 The reports are built by the same functions as the CLI's, from the same
@@ -184,6 +184,10 @@ their meaning, and these tools report the numbers without judging edges).
   World profile, whose terrain and placed objects are left out; the
   report's `image.hidden_layers` lists them in the profile's order, and is
   there only when the argument is. Left out, every layer is drawn.
+  `rotation` is `render --rotation` ([docs/CLI.md](CLI.md#render),
+  [ADR 0022](../decisions/0022-facings.md)): 0, 90, 180 or 270 degrees
+  clockwise, isometric views only; the report's `image.rotation` gives it
+  when it is not 0. Left out, the view is not turned.
 
 Every report names `revision`, the World revision (the lowercase hex
 SHA-256 of the files World's load read) it was computed at. Every tool

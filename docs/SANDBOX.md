@@ -507,7 +507,7 @@ hold no NUL.
 | `paint_zones` | `plane`, `layer`, `cells` (as for `paint_stroke`), `zone` (string or `null`) |
 | `remove` | `uid` |
 | `remove_objects` | `plane`, `layer`, `cells` (as for `paint_stroke`), `protos` (`null`, or 1 to 64 strings, distinct and in increasing order); optional `skip_layers` (1 to 64 render layers, distinct and in increasing order, written only when some are skipped) |
-| `place` | `plane`, `layer`, `x`, `y`, `proto` |
+| `place` | `plane`, `layer`, `x`, `y`, `proto`; optional `facing` (a string, written only when given: a value the prototype's catalog `facing` member offers, [ADR 0022](../decisions/0022-facings.md)) |
 | `place_objects` | `plane`, `layer`, `x`, `y` (the anchor tile), `objects`: 1 to 64 objects, each exactly `{"proto", "offset": [dx, dy]}` with `dx` and `dy` integers from -4,095 to 4,095 |
 | `rename_zone` | `plane`, `zone`, `name` (string or `null`) |
 | `set_zone_parent` | `plane`, `zone`, `parent` (string or `null`) |
