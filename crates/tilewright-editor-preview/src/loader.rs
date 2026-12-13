@@ -491,8 +491,10 @@ pub fn prepare_view(
 /// Loads the art of `protos` for palette thumbnails, as much as fits beside
 /// the current view's art, and marks it used now: call it once per frame
 /// for every thumbnail the frame shows. It only ever unloads other
-/// thumbnails, never a view's art. Never refused; a broken change on disk
-/// is left for the next revalidation.
+/// thumbnails, never a view's art, and a row that cannot fit even so is
+/// skipped without unloading anything. Never refused: art that fails its
+/// checks when read is broken art straight away; only a change to art
+/// still loaded waits for [`revalidate`].
 /// [`ReadyResources::prototype_texture`] then gives the art loaded.
 pub fn ensure_prototypes<'a>(
     root: &SourceRoot,

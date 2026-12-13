@@ -613,3 +613,17 @@ fn long_ids_that_differ_at_the_end_stay_whole_in_the_pinned_row_at_minimum_width
         );
     }
 }
+
+#[test]
+fn the_thumbnail_window_starts_where_the_rows_clamp_the_scroll() {
+    use crate::prototype::thumbnail_window;
+    // A 280-pixel panel fits at most 11 rows of 26 plus their gaps: 11
+    // rows are loaded.
+    assert_eq!(thumbnail_window(0, 100, 280), (0, 11));
+    assert_eq!(thumbnail_window(40, 100, 280), (40, 11));
+    // A scroll past the end, as a filter that shrank the list leaves it,
+    // loads the last rows, which the rows' own clamp shows.
+    assert_eq!(thumbnail_window(500, 100, 280), (89, 11));
+    assert_eq!(thumbnail_window(7, 5, 280), (0, 11));
+    assert_eq!(thumbnail_window(3, 0, 280), (0, 11));
+}

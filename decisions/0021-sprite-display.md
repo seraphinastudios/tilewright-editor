@@ -164,13 +164,15 @@ demand under the budget; she chose the second.
   only the art it draws, so the loaded art and what views and frames hold
   stay near the budget: at most the budget, plus a view's art that a
   newer view unloaded while the older one is still on screen, plus the
-  thumbnails of one frame, plus the art of the current terrain edit's
-  ghosts (each plan replaces the last plan's).
+  thumbnails of one frame, plus the art of the latest terrain edit plan's
+  ghosts on the view on screen (each `ghost_quads` call first lets the
+  previous plan's go, and a refused plan holds none).
 - **Revalidation** before every edit, pick and publication rereads the
-  catalog text, the art loaded now, which holds the current view's (each
-  must still match its entry: if not, "preview resource changed: ...;
-  reopen required", as before this pull request), and the broken art
-  (each must read as it did), not the whole library.
+  catalog text, the art loaded now (normally including the current
+  view's; each must still match its entry), and the broken art (each must
+  read as it did), not the whole library. If either changed on disk, the
+  edit, pick or publication is refused with "preview resource changed:
+  ...; reopen required", as before this pull request.
 - **The trade-off of loading on demand** (review fix, 2026-12-13): art
   that changes on disk after it was unloaded is not checked until it is
   read again, and then, failing its checks, it is broken art like any

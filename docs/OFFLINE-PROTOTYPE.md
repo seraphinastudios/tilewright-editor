@@ -2868,7 +2868,9 @@ differs from the catalog's)." The reasons are fixed words: it is missing,
 it is a link, it cannot be read, it is over its byte limit (the size its
 entry gives), it is not a valid ATX1 image, its size differs from the
 catalog's, its SHA-256 differs from the catalog's. A broken file is not
-read again; reopen the world to see a fixed one. Art that changes on disk
+read again; fixing it is a change on disk, so the next check before an
+edit refuses the edit with "reopen required": reopen the world to see the
+fixed art. Art that changes on disk
 after it was unloaded is not checked until it is shown again, and then
 shows as broken art: the trade-off of loading art on demand. A palette
 row whose art is broken shows no thumbnail.
@@ -2900,8 +2902,10 @@ path, license, digest and size. Its art is read later, as it is needed
 - A view whose art alone passes the budget is refused, with a message that
   gives both sizes in KiB.
 - The check before every edit, pick and publication rereads the art
-  loaded now, the current view's included, and the broken art, not the
-  whole library: loaded art that changed on disk means reopen.
+  loaded now (normally including the current view's) and the broken art,
+  not the whole library. If loaded art changed on disk, or a broken file
+  changed (fixed or not), the edit is refused with "preview resource
+  changed: ...; reopen required".
 
 On the machine ADR 0021 names, a
 10,000-sprite library (381 MB of art) opens in about 55 ms, loads its

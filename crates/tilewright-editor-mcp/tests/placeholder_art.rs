@@ -122,4 +122,24 @@ fn lint_checks_art_no_view_draws_and_refresh_sees_it_change() {
         common::call(&mut server, "refresh", &json!({})).structured()["changed"],
         false
     );
+    // Missing, then a link in its place: nothing is read either way, so
+    // only the reason tells them apart, and it changes the snapshot.
+    #[cfg(unix)]
+    {
+        let path = root.join("preview-assets/grass_edge_9.atx1");
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(
+            common::call(&mut server, "refresh", &json!({})).structured()["changed"],
+            true
+        );
+        std::os::unix::fs::symlink("grass_edge_8.atx1", &path).unwrap();
+        assert_eq!(
+            common::call(&mut server, "refresh", &json!({})).structured()["changed"],
+            true
+        );
+        let report = common::call(&mut server, "lint", &json!({}))
+            .structured()
+            .clone();
+        assert!(report.to_string().contains("it is a link"), "{report}");
+    }
 }

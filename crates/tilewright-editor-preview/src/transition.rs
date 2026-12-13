@@ -371,7 +371,8 @@ impl PreparedPreview {
     /// covers it. A ghost before every World quad draws first. Nothing is
     /// projected or ordered here.
     ///
-    /// The ghosts' art is held by this preview's resources from then on.
+    /// The ghosts' art is held by this preview's resources until the next
+    /// call, which first lets it go.
     ///
     /// Refused when a prototype has no loaded art, a grid is not a ground
     /// layer, or the ghosts cannot be compiled within the scene limits; the
@@ -384,6 +385,13 @@ impl PreparedPreview {
         ghosts: &[(&str, [i64; 2], &str)],
         tint: [f32; 4],
     ) -> Result<Vec<Quad>, PreviewError> {
+        // Only the current plan's ghosts hold art: an earlier plan's, or a
+        // plan refused below, holds none.
+        self.art
+            .pins
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
         if ghosts.is_empty() {
             return Ok(Vec::new());
         }

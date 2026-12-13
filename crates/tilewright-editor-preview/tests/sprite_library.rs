@@ -639,3 +639,111 @@ fn a_changed_unloaded_thumbnail_is_broken_and_later_rows_still_load() {
     assert!(!resources.prototype_has_art(&catalog, "lib_00002"));
     assert!(resources.prototype_texture(&catalog, "lib_00019").is_some());
 }
+
+#[test]
+fn a_row_too_big_for_the_room_left_unloads_nothing() {
+    // The view reserves 16 KiB (lib_00002, 64 x 64) and the sample's
+    // grass, 4 KiB; two 64 x 32 ground rows take 8 KiB each. lib_00007,
+    // 128 x 256 (128 KiB), cannot fit the 64 KiB budget beside the view's
+    // art even with every row unloaded.
+    let limits = budgeted(64 << 10);
+    let (_directory, root, _) = generated(2_000, 1024, 1);
+    let (document, catalog, resources) = opened(&root, limits);
+    let view = view_of(&document, &catalog, [32, 0, 1, 1]);
+    shown(&document, &catalog, &resources, &view, limits).unwrap();
+    loader::ensure_prototypes(
+        document.source(),
+        &catalog,
+        &resources,
+        ["lib_00008", "lib_00009"],
+        limits,
+    );
+    let before = resources.loaded();
+    loader::ensure_prototypes(
+        document.source(),
+        &catalog,
+        &resources,
+        ["lib_00007"],
+        limits,
+    );
+    assert_eq!(resources.loaded(), before);
+    assert!(resources.prototype_texture(&catalog, "lib_00007").is_none());
+    for proto in ["lib_00008", "lib_00009", "lib_00002"] {
+        assert!(
+            resources.prototype_texture(&catalog, proto).is_some(),
+            "{proto}"
+        );
+    }
+    // A row that fits once rows are unloaded still unloads them: lib_00006,
+    // 64 KiB and 12 bytes, never fits; lib_00003 (16 KiB) does.
+    loader::ensure_prototypes(
+        document.source(),
+        &catalog,
+        &resources,
+        ["lib_00003"],
+        limits,
+    );
+    assert!(resources.prototype_texture(&catalog, "lib_00003").is_some());
+}
+
+#[test]
+fn ghosts_hold_only_the_latest_plans_art() {
+    let limits = budgeted(40 << 10);
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("world");
+    copy_tree(&fixture_world("prototype-neutral"), &root);
+    let (document, catalog, resources) = opened(&root, limits);
+    let view = catalog.default_view(document.world(), 1280, 800, 1);
+    let prepared = shown(&document, &catalog, &resources, &view, limits).unwrap();
+    let ghost = |proto: &str| {
+        loader::ensure_prototypes(document.source(), &catalog, &resources, [proto], limits);
+        let (texture, _) = resources.prototype_texture(&catalog, proto).unwrap();
+        prepared
+            .ghost_quads(
+                document.world(),
+                &catalog,
+                &resources,
+                &[("edge", [1, 1], proto)],
+                [1.0; 4],
+            )
+            .unwrap();
+        texture
+    };
+    // Two edge tiles the view does not draw, one plan after the other.
+    let first = ghost("grass_edge_9");
+    let second = ghost("grass_edge_10");
+    // Rows unload both from the cache; only the latest plan's is held.
+    let others: Vec<String> = (1..=8).map(|n| format!("grass_edge_{n}")).collect();
+    loader::ensure_prototypes(
+        document.source(),
+        &catalog,
+        &resources,
+        others.iter().map(String::as_str),
+        limits,
+    );
+    assert!(
+        resources
+            .prototype_texture(&catalog, "grass_edge_9")
+            .is_none()
+    );
+    assert!(
+        resources
+            .prototype_texture(&catalog, "grass_edge_10")
+            .is_none()
+    );
+    assert!(prepared.resources.load(request(first)).is_err());
+    assert!(prepared.resources.load(request(second)).is_ok());
+    // A refused plan holds nothing either.
+    assert!(
+        prepared
+            .ghost_quads(
+                document.world(),
+                &catalog,
+                &resources,
+                &[("not_a_grid", [1, 1], "grass_edge_9")],
+                [1.0; 4],
+            )
+            .is_err()
+    );
+    assert!(prepared.resources.load(request(second)).is_err());
+}

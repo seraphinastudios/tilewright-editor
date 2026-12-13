@@ -95,6 +95,15 @@ mod road_style_view;
 mod transition_view;
 type UiRows = Vec<(String, Option<Control>, bool, bool)>;
 
+/// The rows `[from, from + shown)` whose thumbnails a frame loads, of
+/// `rows` rows scrolled to `scroll` in a panel `height` high: as many as
+/// fit at the smallest row height, from the scroll as the rows will clamp
+/// it, never past the last rows that fill the panel, which these include.
+fn thumbnail_window(scroll: usize, rows: usize, height: u32) -> (usize, usize) {
+    let shown = usize::try_from(height / (TEXT_ROW_HEIGHT + ROW_GAP) + 1).unwrap_or(usize::MAX);
+    (scroll.min(rows.saturating_sub(shown)), shown)
+}
+
 /// The prototype a palette row shows, if it shows one.
 fn row_prototype(control: Option<&Control>) -> Option<&str> {
     match control {
@@ -4622,10 +4631,7 @@ impl Application {
     /// from the scroll position on, no more than fit at the smallest row
     /// height. Palette thumbnails load as they are shown (ADR 0021).
     fn load_frame_art(&self, rows: &UiRows, height: u32) {
-        let shown = usize::try_from(height / (TEXT_ROW_HEIGHT + ROW_GAP) + 1).unwrap_or(usize::MAX);
-        // The scroll as the rows will clamp it: never past the last rows
-        // that fill the panel, which these include.
-        let from = self.sidebar_scroll.min(rows.len().saturating_sub(shown));
+        let (from, shown) = thumbnail_window(self.sidebar_scroll, rows.len(), height);
         let protos = self.tools.placement_choice().into_iter().chain(
             rows.iter()
                 .skip(from)
