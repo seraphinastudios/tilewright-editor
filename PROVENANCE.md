@@ -117,20 +117,17 @@ record is needed.
 ## Shared UI field
 
 The shared text field (which edits every text draft) uses `tilewright-ui` and
-`tilewright-ui-render` **0.2.0** from crates.io (MIT, Seraphina Studios),
+`tilewright-ui-render` **0.3.0** from crates.io (MIT, Seraphina Studios),
 archive SHA-256
-`4b06b1ad8e10a140b2b7008ae147769eb498c3d57877d55ecb12d868922bf001` and
-`5776edd91f5cb8aa928c0e9449fecc3758cd30f810206d7e074b02a9ccbd4824`, which
+`293ce9a468235576a4d6627a56fc7fcb5b6ce2b8795c28ce99c2527b78af8b43` and
+`48a08f3c430611158a7d27c30294b356c42970fae4d0bbdb5f88e88375b4a9ea`, which
 match the crates.io index and the `SHA256SUMS` of the
-[v0.11.0 release](https://github.com/seraphinastudios/tilewright-ui/releases/tag/v0.11.0),
-source revision `355b18d3cca529d1d257514c6f4db0d1c6dea425`: v0.11.0 is the
-release whose archives crates.io serves. The later v0.12.0 release also lists
-`*-0.2.0.crate` assets, but their hashes differ and they are not the published
-bytes. They are
+[v0.15.0 release](https://github.com/seraphinastudios/tilewright-ui/releases/tag/v0.15.0),
+source revision `fe214e930310fbb9e06c862b79158fde668ab3c5`. They are
 dependencies, not reused source: no file of them is copied into this
 repository. Their text editing was itself adapted from this repository's
 `text_input.rs` `TextInput` (the editor's own text field, since removed; their
-own `PROVENANCE.md` records it). They pin renderer 0.8.0, the editor's own, so
+own `PROVENANCE.md` records it). They pin renderer 0.9.0, the editor's own, so
 the lock holds one renderer.
 
 The editor's own text field, its drawing and its caret stepping have been
@@ -146,14 +143,14 @@ repository.
 ## Shared renderer UI font
 
 The package policy and production Cargo graph pin `tilewright-render-ui`
-**0.8.0** from crates.io, archive SHA-256
-`4d5f27163de010290486d1508df63a8289567be02d2d06aa2544995a2d434a53`.
-All eight renderer 0.8.0 registry archives match the immutable renderer
-[v1.39.0 release](https://github.com/seraphinastudios/tilewright-renderer/releases/tag/v1.39.0),
-source revision `9119c24ac209ba8d8f8cdb9ca1c23fdf41016055`, release manifest
-SHA-256 `418504d03d0b7d50a4c5df1f72e36697b3e4b1ad9753a9b213d1f466a534b763`.
+**0.9.0** from crates.io, archive SHA-256
+`dc3e33ec427bf9205abec51da61fb90fe1488e3fb920b21dc0e7c47fc07a2ca5`.
+All eight renderer 0.9.0 registry archives match the immutable renderer
+[v1.45.0 release](https://github.com/seraphinastudios/tilewright-renderer/releases/tag/v1.45.0),
+source revision `18194b0800e068edd099f8736db7cc32383c5f59`, release manifest
+SHA-256 `93f95e93c838bb7a4929a0f36793b80331d127d62fbd195031506b1e3a00ce0c`.
 Its bundled font, atlas, metrics and Unicode font-pack metadata are
-byte-identical to 0.7.3, so the font notice policy hashes are unchanged.
+byte-identical to 0.8.0, so the font notice policy hashes are unchanged.
 This attribution and dependency migration do not claim text-coverage acceptance.
 
 The shared renderer implementation is MIT. Its bundled Roboto Mono source,
@@ -191,7 +188,7 @@ producer assets and attribution. The original neutral-sample asset allowlist
 is independent of these dependency assets and remains exact.
 
 The cargo-deny OFL exception uses the exact package specification
-`tilewright-render-ui@0.8.0`, following the pinned
+`tilewright-render-ui@0.9.0`, following the pinned
 [cargo-deny 0.20.2 license exception](https://github.com/EmbarkStudios/cargo-deny/blob/0.20.2/docs/src/checks/licenses/cfg.md#the-exceptions-field-optional)
 and [exact PackageSpecs syntax](https://github.com/EmbarkStudios/cargo-deny/blob/0.20.2/docs/src/checks/cfg.md#exact).
 No global OFL allowance is added.
@@ -202,7 +199,7 @@ The editor packages the unchanged source fonts and original per-family OFL
 notices in `font-pack/`, separately from the shared renderer's public crate.
 The crate supplies only the exact `assets/unicode-font-pack.json` metadata.
 Production preparation/staging obtains this metadata from the immutable
-checksum-verified `tilewright-render-ui` 0.8.0 registry archive; local candidate
+checksum-verified `tilewright-render-ui` 0.9.0 registry archive; local candidate
 metadata is an explicit separate mode and never establishes registry proof.
 
 The 17 faces are Noto Sans, Arabic, Hebrew, Devanagari, Bengali, Gujarati,

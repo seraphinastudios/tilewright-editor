@@ -642,3 +642,37 @@ fn render_layers_before_the_ground_layers_are_accepted_in_the_profile_order() {
         }
     }
 }
+
+#[test]
+fn isometric_standing_art_is_not_cut_by_flat_ground_in_front_of_it() {
+    // Renderer 0.9.0 draws flat isometric ground first (ADR 0021). Art
+    // 64 px wide on (1, 1) overlaps the diamonds of (2, 1) and (1, 2),
+    // whose ground comes on a later diagonal; under 0.8.0 that ground
+    // painted over the art's lower corners.
+    let fixture = Fixture::new(true, vec![proto("wall", (64, 32), RED, "standing")]).object(
+        "wall_1",
+        "wall",
+        [1, 1],
+        "item",
+        0,
+    );
+    let p = prepared(&fixture);
+    let [left, top, right, bottom] = rect(&p, "wall_1");
+    let pixels = frame(&p);
+    // Every pixel of the art's rectangle is the art's.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    for y in (top as u32)..(bottom as u32) {
+        for x in (left as u32)..(right as u32) {
+            let at = (y as usize * 320 + x as usize) * 4;
+            assert_eq!(&pixels[at..at + 4], &RED, "({x}, {y})");
+        }
+    }
+    assert_eq!(
+        painted(&pixels, RED).unwrap(),
+        rect(&p, "wall_1").map(|v| {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let v = v as u32;
+            v
+        })
+    );
+}

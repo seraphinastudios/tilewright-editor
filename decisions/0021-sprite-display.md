@@ -247,10 +247,10 @@ which is what a desktop session or sandbox start of such a world costs.
 
 ## E2: pivot, scale and footprint
 
-Status: accepted, 2026-12-13 (pull request E2 of 2). Built on renderer
-0.8.0 while tilewright-ui 0.3.0, which moves the shared UI crates to
-renderer 0.9.0, is released; the pin follows in the same pull request
-(below).
+Status: accepted, 2026-12-13 (pull request E2 of 2). Built first on
+renderer 0.8.0, then moved to 0.9.0 in the same pull request once
+tilewright-ui 0.3.0, which moves the shared UI crates to renderer 0.9.0,
+was released (below).
 
 - **The members.** A catalog prototype entry may set `pivot`, `scale` and
   `footprint`, optional members in both formats: every format member is
@@ -342,14 +342,28 @@ renderer 0.9.0, is released; the pin follows in the same pull request
 
 ## Isometric order (renderer 0.9.0)
 
-To be filled when this pull request pins renderer 0.9.0 (and
-tilewright-ui 0.3.0). The renderer draws flat or lower ground in a first
-pass, so standing art wider or taller than its tile is never cut by ground
-it stands on or in front of; ground raised above the base of art in front
-of it still hides what is behind it. Picking and semantic masks follow the
+The editor pins renderer 0.9.0 (every `tilewright-render-*` crate and
+`tilewright-scene` at `=0.9.0`) and tilewright-ui 0.3.0 (`tilewright-ui`
+and `tilewright-ui-render` at `=0.3.0`), which pins the same renderer, in
+the E2 pull request. The shared text field hands the editor's renderer
+text system and scene to `tilewright-ui-render`, so both had to move
+together. The renderer draws flat or lower ground in a first pass, so
+standing art wider or taller than its tile is never cut by ground it
+stands on or in front of; ground raised above the base of art in front of
+it still hides what is behind it. Picking and semantic masks follow the
 drawn order. The editor gains it by pinning the release, with no catalog
 change. 0.9.0 keeps the ground rules above (no offset, scale or `z` on
-ground; isometric ground one tile).
+ground; isometric ground one tile) and the flat isometric ground anchor,
+and its UI font assets are byte-identical to 0.8.0's.
+
+No committed frame or golden changed with the pin: every golden (the
+`render` PNG digests and the CLI and MCP reports) is of the top-down
+neutral sample or meadow worlds, and the order change is isometric only.
+The isometric desktop tests still pass unchanged. A new preview test
+(`isometric_standing_art_is_not_cut_by_flat_ground_in_front_of_it`) pins
+the change: 64 × 32 standing art on a 32 × 16 tile keeps every pixel of
+its rectangle on 0.9.0, while on 0.8.0 the ground of the next diagonal
+painted over its lower corners.
 
 ## Not decided here
 
