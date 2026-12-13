@@ -409,7 +409,9 @@ lets a person hide any render layer of the World profile in the view.
   "item: shown" or "item: hidden", which hides or shows it. No key: every
   free letter is taken. A first version put the row last in the sidebar,
   where the Place palette filter's pull-back scrolled it into the matches'
-  place; with the toggles it is always where they are. A toggle draws the
+  place; with the toggles it is always where they are. It is always laid
+  out, so in a small window a filtered palette can leave one match below
+  the fold, one scroll away. A toggle draws the
   view again as a resize does, so an open draft or portal step stays. A
   click says what it did on the status line, and while any layer is hidden
   the details name them in the profile's order. Hiding the layer of the
@@ -422,9 +424,12 @@ lets a person hide any render layer of the World profile in the view.
   status line says so before any click or stroke in Place and Terrain
   mode. Showing the layer by itself would change the view without being
   asked. An area erase and a copy leave the objects of hidden layers out
-  and count them: the engine's removal plan takes the window's hidden
-  layers (`Session::set_hidden_layers`, view state the sandbox never sets),
-  so the erase's preview and its release always agree. Every change is
+  and count them. The erase names them in the action itself, the optional
+  `skip_layers` of `remove_objects` (ADR 0018, Determinism), which the
+  desktop fills from the hidden layers for its preview and its release
+  alike; view state is never an engine input, so a recorded step removes
+  the same objects wherever it is dispatched again (delta review fix,
+  2026-12-13). Every change is
   checked drawable with every layer shown, so hiding layers never lets an
   undrawable change be saved (review fix, 2026-12-13). Undo and Redo are
   never refused and may change a hidden layer; the status line then says

@@ -263,7 +263,11 @@ order: the action removes every granted top-level object on its `cells`
 that the filter holds, objects with and without a uid alike, with its
 inventory, as one change and one undo step (tile by tile in the order of
 `cells`, each tile from the top of its stack down), leaves the objects the
-catalog does not grant (a warning counts them), and refuses more than
+catalog does not grant (a warning counts them) and, with the optional
+`skip_layers` (1 to 64 render layers of the profile, distinct and in
+increasing byte order, as the desktop records the layers it hides), the
+objects of those layers (a warning counts them; an unknown layer is
+target.unknown), and refuses more than
 1,024 objects whole with input.budget, naming the count; its first warning
 sums the removal up: the objects by prototype, the inventory deleted with
 them, the uids freed and any portal or anchor that targets a cleared tile

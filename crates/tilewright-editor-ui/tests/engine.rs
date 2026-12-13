@@ -312,6 +312,7 @@ fn edits(expected: [u8; 32]) -> Vec<Action> {
             layer: 0,
             cells: vec![[0, 3], [3, 2]],
             protos: None,
+            skip_layers: None,
             expected,
         },
         Action::Place {
@@ -666,6 +667,7 @@ fn refusals_carry_codes_by_meaning() {
                 layer: 0,
                 cells: vec![[5, 5], [6, 5]],
                 protos: None,
+                skip_layers: None,
                 expected,
             },
             RefusalCode::ChangeNone,

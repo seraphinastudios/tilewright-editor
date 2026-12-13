@@ -68,8 +68,12 @@ needs a new kind.
   a chunk only when the change leaves it wholly empty, and Undo recreates
   it with its exact text.
 - **Determinism.** The plan is a pure function of the cells, the filter,
-  the catalog's grants and active view, and the committed World. No uid is
-  drawn and nothing is random.
+  the skipped layers, the catalog's grants and active view, and the
+  committed World. No uid is drawn and nothing is random. The optional
+  `skip_layers` (ADR 0021, E3) is part of the action, never view state:
+  the desktop names there the render layers it hides, so a recorded
+  removal removes the same objects wherever it is dispatched again
+  (amended 2026-12-13).
 
 ## Refusals, in order
 

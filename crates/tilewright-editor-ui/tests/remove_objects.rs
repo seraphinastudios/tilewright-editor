@@ -128,6 +128,7 @@ fn action(session: &Session, cells: &[[i64; 2]], protos: Option<&[&str]>) -> Act
         layer: 0,
         cells: cells.to_vec(),
         protos: protos.map(|protos| protos.iter().map(|&p| p.to_owned()).collect()),
+        skip_layers: None,
         expected: revision(session),
     }
 }
@@ -139,7 +140,13 @@ fn plan(
     let protos: Option<Vec<String>> =
         protos.map(|protos| protos.iter().map(|&p| p.to_owned()).collect());
     session
-        .remove_objects_changes("main", 0, cells, protos.as_deref(), revision(session))
+        .remove_objects_changes(
+            "main",
+            0,
+            cells,
+            (protos.as_deref(), None),
+            revision(session),
+        )
         .map_err(|error| error.code())
 }
 /// The sealed transaction and notes a dry run of `action` prepares.
@@ -291,6 +298,7 @@ fn the_filter_keeps_the_prototypes_it_does_not_name() {
             layer: 0,
             cells: cells.to_vec(),
             protos: Some(many),
+            skip_layers: None,
             expected: revision(&session),
         },
         |_| (),
@@ -506,6 +514,7 @@ fn refusals_come_in_the_stroke_view_grant_cap_change_order() {
         layer: 0,
         cells: vec![[3, 2]],
         protos: None,
+        skip_layers: None,
         expected: [0; 32],
     };
     assert_eq!(refusal(&mut session, stale).0, RefusalCode::RevisionStale);
@@ -516,6 +525,7 @@ fn refusals_come_in_the_stroke_view_grant_cap_change_order() {
             layer,
             cells: vec![[3, 2]],
             protos: None,
+            skip_layers: None,
             expected: revision(&session),
         };
         assert_eq!(

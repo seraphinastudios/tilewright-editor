@@ -170,17 +170,23 @@ fn each_layers_row_shows_or_hides_its_layer_for_the_session_and_writes_nothing()
 
     // A ground layer hides its terrain cells; hidden layers are named in
     // the profile's order, whatever order they were hidden in.
-    toggle(&mut app, "item");
-    toggle(&mut app, "edge");
+    toggle(&mut app, "floor");
+    assert!(app.prepared.picks.values().all(|key| match key {
+        SelectionKey::Cell { grid, .. } => grid == "edge",
+        SelectionKey::Object { .. } => true,
+    }));
+    // Hidden as edge then floor (in name order, too, edge before floor),
+    // listed in the profile's order, floor before edge.
+    toggle(&mut app, "floor");
     toggle(&mut app, "edge");
     toggle(&mut app, "floor");
-    assert!(app.prepared.picks.values().all(|key| matches!(
-        key,
-        SelectionKey::Cell { grid, .. } if grid == "edge"
-    )));
+    toggle(&mut app, "item");
+    assert!(app.prepared.picks.is_empty());
     assert_eq!(
         app.details_lines(1000),
-        ["Hidden layers, not drawn or picked: floor, item. The Layers row lists them to show."]
+        [
+            "Hidden layers, not drawn or picked: floor, edge, item. The Layers row lists them to show."
+        ]
     );
     // Nothing was ever saved or written.
     assert_eq!(app.session.history().depths(), (0, 0));
@@ -398,14 +404,20 @@ fn with_sys(root: &Path) {
 fn an_area_erase_leaves_the_objects_of_hidden_layers_and_says_so() {
     let (_temporary, mut app) = delete_application(with_sys);
     toggle(&mut app, "sys");
-    assert_eq!(app.session.hidden_layers(), &app.view.hidden_layers);
+    assert_eq!(app.skip_layers(), Some(vec!["sys".to_owned()]));
     let expected = super::fixtures::revision(&app.session);
     // The preview and the release share one plan: stone_1 goes; marker_1
     // (granted, on the hidden layer) and lamp_1 (not granted, which
     // counts first) stay.
     let plan = app
         .session
-        .remove_objects_changes("main", 0, &[[3, 2]], None, expected)
+        .remove_objects_changes(
+            "main",
+            0,
+            &[[3, 2]],
+            (None, Some(&["sys".to_owned()])),
+            expected,
+        )
         .unwrap();
     assert_eq!(plan.removals.len(), 1);
     assert_eq!(plan.removals[0].uid.as_deref(), Some("stone_1"));
@@ -435,7 +447,7 @@ fn an_area_erase_leaves_the_objects_of_hidden_layers_and_says_so() {
     assert!(world.object("lamp_1").is_some());
     assert!(
         app.session.notes().iter().any(|note| note
-            == "1 object on hidden layers stays: they are not drawn, so they are not removed."),
+            == "1 object on a hidden layer stays: it is not drawn, so it is not removed."),
         "{:?}",
         app.session.notes()
     );
@@ -446,11 +458,13 @@ fn an_area_erase_leaves_the_objects_of_hidden_layers_and_says_so() {
             layer: 0,
             cells: vec![[3, 2]],
             protos: Some(vec!["marker".into()]),
+            skip_layers: None,
             expected: super::fixtures::revision(&app.session),
         })
         .unwrap_err();
+    // The desktop filled in its hidden layers.
     assert!(
-        refused.ends_with("; 1 object on hidden layers stays"),
+        refused.ends_with("; 1 object on a hidden layer stays"),
         "{refused}"
     );
     assert_eq!(app.session.history().depths(), (1, 0));
@@ -653,7 +667,6 @@ fn a_layer_that_cannot_be_drawn_when_shown_stays_hidden() {
         "{refused}"
     );
     assert!(app.view.hidden_layers.contains("floor"));
-    assert_eq!(app.session.hidden_layers(), &app.view.hidden_layers);
     assert!(app.blocked.is_none());
     assert_eq!(app.prepared.reference_frame().unwrap(), frame);
 }
@@ -734,4 +747,86 @@ fn an_undo_that_changes_a_hidden_layer_says_so() {
         .unwrap();
     app.action(Action::Undo).unwrap();
     assert!(!app.status_label().ends_with(HIDDEN_CHANGED));
+}
+
+#[test]
+fn a_recorded_erase_names_its_skipped_layers_and_replays_the_same_anywhere() {
+    let (_temporary, mut app) = delete_application(with_sys);
+    toggle(&mut app, "sys");
+    app.control(Control::Place).unwrap();
+    app.control(Control::EraseObjects).unwrap();
+    app.tools
+        .set_brush(tilewright_editor_ui::brush::Brush::default());
+    super::acknowledge_ui(&mut app);
+    super::sculpt_mode::drag(&mut app, [3, 2], &[]);
+    super::sculpt_mode::release(&mut app, [3, 2]).unwrap();
+    let recorded = app
+        .session
+        .applied_steps()
+        .last()
+        .and_then(|step| step.origin)
+        .map(|origin| origin.action().clone())
+        .unwrap();
+    let Action::RemoveObjects {
+        ref skip_layers, ..
+    } = recorded
+    else {
+        panic!("not a removal: {recorded:?}");
+    };
+    assert_eq!(skip_layers.as_deref(), Some(&["sys".to_owned()][..]));
+    let sealed = super::fixtures::saved(&app.session).to_owned();
+    // A fresh session that hides nothing, given the recorded action,
+    // removes exactly the same objects.
+    let (_fresh, mut fresh) = delete_application(with_sys);
+    assert!(fresh.view.hidden_layers.is_empty());
+    fresh.action(recorded).unwrap();
+    assert_eq!(super::fixtures::saved(&fresh.session), sealed);
+    assert!(fresh.session.world().object("marker_1").is_some());
+    assert!(fresh.session.world().object("stone_1").is_none());
+}
+
+#[test]
+fn an_erase_plan_cached_before_a_toggle_is_not_reused_after_it() {
+    let (_temporary, mut app) = delete_application(with_sys);
+    app.control(Control::Place).unwrap();
+    app.control(Control::EraseObjects).unwrap();
+    app.tools
+        .set_brush(tilewright_editor_ui::brush::Brush::default());
+    let drag = |app: &mut Application| {
+        super::acknowledge_ui(app);
+        super::sculpt_mode::drag(app, [3, 2], &[]);
+        app.area_erase_frame().unwrap()
+    };
+    // Shown: marker_1 and stone_1 go, the ungranted lamp stays.
+    let shown = drag(&mut app);
+    assert_eq!(shown["removes"], 2);
+    assert!(shown.get("hidden").is_none());
+    route(&mut app, &key(Keycode::Escape)).unwrap();
+    assert!(app.tools.area_erase().is_none());
+    // Hidden: the same cells, a new plan.
+    app.control(Control::LayerVisibility("sys".into())).unwrap();
+    let hidden = drag(&mut app);
+    assert_eq!(hidden["removes"], 1);
+    assert_eq!(hidden["hidden"], 1);
+}
+
+#[test]
+fn an_undo_in_terrain_mode_on_a_hidden_grid_says_it_changed_it() {
+    let (_temporary, mut app) = super::transition_preview::terrain_application(|_| {}, "sand");
+    super::acknowledge_ui(&mut app);
+    super::sculpt_mode::drag(&mut app, [1, 1], &[[2, 1]]);
+    super::sculpt_mode::release(&mut app, [2, 1]).unwrap();
+    assert_eq!(app.session.history().depths(), (1, 0));
+    app.control(Control::LayerVisibility("floor".into()))
+        .unwrap();
+    app.action(Action::Undo).unwrap();
+    assert!(
+        app.status_label().ends_with(HIDDEN_CHANGED),
+        "{}",
+        app.status_label()
+    );
+    // A toggle forgets it: the note was about the layers as they were.
+    app.control(Control::LayerVisibility("edge".into()))
+        .unwrap();
+    assert!(!app.layers.changed);
 }

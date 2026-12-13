@@ -242,6 +242,7 @@ fn one_drag_records_its_cells_as_one_change_and_undo_is_one_step() {
             layer: 0,
             cells: vec![[0, 3], [1, 3], [1, 4]],
             protos: None,
+            skip_layers: None,
             expected: match accepted(&app) {
                 Action::RemoveObjects { expected, .. } => expected,
                 _ => unreachable!(),
@@ -343,7 +344,7 @@ fn the_preview_is_the_dispatch_stacks_included() {
                 "main",
                 0,
                 &cells,
-                None,
+                (None, None),
                 app.session.history().document().revision()
             )
             .unwrap(),

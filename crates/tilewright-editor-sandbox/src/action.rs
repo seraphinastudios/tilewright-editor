@@ -97,6 +97,8 @@ pub mod limits {
         tilewright_editor_ui::remove_objects::MAXIMUM_REMOVED_OBJECTS;
     /// Most prototypes in a `remove_objects` filter: the engine's own bound.
     pub const FILTER_PROTOS: usize = tilewright_editor_ui::remove_objects::MAXIMUM_FILTER_PROTOS;
+    /// The engine's most render layers a `remove_objects` skips.
+    pub const SKIP_LAYERS: usize = tilewright_editor_ui::remove_objects::MAXIMUM_SKIP_LAYERS;
     /// Most points of a `draw_road`: the engine's own bound.
     pub const ROAD_POINTS: usize = tilewright_editor_ui::draw_road::MAXIMUM_ROAD_POINTS;
     /// Most tiles of a `draw_road`'s line over all its segments, each
@@ -354,10 +356,19 @@ pub fn encode_action(action: &Action) -> Result<Value, ActionError> {
             layer,
             cells,
             protos,
+            skip_layers,
             expected,
-        } => json!({"kind": "remove_objects", "plane": text(plane)?, "layer": layer,
-            "cells": encode_cells(cells)?, "protos": encode_filter(protos.as_deref())?,
-            "expected": hex(expected)}),
+        } => {
+            let mut value = json!({"kind": "remove_objects", "plane": text(plane)?, "layer": layer,
+                "cells": encode_cells(cells)?, "protos": encode_filter(protos.as_deref())?,
+                "expected": hex(expected)});
+            // Only when some layers are skipped, so other actions are as
+            // before.
+            if let Some(layers) = skip_layers {
+                value["skip_layers"] = encode_skip_layers(layers)?;
+            }
+            value
+        }
         Action::Place {
             plane,
             layer,
@@ -518,6 +529,7 @@ pub fn decode_action(value: &jsonc::Value) -> Result<Action, ActionError> {
         "ramp_heights" => &["check_walkable"],
         "paint_stroke" | "fill_terrain" => &["by_terrain"],
         "draw_road" => &["check_walkable", "by_terrain"],
+        "remove_objects" => &["skip_layers"],
         _ => &[],
     };
     let present: Vec<&str> = optional_members
@@ -528,7 +540,7 @@ pub fn decode_action(value: &jsonc::Value) -> Result<Action, ActionError> {
     let mut common = vec!["kind", "expected"];
     common.extend(&present);
     let fields = Fields::of(value, members, &common)?;
-    for name in &present {
+    for name in present.iter().filter(|name| **name != "skip_layers") {
         if !matches!(fields.get(name), jsonc::Value::Bool { value: true, .. }) {
             return Err(invalid(format!(
                 "action member {name} is written only as true: leave it out for false"
@@ -707,6 +719,11 @@ pub fn decode_action(value: &jsonc::Value) -> Result<Action, ActionError> {
             layer: fields.layer("layer")?,
             cells: fields.cells("cells")?,
             protos: fields.filter("protos")?,
+            skip_layers: if present.contains(&"skip_layers") {
+                Some(fields.skip_layers("skip_layers")?)
+            } else {
+                None
+            },
             expected,
         },
         "place" => Action::Place {
@@ -941,6 +958,27 @@ impl<'v> Fields<'v> {
             .collect::<Result<Vec<_>, _>>()?;
         filter_order(&protos)?;
         Ok(Some(protos))
+    }
+    /// Skipped render layers: an array of 1 to [`limits::SKIP_LAYERS`]
+    /// strings, distinct and in increasing order, the engine's rule; the
+    /// engine checks that each is a render layer. Written only when some
+    /// layers are skipped.
+    fn skip_layers(&self, key: &str) -> Result<Vec<String>, ActionError> {
+        let items = self
+            .get(key)
+            .as_array()
+            .ok_or_else(|| invalid(format!("action member {key} is an array of render layers")))?;
+        let layers = items
+            .iter()
+            .map(|item| {
+                item.as_str()
+                    .ok_or_else(|| invalid("skipped layers are strings"))
+                    .and_then(text)
+                    .map(str::to_owned)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        skip_shape(&layers)?;
+        Ok(layers)
     }
     /// A road's points: 2 to [`limits::ROAD_POINTS`] cells within the
     /// World integer range, no cell twice in a row, consecutive cells at
@@ -1316,6 +1354,35 @@ fn filter_order(protos: &[String]) -> Result<(), ActionError> {
         ));
     }
     Ok(())
+}
+/// The engine's rule for skipped layers' shape: 1 to
+/// [`limits::SKIP_LAYERS`], distinct and in increasing order.
+fn skip_shape(layers: &[String]) -> Result<(), ActionError> {
+    if layers.len() > limits::SKIP_LAYERS {
+        return Err(budget(format!(
+            "skipped layers name at most {} render layers",
+            limits::SKIP_LAYERS
+        )));
+    }
+    if layers.is_empty() {
+        return Err(invalid(
+            "skipped layers name at least one render layer; leave the member out for none",
+        ));
+    }
+    if !layers.windows(2).all(|pair| pair[0] < pair[1]) {
+        return Err(invalid(
+            "skipped layers are distinct and in increasing order",
+        ));
+    }
+    Ok(())
+}
+fn encode_skip_layers(layers: &[String]) -> Result<Value, ActionError> {
+    skip_shape(layers)?;
+    layers
+        .iter()
+        .map(|layer| text(layer).map(Value::from))
+        .collect::<Result<Vec<_>, _>>()
+        .map(Value::Array)
 }
 fn encode_filter(protos: Option<&[String]>) -> Result<Value, ActionError> {
     let Some(protos) = protos else {

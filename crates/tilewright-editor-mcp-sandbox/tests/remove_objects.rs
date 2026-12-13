@@ -182,3 +182,53 @@ fn the_guides_example_holds() {
         .edit(removal(json!([[0, 3]]), json!(["grass"])))
         .refused("grant.missing");
 }
+
+/// `skip_layers` (ADR 0021, E3): the render layers whose objects stay,
+/// as the desktop records the layers it hides. The server takes a sorted
+/// list of render layers and refuses every other shape; an unknown name
+/// is the engine's `target.unknown`.
+#[test]
+fn an_agent_skips_render_layers_and_bad_skip_lists_are_refused() {
+    let layout = Layout::new(|world| {
+        crowded(world);
+        // marker_2 on (1, 4) moves to a fourth render layer, sys.
+        edit_json(world, "profile/profile.jsonc", |profile| {
+            profile["render_layers"]
+                .as_array_mut()
+                .unwrap()
+                .push("sys".into());
+        });
+        edit_json(world, "planes/main/layers/0/0_0.jsonc", |chunk| {
+            for object in chunk["objects"].as_array_mut().unwrap() {
+                if object["uid"] == "marker_2" {
+                    object["layer"] = "sys".into();
+                }
+            }
+        });
+    });
+    let mut client = layout.open(None);
+    let skipping = |layers: Value| {
+        let mut action = removal(json!([[1, 4]]), Value::Null);
+        action["skip_layers"] = layers;
+        action
+    };
+    let edited = client.edit(skipping(json!(["sys"])));
+    let published = edited.ok();
+    assert_eq!(
+        published["warnings"][1],
+        "1 object on a hidden layer stays: it is not drawn, so it is not removed."
+    );
+    assert_eq!(protos_on(&mut client, 1, 4), ["marker", "crate"]);
+    client.simple("undo").ok();
+    for (layers, code) in [
+        (json!([]), "action.invalid"),
+        (json!(["sys", "item"]), "action.invalid"),
+        (json!(["sys", "sys"]), "action.invalid"),
+        (json!([1]), "action.invalid"),
+        (Value::Null, "action.invalid"),
+        (json!(["zz"]), "target.unknown"),
+    ] {
+        client.edit(skipping(layers)).refused(code);
+    }
+    assert_eq!(protos_on(&mut client, 1, 4), ["marker", "bush", "crate"]);
+}

@@ -100,6 +100,8 @@ impl Application {
             return Err(format!("{name} is not a render layer of the profile."));
         }
         let hide = !self.view.hidden_layers.contains(name);
+        // The Undo note was about the layers as they were.
+        self.layers.changed = false;
         self.set_layer_hidden(name, hide);
         let result = if hide && self.selection_hidden() {
             self.action(Action::ClearSelection)
@@ -132,16 +134,44 @@ impl Application {
         Ok(())
     }
 
-    /// Hides or shows render layer `name` in the view and, for area
-    /// erases, in the session.
+    /// Hides or shows render layer `name` in the view.
     fn set_layer_hidden(&mut self, name: &str, hide: bool) {
         if hide {
             self.view.hidden_layers.insert(name.to_owned());
         } else {
             self.view.hidden_layers.remove(name);
         }
-        self.session
-            .set_hidden_layers(self.view.hidden_layers.clone());
+    }
+
+    /// The hidden layers as an area erase's `skip_layers`: in increasing
+    /// order, `None` when none is hidden.
+    pub(super) fn skip_layers(&self) -> Option<Vec<String>> {
+        (!self.view.hidden_layers.is_empty())
+            .then(|| self.view.hidden_layers.iter().cloned().collect())
+    }
+
+    /// `action` as the desktop records it: an area erase skips the hidden
+    /// layers, named in the action itself so it removes the same objects
+    /// wherever it is dispatched again.
+    pub(super) fn skipping_hidden(&self, action: Action) -> Action {
+        match action {
+            Action::RemoveObjects {
+                plane,
+                layer,
+                cells,
+                protos,
+                skip_layers: None,
+                expected,
+            } => Action::RemoveObjects {
+                plane,
+                layer,
+                cells,
+                protos,
+                skip_layers: self.skip_layers(),
+                expected,
+            },
+            other => other,
+        }
     }
 
     /// The details line while render layers are hidden, naming them in the
@@ -217,8 +247,8 @@ impl Application {
     /// The refusal of `action` when it would write to a hidden layer: a
     /// placement or stamp whose grant's layer is hidden, terrain painted,
     /// filled, scattered or drawn as a road on a hidden ground layer. An
-    /// area erase is not refused: it leaves the objects of hidden layers in
-    /// place ([`tilewright_editor_ui::Session::set_hidden_layers`]).
+    /// area erase is not refused: it skips the hidden layers, named in its
+    /// `skip_layers` ([`Self::skipping_hidden`]).
     /// Selecting, heights, zones, anchors, Undo and Redo are not refused.
     pub(super) fn refuse_hidden(&self, action: &Action) -> Result<()> {
         let hidden = &self.view.hidden_layers;

@@ -1116,8 +1116,6 @@ impl Application {
             .revalidate_zones(self.session.world(), self.session.catalog());
         self.tools
             .revalidate_anchors(self.session.world(), self.session.catalog());
-        self.session
-            .set_hidden_layers(self.view.hidden_layers.clone());
         self.anchor_view = Some(AnchorView::of(
             self.session.world(),
             self.session.catalog(),
@@ -1209,6 +1207,8 @@ impl Application {
         // An edit that would write to a hidden layer is refused before
         // anything is prepared (ADR 0021, E3).
         self.refuse_hidden(&action)?;
+        // An area erase records the layers it skips.
+        let action = self.skipping_hidden(action);
         let undo = matches!(action, Action::Undo);
         let depths = self.session.history().depths();
         // What the hidden layers hold, to say when an Undo or Redo changed
@@ -2191,6 +2191,10 @@ impl Application {
 
     /// The status line while a road is drawn.
     fn road_status(&self) -> Option<String> {
+        // On a hidden grid the status line says the edit would be refused.
+        if self.terrain_hidden_status().is_some() {
+            return None;
+        }
         // A session that cannot edit keeps its own status line.
         if !self.session.can_edit() {
             return None;
@@ -2460,6 +2464,10 @@ impl Application {
 
     /// The status line while hovering with the Fill or Replace rule.
     fn fill_status(&self) -> Option<String> {
+        // On a hidden grid the status line says the edit would be refused.
+        if self.terrain_hidden_status().is_some() {
+            return None;
+        }
         // A pause or a block keeps its own status line.
         if self.blocked.is_some() || !self.session.can_edit() {
             return None;
@@ -5199,10 +5207,6 @@ impl Application {
         if !self.session.catalog().editable() {
             return VIEW_ONLY_STATUS.into();
         }
-        // Terrain mode on a hidden grid: a stroke or click would be refused.
-        if let Some(status) = self.terrain_hidden_status() {
-            return status;
-        }
         if let Some(status) = self.road_status() {
             return status;
         }
@@ -5263,6 +5267,11 @@ impl Application {
                 } else {
                     status
                 };
+            }
+            // Terrain mode on a hidden grid: a stroke or click would be
+            // refused, so this comes before its previews.
+            SessionPhase::Ready if self.terrain_hidden_status().is_some() => {
+                return self.terrain_hidden_status().unwrap_or_default();
             }
             SessionPhase::Ready if self.tools.erasing_objects() && self.area_erase_ready().is_some() => {
                 return self.area_erase_ready().unwrap_or_default();

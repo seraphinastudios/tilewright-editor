@@ -102,6 +102,7 @@ impl AreaErase {
             layer: self.layer,
             cells: self.covered.into_cells(),
             protos: self.protos,
+            skip_layers: None,
             expected: self.expected,
         })
     }
@@ -142,6 +143,7 @@ mod tests {
             cells,
             protos,
             expected,
+            ..
         }) = erase.into_action()
         else {
             panic!("not one removal");

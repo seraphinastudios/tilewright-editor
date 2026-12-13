@@ -506,7 +506,7 @@ hold no NUL.
 | `draw_road` | `plane`, `layer`, `points` (2 to 256 `[x, y]` tiles, no tile twice in a row, consecutive ones at most 4,096 apart along x and along y, and a line of at most 4,096 tiles over all segments, each joint counted once; past that, `action.budget`), `heights` (`null`, or one integer from -1,024 to 1,024 per point), `style` (a catalog road style's name), `radius` (`null`, or an integer from 0 to 8), `seed` (`null`, or an integer from 0 to 4,294,967,295); optionally `check_walkable` and `by_terrain` (`true`) |
 | `paint_zones` | `plane`, `layer`, `cells` (as for `paint_stroke`), `zone` (string or `null`) |
 | `remove` | `uid` |
-| `remove_objects` | `plane`, `layer`, `cells` (as for `paint_stroke`), `protos` (`null`, or 1 to 64 strings, distinct and in increasing order) |
+| `remove_objects` | `plane`, `layer`, `cells` (as for `paint_stroke`), `protos` (`null`, or 1 to 64 strings, distinct and in increasing order); optional `skip_layers` (1 to 64 render layers, distinct and in increasing order, written only when some are skipped) |
 | `place` | `plane`, `layer`, `x`, `y`, `proto` |
 | `place_objects` | `plane`, `layer`, `x`, `y` (the anchor tile), `objects`: 1 to 64 objects, each exactly `{"proto", "offset": [dx, dy]}` with `dx` and `dy` integers from -4,095 to 4,095 |
 | `rename_zone` | `plane`, `zone`, `name` (string or `null`) |
@@ -562,7 +562,11 @@ which the engine finds on the cells when the step is prepared
 ([Remove objects](ENGINE.md#remove-objects),
 [ADR 0018](../decisions/0018-remove-objects.md)); an empty filter, or one
 out of order, has no form, and more than 64 prototypes is
-`action.budget`. `"walkable": true` on a height edit applies the
+`action.budget`. Its optional `skip_layers` names render layers whose
+objects stay, as the desktop records the layers it hides (ADR 0021, E3):
+left out for none, never `null` or empty, distinct and in increasing order,
+at most 64 (`action.budget`); a name that is not a render layer is the
+engine's `target.unknown`. `"walkable": true` on a height edit applies the
 ramp clamp of [Keep walkable](ENGINE.md#keep-walkable) after the edit's
 own rule; `"walkable": false`, or the member on any other kind, is
 refused (each action has one form). `"by_terrain": true` on a

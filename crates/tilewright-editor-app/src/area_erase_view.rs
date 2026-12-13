@@ -53,8 +53,8 @@ struct PlanKey {
     protos: Option<Vec<String>>,
     expected: [u8; 32],
     cells: Vec<[i64; 2]>,
-    /// The hidden render layers, whose objects stay.
-    hidden: BTreeSet<String>,
+    /// The hidden render layers the release skips, whose objects stay.
+    skip_layers: Option<Vec<String>>,
 }
 
 struct ErasePlan {
@@ -152,7 +152,7 @@ impl Application {
             protos: erase.protos().map(<[String]>::to_vec),
             expected: erase.expected(),
             cells: erase.cells().collect(),
-            hidden: self.session.hidden_layers().clone(),
+            skip_layers: self.skip_layers(),
         };
         if let Some(cached) = self
             .erase_plans
@@ -169,7 +169,7 @@ impl Application {
                 &key.plane,
                 key.layer,
                 &key.cells,
-                key.protos.as_deref(),
+                (key.protos.as_deref(), key.skip_layers.as_deref()),
                 key.expected,
             )
             .map_err(|error| error.message().to_owned());

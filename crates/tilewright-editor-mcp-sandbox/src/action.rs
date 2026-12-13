@@ -97,6 +97,15 @@ const ROAD_BY_TERRAIN: &str = r#"{"type":"boolean","default":false,"description"
 /// The schema of a stroke's or fill's optional `by_terrain`.
 const BY_TERRAIN: &str = r#"{"type":"boolean","default":false,"description":"Match by terrain rather than by raw value, on the terrain layer of the World profile's terrain transitions (a value's terrain is the terrain whose protos hold it; the catalog tool's terrain_palette names each value's terrain and marks variants). paint_stroke: when proto is a terrain's first proto, cells whose value is already of that terrain are left out, so their variants survive; when proto is a variant, a value in no terrain, or null, it changes nothing, so a variant is still placed and an erase erases every covered cell. fill_terrain: when the start cell's value belongs to a terrain, the region is the cells whose value belongs to that terrain, variants included; when it belongs to none (no terrain, or a value in no terrain), the start cell's raw value is matched as without the member. Then, as for paint_stroke, when proto is a terrain's first proto the region's cells already of that terrain are left out, so filling a terrain's region with its own first proto changes nothing (change.none); with a variant, a value in no terrain, or null nothing more is left out than without the member, so null erases the whole region, variants included. Refused with input.invalid when the profile has no transitions or grid is not their terrain layer. Omit it, or false, to match raw values."}"#;
 
+/// The schema of a `remove_objects`'s optional `skip_layers`.
+fn skip_layers() -> String {
+    format!(
+        r#"{{"type":"array","items":{0},"minItems":1,"maxItems":{1},"uniqueItems":true,"description":"Render layers of the World profile (the overview tool lists them as profile.render_layers) whose objects stay: 1 to {1} layers, distinct and in increasing byte order. Granted objects the filter holds on one of them are left where they are, and a note counts them; the desktop editor names the layers it hides here, so a recorded removal says exactly what it removes. A name that is not a render layer is refused with target.unknown. Omit it to skip no layer."}}"#,
+        text(),
+        limits::SKIP_LAYERS
+    )
+}
+
 /// A string of an action: at most [`limits::TEXT_BYTES`] bytes (the
 /// schema can only count characters) and no NUL.
 fn text() -> String {
@@ -274,8 +283,8 @@ fn member(kind: &str, name: &str) -> String {
 /// The schema of the `action` argument: one choice per kind, each with
 /// exactly its members, all required (`null` for an absent option) but a
 /// height edit's optional `walkable`, a ramp's or road's optional
-/// `check_walkable` and a stroke's, fill's or road's optional
-/// `by_terrain`. The
+/// `check_walkable`, a stroke's, fill's or road's optional `by_terrain`
+/// and a `remove_objects`'s optional `skip_layers`. The
 /// choices are an `anyOf`, which more hosts take than `oneOf`; their `kind`
 /// consts already exclude each other. Fixed-length arrays are `items` with
 /// `minItems` and `maxItems`, which draft-07 and 2020-12 read alike.
@@ -314,6 +323,9 @@ pub fn action_schema() -> String {
             };
             let _ = write!(properties, r#","by_terrain":{schema}"#);
         }
+        if *kind == "remove_objects" {
+            let _ = write!(properties, r#","skip_layers":{}"#, skip_layers());
+        }
         let _ = write!(properties, r#","expected":{revision}"#);
         required.push_str(r#","expected""#);
         let _ = write!(
@@ -322,7 +334,7 @@ pub fn action_schema() -> String {
         );
     }
     format!(
-        r#"{{"type":"object","properties":{{"kind":{{"enum":[{kinds}]}}}},"required":["kind","expected"],"anyOf":[{choices}],"description":"One Action in the Action JSON form (docs/SANDBOX.md): kind and exactly that kind's members, every one present (but a height edit's walkable, a ramp's or road's check_walkable and a stroke's, fill's or road's by_terrain, which may be left out), null for an absent option. Strings count UTF-8 bytes on the server: at most {} bytes."}}"#,
+        r#"{{"type":"object","properties":{{"kind":{{"enum":[{kinds}]}}}},"required":["kind","expected"],"anyOf":[{choices}],"description":"One Action in the Action JSON form (docs/SANDBOX.md): kind and exactly that kind's members, every one present (but a height edit's walkable, a ramp's or road's check_walkable, a stroke's, fill's or road's by_terrain and a remove_objects's skip_layers, which may be left out), null for an absent option. Strings count UTF-8 bytes on the server: at most {} bytes."}}"#,
         limits::TEXT_BYTES
     )
 }

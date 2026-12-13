@@ -1204,6 +1204,18 @@
                       ],
                       "description": "Which object prototypes to remove: 1 to 64 prototypes the catalog's editing.objects grants (the catalog tool lists them), distinct and in increasing byte order, or null for every granted prototype. Every top-level object on the tiles in cells (each a tile of the catalog's active view) whose prototype is granted and in protos is removed with its inventory, objects with and without a uid alike, as one change and one undo step: tile by tile in the order of cells, and on each tile from the top of its stack down. Objects whose prototype the catalog does not grant stay, and a note counts them. A prototype in protos the catalog does not grant is refused with grant.missing; more than 1024 objects to remove refuse the whole action with input.budget, naming the count (remove them in smaller areas); no object to remove is change.none. The first note sums up the removal: the objects by prototype, the inventory deleted with them, the uids freed (do not reuse them) and any portal or anchor that targets a cleared tile."
                     },
+                    "skip_layers": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "maxLength": 4096,
+                        "pattern": "^[^\\u0000]*$"
+                      },
+                      "minItems": 1,
+                      "maxItems": 64,
+                      "uniqueItems": true,
+                      "description": "Render layers of the World profile (the overview tool lists them as profile.render_layers) whose objects stay: 1 to 64 layers, distinct and in increasing byte order. Granted objects the filter holds on one of them are left where they are, and a note counts them; the desktop editor names the layers it hides here, so a recorded removal says exactly what it removes. A name that is not a render layer is refused with target.unknown. Omit it to skip no layer."
+                    },
                     "expected": {
                       "type": "string",
                       "pattern": "^[0-9a-f]{64}$",
@@ -1721,7 +1733,7 @@
                   "additionalProperties": false
                 }
               ],
-              "description": "One Action in the Action JSON form (docs/SANDBOX.md): kind and exactly that kind's members, every one present (but a height edit's walkable, a ramp's or road's check_walkable and a stroke's, fill's or road's by_terrain, which may be left out), null for an absent option. Strings count UTF-8 bytes on the server: at most 4096 bytes."
+              "description": "One Action in the Action JSON form (docs/SANDBOX.md): kind and exactly that kind's members, every one present (but a height edit's walkable, a ramp's or road's check_walkable, a stroke's, fill's or road's by_terrain and a remove_objects's skip_layers, which may be left out), null for an absent option. Strings count UTF-8 bytes on the server: at most 4096 bytes."
             }
           },
           "required": [
