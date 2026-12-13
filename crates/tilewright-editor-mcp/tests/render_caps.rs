@@ -50,9 +50,11 @@ fn refused_code(called: &common::Called) -> String {
 
 #[test]
 fn every_render_cap_holds_at_its_boundary_and_is_checked_before_encoding() {
-    // The neutral sample with a 64 × 64 view of 32-pixel tiles. Its art
-    // stays inside the regions' tiles, so a region's image is centred on
-    // the region and as wide and tall as its tiles' pixels.
+    // The neutral sample with a 64 × 64 view of 32-pixel tiles. The
+    // regions start at row 8, below every placed object, so no art reaches
+    // into them from outside (ADR 0021) and their own art stays inside
+    // their tiles: a region's image is centred on the region and as wide
+    // and tall as its tiles' pixels.
     let (_directory, root) = fixture_copy("prototype-neutral");
     edit(&root, "preview.jsonc", |catalog| {
         catalog["view"]["bounds"] = json!([0, 0, 64, 64]);
@@ -61,12 +63,12 @@ fn every_render_cap_holds_at_its_boundary_and_is_checked_before_encoding() {
     let mut server = Server::open(&root, "0.0.0-test", sized_encode);
 
     // Pixels: 2048 × 512 is exactly the cap; one row of tiles more is not.
-    let at = render(&mut server, [0, 0, 64, 16], 1);
+    let at = render(&mut server, [0, 8, 64, 16], 1);
     assert!(!at.is_error(), "{}", at.line.get(..700).unwrap_or(&at.line));
     assert_eq!(size(&at), (side, 512));
     assert_eq!(side * 512, MAXIMUM_IMAGE_PIXELS);
     let before = ENCODED.load(Ordering::SeqCst);
-    let over = render(&mut server, [0, 0, 64, 17], 1);
+    let over = render(&mut server, [0, 8, 64, 17], 1);
     assert_eq!(refused_code(&over), "output.budget");
     assert!(
         over.error_text().contains("1048576 pixels"),
@@ -81,10 +83,10 @@ fn every_render_cap_holds_at_its_boundary_and_is_checked_before_encoding() {
 
     // Side: 2048 pixels wide at scale 2 passes; 2112 does not, though its
     // pixels are far under the pixel cap.
-    let at = render(&mut server, [0, 0, 32, 1], 2);
+    let at = render(&mut server, [0, 8, 32, 1], 2);
     assert_eq!(size(&at), (side, 64));
     let before = ENCODED.load(Ordering::SeqCst);
-    let over = render(&mut server, [0, 0, 33, 1], 2);
+    let over = render(&mut server, [0, 8, 33, 1], 2);
     assert_eq!(refused_code(&over), "output.budget");
     assert_eq!(
         ENCODED.load(Ordering::SeqCst),
@@ -93,17 +95,17 @@ fn every_render_cap_holds_at_its_boundary_and_is_checked_before_encoding() {
     );
 
     // The side cap holds for the height too.
-    assert_eq!(size(&render(&mut server, [0, 0, 1, 32], 2)), (64, side));
+    assert_eq!(size(&render(&mut server, [0, 8, 1, 32], 2)), (64, side));
     assert_eq!(
-        refused_code(&render(&mut server, [0, 0, 1, 33], 2)),
+        refused_code(&render(&mut server, [0, 8, 1, 33], 2)),
         "output.budget"
     );
 
     // Scale 4: 2048 × 512 again at the cap, and one tile row more past it.
-    let at = render(&mut server, [0, 0, 16, 4], 4);
+    let at = render(&mut server, [0, 8, 16, 4], 4);
     assert_eq!(size(&at), (side, 512));
     assert_eq!(
-        refused_code(&render(&mut server, [0, 0, 16, 5], 4)),
+        refused_code(&render(&mut server, [0, 8, 16, 5], 4)),
         "output.budget"
     );
 

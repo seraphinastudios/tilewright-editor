@@ -101,8 +101,8 @@ impl ReadyResources {
         if self.catalog_revision != catalog.revision() {
             return None;
         }
-        let (name, _) = catalog.prototypes.get(proto)?;
-        self.textures.get(name).copied()
+        let entry = catalog.prototypes.get(proto)?;
+        self.textures.get(&entry.resource).copied()
     }
     /// The bytes of art now loaded, how many resources are loaded, and how
     /// many are broken.
@@ -513,7 +513,7 @@ pub fn ensure_prototypes<'a>(
     let ids: BTreeSet<u64> = protos
         .into_iter()
         .filter_map(|proto| catalog.prototypes.get(proto))
-        .filter_map(|(name, _)| cache.textures.get(name))
+        .filter_map(|entry| cache.textures.get(&entry.resource))
         .map(|texture| texture.id.0)
         .collect();
     let _ = ensure(root, cache, &ids, Role::Rows, limits);

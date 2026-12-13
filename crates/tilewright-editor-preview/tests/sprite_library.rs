@@ -499,7 +499,9 @@ fn a_frame_keeps_the_thumbnails_it_took_when_later_rows_unload_them() {
 #[test]
 fn rows_never_unload_the_views_art() {
     let limits = budgeted(48 << 10);
-    let (_directory, root, _) = generated(2_000, 1024, 1);
+    // One placed object: in a full chunk the tall art of the tiles in front
+    // of a one-tile view reaches into it (ADR 0021).
+    let (_directory, root, _) = generated(2_000, 1, 1);
     let (document, catalog, resources) = opened(&root, limits);
     // The view's first tile draws lib_00002, 16 KiB.
     let view = view_of(&document, &catalog, [32, 0, 1, 1]);
@@ -571,14 +573,16 @@ fn ghosts_keep_their_art_when_rows_unload_it() {
 
 #[test]
 fn art_that_changes_after_it_was_unloaded_is_broken_art_when_next_shown() {
-    // Room for either view's art (about 20 and 237 KiB), not both.
-    let limits = budgeted(250 << 10);
-    let (_directory, root, _) = generated(2_000, 1024, 1);
+    // Room for either view's art (lib_00002 or lib_00003, 16 KiB each,
+    // and the grass, 4 KiB), not both. Two placed objects, far apart: in a
+    // full chunk the tall art in front of a small view reaches into it.
+    let limits = budgeted(24 << 10);
+    let (_directory, root, _) = generated(2_000, 2, 1);
     let (document, catalog, resources) = opened(&root, limits);
     let corner = view_of(&document, &catalog, [32, 0, 1, 1]);
     shown(&document, &catalog, &resources, &corner, limits).unwrap();
     // A view elsewhere unloads lib_00002.
-    let other = view_of(&document, &catalog, [40, 8, 2, 2]);
+    let other = view_of(&document, &catalog, [37, 1, 1, 1]);
     shown(&document, &catalog, &resources, &other, limits).unwrap();
     assert!(resources.prototype_texture(&catalog, "lib_00002").is_none());
     let path = root.join("preview-assets/library/lib_00002.atx1");
@@ -647,7 +651,8 @@ fn a_row_too_big_for_the_room_left_unloads_nothing() {
     // lib_00005 (96 x 128, 48 KiB) fits the 64 KiB budget on its own, but
     // not beside the view's art, even with every row unloaded.
     let limits = budgeted(64 << 10);
-    let (_directory, root, _) = generated(2_000, 1024, 1);
+    // One placed object, so the view draws only its own tile's art.
+    let (_directory, root, _) = generated(2_000, 1, 1);
     let (document, catalog, resources) = opened(&root, limits);
     let view = view_of(&document, &catalog, [32, 0, 1, 1]);
     shown(&document, &catalog, &resources, &view, limits).unwrap();

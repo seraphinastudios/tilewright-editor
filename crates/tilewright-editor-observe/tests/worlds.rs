@@ -926,3 +926,71 @@ fn a_budgeted_load_that_succeeds_gives_the_world_the_default_load_gives() {
         assert!(budgeted.world() == default.world(), "{name}");
     }
 }
+
+#[test]
+fn the_catalog_lists_placement_members_and_lint_warns_of_ground_z() {
+    let (_directory, root) = neutral_copy();
+    edit(&root, "preview.jsonc", |catalog| {
+        for entry in catalog["prototypes"].as_array_mut().unwrap() {
+            if entry["proto"] == "marker" {
+                entry["pivot"] = json!([12, 38.5]);
+                entry["scale"] = json!(1.5);
+                entry["footprint"] = json!([2, 1]);
+            }
+        }
+    });
+    edit(&root, MAIN_CHUNK, |chunk| {
+        chunk["objects"].as_array_mut().unwrap().push(
+            json!({"uid": "sand_patch", "at": [5, 5], "proto": "sand", "layer": "edge", "z": 3}),
+        );
+    });
+    let (catalog, _) = json_of("catalog", &root, &[], 0);
+    let entry = |proto: &str| {
+        catalog["prototypes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["proto"] == proto)
+            .unwrap()
+            .clone()
+    };
+    let marker = entry("marker");
+    assert_eq!(marker["pivot"], json!([12.0, 38.5]));
+    assert_eq!(marker["scale"], json!(1.5));
+    assert_eq!(marker["footprint"], json!([2, 1]));
+    // Members an entry leaves out are not listed.
+    let stone = entry("stone");
+    for member in ["pivot", "scale", "footprint"] {
+        assert!(stone.get(member).is_none(), "{member}");
+    }
+    let (lint, _) = json_of("lint", &root, &[], 0);
+    let findings = lint["findings"].as_array().unwrap();
+    let ground_z = findings
+        .iter()
+        .find(|finding| finding["code"] == "preview.ground-z-ignored")
+        .expect("a ground z finding");
+    assert_eq!(ground_z["severity"], "warning");
+    assert_eq!(
+        ground_z["message"],
+        "1 placed ground object has a nonzero z; the preview draws ground art on its tile and ignores z."
+    );
+    let note = findings
+        .iter()
+        .find(|finding| finding["code"] == "preview.effects-neutral")
+        .unwrap();
+    assert!(!note["message"].as_str().unwrap().contains("footprints"));
+    // Pivot on ground art refuses the catalog, and lint says why.
+    edit(&root, "preview.jsonc", |catalog| {
+        for entry in catalog["prototypes"].as_array_mut().unwrap() {
+            if entry["proto"] == "sand" {
+                entry["pivot"] = json!([16, 32]);
+            }
+        }
+    });
+    let (lint, printed) = json_of("lint", &root, &[], 1);
+    assert_eq!(lint["catalog"]["status"], "invalid");
+    assert!(
+        printed.contains("prototype sand: pivot applies only to standing art"),
+        "{printed}"
+    );
+}

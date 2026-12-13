@@ -160,7 +160,9 @@ other worlds are unchanged. Every report with a `catalog` member has it:
   portals name each, and `arrivals`: objects anywhere whose portal leads to
   the tile, by location or through an anchor on it.
 - `tilewright.editor-catalog/1`: `match`, `prototypes` (resource, anchor,
-  whether placeable, and for placeable ones their layer, fields, default
+  `pivot`, `scale` and `footprint` each only when the entry sets it
+  ([Sprite placement](OFFLINE-PROTOTYPE.md#sprite-placement)), whether
+  placeable, and for placeable ones their layer, fields, default
   field names and portal flag, plus the terrain grids that offer them),
   `terrain_palette` (grid and value, and, for a value in one of the
   world's terrains, `terrain`, that terrain's id, with `variant: true` when
@@ -246,6 +248,7 @@ wrong.
 | `catalog.project_art` | info | The catalog contains project art: resources with the license `project`, under the project's own license. The message gives their number; every image the editor makes of the world is marked (see [render](#render)). |
 | `preview.placeholder-art` | warning | Objects or terrain tiles of the view use prototypes the catalog does not map, so they are drawn with placeholder art ([OFFLINE-PROTOTYPE.md](OFFLINE-PROTOTYPE.md#placeholder-art)). The message gives the counts and the first 8 prototypes in byte order. |
 | `catalog.broken_art` | warning | Art files of the catalog are missing, unreadable or do not match their entries, so the editor draws placeholder art wherever they appear ([OFFLINE-PROTOTYPE.md](OFFLINE-PROTOTYPE.md#placeholder-art)). Lint reads and checks every resource the catalog lists, whatever any view draws, and keeps none loaded. The message gives the counts; `location.files` lists the first 8 paths in byte order, each with its `reason`, in fixed words. It replaces `render`'s per-view `preview.broken-art` note in lint. |
+| `preview.ground-z-ignored` | warning | Placed objects of the view whose art is anchored `ground` have a nonzero `z`. The renderer draws ground on its tile, so the preview ignores their `z` ([OFFLINE-PROTOTYPE.md](OFFLINE-PROTOTYPE.md#sprite-placement)). The message gives the count. |
 | `preview.*` (others) | info | A note the preview adds when it prepares the view, such as `preview.effects-neutral`. |
 | `portal.target_own_tile` | warning | A portal leads to the tile its object stands on. |
 | `portal.target_no_chunk` | warning | A location target is in a map chunk that does not exist. |

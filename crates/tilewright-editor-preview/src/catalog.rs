@@ -307,8 +307,62 @@ pub struct PreviewCatalog {
     pub(crate) home: [i64; 4],
     pub(crate) presentation: String,
     pub(crate) resources: BTreeMap<String, ResourceSpec>,
-    pub(crate) prototypes: BTreeMap<String, (String, Anchor)>,
+    pub(crate) prototypes: BTreeMap<String, PrototypeEntry>,
     pub(crate) editing: EditingCapabilities,
+}
+
+/// The largest side of a catalog `footprint`, in tiles.
+pub const MAXIMUM_FOOTPRINT: u16 = 64;
+/// The largest catalog `scale`, the renderer's bound.
+pub const MAXIMUM_SCALE: f64 = 16.0;
+
+/// A catalog prototype entry: the resource it draws with, its anchor and
+/// where its art sits (ADR 0021).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct PrototypeEntry {
+    pub resource: String,
+    pub anchor: Anchor,
+    pub placement: Placement,
+}
+
+/// A prototype's optional placement members (ADR 0021). Each is `None`
+/// when the entry leaves it out; the preview then uses the default.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Placement {
+    /// The foot point in image pixels, from the art's top left corner.
+    /// The default is the bottom centre, `[width / 2, height]`.
+    pub pivot: Option<[f64; 2]>,
+    /// A uniform scale, above 0 and at most [`MAXIMUM_SCALE`]. The default
+    /// is 1.
+    pub scale: Option<f64>,
+    /// The tiles covered along x and y, each 1 to [`MAXIMUM_FOOTPRINT`],
+    /// from the head tile (the minimum corner). The default is 1 × 1.
+    pub footprint: Option<[u16; 2]>,
+}
+
+impl Placement {
+    /// The footprint, 1 × 1 by default.
+    pub fn tiles(&self) -> [u16; 2] {
+        self.footprint.unwrap_or([1, 1])
+    }
+    /// The renderer's `offset_px` and `scale` for art of `width` by
+    /// `height` pixels. The renderer puts the art's bottom centre on the
+    /// foot and scales about it, and does not scale `offset_px`; so the
+    /// pivot `[px, py]` at scale `s` is the offset
+    /// `[(width / 2 - px) * s, (height - py) * s]`.
+    pub fn offset_and_scale(&self, width: u32, height: u32) -> ([f32; 2], [f32; 2]) {
+        let s = self.scale.unwrap_or(1.0);
+        #[allow(clippy::cast_possible_truncation)]
+        let offset = self.pivot.map_or([0.0, 0.0], |[px, py]| {
+            [
+                ((f64::from(width) / 2.0 - px) * s) as f32,
+                ((f64::from(height) - py) * s) as f32,
+            ]
+        });
+        #[allow(clippy::cast_possible_truncation)]
+        let scale = s as f32;
+        (offset, [scale, scale])
+    }
 }
 
 impl PreviewCatalog {
@@ -365,16 +419,27 @@ impl PreviewCatalog {
     /// The catalog's prototypes in id order: each with the id of the
     /// resource it is drawn with and its anchor, `ground` or `standing`.
     pub fn prototypes(&self) -> impl Iterator<Item = (&str, &str, &'static str)> {
-        self.prototypes.iter().map(|(proto, (resource, anchor))| {
+        self.prototypes.iter().map(|(proto, entry)| {
             (
                 proto.as_str(),
-                resource.as_str(),
-                match anchor {
+                entry.resource.as_str(),
+                match entry.anchor {
                     Anchor::Ground => "ground",
                     Anchor::Standing => "standing",
                 },
             )
         })
+    }
+    /// The placement members `proto`'s entry gives, `None` when the
+    /// catalog does not map it.
+    pub fn placement(&self, proto: &str) -> Option<Placement> {
+        self.prototypes.get(proto).map(|entry| entry.placement)
+    }
+    /// Whether any prototype entry sets a `footprint`.
+    pub fn sets_footprints(&self) -> bool {
+        self.prototypes
+            .values()
+            .any(|entry| entry.placement.footprint.is_some())
     }
     /// How many resources the catalog declares.
     pub fn resource_count(&self) -> usize {
@@ -762,7 +827,7 @@ pub(crate) fn decode(
         return Err(failure("unknown presentation"));
     }
     let resources = resource_specs(member(root, "resources")?, limits, format == FORMAT_2)?;
-    let prototypes = prototype_specs(member(root, "prototypes")?, world, &resources)?;
+    let prototypes = prototype_specs(member(root, "prototypes")?, world, &resources, limits)?;
     let mut editing = editing_specs(&document, member(root, "editing")?, world, &prototypes)?;
     if let Some(area) = member(root, "editing")?.get("area") {
         editing.area = edit_area(area, bounds)?;
@@ -831,10 +896,16 @@ fn prototype_specs(
     value: &Value,
     world: &World,
     resources: &BTreeMap<String, ResourceSpec>,
-) -> Result<BTreeMap<String, (String, Anchor)>, PreviewError> {
+    limits: PreviewLimits,
+) -> Result<BTreeMap<String, PrototypeEntry>, PreviewError> {
+    let isometric = matches!(projection(world), Projection::Isometric { .. });
     let mut prototypes = BTreeMap::new();
     for p in array(value)? {
-        closed(p, &["proto", "resource", "anchor"])?;
+        closed_optional(
+            p,
+            &["proto", "resource", "anchor"],
+            &["pivot", "scale", "footprint"],
+        )?;
         let proto = identifier(member(p, "proto")?)?;
         let resource = identifier(member(p, "resource")?)?;
         let anchor = match member(p, "anchor")?.as_str() {
@@ -849,18 +920,109 @@ fn prototype_specs(
         {
             return Err(failure("unresolved prototype/resource"));
         }
-        if prototypes.insert(proto, (resource, anchor)).is_some() {
+        let placement = placement(p, &proto, anchor, isometric, limits)?;
+        let entry = PrototypeEntry {
+            resource,
+            anchor,
+            placement,
+        };
+        if prototypes.insert(proto, entry).is_some() {
             return Err(failure("duplicate prototype"));
         }
     }
     Ok(prototypes)
 }
 
+/// A prototype entry's optional `pivot`, `scale` and `footprint`, read
+/// strictly. Ground art keeps the renderer's neutral offset and scale, so
+/// `pivot` and `scale` are refused on a `ground` entry, and isometric
+/// ground covers exactly one tile, so there a ground `footprint` must be
+/// `[1, 1]`.
+fn placement(
+    p: &Value,
+    proto: &str,
+    anchor: Anchor,
+    isometric: bool,
+    limits: PreviewLimits,
+) -> Result<Placement, PreviewError> {
+    let ground = anchor == Anchor::Ground;
+    let refuse = |what: &str| {
+        failure(format!(
+            "prototype {proto}: {what} applies only to standing art; ground art is drawn on its tile, with no offset or scale"
+        ))
+    };
+    let side = f64::from(limits.scene.maximum_dimension);
+    let pivot = match p.get("pivot") {
+        None => None,
+        Some(_) if ground => return Err(refuse("pivot")),
+        Some(value) => {
+            let point: [f64; 2] = array(value)?
+                .iter()
+                .map(|v| v.as_f64().filter(|v| v.is_finite() && v.abs() <= side))
+                .collect::<Option<Vec<_>>>()
+                .and_then(|v| v.try_into().ok())
+                .ok_or_else(|| {
+                    failure(format!(
+                        "prototype {proto}: pivot must be [x, y], two numbers from -{side} to {side} image pixels"
+                    ))
+                })?;
+            Some(point)
+        }
+    };
+    let scale = match p.get("scale") {
+        None => None,
+        Some(_) if ground => return Err(refuse("scale")),
+        Some(value) => {
+            // Positive also as the renderer's `f32`.
+            #[allow(clippy::cast_possible_truncation)]
+            let scale = value
+                .as_f64()
+                .filter(|v| v.is_finite() && *v <= MAXIMUM_SCALE && (*v as f32) > 0.0)
+                .ok_or_else(|| {
+                    failure(format!(
+                        "prototype {proto}: scale must be a number above 0 and at most {MAXIMUM_SCALE}"
+                    ))
+                })?;
+            Some(scale)
+        }
+    };
+    let footprint = match p.get("footprint") {
+        None => None,
+        Some(value) => {
+            let tiles: [u16; 2] = array(value)?
+                .iter()
+                .map(|v| {
+                    v.as_i64()
+                        .and_then(|v| u16::try_from(v).ok())
+                        .filter(|v| (1..=MAXIMUM_FOOTPRINT).contains(v))
+                })
+                .collect::<Option<Vec<_>>>()
+                .and_then(|v| v.try_into().ok())
+                .ok_or_else(|| {
+                    failure(format!(
+                        "prototype {proto}: footprint must be [w, h], two integers from 1 to {MAXIMUM_FOOTPRINT}"
+                    ))
+                })?;
+            if ground && isometric && tiles != [1, 1] {
+                return Err(failure(format!(
+                    "prototype {proto}: isometric ground art covers exactly one tile, so its footprint must be [1, 1]"
+                )));
+            }
+            Some(tiles)
+        }
+    };
+    Ok(Placement {
+        pivot,
+        scale,
+        footprint,
+    })
+}
+
 fn editing_specs(
     document: &Document,
     e: &Value,
     world: &World,
-    prototypes: &BTreeMap<String, (String, Anchor)>,
+    prototypes: &BTreeMap<String, PrototypeEntry>,
 ) -> Result<EditingCapabilities, PreviewError> {
     closed_optional(
         e,
@@ -1318,7 +1480,7 @@ fn object_grants(
     document: &Document,
     value: &Value,
     world: &World,
-    prototypes: &BTreeMap<String, (String, Anchor)>,
+    prototypes: &BTreeMap<String, PrototypeEntry>,
 ) -> Result<BTreeMap<String, ObjectGrant>, PreviewError> {
     let mut grants = BTreeMap::new();
     for entry in array(value)? {

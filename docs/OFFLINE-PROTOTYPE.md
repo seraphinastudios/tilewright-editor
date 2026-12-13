@@ -2915,6 +2915,93 @@ catalog in 30 ms, draws a view of 1,024 distinct sprites (49 MB of art)
 in 54 ms the first time and 2 ms after, and checks it before an edit in
 about 30 ms; the editor's memory stays about 82 MB.
 
+## Sprite placement
+
+A catalog prototype entry may set three optional members, in either
+catalog format
+([ADR 0021](../decisions/0021-sprite-display.md)). Each is read strictly;
+a value out of its range, the wrong type or a member that does not apply
+refuses the catalog when it loads, with a message that names the
+prototype, and `lint` reports that as the catalog's load error.
+
+```jsonc
+{"proto": "tower", "resource": "tower", "anchor": "standing",
+ "pivot": [24, 90], "scale": 0.5, "footprint": [2, 2]}
+```
+
+- **`pivot: [x, y]`**, standing art only: the foot point, in the image's
+  own pixels from its top left corner, that sits on the object's tile.
+  Each coordinate is a number from -8,192 to 8,192 (fractions allowed; a
+  point outside the image hangs the art away from its tile). Left out, it
+  is the bottom centre, `[width / 2, height]`, as before. The renderer
+  puts art's bottom centre on the foot, scales it about that point and
+  moves it by an offset it does not scale, so the preview gives the
+  renderer the offset `[(width / 2 - x) × scale, (height - y) × scale]`.
+- **`scale`**, standing art only: a number above 0 and at most 16, the
+  renderer's bound, the same along both axes. Left out, it is 1. The pivot
+  stays on the foot at every scale.
+- **`footprint: [w, h]`**: the tiles the object covers along x and y,
+  integers from 1 to 64, from its head tile, the minimum corner, as the
+  renderer counts them. Left out, it is `[1, 1]`. Standing art stands at
+  the front of its footprint (the front corner in isometric views, the
+  middle of the front edge top-down) and sorts by its front tile, so a
+  2 × 2 building draws in front of the art behind it and behind the art
+  in front of it. Top-down ground covers its footprint. Isometric ground
+  covers exactly one tile: a ground entry with another footprint is
+  refused in an isometric world. Terrain draws one tile per cell; the
+  footprint is for placed objects.
+
+`pivot` and `scale` are refused on a `ground` entry: the renderer draws
+ground on its tile with no offset or scale, and refuses either rather
+than ignoring it. Any other member is refused, as before.
+
+**The editing tools still reason by head tile.** Moving, erasing,
+removing, stamps, the edit area and "in the view" all use an object's
+`at`, its head tile, whatever its footprint; footprint-aware tools are a
+later choice. Picking follows what is drawn, so a click on any of the
+art selects the object.
+
+**Culling by what is drawn.** A view draws every placed object whose
+footprint meets its tiles or whose art's rectangle overlaps the area those
+tiles cover on screen, not only the objects whose head tile lies in the
+view. Tall art standing just below or right of an isometric view, or
+a footprint that starts before the view, therefore still draws. Art that
+only touches the view's edge does not. The search for such objects looks
+beyond the view as far as the catalog's largest footprint and its tallest
+and widest art reach, at most 256 tiles on each side, so it stays
+bounded; art that reaches further than that is drawn only when its head
+tile is within those 256 tiles. The object's own tile height and `z`
+count; the heights of the view's own tiles do not. Terrain is still drawn
+for the view's tiles only. An object drawn this way is selected as any
+other, but the per-prototype grants (`editing.objects`) treat it as
+outside the view, since its head tile is; per-uid grants apply to it as
+anywhere.
+
+**Ground with a `z`.** A placed object whose art is anchored `ground` and
+whose `z` is not 0 no longer stops the view: the renderer draws ground on
+its tile and refuses a lift, so the preview draws it at its tile's
+height, ignores `z`, and reports one `preview.ground-z-ignored` warning
+with the count (`lint` reports it for the view the desktop opens).
+Standing art keeps its `z`.
+
+**Ground at its own size.** Isometric flat ground is already drawn at the
+art's own pixel size, never stretched to the diamond: the art is centred
+on the diamond horizontally, with its bottom `(tile_height - 1) / 2` pixels
+below the diamond's centre. So 48 × 23 art on a 48 × 24 tile draws 48 × 23,
+its bottom row where full-size art's is and its top row one pixel lower. Bent ground (on uneven
+heights) is fitted to the tile's corners instead. Top-down ground is
+stretched to its tile, or its footprint. There is no catalog member for
+this.
+
+**Render-layer order.** A profile may order render layers before its
+ground layers, as the World FORMAT example does with a `sys` layer first.
+The preview draws them in the profile's order. Top-down, the renderer's
+ground pass holds every render layer up to the last ground layer, so a
+layer ranked before a ground layer draws with the ground, under the
+ground ranked after it; isometric views order by diagonal and anchor,
+then by rank. Before this, the preview refused any view of a profile whose
+ground layers were not the first render layers.
+
 ## Project art
 
 The preview draws the resources its `preview.jsonc` catalog lists: raw
@@ -2970,9 +3057,9 @@ as a whole has no bound: it is read as views draw it and kept under a
 The provisioning helpers copy the whole world, `preview-assets/`
 included, within their own limits (131,072 entries, 1 GiB, depth 32), so
 uncompressed art reaches them sooner than compressed files would. Each
-prototype is drawn with one whole resource, anchored `ground` or `standing`,
-on one tile: there are no atlas frames, anchor offsets or multi-tile
-footprints yet.
+prototype is drawn with one whole resource, anchored `ground` or `standing`;
+standing art may set a pivot and a scale and any art a footprint
+([Sprite placement](#sprite-placement)). There are no atlas frames yet.
 
 **What "project art is loaded" means.** The loaded catalog has at least one
 resource with the license `project`, whether or not any is drawn in the

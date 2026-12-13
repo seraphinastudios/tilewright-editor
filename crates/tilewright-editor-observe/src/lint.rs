@@ -271,9 +271,10 @@ fn undrawable_message(grant: HeightGrant, difference: u32, limit: &BendLimit) ->
 }
 
 /// A preview diagnostic's lint severity: placeholder art draws, but the
-/// catalog is probably missing entries (ADR 0021); the others are notes.
+/// catalog is probably missing entries, and ground objects with a `z` draw
+/// without it (ADR 0021); the others are notes.
 fn preview_severity(code: &str) -> Severity {
-    if code == "preview.placeholder-art" {
+    if code == "preview.placeholder-art" || code == "preview.ground-z-ignored" {
         Severity::Warning
     } else {
         Severity::Info

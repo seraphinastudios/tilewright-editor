@@ -1,0 +1,644 @@
+// Copyright 2026 Seraphina Studios
+// SPDX-License-Identifier: MIT
+
+//! A prototype's `pivot`, `scale` and `footprint`, culling by what a view
+//! draws, ground objects with a `z`, ground art at its own size and the
+//! profile's render-layer order (ADR 0021).
+// Placement is exact: positions are whole or half pixels.
+#![allow(clippy::float_cmp)]
+
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{fmt::Write, fs, path::Path};
+use tilewright_editor_preview::{
+    Placement, PreparedPreview, PreviewCatalog, PreviewLimits, SelectionKey, loader, prepare,
+    render_scene,
+};
+use tilewright_render_api::{BackendPreference, TargetDescriptor, TargetKind};
+use tilewright_render_testkit::ReferenceRenderer;
+use tilewright_scene::SemanticId;
+use tilewright_source::{SourceRoot, World};
+
+fn put(root: &Path, path: &str, text: &str) {
+    let p = root.join(path);
+    fs::create_dir_all(p.parent().unwrap()).unwrap();
+    fs::write(p, text).unwrap();
+}
+fn atx(width: u32, height: u32, color: [u8; 4]) -> Vec<u8> {
+    let mut b = b"ATX1".to_vec();
+    b.extend(width.to_le_bytes());
+    b.extend(height.to_le_bytes());
+    for _ in 0..width * height {
+        b.extend(color);
+    }
+    b
+}
+fn digest(bytes: &[u8]) -> String {
+    let mut output = String::with_capacity(64);
+    for byte in Sha256::digest(bytes) {
+        write!(output, "{byte:02x}").unwrap();
+    }
+    output
+}
+
+const GRASS: [u8; 4] = [20, 180, 40, 255];
+
+/// A prototype of the test world: its id, art size and colour, anchor and
+/// extra catalog members.
+struct Proto {
+    id: &'static str,
+    size: (u32, u32),
+    color: [u8; 4],
+    anchor: &'static str,
+    members: Value,
+}
+fn proto(id: &'static str, size: (u32, u32), color: [u8; 4], anchor: &'static str) -> Proto {
+    Proto {
+        id,
+        size,
+        color,
+        anchor,
+        members: json!({}),
+    }
+}
+
+/// The test world.
+struct Fixture {
+    projection: Value,
+    render_layers: Vec<&'static str>,
+    ground_layers: Vec<&'static str>,
+    protos: Vec<Proto>,
+    objects: Vec<Value>,
+    bounds: [i64; 4],
+    format: &'static str,
+}
+
+impl Fixture {
+    fn new(iso: bool, protos: Vec<Proto>) -> Self {
+        let projection = if iso {
+            json!({"kind":"isometric","tile_width":32,"tile_height":16})
+        } else {
+            json!({"kind":"top_down","tile_size":32})
+        };
+        let mut all = vec![proto(
+            "grass",
+            if iso { (32, 16) } else { (32, 32) },
+            GRASS,
+            "ground",
+        )];
+        all.extend(protos);
+        Self {
+            projection,
+            render_layers: vec!["floor", "item"],
+            ground_layers: vec!["floor"],
+            protos: all,
+            objects: Vec::new(),
+            bounds: [0, 0, 4, 4],
+            format: "tilewright.editor-preview/1",
+        }
+    }
+    fn object(mut self, uid: &str, proto: &str, at: [i64; 2], layer: &str, z: i64) -> Self {
+        self.objects
+            .push(json!({"uid":uid,"at":at,"proto":proto,"layer":layer,"sub_layer":0,"z":z}));
+        self
+    }
+    /// The world on disk and its catalog's JSON.
+    fn write(&self) -> (tempfile::TempDir, SourceRoot, World, Value) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        put(
+            root,
+            "world.jsonc",
+            r#"{"format":"tilewright.world/1","profile":"profile/profile.jsonc","planes":["main"]}"#,
+        );
+        put(root,"profile/profile.jsonc",&json!({"format":"tilewright.profile/1","id":"placement.test","version":"1","projection":self.projection,"render_layers":self.render_layers,"ground_layers":self.ground_layers,"definition_types":{"proto":{"schema":"schema/empty.jsonc"}},"object_fields":"schema/empty.jsonc","zone_properties":"schema/empty.jsonc"}).to_string());
+        put(
+            root,
+            "profile/schema/empty.jsonc",
+            r#"{"format":"tilewright.schema/1","fields":{}}"#,
+        );
+        put(
+            root,
+            "planes/main/plane.jsonc",
+            r#"{"format":"tilewright.plane/1","id":"main","kind":"shared","chunk_size":32}"#,
+        );
+        let chunk = json!({"format":"tilewright.chunk/1","plane":"main","layer":0,"chunk":[0,0],"terrain":{self.ground_layers[0]:{"palette":{"g":"grass"},"fill":"g"}},"objects":self.objects});
+        put(root, "planes/main/layers/0/0_0.jsonc", &chunk.to_string());
+        let mut resources = Vec::new();
+        let mut prototypes = Vec::new();
+        for p in &self.protos {
+            put(
+                root,
+                &format!("defs/proto/{}.jsonc", p.id),
+                &json!({"format":"tilewright.def/1","type":"proto","id":p.id,"fields":{}})
+                    .to_string(),
+            );
+            let bytes = atx(p.size.0, p.size.1, p.color);
+            let path = format!("preview-assets/{}.atx1", p.id);
+            fs::create_dir_all(root.join("preview-assets")).unwrap();
+            fs::write(root.join(&path), &bytes).unwrap();
+            resources.push(json!({"id":p.id,"path":path,"sha256":digest(&bytes),"width":p.size.0,"height":p.size.1,"license":"MIT","author":"Seraphina Studios","notice":"authored deterministic geometric fixture"}));
+            let mut entry = json!({"proto":p.id,"resource":p.id,"anchor":p.anchor});
+            for (key, value) in p.members.as_object().unwrap() {
+                entry[key] = value.clone();
+            }
+            prototypes.push(entry);
+        }
+        let catalog = json!({"format":self.format,"profile":{"id":"placement.test","version":"1"},"view":{"plane":"main","layer":0,"bounds":self.bounds},"presentation":"schematic","resources":resources,"prototypes":prototypes,"editing":{"movable_uids":[],"terrain":[],"fields":[]}});
+        put(root, "preview.jsonc", &catalog.to_string());
+        let source = SourceRoot::new(root);
+        let world = tilewright_source::load(root).unwrap();
+        (dir, source, world, catalog)
+    }
+}
+
+fn loaded(
+    fixture: &Fixture,
+) -> Result<(tempfile::TempDir, World, PreviewCatalog, PreparedPreview), String> {
+    let (dir, root, world, _) = fixture.write();
+    let limits = PreviewLimits::default();
+    let (catalog, cache) = loader::load(&root, &world, limits).map_err(|e| e.0)?;
+    let view = catalog.default_view(&world, 320, 240, 1);
+    let prepared = prepare(&world, &catalog, &cache, &view, limits).map_err(|e| e.0)?;
+    Ok((dir, world, catalog, prepared))
+}
+fn prepared(fixture: &Fixture) -> PreparedPreview {
+    loaded(fixture).unwrap().3
+}
+fn refusal(fixture: &Fixture) -> String {
+    match loaded(fixture) {
+        Ok(_) => panic!("the catalog loaded"),
+        Err(error) => error,
+    }
+}
+
+fn id_of(prepared: &PreparedPreview, uid: &str) -> Option<SemanticId> {
+    prepared
+        .picks
+        .iter()
+        .find(|(_, key)| **key == SelectionKey::Object { uid: uid.into() })
+        .map(|(id, _)| *id)
+}
+/// The drawn rectangle of `uid`'s art, `[left, top, right, bottom]`.
+fn rect(prepared: &PreparedPreview, uid: &str) -> [f32; 4] {
+    let id = id_of(prepared, uid).unwrap();
+    let quad = prepared
+        .scene
+        .quads()
+        .iter()
+        .find(|quad| quad.semantic_id == id)
+        .unwrap();
+    let xs = quad.positions.map(|p| p[0]);
+    let ys = quad.positions.map(|p| p[1]);
+    [
+        xs.iter().copied().fold(f32::INFINITY, f32::min),
+        ys.iter().copied().fold(f32::INFINITY, f32::min),
+        xs.iter().copied().fold(f32::NEG_INFINITY, f32::max),
+        ys.iter().copied().fold(f32::NEG_INFINITY, f32::max),
+    ]
+}
+fn frame(prepared: &PreparedPreview) -> Vec<u8> {
+    let mut renderer = ReferenceRenderer::new(TargetDescriptor {
+        kind: TargetKind::Offscreen,
+        width: 320,
+        height: 240,
+        backend: BackendPreference::Automatic,
+    })
+    .unwrap();
+    render_scene(&mut renderer, &prepared.scene, prepared.resources.clone())
+        .unwrap()
+        .rgba8
+}
+/// The bounding box of the pixels of `color`, `[left, top, right, bottom]`
+/// with the ends exclusive.
+fn painted(rgba: &[u8], color: [u8; 4]) -> Option<[u32; 4]> {
+    let mut found: Option<[u32; 4]> = None;
+    for (index, pixel) in rgba.chunks_exact(4).enumerate() {
+        if pixel == color {
+            let index = u32::try_from(index).unwrap();
+            let (x, y) = (index % 320, index / 320);
+            let b = found.get_or_insert([x, y, x + 1, y + 1]);
+            *b = [b[0].min(x), b[1].min(y), b[2].max(x + 1), b[3].max(y + 1)];
+        }
+    }
+    found
+}
+
+const RED: [u8; 4] = [220, 30, 40, 255];
+const BLUE: [u8; 4] = [30, 40, 220, 255];
+const GOLD: [u8; 4] = [230, 180, 20, 255];
+
+fn with(mut proto: Proto, members: Value) -> Proto {
+    proto.members = members;
+    proto
+}
+
+#[test]
+fn each_member_is_read_strictly_in_both_formats() {
+    let sprite = || proto("marker", (16, 32), RED, "standing");
+    for format in ["tilewright.editor-preview/1", "tilewright.editor-preview/2"] {
+        for members in [
+            json!({"pivot": [8, 32]}),
+            json!({"pivot": [3.5, -10]}),
+            json!({"scale": 2}),
+            json!({"scale": 0.25}),
+            json!({"scale": 16}),
+            json!({"footprint": [2, 3]}),
+            json!({"footprint": [64, 1]}),
+            json!({"pivot": [0, 0], "scale": 1.5, "footprint": [1, 1]}),
+        ] {
+            let mut fixture = Fixture::new(true, vec![with(sprite(), members.clone())]);
+            fixture.format = format;
+            let (_dir, _world, catalog, _) = loaded(&fixture).unwrap();
+            let placement = catalog.placement("marker").unwrap();
+            assert_eq!(
+                placement.pivot.map(|p| json!(p)),
+                members
+                    .get("pivot")
+                    .map(|p| json!([p[0].as_f64(), p[1].as_f64()]))
+            );
+            assert_eq!(placement.scale, members["scale"].as_f64());
+            assert_eq!(
+                placement.footprint.map(|f| json!(f)),
+                members.get("footprint").cloned()
+            );
+        }
+        let mut plain = Fixture::new(true, vec![sprite()]);
+        plain.format = format;
+        let (_dir, _world, catalog, _) = loaded(&plain).unwrap();
+        assert_eq!(catalog.placement("marker"), Some(Placement::default()));
+        assert_eq!(catalog.placement("absent"), None);
+        assert!(!catalog.sets_footprints());
+    }
+    for (members, words) in [
+        (json!({"pivot": [8]}), "pivot must be [x, y]"),
+        (json!({"pivot": [8, 32, 0]}), "pivot must be [x, y]"),
+        (json!({"pivot": ["8", 32]}), "pivot must be [x, y]"),
+        (json!({"pivot": 8}), "expected array"),
+        (json!({"pivot": [8193, 0]}), "pivot must be [x, y]"),
+        (json!({"scale": 0}), "scale must be a number above 0"),
+        (json!({"scale": -1}), "scale must be a number above 0"),
+        (json!({"scale": 16.5}), "scale must be a number above 0"),
+        (json!({"scale": "2"}), "scale must be a number above 0"),
+        (json!({"scale": [2, 2]}), "scale must be a number above 0"),
+        (json!({"footprint": [0, 1]}), "footprint must be [w, h]"),
+        (json!({"footprint": [65, 1]}), "footprint must be [w, h]"),
+        (json!({"footprint": [1.5, 1]}), "footprint must be [w, h]"),
+        (json!({"footprint": [2]}), "footprint must be [w, h]"),
+        (json!({"offset": [1, 2]}), "unknown or missing catalog key"),
+        (json!({"size": "own"}), "unknown or missing catalog key"),
+    ] {
+        let fixture = Fixture::new(true, vec![with(sprite(), members.clone())]);
+        let error = refusal(&fixture);
+        assert!(error.contains(words), "{members}: {error}");
+    }
+}
+
+#[test]
+fn ground_entries_refuse_pivot_and_scale_and_isometric_ground_keeps_one_tile() {
+    let ground = || proto("rug", (32, 16), BLUE, "ground");
+    for (iso, members, words) in [
+        (
+            true,
+            json!({"pivot": [16, 16]}),
+            "prototype rug: pivot applies only to standing art",
+        ),
+        (
+            false,
+            json!({"pivot": [16, 16]}),
+            "prototype rug: pivot applies only to standing art",
+        ),
+        (
+            true,
+            json!({"scale": 2}),
+            "prototype rug: scale applies only to standing art",
+        ),
+        (
+            false,
+            json!({"scale": 1}),
+            "prototype rug: scale applies only to standing art",
+        ),
+        (
+            true,
+            json!({"footprint": [2, 2]}),
+            "prototype rug: isometric ground art covers exactly one tile, so its footprint must be [1, 1]",
+        ),
+        (
+            true,
+            json!({"footprint": [1, 2]}),
+            "isometric ground art covers exactly one tile",
+        ),
+    ] {
+        let fixture = Fixture::new(iso, vec![with(ground(), members.clone())]);
+        let error = refusal(&fixture);
+        assert!(error.contains(words), "{members}: {error}");
+    }
+    // [1, 1] is allowed in isometric views, any footprint top-down.
+    let one = Fixture::new(true, vec![with(ground(), json!({"footprint": [1, 1]}))]);
+    assert!(loaded(&one).is_ok());
+    let rug = Fixture::new(false, vec![with(ground(), json!({"footprint": [2, 3]}))]).object(
+        "rug_1",
+        "rug",
+        [1, 1],
+        "item",
+        0,
+    );
+    let p = prepared(&rug);
+    // Top-down ground covers its footprint: 2 x 3 tiles.
+    let [left, top, right, bottom] = rect(&p, "rug_1");
+    assert_eq!((right - left, bottom - top), (64.0, 96.0));
+}
+
+/// The drawn rectangles of `members` and of the default placement for
+/// 16 x 32 standing art on tile (1, 1).
+fn placed(iso: bool, members: Value) -> ([f32; 4], [f32; 4], [u32; 4], [u32; 4]) {
+    let draw = |members: Value| {
+        // A one-tile view: no later ground draws over the art.
+        let mut fixture = Fixture::new(
+            iso,
+            vec![with(proto("marker", (16, 32), RED, "standing"), members)],
+        )
+        .object("marker_1", "marker", [1, 1], "item", 0);
+        fixture.bounds = [1, 1, 1, 1];
+        let p = prepared(&fixture);
+        (rect(&p, "marker_1"), painted(&frame(&p), RED).unwrap())
+    };
+    let (default, default_pixels) = draw(json!({}));
+    let (moved, moved_pixels) = draw(members);
+    (default, moved, default_pixels, moved_pixels)
+}
+
+#[test]
+fn pivot_and_scale_place_art_at_the_expected_pixels() {
+    for iso in [true, false] {
+        // The default is the bottom centre: [8, 32] changes nothing.
+        let (default, same, default_pixels, same_pixels) = placed(iso, json!({"pivot": [8, 32]}));
+        assert_eq!(default, same);
+        assert_eq!(default_pixels, same_pixels);
+        // The foot: the default art's bottom centre.
+        let foot = [f32::midpoint(default[0], default[2]), default[3]];
+        // The pivot [4, 8] at scale 2: the art is 32 x 64 and its point
+        // (4, 8) sits on the foot.
+        let (_, moved, _, pixels) = placed(iso, json!({"pivot": [4, 8], "scale": 2}));
+        assert_eq!(
+            moved,
+            [
+                foot[0] - 8.0,
+                foot[1] - 16.0,
+                foot[0] + 24.0,
+                foot[1] + 48.0
+            ],
+            "iso {iso}"
+        );
+        // The same in the rendered pixels.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let expected = moved.map(|v| v as u32);
+        assert_eq!(pixels, expected, "iso {iso}");
+        // Scale alone keeps the bottom centre on the foot.
+        let (_, half, _, _) = placed(iso, json!({"scale": 0.5}));
+        assert_eq!(
+            half,
+            [foot[0] - 4.0, foot[1] - 16.0, foot[0] + 4.0, foot[1]]
+        );
+        // A foot below the art hangs it above its tile.
+        let (_, above, _, _) = placed(iso, json!({"pivot": [8, 40]}));
+        assert_eq!(
+            above,
+            [default[0], default[1] - 8.0, default[2], default[3] - 8.0]
+        );
+    }
+}
+
+#[test]
+fn a_two_by_two_footprint_sorts_and_picks_by_its_front_tile() {
+    // Isometric diagonals: the 2 x 2 object's head (1, 1) is on diagonal
+    // 2, its front tile (2, 2) on 4. A wide neighbour behind on (0, 3),
+    // diagonal 3, and one in front on (3, 3), diagonal 6, overlap it.
+    let build = |footprint: Value| {
+        let mut fixture = Fixture::new(
+            true,
+            vec![
+                with(proto("house", (64, 64), GOLD, "standing"), footprint),
+                proto("post", (48, 64), RED, "standing"),
+                proto("lamp", (16, 64), BLUE, "standing"),
+            ],
+        )
+        .object("house_1", "house", [1, 1], "item", 0)
+        .object("post_1", "post", [0, 3], "item", 0)
+        .object("lamp_1", "lamp", [3, 3], "item", 0);
+        fixture.bounds = [0, 0, 6, 6];
+        prepared(&fixture)
+    };
+    let order = |p: &PreparedPreview, uid: &str| {
+        let id = id_of(p, uid).unwrap();
+        p.scene
+            .quads()
+            .iter()
+            .find(|quad| quad.semantic_id == id)
+            .unwrap()
+            .painter_order
+    };
+    let overlap = |a: [f32; 4], b: [f32; 4]| {
+        let x = f32::midpoint(a[0].max(b[0]), a[2].min(b[2]));
+        let y = f32::midpoint(a[1].max(b[1]), a[3].min(b[3]));
+        assert!(a[0].max(b[0]) < a[2].min(b[2]) && a[1].max(b[1]) < a[3].min(b[3]));
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        (x as u32, y as u32)
+    };
+    let one = build(json!({}));
+    // As one tile on diagonal 2, the house draws under the post behind it.
+    assert!(order(&one, "house_1") < order(&one, "post_1"));
+    let two = build(json!({"footprint": [2, 2]}));
+    assert!(order(&two, "post_1") < order(&two, "house_1"));
+    assert!(order(&two, "house_1") < order(&two, "lamp_1"));
+    // Its bottom centre is the front corner of tile (2, 2), one tile
+    // lower than (1, 1)'s.
+    let (a, b) = (rect(&one, "house_1"), rect(&two, "house_1"));
+    assert_eq!([b[0] - a[0], b[1] - a[1]], [0.0, 16.0]);
+    // Picks follow the drawn order where the art overlaps.
+    let house = SelectionKey::Object {
+        uid: "house_1".into(),
+    };
+    let (x, y) = overlap(rect(&two, "house_1"), rect(&two, "post_1"));
+    assert_eq!(two.pick(1, x, y, false).unwrap(), Some(house.clone()));
+    let (x, y) = overlap(rect(&one, "house_1"), rect(&one, "post_1"));
+    assert_eq!(
+        one.pick(1, x, y, false).unwrap(),
+        Some(SelectionKey::Object {
+            uid: "post_1".into()
+        })
+    );
+    let (x, y) = overlap(rect(&two, "house_1"), rect(&two, "lamp_1"));
+    assert_eq!(
+        two.pick(1, x, y, false).unwrap(),
+        Some(SelectionKey::Object {
+            uid: "lamp_1".into()
+        })
+    );
+    // The note no longer claims one-tile footprints.
+    let note = |p: &PreparedPreview| {
+        p.diagnostics
+            .iter()
+            .find(|d| d.code == "preview.effects-neutral")
+            .unwrap()
+            .message
+            .clone()
+    };
+    assert_eq!(
+        note(&one),
+        "Preview v1 uses neutral effects and one-tile footprints; profile fields are retained without inferred rendering behavior."
+    );
+    assert_eq!(
+        note(&two),
+        "Preview v1 uses neutral effects; profile fields are retained without inferred rendering behavior."
+    );
+}
+
+#[test]
+fn objects_whose_head_lies_outside_the_view_draw_when_their_art_reaches_in() {
+    // A 2 x 2 view. Tall art standing on (3, 3) reaches back two diagonals
+    // into it; the same art on (5, 5), and short art on (2, 2), do not.
+    let mut fixture = Fixture::new(
+        true,
+        vec![
+            proto("tower", (16, 64), RED, "standing"),
+            proto("stone", (8, 8), BLUE, "standing"),
+        ],
+    )
+    .object("tower_near", "tower", [3, 3], "item", 0)
+    .object("tower_far", "tower", [5, 5], "item", 0)
+    .object("stone_1", "stone", [2, 2], "item", 0)
+    .object("stone_in", "stone", [1, 1], "item", 0);
+    fixture.bounds = [0, 0, 2, 2];
+    let p = prepared(&fixture);
+    assert!(id_of(&p, "tower_near").is_some());
+    assert!(id_of(&p, "tower_far").is_none());
+    assert!(id_of(&p, "stone_1").is_none());
+    assert!(id_of(&p, "stone_in").is_some());
+    // Its top is drawn over the view's ground and picks it.
+    let [left, top, right, _] = rect(&p, "tower_near");
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let (x, y) = (f32::midpoint(left, right) as u32, (top + 4.0) as u32);
+    assert_eq!(&frame(&p)[(y as usize * 320 + x as usize) * 4..][..4], &RED);
+    assert_eq!(
+        p.pick(1, x, y, false).unwrap(),
+        Some(SelectionKey::Object {
+            uid: "tower_near".into()
+        })
+    );
+    // A footprint that reaches in from before the view draws too, top-down.
+    let mut wide = Fixture::new(
+        false,
+        vec![with(
+            proto("hall", (96, 96), GOLD, "standing"),
+            json!({"footprint": [3, 3]}),
+        )],
+    )
+    .object("hall_1", "hall", [2, 2], "item", 0);
+    wide.bounds = [4, 4, 2, 2];
+    assert!(id_of(&prepared(&wide), "hall_1").is_some());
+    wide.bounds = [5, 5, 2, 2];
+    assert!(id_of(&prepared(&wide), "hall_1").is_none());
+    // Top-down, tall art reaches up the rows above it.
+    let mut rows = Fixture::new(false, vec![proto("tower", (32, 96), RED, "standing")])
+        .object("tower_1", "tower", [1, 4], "item", 0)
+        .object("tower_2", "tower", [1, 5], "item", 0);
+    rows.bounds = [0, 0, 3, 3];
+    let p = prepared(&rows);
+    assert!(id_of(&p, "tower_1").is_some());
+    assert!(id_of(&p, "tower_2").is_none());
+}
+
+#[test]
+fn ground_objects_with_a_z_draw_on_their_tile_with_one_warning() {
+    let build = |z: i64| {
+        let mut fixture = Fixture::new(true, vec![proto("rug", (32, 16), BLUE, "ground")])
+            .object("rug_1", "rug", [1, 1], "floor", z)
+            .object("rug_2", "rug", [2, 1], "floor", z);
+        fixture.bounds = [0, 0, 3, 3];
+        prepared(&fixture)
+    };
+    let flat = build(0);
+    let lifted = build(5);
+    assert_eq!(rect(&flat, "rug_1"), rect(&lifted, "rug_1"));
+    assert_eq!(frame(&flat), frame(&lifted));
+    assert!(
+        flat.diagnostics
+            .iter()
+            .all(|d| d.code != "preview.ground-z-ignored")
+    );
+    let warning: Vec<_> = lifted
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == "preview.ground-z-ignored")
+        .collect();
+    assert_eq!(warning.len(), 1);
+    assert_eq!(
+        warning[0].message,
+        "2 placed ground objects have a nonzero z; the preview draws ground art on its tile and ignores z."
+    );
+    // Standing art keeps its z.
+    let tall =
+        |z: i64| {
+            let fixture = Fixture::new(true, vec![proto("marker", (16, 32), RED, "standing")])
+                .object("marker_1", "marker", [1, 1], "item", z);
+            rect(&prepared(&fixture), "marker_1")
+        };
+    assert_eq!(tall(0)[1] - tall(5)[1], 5.0);
+}
+
+#[test]
+fn isometric_ground_draws_at_its_own_size_and_top_down_ground_fills_its_tile() {
+    // 48 x 23 ground art on a 48 x 24 isometric tile is drawn 48 x 23,
+    // not stretched to the diamond.
+    let mut iso = Fixture::new(true, vec![proto("tile", (48, 23), BLUE, "ground")]).object(
+        "tile_1",
+        "tile",
+        [1, 1],
+        "floor",
+        0,
+    );
+    iso.projection = json!({"kind":"isometric","tile_width":48,"tile_height":24});
+    iso.protos[0].size = (48, 24);
+    // One tile, so no neighbouring ground covers the art's corners.
+    iso.bounds = [1, 1, 1, 1];
+    let p = prepared(&iso);
+    let [left, top, right, bottom] = rect(&p, "tile_1");
+    assert_eq!((right - left, bottom - top), (48.0, 23.0));
+    let pixels = painted(&frame(&p), BLUE).unwrap();
+    assert_eq!((pixels[2] - pixels[0], pixels[3] - pixels[1]), (48, 23));
+    // Top-down ground is stretched to its tile.
+    let top_down = Fixture::new(false, vec![proto("tile", (20, 20), BLUE, "ground")]).object(
+        "tile_1",
+        "tile",
+        [1, 1],
+        "floor",
+        0,
+    );
+    let p = prepared(&top_down);
+    let [left, top, right, bottom] = rect(&p, "tile_1");
+    assert_eq!((right - left, bottom - top), (32.0, 32.0));
+}
+
+#[test]
+fn render_layers_before_the_ground_layers_are_accepted_in_the_profile_order() {
+    // The World FORMAT example orders a system layer before the ground.
+    for iso in [true, false] {
+        let mut fixture = Fixture::new(iso, vec![proto("marker", (16, 32), RED, "standing")])
+            .object("marker_1", "marker", [1, 1], "item", 0)
+            .object("marker_0", "marker", [2, 1], "sys", 0);
+        fixture.render_layers = vec!["sys", "floor", "item"];
+        let p = prepared(&fixture);
+        let pixels = frame(&p);
+        assert!(painted(&pixels, GRASS).is_some());
+        assert!(id_of(&p, "marker_1").is_some());
+        if !iso {
+            // Top-down, the system layer draws in the ground pass, below
+            // the ground ranked after it.
+            let [left, _, right, bottom] = rect(&p, "marker_0");
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let (x, y) = (f32::midpoint(left, right) as u32, (bottom - 4.0) as u32);
+            assert_eq!(&pixels[(y as usize * 320 + x as usize) * 4..][..4], &GRASS);
+        }
+    }
+}
