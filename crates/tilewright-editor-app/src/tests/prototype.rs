@@ -83,6 +83,7 @@ fn application_with_source(prepare: impl FnOnce(&Path)) -> (tempfile::TempDir, A
         notice: None,
         sidebar_scroll: 0,
         details_scroll: 0,
+        frame_art: std::cell::RefCell::default(),
         unsupported_runs: 0,
         presented_generation: None,
         blocked: None,
@@ -555,6 +556,46 @@ fn composed_ui_preserves_world_geometry_and_rejects_exhausted_identities() {
                 | crate::workspace_render::CompositionError::SemanticIdentityExhausted
         ));
     }
+}
+
+/// A workspace frame composes with placeholder art in it: an object whose
+/// prototype the catalog does not map, and terrain whose art is broken
+/// (ADR 0021). The placeholders' resource identities follow the catalog's,
+/// so the interface's own textures, composed above the highest identity
+/// the frame draws, still have room.
+#[test]
+fn a_workspace_frame_composes_with_unmapped_and_broken_art() {
+    let (_temporary, mut app) = application_with_source(|world| {
+        fs::write(
+            world.join("defs/proto/orphan.jsonc"),
+            r#"{"format": "tilewright.def/1", "type": "proto", "id": "orphan", "fields": {}}"#,
+        )
+        .unwrap();
+        let chunk = world.join("planes/main/layers/0/0_0.jsonc");
+        let mut value: serde_json::Value =
+            serde_json::from_slice(&fs::read(&chunk).unwrap()).unwrap();
+        value["objects"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!(
+                {"uid": "orphan_1", "at": [1, 1], "proto": "orphan", "layer": "item"}
+            ));
+        fs::write(&chunk, serde_json::to_vec_pretty(&value).unwrap()).unwrap();
+        fs::write(world.join("preview-assets/sand.atx1"), b"ATX1").unwrap();
+    });
+    let codes: Vec<_> = app.prepared.diagnostics.iter().map(|d| d.code).collect();
+    assert!(codes.contains(&"preview.placeholder-art"), "{codes:?}");
+    assert!(codes.contains(&"preview.broken-art"), "{codes:?}");
+    let world = app.frame(false).unwrap();
+    let composed = app.workspace_frame().unwrap();
+    assert_eq!(
+        (composed.width, composed.height),
+        (world.width, world.height)
+    );
+    // In Place mode, with thumbnails in the sidebar, too.
+    app.tools
+        .set_mode(tilewright_editor_ui::tools::ToolMode::Place);
+    app.workspace_frame().unwrap();
 }
 
 #[test]

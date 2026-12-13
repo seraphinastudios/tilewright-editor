@@ -370,9 +370,12 @@ fn a_catalog_only_change_is_a_changed_snapshot_with_the_same_revision() {
 
 #[test]
 fn an_invalid_catalog_whose_problem_changes_is_a_changed_snapshot() {
+    // A resource too large for one file: a catalog error, unlike a
+    // missing file, which is broken art (ADR 0021).
     let (_directory, root) = fixture_copy("prototype-neutral");
     edit(&root, "preview.jsonc", |catalog| {
-        catalog["resources"][0]["path"] = json!("preview-assets/first_missing.atx1");
+        catalog["resources"][0]["width"] = json!(4096);
+        catalog["resources"][0]["height"] = json!(4096);
     });
     let mut server = server(&root);
     let problem = |server: &mut Server| {
@@ -386,7 +389,7 @@ fn an_invalid_catalog_whose_problem_changes_is_a_changed_snapshot() {
         false
     );
     edit(&root, "preview.jsonc", |catalog| {
-        catalog["resources"][0]["path"] = json!("preview-assets/second_missing.atx1");
+        catalog["resources"][0]["height"] = json!(4095);
     });
     let refreshed = call(&mut server, "refresh", &json!({}));
     assert_eq!(refreshed.structured()["changed"], true);
@@ -759,10 +762,19 @@ fn every_world_string_is_marked_and_every_unmarked_string_is_the_editors() {
 
 #[test]
 fn an_invalid_catalog_and_a_broken_world_carry_their_world_text_as_marked_or_world_data() {
-    // A catalog whose resource is missing: its problem quotes the path.
+    // A catalog whose resource is too large for one file: its problem
+    // quotes the resource's id.
     let (_directory, root) = marked_world();
     edit(&root, "preview.jsonc", |catalog| {
-        catalog["resources"][0]["path"] = json!("preview-assets/zq_missing.atx1");
+        let old = catalog["resources"][0]["id"].clone();
+        catalog["resources"][0]["id"] = json!("zq_missing");
+        catalog["resources"][0]["width"] = json!(4096);
+        catalog["resources"][0]["height"] = json!(4096);
+        for prototype in catalog["prototypes"].as_array_mut().unwrap() {
+            if prototype["resource"] == old {
+                prototype["resource"] = json!("zq_missing");
+            }
+        }
     });
     let mut server = server(&root);
     let overview = call(&mut server, "overview", &json!({}));

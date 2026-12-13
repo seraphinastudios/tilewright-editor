@@ -30,15 +30,16 @@ pub const MAXIMUM_DIAGNOSTICS: usize = 256;
 /// Explicit bounds for the offline prototype; the general document API retains
 /// its existing World defaults. Every reload and transaction retains these.
 ///
-/// One chunk is one file, so 16,384 files hold one plane at the preview's
-/// 8,192-chunk plane budget and its definitions, or almost two such planes
-/// (the world's other files need room too). Cost follows source bytes, not
+/// One chunk is one file, and so is one definition, so 65,536 files hold
+/// one plane at the preview's 8,192-chunk plane budget beside a sprite
+/// library of 16,384 prototype definitions (the preview catalog's entry
+/// bound, ADR 0021) several times over. Cost follows source bytes, not
 /// files: at 64 MiB the worst accepted edit takes about 2.2 s and the
 /// benchmark peaks at about 2.4 GB (`docs/LARGE-WORLDS.md`).
 pub fn prototype_load_options() -> LoadOptions {
     let mut options = load_options();
-    options.maximum_files = 16_384;
-    options.maximum_entries = 32_768;
+    options.maximum_files = 65_536;
+    options.maximum_entries = 131_072;
     options.maximum_total_bytes = 64 << 20;
     options.limits.max_input_bytes = 1 << 20;
     options.limits.max_values = 65_536;

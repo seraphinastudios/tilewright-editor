@@ -4028,6 +4028,29 @@
                               "type": "string",
                               "x-world-text": true
                             }
+                          },
+                          "files": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "path": {
+                                  "type": "string",
+                                  "x-world-text": true
+                                },
+                                "path_clipped": {
+                                  "type": "boolean"
+                                },
+                                "reason": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "path",
+                                "reason"
+                              ],
+                              "additionalProperties": false
+                            }
                           }
                         },
                         "required": [],
@@ -4220,6 +4243,29 @@
                             "items": {
                               "type": "string",
                               "x-world-text": true
+                            }
+                          },
+                          "files": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "path": {
+                                  "type": "string",
+                                  "x-world-text": true
+                                },
+                                "path_clipped": {
+                                  "type": "boolean"
+                                },
+                                "reason": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "path",
+                                "reason"
+                              ],
+                              "additionalProperties": false
                             }
                           }
                         },

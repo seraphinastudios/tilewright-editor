@@ -445,20 +445,15 @@ fn a_world_without_a_usable_view_is_refused_with_its_reason() {
     let (_directory, root) = neutral_copy();
     std::fs::write(root.join("preview.jsonc"), "{\"format\": \"other\"}").unwrap();
     assert_eq!(refusal(&root, &[])["code"], "catalog.invalid");
-    // A view the preview cannot prepare: an object the catalog cannot
-    // draw. The refusal names no world text; lint gives the reason.
+    // A view the preview cannot prepare: an object with no render layer.
+    // The refusal names no world text; lint gives the reason.
     let (_directory, root) = neutral_copy();
-    std::fs::write(
-        root.join("defs/proto/orphan.jsonc"),
-        r#"{"format": "tilewright.def/1", "type": "proto", "id": "orphan", "fields": {}}"#,
-    )
-    .unwrap();
     let chunk = root.join("planes/main/layers/0/0_0.jsonc");
     let mut value: Value = serde_json::from_str(&std::fs::read_to_string(&chunk).unwrap()).unwrap();
     value["objects"]
         .as_array_mut()
         .unwrap()
-        .push(json!({"uid": "orphan_1", "at": [2, 2], "proto": "orphan", "layer": "item"}));
+        .push(json!({"uid": "orphan_1", "at": [2, 2], "proto": "marker"}));
     std::fs::write(&chunk, serde_json::to_string_pretty(&value).unwrap()).unwrap();
     let value = refusal(&root, &[]);
     assert_eq!(value["code"], "preview.unprepared");
@@ -611,4 +606,38 @@ fn a_write_failure_that_may_leave_its_file_says_so() {
         assert_eq!(outcome.stdout.contains("partly written"), json);
         assert!(!outcome.stdout.contains("left no file") && !outcome.stdout.contains("full"));
     }
+}
+
+#[test]
+fn an_unmapped_prototype_renders_with_placeholder_art_and_says_so() {
+    let (_directory, root) = neutral_copy();
+    std::fs::write(
+        root.join("defs/proto/orphan.jsonc"),
+        r#"{"format": "tilewright.def/1", "type": "proto", "id": "orphan", "fields": {}}"#,
+    )
+    .unwrap();
+    let before = draw(&root, &[]).unwrap().frame;
+    let chunk = root.join("planes/main/layers/0/0_0.jsonc");
+    let mut value: Value = serde_json::from_str(&std::fs::read_to_string(&chunk).unwrap()).unwrap();
+    value["objects"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"uid": "orphan_1", "at": [2, 2], "proto": "orphan", "layer": "item"}));
+    std::fs::write(&chunk, serde_json::to_string_pretty(&value).unwrap()).unwrap();
+    let rendered = draw(&root, &[]).unwrap();
+    // The standing placeholder card, 16 × 32 on the 32-pixel tile (2, 2),
+    // grey where grass was; nothing else changes.
+    let frame = rendered.frame.clone();
+    assert_eq!(
+        crop(&frame, 2 * 32 + 16, 2 * 32 + 24, 1, 1)[..3],
+        [168, 168, 168]
+    );
+    assert_ne!(frame.rgba8, before.rgba8);
+    assert_eq!(crop(&frame, 0, 0, 64, 192), crop(&before, 0, 0, 64, 192));
+    let value = report(rendered);
+    let diagnostics = value["diagnostics"].as_array().unwrap();
+    assert!(diagnostics.contains(&json!({
+        "code": "preview.placeholder-art",
+        "message": "The catalog maps no art for 1 prototype in the view, so placeholder art draws 1 object: orphan.",
+    })));
 }

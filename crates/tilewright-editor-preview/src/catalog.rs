@@ -677,6 +677,20 @@ fn digest(value: &Value) -> Result<[u8; 32], PreviewError> {
     Ok(out)
 }
 
+/// The JSONC bounds a catalog is parsed under: the catalog's own limits,
+/// and lines bounded only by its bytes, so a compact one-line catalog and a
+/// pretty-printed one are taken alike.
+pub fn catalog_parse_limits(limits: PreviewLimits) -> tilewright_jsonc::Limits {
+    tilewright_jsonc::Limits {
+        max_input_bytes: limits.maximum_catalog_bytes,
+        max_values: limits.maximum_catalog_values,
+        max_array_items: limits.maximum_entries,
+        max_lines: limits.maximum_catalog_bytes,
+        max_line_bytes: limits.maximum_catalog_bytes,
+        ..tilewright_jsonc::Limits::default()
+    }
+}
+
 pub(crate) fn decode(
     text: String,
     world: &World,
@@ -684,14 +698,22 @@ pub(crate) fn decode(
 ) -> Result<PreviewCatalog, PreviewError> {
     let document = Document::parse(
         text,
-        &tilewright_jsonc::Limits {
-            max_input_bytes: limits.maximum_catalog_bytes,
-            max_values: limits.maximum_catalog_values,
-            max_array_items: limits.maximum_entries,
-            ..tilewright_jsonc::Limits::default()
-        },
+        &catalog_parse_limits(limits),
     )
-    .map_err(|e| failure(e.to_string()))?;
+    .map_err(|e| {
+        use tilewright_jsonc::ErrorCode;
+        match e.code {
+            ErrorCode::InputTooLarge
+            | ErrorCode::ValueLimit
+            | ErrorCode::ArrayLimit
+            | ErrorCode::TooManyLines
+            | ErrorCode::LineTooLong => failure(format!(
+                "the catalog is over the editor's bounds ({e}): at most {} resources, prototypes or other entries in one list, {} JSON values and {} bytes",
+                limits.maximum_entries, limits.maximum_catalog_values, limits.maximum_catalog_bytes
+            )),
+            _ => failure(e.to_string()),
+        }
+    })?;
     let root = document.root();
     closed(
         root,

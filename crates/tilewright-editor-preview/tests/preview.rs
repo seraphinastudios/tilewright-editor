@@ -6,7 +6,8 @@ use sha2::{Digest, Sha256};
 use std::{fmt::Write, fs, path::Path};
 use tilewright_editor_preview::{
     AnchorGrant, HeightGrant, MAXIMUM_HEIGHT, ObjectGrant, Palette, PreviewLimits, RoadBank,
-    RoadHeights, RoadPaint, RoadStyle, SelectionKey, ZoneGrant, loader, prepare, render_scene,
+    RoadHeights, RoadPaint, RoadStyle, SelectionKey, ZoneGrant, loader, placeholder_resources,
+    prepare, render_scene,
 };
 use tilewright_render_api::{BackendPreference, TargetDescriptor, TargetKind};
 use tilewright_render_resources::ResourceRequest;
@@ -197,7 +198,10 @@ fn catalog_and_resource_edits_invalidate_without_world_revision_change() {
     )
     .unwrap();
     assert!(loader::revalidate(&root, &catalog, &cache, limits).is_err());
-    assert!(loader::load(&root, &world, limits).is_err());
+    // Art that does not match its entry no longer refuses the catalog: it
+    // is broken, and drawn with placeholder art (ADR 0021).
+    let (_, cache) = loader::load(&root, &world, limits).unwrap();
+    assert_eq!(cache.loaded().2, 1);
 }
 
 #[test]
@@ -210,7 +214,7 @@ fn catalog_rejects_unknown_duplicate_capabilities_paths_and_bad_resources() {
             0 => c["extra"] = json!(true),
             1 => c["resources"][0]["path"] = json!("preview-assets/../grass.atx1"),
             2 => c["resources"][0]["license"] = json!("GPL-2.0"),
-            3 => c["resources"][0]["width"] = json!(1),
+            3 => c["resources"][0]["width"] = json!(0),
             4 => c["resources"][0]["sha256"] = json!("A".repeat(64)),
             5 => c["prototypes"][1] = c["prototypes"][0].clone(),
             6 => c["editing"]["movable_uids"] = json!(["marker_1", "marker_1"]),
@@ -237,8 +241,10 @@ fn catalog_rejects_unknown_duplicate_capabilities_paths_and_bad_resources() {
         ..limits
     };
     assert!(loader::load(&root, &world, tight).is_err());
+    // A truncated file is broken art, not a refused catalog (ADR 0021).
     fs::write(dir.path().join("preview-assets/grass.atx1"), b"ATX1").unwrap();
-    assert!(loader::load(&root, &world, limits).is_err());
+    let (_, cache) = loader::load(&root, &world, limits).unwrap();
+    assert_eq!(cache.loaded().2, 1);
 }
 
 #[test]
@@ -291,7 +297,9 @@ fn retained_root_refuses_resource_symlink() {
     let p = dir.path().join("preview-assets/grass.atx1");
     fs::remove_file(&p).unwrap();
     std::os::unix::fs::symlink("marker.atx1", p).unwrap();
-    assert!(loader::load(&root, &world, PreviewLimits::default()).is_err());
+    // The link is not followed: the art is broken, not read through it.
+    let (_, cache) = loader::load(&root, &world, PreviewLimits::default()).unwrap();
+    assert_eq!(cache.loaded().2, 1);
 }
 
 #[test]
@@ -2075,4 +2083,176 @@ fn optional_road_styles_parse_strictly_and_need_their_grants() {
     other["editing"]["road_styles"] = json!([style(json!({"grid": "floor",
         "center": {"palette": "elsewhere"}}))]);
     assert!(load_catalog(dir.path(), &root, &world, &other).is_err());
+}
+
+/// The shades of the placeholder art (ADR 0021).
+const PLACEHOLDER_SHADES: [[u8; 4]; 3] = [
+    [168, 168, 168, 255],
+    [104, 104, 104, 255],
+    [48, 48, 48, 255],
+];
+
+/// The fixture's catalog without the prototype mappings `unmapped`, and
+/// without the terrain grant when `grass` is among them.
+fn unmapping(dir: &Path, catalog: &Value, unmapped: &[&str]) {
+    let mut c = catalog.clone();
+    c["prototypes"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|p| !unmapped.contains(&p["proto"].as_str().unwrap()));
+    if unmapped.contains(&"grass") {
+        c["editing"]["terrain"] = json!([]);
+    }
+    put(dir, "preview.jsonc", &c.to_string());
+}
+
+#[test]
+fn an_unmapped_object_draws_placeholder_art_picks_and_reports_one_finding() {
+    for iso in [false, true] {
+        let (dir, root, world, text) = fixture(iso, false);
+        unmapping(dir.path(), &text, &["marker"]);
+        let limits = PreviewLimits::default();
+        let (catalog, cache) = loader::load(&root, &world, limits).unwrap();
+        let view = catalog.default_view(&world, 128, 96, 7);
+        let prepared = prepare(&world, &catalog, &cache, &view, limits).unwrap();
+        let findings: Vec<_> = prepared
+            .diagnostics
+            .iter()
+            .filter(|d| d.code == "preview.placeholder-art")
+            .collect();
+        assert_eq!(findings.len(), 1, "iso {iso}");
+        assert_eq!(
+            findings[0].message,
+            "The catalog maps no art for 1 prototype in the view, so placeholder art draws 1 object: marker."
+        );
+        // The marker's quad draws the standing placeholder, and every pixel
+        // it covers in the mask picks the marker.
+        let quads: Vec<_> = prepared
+            .scene
+            .quads()
+            .iter()
+            .filter(|q| q.resource_id == placeholder_resources(catalog.resource_count()).1)
+            .collect();
+        assert_eq!(quads.len(), 1);
+        let frame = prepared.reference_frame().unwrap();
+        let mask = prepared.mask(7, false).unwrap();
+        let mut hits = 0;
+        for y in 0..frame.height {
+            for x in 0..frame.width {
+                if mask.pick(x, y).unwrap()
+                    == Some(SelectionKey::Object {
+                        uid: "marker_1".into(),
+                    })
+                {
+                    let at = ((y * frame.width + x) * 4) as usize;
+                    let pixel: [u8; 4] = frame.rgba8[at..at + 4].try_into().unwrap();
+                    assert!(PLACEHOLDER_SHADES.contains(&pixel), "iso {iso}: {pixel:?}");
+                    hits += 1;
+                }
+            }
+        }
+        assert!(hits > 100, "iso {iso}: {hits}");
+        // The prepared resources serve it; the catalog's own are shared.
+        assert!(
+            prepared
+                .resources
+                .load(ResourceRequest {
+                    id: quads[0].resource_id,
+                    revision: quads[0].resource_revision,
+                    digest: quads[0].resource_digest,
+                    maximum_bytes: limits.maximum_resource_bytes,
+                })
+                .is_ok()
+        );
+    }
+}
+
+#[test]
+fn a_catalog_with_no_prototypes_loads_and_draws_only_placeholders() {
+    for iso in [false, true] {
+        let (dir, root, world, text) = fixture(iso, false);
+        unmapping(dir.path(), &text, &["grass", "marker"]);
+        let limits = PreviewLimits::default();
+        let (catalog, cache) = loader::load(&root, &world, limits).unwrap();
+        assert_eq!(catalog.prototypes().count(), 0);
+        let view = catalog.default_view(&world, 128, 96, 3);
+        let prepared = prepare(&world, &catalog, &cache, &view, limits).unwrap();
+        let finding = prepared
+            .diagnostics
+            .iter()
+            .find(|d| d.code == "preview.placeholder-art")
+            .unwrap();
+        assert_eq!(
+            finding.message,
+            "The catalog maps no art for 2 prototypes in the view, so placeholder art draws 1 object and 2 terrain tiles: grass, marker."
+        );
+        let ids: std::collections::BTreeSet<_> = prepared
+            .scene
+            .quads()
+            .iter()
+            .map(|q| q.resource_id)
+            .collect();
+        assert_eq!(
+            ids,
+            {
+                let (ground, standing) = placeholder_resources(catalog.resource_count());
+                // After the catalog's own two resources.
+                assert_eq!((ground.0, standing.0), (3, 4));
+                [standing, ground]
+            }
+            .into_iter()
+            .collect()
+        );
+        // A placeholder tile picks as its cell, in both scenes.
+        let (x, y) = if iso { (80, 52) } else { (80, 48) };
+        let cell = Some(SelectionKey::Cell {
+            plane: "main".into(),
+            layer: 0,
+            grid: "floor".into(),
+            x: 1,
+            y: 0,
+        });
+        assert_eq!(prepared.pick(3, x, y, false).unwrap(), cell, "iso {iso}");
+        assert_eq!(prepared.pick(3, x, y, true).unwrap(), cell, "iso {iso}");
+    }
+}
+
+#[test]
+fn a_mapped_view_reports_no_placeholder_finding() {
+    let (_dir, root, world, _) = fixture(true, false);
+    let limits = PreviewLimits::default();
+    let (catalog, cache) = loader::load(&root, &world, limits).unwrap();
+    let view = catalog.default_view(&world, 128, 96, 1);
+    let prepared = prepare(&world, &catalog, &cache, &view, limits).unwrap();
+    assert!(
+        prepared
+            .diagnostics
+            .iter()
+            .all(|d| d.code != "preview.placeholder-art")
+    );
+}
+
+#[test]
+fn art_whose_atx1_size_differs_from_its_entry_is_broken() {
+    let (dir, root, world, text) = fixture(false, false);
+    // 32 x 16 pixels where the catalog says 16 x 32: the same bytes, the
+    // catalog's digest, the wrong size.
+    let bytes = atx(32, 16, [220, 30, 40, 255]);
+    fs::write(dir.path().join("preview-assets/marker.atx1"), &bytes).unwrap();
+    let mut catalog = text.clone();
+    catalog["resources"][1]["sha256"] = json!(digest(&bytes));
+    put(dir.path(), "preview.jsonc", &catalog.to_string());
+    let limits = PreviewLimits::default();
+    let (catalog, cache) = loader::load(&root, &world, limits).unwrap();
+    let view = catalog.default_view(&world, 128, 96, 1);
+    let prepared = prepare(&world, &catalog, &cache, &view, limits).unwrap();
+    let finding = prepared
+        .diagnostics
+        .iter()
+        .find(|d| d.code == "preview.broken-art")
+        .unwrap();
+    assert_eq!(
+        finding.message,
+        "1 art file the view draws cannot be used, so placeholder art draws 1 object: preview-assets/marker.atx1 (its size differs from the catalog's)."
+    );
 }

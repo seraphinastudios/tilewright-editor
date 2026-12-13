@@ -47,6 +47,7 @@ mod bend;
 mod catalog;
 pub mod loader;
 pub mod mark;
+mod placeholder;
 mod prepare;
 mod transition;
 pub use bend::{BendLimit, LARGEST_ZOOM, bend_limit};
@@ -57,9 +58,10 @@ pub use catalog::{
     MAXIMUM_ROAD_STYLE_NAME_BYTES, MAXIMUM_ROAD_STYLES, MAXIMUM_STAMP_MEMBER_OFFSET,
     MAXIMUM_STAMP_MEMBERS, MAXIMUM_STAMP_NAME_BYTES, MAXIMUM_STAMPS, ObjectGrant, Palette,
     PreviewCatalog, ROAD_WALL_MASKS, RoadBank, RoadHeights, RoadPaint, RoadStyle, RoadWalls, Stamp,
-    StampMember, ZoneGrant,
+    StampMember, ZoneGrant, catalog_parse_limits,
 };
 pub use loader::ReadyResources;
+pub use placeholder::{MAXIMUM_LISTED_UNMAPPED, placeholder_resources};
 pub use prepare::prepare;
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, fmt};
@@ -100,6 +102,9 @@ pub struct PreviewLimits {
     pub maximum_catalog_values: usize,
     pub maximum_entries: usize,
     pub maximum_resource_bytes: usize,
+    /// The budget for loaded art: the art read and kept for views and
+    /// palette rows, least recently used first out (ADR 0021), not the
+    /// catalog's whole art.
     pub maximum_total_resource_bytes: usize,
     pub maximum_cells: usize,
     pub maximum_objects: usize,
@@ -109,9 +114,12 @@ pub struct PreviewLimits {
 impl Default for PreviewLimits {
     fn default() -> Self {
         Self {
-            maximum_catalog_bytes: 1024 * 1024,
-            maximum_catalog_values: 65536,
-            maximum_entries: 1024,
+            // About 10,000 sprites fit with room to spare: a library of
+            // 16,384 resources and prototypes, pretty-printed, is about
+            // 7.3 MB and 213,000 values (ADR 0021).
+            maximum_catalog_bytes: 8 * 1024 * 1024,
+            maximum_catalog_values: 262_144,
+            maximum_entries: 16_384,
             maximum_resource_bytes: tilewright_render_resources::DEFAULT_MAXIMUM_RESOURCE_BYTES,
             maximum_total_resource_bytes: 64 * 1024 * 1024,
             maximum_cells: 4096,
@@ -155,6 +163,14 @@ pub struct PreparedPreview {
     pub catalog_revision: [u8; 32],
     pub frame_revision: u64,
     pub diagnostics: Vec<PreviewDiagnostic>,
+    /// The catalog resources this view draws, and those of them whose art
+    /// was not loaded when it was prepared ([`loader::prepare_view`] loads
+    /// them).
+    pub(crate) used: std::collections::BTreeSet<u64>,
+    pub(crate) unloaded: Vec<u64>,
+    /// The art `resources` serves, held by this preview: the catalog art
+    /// it draws and its ghosts' (see [`PreparedPreview::ghost_quads`]).
+    pub(crate) art: Arc<loader::PreparedResources>,
     /// [`PreviewCatalog::project_art_resources`] of the catalog this was
     /// prepared with: when nonzero, project art is loaded and every image
     /// made of this preview carries [`mark`]'s mark.

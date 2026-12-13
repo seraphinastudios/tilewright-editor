@@ -1,0 +1,272 @@
+# ADR 0021: sprite display in the preview
+
+Status: accepted, 2026-12-12 (sprite display, editor pull request E1 of 2).
+
+A world imported from a project with a large sprite library should show
+its art faithfully in the preview, in isometric views especially. Before
+this pull request a library of that size did not load, and one prototype
+in view without art stopped the whole view. This ADR records the first
+set of sprite display features. Each is an editor catalog member or
+preview behaviour; none changes the World format.
+
+## Owner decisions, 2026-12-12
+
+1. **One ADR for the first set**, this one, covering four features: large
+   libraries load with placeholder art for prototypes the catalog does
+   not map (this pull request), then each prototype's pivot, scale and
+   footprint (E2, below), and in the renderer a ground-first isometric
+   pass (renderer 0.9.0, below). All are editor catalog members or
+   renderer behaviour; the World format does not change.
+2. **Tall art in isometric views is solved in the renderer** by drawing
+   ground first, not by a per-prototype flag that draws art twice.
+3. **Large libraries: on-demand art** (after the measurement below). The
+   catalog lists every entry, but only the art views and palette rows
+   use is loaded, under the 64 MiB budget, least
+   recently used first out. The listing stays bounded, at measured values
+   that fit about 10,000 sprites with room to spare.
+4. **Broken art is found when first shown**, and drawn with placeholder
+   art with a warning finding; it never refuses the whole view.
+5. **The editor's World load budget** grows to a measured value in this
+   pull request, with no format change.
+6. **Later, each with its own design first:** animation, picking within a
+   stack and editing its draw order, facings with view rotation, and
+   lighting or tint.
+
+## Placeholder art (this pull request)
+
+- **An unmapped prototype draws a placeholder.** A terrain tile or placed
+  object in the view whose prototype the catalog does not map is drawn
+  with art the preview generates, instead of refusing the view. There is
+  one image per anchor: `ground` art is the tile's own shape (a diamond in
+  isometric, the square top-down), a 4 × 4 grey checker along the tile's
+  axes with a dark rim; `standing` art is an upright card half a tile wide
+  and one tile tall, a 2 × 4 checker with a one-pixel rim. Terrain gets
+  the ground placeholder, placed objects the standing one. The art is
+  generated in `crates/tilewright-editor-preview/src/placeholder.rs`, MIT,
+  nobody's art, and neutral grey, so it reads as "art missing" in both
+  projections and against any palette. Each prepared view serves it under
+  the two resource identities after the catalog's own (`count + 1` for
+  ground, `count + 2` for standing art; `placeholder_resources`), not
+  reserved ones at the top of the range: the desktop composes its
+  interface's textures above the highest identity a frame draws, and the
+  top is the cell reference art's (review fix, 2026-12-12).
+- **It is ordinary art to everything else.** The shared renderer
+  projects, sorts, draws and picks it, so selecting, moving, field edits
+  and deletion work on a placeholder object as on any other. Grants that
+  name prototypes (`editing.objects`, terrain values, stamps, road
+  styles) still need a mapped prototype, as before: placing a prototype
+  with no art is not offered.
+- **One bounded finding.** A view with placeholder art gives one
+  `preview.placeholder-art` diagnostic: the objects and terrain tiles
+  drawn with it, the number of distinct prototypes, and the first 8 in
+  byte order, then "and N more". World identifiers are at most 128 bytes,
+  so the message is at most about a kilobyte. The desktop prints it with
+  its other diagnostics; CLI and MCP `render` list it in `diagnostics`;
+  `lint` reports it as a **warning** for the desktop's default view, since
+  the view opens but the catalog is probably missing entries.
+- **A catalog with no prototypes stays valid.** It never was an error at
+  load; only its views failed as soon as anything was drawn. Now such a
+  catalog draws every prototype with placeholder art. It is a reasonable
+  first step for an importer that writes the catalog before the art, and
+  refusing it now would break catalogs that load today.
+- **What still refuses a view:** a mapped terrain prototype whose art is
+  not anchored `ground`, an object with no render layer, an object
+  without a uid, and every budget. Those are mistakes in the catalog or
+  the world, not missing art.
+- **Preparing a view no longer copies the catalog's art.** Each prepared
+  preview used to copy every loaded resource's bytes into its own
+  provider. It now serves its own art (the cell reference art and any
+  placeholder) and shares the loaded catalog's. Preparing the benchmark's
+  view below took 4.1 ms with a 1,024-prototype library, 13 ms with
+  4,096 and 26 ms with 8,192 before; 1.8-1.9 ms at every size after.
+
+## Library size: the measurement before the choice
+
+`crates/tilewright-editor-testkit` has a generator,
+`sprite_library(count, placed)`: the neutral sample plus `count`
+prototypes `lib_00000`, ..., each with its own generated MIT ATX1 sprite
+and definition file, cycling through 64 × 32 ground art and standing art
+of 64 × 64, 64 × 96, 96 × 128, 128 × 128 and 128 × 256 pixels (about
+39 KiB a sprite), and one 32 × 32 chunk floored with the sample's grass
+holding `placed` objects of the library's standing prototypes
+(`sprite_library_scaled` divides every side, for tests). The benchmark
+`crates/tilewright-editor-preview/tests/sprite_library.rs::sprite_library_benchmark`
+(ignored by default) first measured the loader as it was, which read
+every resource at load, under limits wide enough for any size; it now
+measures the design below under the default limits:
+
+```sh
+TMPDIR=/path/on/a/disk TILEWRIGHT_BENCH_LIBRARY=4096 cargo test --release \
+  -p tilewright-editor-preview --test sprite_library -- --ignored --nocapture
+```
+
+2026-12-12, release build, renderer 0.8.0, Linux 7.0, AMD Ryzen 9
+9950X3D, 64 GB, world on ext4 (NVMe RAID), warm cache, each size run
+alone, 1,024 placed objects (768 distinct sprites in the view at 1,024 prototypes, 1,024 at the larger sizes),
+with the eager loader and the sharing fix above:
+
+| Prototypes | Art | Catalog text | World open | Catalog parse | Catalog load | Prepare view | Revalidate | Resident after load | Peak |
+|---|---|---|---|---|---|---|---|---|---|
+| 1,024 | 39 MB | 468 KB | 7-8 ms | 1.7 ms | 45-49 ms | 1.9 ms | 22-24 ms | +39 MB | 71 MB |
+| 4,096 | 156 MB | 1.8 MB | 24-27 ms | 6.4-6.7 ms | 189-205 ms | 1.8 ms | 89-94 ms | +130 MB | 239 MB |
+| 8,192 | 312 MB | 3.6 MB | 47-54 ms | 13-14 ms | 350-381 ms | 1.9 ms | 178-198 ms | +361 MB | 573 MB |
+
+Ranges cover two to four runs. "Catalog parse" is the catalog text's
+JSONC parse alone, what a load that reads no resource file would still
+do; "catalog load" is `loader::load`, which also reads, hashes and checks
+every resource; "revalidate" is `loader::revalidate`, which the desktop
+and the session run before every click, placement, publication and
+rebuild of the view, and which reads and hashes every resource file
+again. 16,384 prototypes, one definition file each, passed the app's
+World load budget of 16,384 files ([below](#the-world-load-budget)).
+
+What the numbers said: load time, memory and revalidation all grew with
+the library's bytes, about 1.2 ms, 1 MB and 0.6 ms per MB of art, while
+preparing a view did not. The limits then (1,024 resources and
+prototypes, 64 MiB of art, a 1 MiB catalog) refused every row past the
+first. At 4,096 prototypes the one-time load was short, but every click
+paid about 90 ms to recheck art the view did not draw. The owner chose
+between raising the caps with everything loaded, and reading art on
+demand under the budget; she chose the second.
+
+## Library size: the design
+
+- **The listing.** `loader::load` parses and checks every catalog entry
+  (path, license, digest, declared size), as before, and refuses a
+  resource whose declared size passes the 16 MiB file limit from its entry
+  alone. The listing bounds rise from 1,024 entries, 65,536 values and
+  1 MiB to **16,384 entries per list, 262,144 JSON values and 8 MiB**. A
+  generated library of 16,384 resources and prototypes, pretty-printed, is
+  about 7.3 MB and 213,000 values; 10,000 sprites are 4.5 MB. The JSONC
+  line bounds now follow the byte bound, so a compact one-line catalog
+  loads like a pretty one (the toolkit's default refused a line over
+  1 MiB). Past any bound the load is refused with a message that names
+  the bounds.
+- **The art.** A catalog whose declared art fits the budget for loaded art
+  (`maximum_total_resource_bytes`, 64 MiB) is read whole at load, as
+  before, so small catalogs behave exactly as they did. A larger one reads
+  nothing at load. `loader::prepare_view`, which the desktop, CLI and MCP
+  now use instead of `prepare`, prepares the view, loads (reads, hashes
+  and checks) the art it draws, reserves that art until the next view,
+  and prepares again if any was missing. The public `prepare` refuses a
+  view whose art is not loaded, naming the first file. The desktop loads
+  the art of the thumbnails a frame can show (the prototype being placed
+  and the palette rows from the scroll position on) in one
+  `loader::ensure_prototypes` call per frame, in the room the view's art
+  leaves: rows only ever unload other rows' art, least recently used
+  first, and a row that does not fit shows no thumbnail. A view whose art
+  alone passes the budget is refused with both sizes; that needs over
+  64 MiB of distinct art in one view of at most 4,096 cells.
+- **Whatever a frame draws, it holds by `Arc`** (review fix): a prepared
+  view holds the catalog art it draws and its ghosts' art, and a frame
+  holds its thumbnails (`loader::with_art`), so unloading never takes art
+  from a frame, and nothing reads art while drawing. A prepared view holds
+  only the art it draws, so the loaded art and what views and frames hold
+  stay near the budget: at most the budget, plus a view's art that a
+  newer view unloaded while the older one is still on screen, plus the
+  thumbnails of one frame, plus the art of the latest terrain edit plan's
+  ghosts on the view on screen (each `ghost_quads` call first lets the
+  previous plan's go, and a refused plan holds none).
+- **Revalidation** before every edit, pick and publication rereads the
+  catalog text, the art loaded now (normally including the current
+  view's; each must still match its entry), and the broken art (each must
+  read as it did), not the whole library. If either changed on disk, the
+  edit, pick or publication is refused with "preview resource changed:
+  ...; reopen required", as before this pull request.
+- **The trade-off of loading on demand** (review fix, 2026-12-13): art
+  that changes on disk after it was unloaded is not checked until it is
+  read again, and then, failing its checks, it is broken art like any
+  other: drawn with placeholder art and reported, never a refusal. A
+  first design remembered art that had matched once and refused its later
+  change as a change on disk; it blocked editing whenever broken art was
+  in view and kept spawning edge cases, so it was dropped.
+- **Broken art** (missing, a link, unreadable, over the bytes its entry
+  gives, not a valid ATX1 image, the wrong size or the wrong SHA-256; each
+  read is bounded by the entry's own size) is recorded when first read and
+  drawn with placeholder art, with its entry's anchor. One
+  `preview.broken-art` diagnostic per view gives the files, the objects
+  and tiles drawn, and the first 8 paths with their reasons, in fixed
+  words. Art that fails while a set loads never stops the rest loading. A
+  broken file is not read again; a later change to it is a change on disk
+  that revalidation reports, so the session reopens. A palette row
+  with broken art shows no thumbnail; a row's height depends only on
+  whether its prototype is mapped and not known to be broken, so the
+  palette does not move as art loads.
+- **Lint checks every art file** (coordinator's decision, 2026-12-12).
+  Loading on demand is for the editor's views. CLI and MCP `lint` read
+  and check every resource the catalog lists, one at a time, keeping none
+  loaded, and report one `catalog.broken_art` warning with the count and
+  the first 8 paths and reasons; it replaces the view's
+  `preview.broken-art` in lint. So a lint run in CI catches bad art
+  anywhere in the library, not only in the default view. It costs one
+  read of the whole library per lint (about 380 MB at 10,000 sprites).
+  The MCP snapshot folds the broken art (paths and the SHA-256 of what was
+  read) into its binding, so `refresh` reports a change when art on disk
+  changes.
+- **Before this, a missing or mismatched art file refused the whole
+  catalog at load.** Tests that relied on that now expect broken art, and
+  two MCP tests use an oversized resource for an invalid catalog instead.
+
+Measured as above, with `prepare_view` under the default limits, each
+size run alone, two runs each. "First view" is the first `prepare_view`
+after load, reading the view's art (1,024 distinct sprites, 49 MB, for
+the larger libraries); "view" is a later one:
+
+| Prototypes | Art | Catalog text | World open | Catalog load | First view | View | Revalidate | Loaded art |
+|---|---|---|---|---|---|---|---|---|
+| 1,024 | 39 MB | 468 KB | 7 ms | 43 ms (all read) | 2.3-2.5 ms | 1.9 ms | 21-22 ms | 39 MB |
+| 4,096 | 156 MB | 1.8 MB | 24 ms | 11 ms | 53-54 ms | 1.9 ms | 26-27 ms | 49 MB |
+| 10,000 | 381 MB | 4.5 MB | 52-60 ms | 30-40 ms | 54-61 ms | 2.0-2.8 ms | 28-33 ms | 49 MB |
+| 16,000 | 610 MB | 7.1 MB | 91-93 ms | 50-53 ms | 56-59 ms | 2.2 ms | 29-30 ms | 49 MB |
+
+Opening only an existing 10,000-sprite world (`TILEWRIGHT_BENCH_OPEN`),
+the process's memory peaked at 80-85 MB (also after the review fixes). With the old eager loader the
+same library would have needed about 480 ms to load, about 400 MB
+resident and about 220 ms per revalidation (extrapolated from the 8,192
+row above). Load, memory and per-click cost now follow the view.
+
+## The World load budget
+
+`tilewright_editor_document::prototype_load_options` is the editor's own
+bound (World's defaults are far larger), so it changes here: from 16,384
+files and 32,768 directory entries to **65,536 files and 131,072
+entries**; 64 MiB of World source stays. A prototype is one definition
+file, so a library at the catalog's bound needs 16,384 files beside the
+world's chunks; the old budget refused the 16,384-sprite benchmark world
+with `source.budget`. The 10,000-sprite world (20,061 files, 10,023
+definitions) opens in 52-60 ms.
+
+The provisioning helpers copy the whole world, art included, so their
+bounds rise with it: from 65,536 entries and files and 160 MiB to
+**131,072 and 1 GiB** (`tools/provision-prototype.py`, shared by the
+sandbox): room for the World budget, 16,384 sprites at the measured
+39 KiB average (about 640 MiB) and the 8 MiB catalog. Copying the
+10,000-sprite world (20,061 files, 405 MB), every file synced, took 24 s,
+which is what a desktop session or sandbox start of such a world costs.
+
+## E2: pivot, scale and footprint (next pull request)
+
+To be filled by E2. Optional catalog prototype members within
+`tilewright.editor-preview/2` (format members stay closed, so an older
+editor refuses them, as [ADR 0004](0004-project-art-in-the-preview.md)
+allows): a pivot, the foot point in image pixels (default: today's
+bottom centre); a positive scale; and a footprint of 1 to 64 tiles a
+side, with the head at the minimum corner. Prepare passes them to the
+renderer's existing `offset_px`, `scale` and `footprint`; culling uses the
+drawn extent rather than the head tile. The editing tools keep reasoning
+by head tile.
+
+## Isometric order (renderer 0.9.0)
+
+To be filled when the editor adopts renderer 0.9.0. The renderer draws
+flat or lower ground in a first pass, so standing art wider or taller
+than its tile is never cut by ground it stands on or in front of; ground
+raised above the base of art in front of it still hides what is behind
+it. Picking and semantic masks follow the drawn order. The editor gains
+it by pinning the release, with no catalog change.
+
+## Not decided here
+
+Animation, facings and view rotation, picking within a stack and draw
+order editing, lighting and tint, an image decoder, and a palette grid
+browser.

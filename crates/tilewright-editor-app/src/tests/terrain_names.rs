@@ -78,6 +78,7 @@ fn rows(app: &mut Application) -> Vec<(String, String, bool)> {
                     .session
                     .resources()
                     .prototype_texture(app.session.catalog(), prototype)
+                    .map(|(texture, _)| texture)
                     .map(|texture| (texture.id, texture.revision, texture.digest));
                 let shown = widget
                     .thumbnail

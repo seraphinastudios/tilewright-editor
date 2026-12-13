@@ -266,16 +266,13 @@ fn refused_worlds(parent: &Path) -> [(PathBuf, &'static [&'static str], &'static
     std::fs::remove_file(absent.join("preview.jsonc")).unwrap();
     let invalid = copy("invalid");
     std::fs::write(invalid.join("preview.jsonc"), "{\"format\": \"other\"}").unwrap();
+    // An object with no render layer: the preview cannot prepare it.
     let unprepared = copy("unprepared");
-    std::fs::write(
-        unprepared.join("defs/proto/orphan.jsonc"),
-        r#"{"format": "tilewright.def/1", "type": "proto", "id": "orphan", "fields": {}}"#,
-    )
-    .unwrap();
     edit(&unprepared, MAIN_CHUNK, |chunk| {
-        chunk["objects"].as_array_mut().unwrap().push(
-            serde_json::json!({"uid": "orphan_1", "at": [2, 2], "proto": "orphan", "layer": "item"}),
-        );
+        chunk["objects"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({"uid": "orphan_1", "at": [2, 2], "proto": "marker"}));
     });
     let large = copy("large");
     edit(&large, "preview.jsonc", |catalog| {

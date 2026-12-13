@@ -89,8 +89,8 @@ The helper:
 3. copies the world, from the descriptor it checked, into `world/` with
    exactly the prototype helper's rules
    and limits (`tools/provision-prototype.py`: regular files and
-   directories only, no links or special files, at most 65,536 entries and
-   160 MiB, files 0600, everything synced);
+   directories only, no links or special files, at most 131,072 entries and
+   1 GiB, files 0600, everything synced);
 4. writes the receipt `provision.json` (0600, synced), then one line to
    standard error;
 5. checks the directories' identities and mounts again, and replaces itself
@@ -227,7 +227,7 @@ executable file), the helper checks:
   commit, as above (`git check-attr`, which runs nothing);
 - that the world path is valid and is a directory at that commit,
   holding only regular files and directories within the copy's limits
-  (65,536 entries, 65,536 files, 160 MiB counted as the stored blobs'
+  (131,072 entries, 131,072 files, 1 GiB counted as the stored blobs'
   bytes, 32 levels), with no link, no submodule, no Git LFS pointer and
   no file with a `filter` attribute;
 - that the new branch's name is free (no branch has it, and none is

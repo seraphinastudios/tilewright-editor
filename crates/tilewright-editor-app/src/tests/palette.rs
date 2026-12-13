@@ -241,6 +241,7 @@ fn thumbnail_quads(app: &mut Application) -> Vec<Quad> {
             app.session
                 .resources()
                 .prototype_texture(app.session.catalog(), proto)
+                .map(|(texture, _)| texture)
         })
         .map(|texture| (texture.id, texture.revision, texture.digest))
         .collect();
@@ -302,6 +303,7 @@ fn a_thumbnail_click_chooses_its_row_and_never_reaches_the_world_mask() {
         .session
         .resources()
         .prototype_texture(app.session.catalog(), "lamp")
+        .map(|(texture, _)| texture)
         .unwrap();
     let target = crate::workspace_render::thumbnail_rect(
         &app.ui,
@@ -575,6 +577,7 @@ fn the_pinned_placing_row_names_a_hidden_choice_after_a_save_and_a_notice() {
         .session
         .resources()
         .prototype_texture(app.session.catalog(), "lamp")
+        .map(|(texture, _)| texture)
         .unwrap();
     let quads = thumbnail_quads(&mut app);
     let dimmed = quads
@@ -609,4 +612,18 @@ fn long_ids_that_differ_at_the_end_stay_whole_in_the_pinned_row_at_minimum_width
             text
         );
     }
+}
+
+#[test]
+fn the_thumbnail_window_starts_where_the_rows_clamp_the_scroll() {
+    use crate::prototype::thumbnail_window;
+    // The smallest row is a 22-pixel zone row: a 280-pixel panel fits at
+    // most 11 rows and their 2-pixel gaps, and 12 are loaded.
+    assert_eq!(thumbnail_window(0, 100, 280), (0, 12));
+    assert_eq!(thumbnail_window(40, 100, 280), (40, 12));
+    // A scroll past the end, as a filter that shrank the list leaves it,
+    // loads the last rows, which the rows' own clamp shows.
+    assert_eq!(thumbnail_window(500, 100, 280), (88, 12));
+    assert_eq!(thumbnail_window(7, 5, 280), (0, 12));
+    assert_eq!(thumbnail_window(3, 0, 280), (0, 12));
 }

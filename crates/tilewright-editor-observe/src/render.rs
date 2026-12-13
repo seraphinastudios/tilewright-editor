@@ -244,7 +244,8 @@ pub fn frame_view(
     // this render's work (the region at this scale) that is too much.
     let unprepared = || {
         let desktop = catalog.default_view(world, 1280, 800, 1);
-        if tilewright_editor_preview::prepare(
+        if tilewright_editor_preview::loader::prepare_view(
+            observed.document.source(),
             world,
             catalog,
             resources,
@@ -279,7 +280,8 @@ pub fn frame_view(
     measuring.scene.maximum_pixels = u64::from(MEASURE) * u64::from(MEASURE);
     measuring.scene.maximum_raster_samples =
         measuring.scene.maximum_raster_samples.saturating_mul(4);
-    let measured = tilewright_editor_preview::prepare(
+    let measured = tilewright_editor_preview::loader::prepare_view(
+        observed.document.source(),
         world,
         catalog,
         resources,
@@ -296,7 +298,8 @@ pub fn frame_view(
     {
         return Err(too_large());
     }
-    let prepared = tilewright_editor_preview::prepare(
+    let prepared = tilewright_editor_preview::loader::prepare_view(
+        observed.document.source(),
         world,
         catalog,
         resources,

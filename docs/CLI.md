@@ -219,13 +219,13 @@ Severities are defined by the desktop editor's entry points:
 - `window` opens no world.
 - The editing entry point, `prototype`, which the provisioning helper
   starts on a private copy, opens the world with the prototype load budget
-  (`tilewright_editor_document::prototype_load_options`: at most 16,384
-  files, 32,768 directory entries and 64 MiB read, 1 MiB per document;
+  (`tilewright_editor_document::prototype_load_options`: at most 65,536
+  files, 131,072 directory entries and 64 MiB read, 1 MiB per document;
   the repository's `docs/LARGE-WORLDS.md` gives the reasons), then requires
   `preview.jsonc` to load and the catalog's view to be prepared.
 - Before that, the provisioning helper (`tools/provision-prototype.py`)
-  copies the whole tree with limits of its own: at most 65,536 directory
-  entries and 65,536 regular files, 160 MiB in total and a directory depth of
+  copies the whole tree with limits of its own: at most 131,072 directory
+  entries and 131,072 regular files, 1 GiB in total and a directory depth of
   32, and it refuses links and special files. Lint does not check these:
   these commands read only through the World loader, which sees World's
   files and none of the helper's tree walk.
@@ -240,10 +240,12 @@ wrong.
 | `world.over_editor_budget` | error | The prototype load budget refuses the world, which loads with World's default bounds. `location.codes` lists World's diagnostic codes for the budgeted load as World reported them, such as `source.budget` and the `source.missing_file` of the files it then left unread. |
 | `catalog.absent` | error | The world has no `preview.jsonc`. The editing entry point cannot open it; `open ROOT` and these commands can. |
 | `catalog.invalid` | error | `preview.jsonc` is there but does not load. |
-| `preview.unprepared` | error | The catalog's view cannot be prepared for display, for example an object in it whose prototype the catalog cannot draw. |
+| `preview.unprepared` | error | The catalog's view cannot be prepared for display, for example an object in it with no render layer. |
 | `catalog.heights_undrawable` | warning | The catalog's `editing.heights` lets neighbouring tiles lie further apart than the preview can bend its isometric ground art over at the largest zoom (8, or for art too large to draw flat there, the largest zoom at which it draws flat); see below. The message gives the zoom, both numbers and a range that can be bent; `location.resources` lists the ground resources of the tightest art size, in id order (empty when the limit is the tile-picking art). |
 | `catalog.stamp_unplaceable` | warning | No tile of the view can anchor a stamp in the catalog's `editing.stamps` with every object inside the view, as listed or turned (a mirror changes nothing here), so it can never be put down whole: the editor anchors a stamp on a clicked view tile and refuses one any of whose objects lands outside the view. On each axis of size `s` its offsets from `lo` to `hi` need `hi - lo + 1 <= s`, `lo >= -(s - 1)` and `hi <= s - 1`. `location.stamp` names it; the message gives the view's size and the offsets' range. A malformed `editing.stamps` is `catalog.invalid`, with the loader's message naming the stamp and object. |
 | `catalog.project_art` | info | The catalog contains project art: resources with the license `project`, under the project's own license. The message gives their number; every image the editor makes of the world is marked (see [render](#render)). |
+| `preview.placeholder-art` | warning | Objects or terrain tiles of the view use prototypes the catalog does not map, so they are drawn with placeholder art ([OFFLINE-PROTOTYPE.md](OFFLINE-PROTOTYPE.md#placeholder-art)). The message gives the counts and the first 8 prototypes in byte order. |
+| `catalog.broken_art` | warning | Art files of the catalog are missing, unreadable or do not match their entries, so the editor draws placeholder art wherever they appear ([OFFLINE-PROTOTYPE.md](OFFLINE-PROTOTYPE.md#placeholder-art)). Lint reads and checks every resource the catalog lists, whatever any view draws, and keeps none loaded. The message gives the counts; `location.files` lists the first 8 paths in byte order, each with its `reason`, in fixed words. It replaces `render`'s per-view `preview.broken-art` note in lint. |
 | `preview.*` (others) | info | A note the preview adds when it prepares the view, such as `preview.effects-neutral`. |
 | `portal.target_own_tile` | warning | A portal leads to the tile its object stands on. |
 | `portal.target_no_chunk` | warning | A location target is in a map chunk that does not exist. |

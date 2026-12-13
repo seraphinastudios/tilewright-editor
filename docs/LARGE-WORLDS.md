@@ -39,7 +39,7 @@ prints the world's files and source bytes, then:
 | `open_ms` | `WorldDocument::open_prototype`, the app's open (median of 3) |
 | `edit_preview_ms` | `tilewright_editor_commands::preview` of a one-tile paint: plan plus baseline reload (median of 3) |
 | `commit_ms` | `History::commit` of that paint: freshness check, publish, reopen (median of 3; each is undone untimed) |
-| `catalog_load_ms` | `loader::load` of the catalog and its resources (median of 3) |
+| `catalog_load_ms` | `loader::load` of the catalog and, since the sample's art fits the budget for loaded art, all its resources (median of 3) |
 | `scene_build_ms` | `prepare` of the catalog's 64 × 64 view: the World and cell-pick scenes (median of 9) |
 | `quads`, `cell_quads` | the World scene's and the cell-pick scene's quads |
 | `transition_{stroke,fill,view}_*` | the result preview of painting sand on a 3-row stroke across the view, a 32 × 32 fill and the whole view ([OFFLINE-PROTOTYPE.md](OFFLINE-PROTOTYPE.md#result-preview-of-terrain-edits)): the cells, the derived tiles that change, the what-if resolution and comparison (`resolve_ms`) and the ghosts' compile (`ghost_ms`, median of 9 each), and the ghost quads |
@@ -166,14 +166,17 @@ check (15.3-15.7 ms against 54.8-55.2 ms), 0.27-0.28 for the edit preview
 ## The native app's load budget
 
 `tilewright_editor_document::prototype_load_options`, used by the native app
-(`prototype`), the sandbox runner and lint's budget check, allows 16,384
-files, 32,768 directory entries and 64 MiB (1 MiB, 65,536 values and 65,536
-array items per document). One chunk is one file, so the old 256 files and
+(`prototype`), the sandbox runner and lint's budget check, allows 65,536
+files, 131,072 directory entries and 64 MiB (1 MiB, 65,536 values and 65,536
+array items per document). It was 16,384 files and 32,768 entries until
+sprite libraries ([ADR 0021](../decisions/0021-sprite-display.md)): one
+prototype is one definition file, so a library at the catalog's bound of
+16,384 prototypes needs that many files beside the world's own. One chunk is one file, so the old 256 files and
 8 MiB refused worlds over about 200 chunks. The new budget:
 
-- holds one plane at the preview's plane budget of 8,192 chunks and its
-  definitions, or almost two such planes (the world's other files need
-  room too);
+- holds one plane at the preview's plane budget of 8,192 chunks beside a
+  library of 16,384 prototype definitions several times over; a
+  10,000-sprite world (20,061 files, 10,023 definitions) opens in 52-60 ms;
 - bounds the cost by bytes: at 64 MiB the worst accepted edit takes about
   2.2 s (about 3.4 s with World 0.2.5, 9 s with 0.2.4) and the benchmark
   peaks at about 2.4 GB; the 8,100-chunk generated world is 27 MB;
@@ -181,11 +184,13 @@ array items per document). One chunk is one file, so the old 256 files and
   and `lint` reports `world.over_editor_budget`.
 
 The provisioning helper (`tools/provision-prototype.py`) copies the whole
-tree, so it has room for that budget, the catalog's resources (64 MiB) and
-the catalog (up to 1 MiB), with margin for assets the catalog does not name
-and files World does not read: 65,536 entries and files, 160 MiB. It syncs every file: copying the 8,159-file world took
-9.4 s here, so a session or sandbox start of a world at the file budget
-takes about 20 s.
+tree, so it has room for that budget, a sprite library at the catalog's
+bound (16,384 resources, about 640 MiB at 39 KiB a sprite) and the catalog
+(up to 8 MiB), with margin for assets the catalog does not name and files
+World does not read: 131,072 entries and files, 1 GiB. It syncs every file:
+copying the 8,159-file world took 9.4 s here, and the 10,000-sprite world
+(20,061 files, 405 MB) 24 s, so a session or sandbox start of a world with
+a large library takes tens of seconds.
 
 The preview's plane chunk budget (`PreviewLimits::maximum_chunks`, 8,192) is
 unchanged: the scene build stays under 15 ms at 8,100 chunks, and a plane
