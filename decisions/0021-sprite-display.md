@@ -269,7 +269,10 @@ was released (below).
     must stay within the renderer's largest quad span, 8,191 pixels at
     zoom 1 (one below the scene's largest side), or every view that drew
     it would fail and CLI and MCP renders would refuse with
-    `output.budget`; a larger product refuses the catalog at load. Lint
+    `output.budget`; a larger product refuses the catalog at load. The
+    check covers every standing entry, scaled or not (scale 1 by default),
+    with the scale as the `f32` the renderer is given, so 8,191-pixel art
+    loads and 8,192-pixel art is refused. Lint
     warns with `catalog.oversized_art` for standing art past that span at
     the editor's largest zoom, 8 (review fix, 2026-12-13).
   - `footprint: [w, h]`, integers from 1 to 64, from the head tile, the
@@ -292,18 +295,22 @@ was released (below).
   placed objects. The `catalog` report lists each member an entry sets;
   `lint` reports a refused catalog as its load error.
 - **Culling by drawn extent.** A view draws each placed object whose
-  footprint meets the view's tiles, or whose art's rectangle, padded by
-  one art pixel on each side, overlaps the area those tiles cover on
-  screen at any height between their lowest and highest (a
-  separating-axis test on the screen and lattice axes in isometric
-  views). The art's rectangle follows the renderer's documented anchors,
-  offset and scale, including the half-pixel lift of isometric standing
-  art, raised by the object's own tile height and, for standing art, its
-  `z`. The test is conservative by that pixel: art that only touches the
-  view's edge is drawn, and since CLI and MCP `render` size an image to
-  hold all that is drawn, such art can grow a region's image (the MCP
-  `neutral-render` golden grew from 256 × 192 to 256 × 320 for the
-  sample's one-tile-tall gate just below its region). This only selects what the renderer is given; it never places,
+  footprint meets the view's tiles, or whose art's rectangle overlaps the
+  area those tiles cover on screen at any height between their lowest and
+  highest (a separating-axis test on the screen and lattice axes in
+  isometric views, on open intervals). Art that only touches the view's
+  edge is not drawn: the renderer fills only pixels whose centres lie
+  inside a quad, so it would cover no pixel of the view (review fix,
+  2026-12-13; a one-pixel pad tried first pulled every tile-sized
+  top-down sprite on the ring into the view and the images `render` sizes
+  to hold it). Isometric ground keeps a one-pixel pad for the bent mesh's
+  seam bleed. The art's rectangle follows the renderer's documented
+  anchors, offset and scale, including the half-pixel lift of isometric
+  standing art, raised by the object's own tile height and, for standing
+  art, its `z`. When a CLI or MCP `render` would be too large only
+  because such art from outside the region is drawn whole (the region's
+  own tiles fit), the refusal says so, naming the objects by count and up
+  to two head tiles: numbers only, never world text. This only selects what the renderer is given; it never places,
   orders or picks (`crates/tilewright-editor-preview/src/reach.rs`). Before
   this a view drew only the objects whose head tile lay in it, so tall art
   standing just below or right of an isometric view vanished.
@@ -311,24 +318,29 @@ was released (below).
   as the catalog's largest footprint and its tallest and widest standing
   art (each entry's rectangle after pivot and scale, and the placeholder
   card) can reach, plus the lift heights and `z` can give: twice the
-  layer's largest `|height|` and its largest `|z|`, in tiles of lift,
-  read once per World revision, plane and layer and kept with the loaded
-  art. Each side is at least the height field's one-tile ring and at most
-  256 tiles, so the scan stays bounded; art reaching further than that is
-  drawn only from heads inside it. The object
+  largest `|height|` and the largest object `|z|` of the view's plane and
+  layer in the chunks within 256 tiles of the view (an object at one sign
+  against view tiles at the other), in tiles of lift. That lift is read
+  for a World revision, plane, layer and that chunk window and kept with
+  the loaded art, so a height spike far away never widens a view's scan
+  and no whole-layer scan runs. Each side is at least as far as the
+  height field reaches and at most 256 tiles, so the scan stays bounded;
+  art reaching further than that is drawn only from heads inside it. The object
   budget now counts the objects drawn, not every object in the chunks
   scanned. Three library tests that assumed a one-tile view draws only its
   own tile in a full chunk place fewer objects instead.
 - **Heights outside the height field.** The renderer counts a tile outside
-  the view's height field (the view and one tile around it) as height 0,
+  the view's height field (the view and one tile around it; top-down also
+  as far left and up as the catalog's largest ground footprint, less one
+  tile, so ground covering the view's first tiles has its head in the
+  field and does not pop out while panning) as height 0,
   and bends ground against the field's neighbours. A standing object drawn
   from beyond it therefore gets its layer base and tile height added to
   its `z`, which the renderer treats alike. **Ground objects are drawn only
   when their head tile is in the field** (review fix, 2026-12-13): beyond
   it the renderer drew isometric ground as a mesh hundreds of pixels tall
   against the ring's heights, or at height 0, too low. Only standing art
-  reaches in from beyond the ring; a top-down ground footprint starting
-  more than a tile before the view is not drawn.
+  reaches in from beyond the field.
 - **The note.** `preview.effects-neutral` says "neutral effects and
   one-tile footprints" only while no entry sets a `footprint`; otherwise
   "neutral effects".

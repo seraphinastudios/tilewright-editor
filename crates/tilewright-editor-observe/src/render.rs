@@ -330,9 +330,11 @@ pub fn frame_view(
     })
 }
 
-/// Most objects a refusal names whose art reaches into a region from
-/// outside it.
-const LISTED_OUTSIDE: usize = 8;
+/// Most head tiles a refusal lists of objects whose art reaches into a
+/// region from outside it: with World's widest coordinates (14
+/// characters each) two tiles keep the whole message within the report's
+/// text bound of 256 characters.
+const LISTED_OUTSIDE: usize = 2;
 
 /// When the region's own tiles would fit the image bounds but objects
 /// whose head tile lies outside it are drawn, because their art reaches
@@ -372,14 +374,15 @@ fn outside_art(
     let scoped = catalog
         .with_view_bounds(region, PreviewLimits::default())
         .ok()?;
-    let outside: Vec<&str> = prepared
+    // Only numbers: error lines never carry world text.
+    let mut outside: Vec<[i64; 2]> = prepared
         .picks
         .values()
         .filter_map(|key| match key {
             tilewright_editor_preview::SelectionKey::Object { uid }
                 if !scoped.in_active_view(world, uid) =>
             {
-                Some(uid.as_str())
+                head_tile(world, uid)
             }
             _ => None,
         })
@@ -387,9 +390,14 @@ fn outside_art(
     if outside.is_empty() {
         return None;
     }
-    let listed: Vec<&str> = outside.iter().copied().take(LISTED_OUTSIDE).collect();
+    outside.sort_unstable();
+    let listed: Vec<String> = outside
+        .iter()
+        .take(LISTED_OUTSIDE)
+        .map(|[x, y]| format!("({x}, {y})"))
+        .collect();
     Some(format!(
-        " The region's own tiles fit, but the art of {} object(s) outside the region reaches into it and is drawn whole: {}{}.",
+        " The region fits, but art of {} object(s) from outside it reaches in and is drawn whole, from tiles {}{}.",
         outside.len(),
         listed.join(", "),
         if outside.len() > listed.len() {
@@ -398,6 +406,25 @@ fn outside_art(
             ""
         }
     ))
+}
+
+/// The plane tile `uid`'s object stands on.
+fn head_tile(world: &tilewright_source::World, uid: &str) -> Option<[i64; 2]> {
+    let location = world.object_location(uid)?;
+    let [x, y] = world.object(uid)?.at?;
+    let size = i64::from(world.planes().get(&location.plane)?.chunk_size);
+    Some([
+        location
+            .chunk
+            .1
+            .checked_mul(size)?
+            .checked_add(i64::from(x))?,
+        location
+            .chunk
+            .2
+            .checked_mul(size)?
+            .checked_add(i64::from(y))?,
+    ])
 }
 
 /// The success report without the PNG's facts, which

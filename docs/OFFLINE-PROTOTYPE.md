@@ -2939,9 +2939,9 @@ prototype, and `lint` reports that as the catalog's load error.
   renderer the offset `[(width / 2 - x) × scale, (height - y) × scale]`.
 - **`scale`**, standing art only: a number from 1/64 to 16, the same
   along both axes. Left out, it is 1. The pivot stays on the foot at every
-  scale. The art's larger side times its scale must be at most 8,191
-  pixels, the renderer's largest quad at zoom 1, or the catalog is
-  refused; `lint` warns (`catalog.oversized_art`) about standing art past
+  scale. The art's larger side times its scale (1 when left out) must
+  be at most 8,191 pixels, the renderer's largest quad at zoom 1, or the
+  catalog is refused; `lint` warns (`catalog.oversized_art`) about standing art past
   that at the largest zoom, 8, since views that draw it cannot be shown
   there.
 - **`footprint: [w, h]`**: the tiles the object covers along x and y,
@@ -2966,22 +2966,27 @@ later choice. Picking follows what is drawn, so a click on any of the
 art selects the object.
 
 **Culling by what is drawn.** A view draws every placed object whose
-footprint meets its tiles or whose art's rectangle, padded by one pixel,
-overlaps the area those tiles cover on screen, not only the objects whose
-head tile lies in the view. Tall art standing just below or right of an
-isometric view, or a footprint that starts before the view, therefore
-still draws; so does art that only touches the view's edge, and `render`
-images grow to hold it whole. The object's own tile height and `z` count,
+footprint meets its tiles or whose art's rectangle overlaps the area those
+tiles cover on screen, not only the objects whose head tile lies in the
+view. Tall art standing just below or right of an isometric view, or
+a footprint that starts before the view, therefore still draws, whole.
+Art that only touches the view's edge is not drawn: it would cover no
+pixel of the view. The object's own tile height and `z` count,
 and so do the heights of the view's own tiles. The search for such
 objects looks beyond the view as far as the catalog's largest footprint
-and its tallest and widest art reach, and as far again as the layer's
-heights and `z` can lift art, at most 256 tiles on each side, so it stays
+and its tallest and widest art reach, and as far again as the heights and
+`z` within 256 tiles of the view can lift art, at most 256 tiles on each
+side, so it stays
 bounded; art that reaches further than that is drawn only when its head
-tile is within those 256 tiles. Ground objects are drawn only on the view
-and the one tile around it, where the preview knows the ground's heights.
+tile is within those 256 tiles. A ground object is drawn only when its
+head tile lies in the view's height field, where the preview knows the
+ground's heights: the view and one tile around it, and top-down also as
+far left and up as the catalog's largest ground footprint reaches, so a
+rug covering the view's first tiles stays drawn as the view moves.
 Terrain is still drawn for the view's tiles only. When a `render` region's
 image would be too large only because of art from outside the region, the
-refusal names those objects. An object drawn this way is selected as any
+refusal says so with the number of those objects and the first two of
+their head tiles. An object drawn this way is selected as any
 other, but the per-prototype grants (`editing.objects`) treat it as
 outside the view, since its head tile is; per-uid grants apply to it as
 anywhere.

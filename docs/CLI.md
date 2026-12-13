@@ -340,8 +340,12 @@ from, and writes it as an RGBA PNG.
   reaches 8 pixels above its tile: a region holding the marker's tile and
   the tile above is that part of the view, while one with the marker's tile
   on its top row is framed 8 pixels taller above and, centred, below (both
-  tested). Art of a tile outside the region (a tall object, raised ground,
-  an isometric neighbour) is never drawn into it.
+  tested). Terrain of a tile outside the region is never drawn into it; a
+  placed object outside it is, whole, when its art reaches into the region
+  ([ADR 0021](../decisions/0021-sprite-display.md)), and frames the image
+  like the region's own art. When only such art makes the image too large,
+  the `output.budget` message adds how many objects it is and the first two
+  of their head tiles.
 - **Bounds.** The image is at most 8,192 pixels a side and 16,777,216 pixels
   in all, the reference renderer's own target limits, the project-art
   mark's rows and columns included; past them `render` is refused (`output.budget`). The region is first compiled in an 8,194 ×

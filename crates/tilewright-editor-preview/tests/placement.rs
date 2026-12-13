@@ -534,6 +534,8 @@ fn a_two_by_two_footprint_sorts_and_picks_by_its_front_tile() {
 fn objects_whose_head_lies_outside_the_view_draw_when_their_art_reaches_in() {
     // A 2 x 2 view. Tall art standing on (3, 3) reaches back two diagonals
     // into it; the same art on (6, 6), and short art on (2, 2), do not.
+    // (On (5, 5) its top, lifted half a pixel by the renderer, is half a
+    // pixel inside the view's far corner.)
     let mut fixture = Fixture::new(
         true,
         vec![
@@ -573,12 +575,12 @@ fn objects_whose_head_lies_outside_the_view_draw_when_their_art_reaches_in() {
     .object("hall_1", "hall", [2, 2], "item", 0);
     wide.bounds = [4, 4, 2, 2];
     assert!(id_of(&prepared(&wide), "hall_1").is_some());
-    wide.bounds = [6, 6, 2, 2];
+    wide.bounds = [5, 5, 2, 2];
     assert!(id_of(&prepared(&wide), "hall_1").is_none());
     // Top-down, tall art reaches up the rows above it.
     let mut rows = Fixture::new(false, vec![proto("tower", (32, 96), RED, "standing")])
         .object("tower_1", "tower", [1, 4], "item", 0)
-        .object("tower_2", "tower", [1, 6], "item", 0);
+        .object("tower_2", "tower", [1, 5], "item", 0);
     rows.bounds = [0, 0, 3, 3];
     let p = prepared(&rows);
     assert!(id_of(&p, "tower_1").is_some());
@@ -928,4 +930,151 @@ fn a_scale_that_passes_the_renderer_s_span_is_refused_at_load() {
         error.contains("prototype banner: at scale 14 its art is 8400 pixels a side, over the renderer's limit of 8191 pixels"),
         "{error}"
     );
+}
+
+#[test]
+fn every_standing_entry_stays_within_the_renderer_s_span() {
+    // Unscaled art 8,191 pixels a side loads; 8,192 does not.
+    let side = |width: u32, members: Value| {
+        Fixture::new(
+            true,
+            vec![with(proto("strip", (width, 1), RED, "standing"), members)],
+        )
+    };
+    assert!(loaded(&side(8191, json!({}))).is_ok());
+    let error = refusal(&side(8192, json!({})));
+    assert!(
+        error.contains("prototype strip: at scale 1 its art is 8192 pixels a side"),
+        "{error}"
+    );
+    // The renderer scales by the f32 it is given: a scale a hair above 1
+    // in f64 is exactly 1 as f32, and fits.
+    assert!(loaded(&side(8191, json!({"scale": 1.000_000_01}))).is_ok());
+    // Ground art is stretched to its tile, not scaled: no span check.
+    let ground = Fixture::new(true, vec![proto("floor_strip", (8192, 1), BLUE, "ground")]);
+    assert!(loaded(&ground).is_ok());
+}
+
+/// The top-down 3 x 3 view at the origin with 32 x 32 standing art on
+/// (1, `row`) at `z`, over `height`: whether it is drawn.
+fn far_kite(row: i64, z: i64, height: Value) -> bool {
+    let mut fixture = Fixture::new(false, vec![proto("kite", (32, 32), RED, "standing")]).object(
+        "kite_1",
+        "kite",
+        [1, row],
+        "item",
+        z,
+    );
+    fixture.bounds = [0, 0, 3, 3];
+    fixture.height = height;
+    id_of(&prepared(&fixture), "kite_1").is_some()
+}
+
+#[test]
+fn the_scan_reaches_as_far_as_heights_of_either_sign_can_lift_art() {
+    // The view sunk to -320 lifts art standing at 0 on row 12 320 px
+    // (ten rows) against it: the scan must count the heights' size.
+    assert!(!far_kite(12, 0, json!({"fill": 0})));
+    assert!(far_kite(
+        12,
+        0,
+        heights(|_, y| if y < 3 { -320 } else { 0 })
+    ));
+    // A +160 object against a -160 view: 320 px, from twice the largest
+    // height.
+    assert!(far_kite(
+        12,
+        0,
+        heights(|x, y| {
+            if y < 3 {
+                -160
+            } else if (x, y) == (1, 12) {
+                160
+            } else {
+                0
+            }
+        })
+    ));
+}
+
+#[test]
+fn the_scan_reaches_as_far_as_a_negative_z_can_lower_art() {
+    // Art on (2, 7) lowered 400 px by its z reaches the view on rows 20 to
+    // 22 from thirteen rows above.
+    let build = |z: i64| {
+        let mut fixture = Fixture::new(false, vec![proto("kite", (32, 32), RED, "standing")])
+            .object("kite_1", "kite", [2, 7], "item", z);
+        fixture.bounds = [1, 20, 3, 3];
+        id_of(&prepared(&fixture), "kite_1").is_some()
+    };
+    assert!(!build(0));
+    assert!(build(-400));
+}
+
+#[test]
+fn ring_ground_rises_with_its_tile_into_the_view() {
+    // Small ground art on the ring tile (3, 3), just in front of the view's
+    // far corner: raised 20 by its tile it reaches in.
+    let build =
+        |height: i64| {
+            let mut fixture = Fixture::new(true, vec![proto("plate", (8, 2), BLUE, "ground")])
+                .object("plate_1", "plate", [3, 3], "floor", 0);
+            fixture.bounds = [0, 0, 3, 3];
+            fixture.height = heights(|x, y| if (x, y) == (3, 3) { height } else { 0 });
+            id_of(&prepared(&fixture), "plate_1").is_some()
+        };
+    assert!(!build(0));
+    assert!(build(20));
+}
+
+#[test]
+fn the_lift_is_read_again_for_each_world_revision() {
+    // World A has nothing far away; world B adds art on (1, 13) lifted 330
+    // by its z into the view. One loaded catalog and its art serve both,
+    // A, B, A, B, as an edit, an undo and a redo would.
+    let mut fixture = Fixture::new(false, vec![proto("kite", (32, 32), RED, "standing")]);
+    fixture.bounds = [0, 0, 3, 3];
+    let (dir, root, world_a, _) = fixture.write();
+    let limits = PreviewLimits::default();
+    let (catalog, cache) = loader::load(&root, &world_a, limits).unwrap();
+    let chunk = dir.path().join("planes/main/layers/0/0_0.jsonc");
+    let a_text = fs::read_to_string(&chunk).unwrap();
+    let mut b: Value = serde_json::from_str(&a_text).unwrap();
+    b["objects"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"uid":"kite_1","at":[1,13],"proto":"kite","layer":"item","z":330}));
+    fs::write(&chunk, b.to_string()).unwrap();
+    let world_b = tilewright_source::load(dir.path()).unwrap();
+    fs::write(&chunk, &a_text).unwrap();
+    let view = catalog.default_view(&world_a, 320, 240, 1);
+    for (world, drawn) in [
+        (&world_a, false),
+        (&world_b, true),
+        (&world_a, false),
+        (&world_b, true),
+    ] {
+        let p = prepare(world, &catalog, &cache, &view, limits).unwrap();
+        assert_eq!(id_of(&p, "kite_1").is_some(), drawn);
+    }
+}
+
+#[test]
+fn top_down_ground_footprints_reaching_the_view_s_first_tiles_draw() {
+    // Top-down, a 4 x 4 rug whose head lies three tiles before the view
+    // still covers its first tiles: the height field reaches it.
+    let mut fixture = Fixture::new(
+        false,
+        vec![with(
+            proto("rug", (32, 32), BLUE, "ground"),
+            json!({"footprint": [4, 4]}),
+        )],
+    )
+    .object("rug_1", "rug", [7, 7], "floor", 0)
+    .object("rug_2", "rug", [6, 6], "floor", 0);
+    fixture.bounds = [10, 10, 3, 3];
+    let p = prepared(&fixture);
+    assert!(id_of(&p, "rug_1").is_some());
+    // One tile further, its footprint misses the view.
+    assert!(id_of(&p, "rug_2").is_none());
 }

@@ -1014,18 +1014,23 @@ fn placement(
                         "prototype {proto}: scale must be a number from 1/64 (0.015625) to {MAXIMUM_SCALE}"
                     ))
                 })?;
-            // The renderer refuses a quad wider or taller than its span
-            // limit, which would make every view that draws the art fail.
-            let drawn = f64::from(art_size.0.max(art_size.1)) * scale;
-            let limit = maximum_span(limits);
-            if drawn > limit {
-                return Err(failure(format!(
-                    "prototype {proto}: at scale {scale} its art is {drawn} pixels a side, over the renderer's limit of {limit} pixels"
-                )));
-            }
             Some(scale)
         }
     };
+    // The renderer refuses a quad wider or taller than its span limit,
+    // which would make every view that draws the art fail. It scales by
+    // the `f32` it is given.
+    if !ground {
+        #[allow(clippy::cast_possible_truncation)]
+        let given = scale.unwrap_or(1.0) as f32;
+        let drawn = f64::from(art_size.0.max(art_size.1)) * f64::from(given);
+        let limit = maximum_span(limits);
+        if drawn > limit {
+            return Err(failure(format!(
+                "prototype {proto}: at scale {given} its art is {drawn} pixels a side, over the renderer's limit of {limit} pixels"
+            )));
+        }
+    }
     let footprint = match p.get("footprint") {
         None => None,
         Some(value) => {

@@ -10,7 +10,9 @@ use crate::{
     validate_bounds,
 };
 use std::{collections::BTreeMap, sync::Arc};
-use tilewright_render_world::{Anchor, HeightField, TextureRef, WorldObject, WorldView};
+use tilewright_render_world::{
+    Anchor, HeightField, Projection, TextureRef, WorldObject, WorldView,
+};
 use tilewright_scene::{Digest256, SemanticId};
 use tilewright_source::{CHUNK_SIZE, World};
 
@@ -479,26 +481,10 @@ impl Adapter<'_> {
             .ok_or_else(|| failure("stacked layer height outside renderer range"))?;
         // Include neighbour heights so the shared compiler computes boundary corners
         // from the same field as interior cells, rather than flattening view edges.
-        let origin = [
-            view.bounds[0]
-                .checked_sub(1)
-                .ok_or_else(|| failure("height origin overflow"))?,
-            view.bounds[1]
-                .checked_sub(1)
-                .ok_or_else(|| failure("height origin overflow"))?,
-        ];
-        let width = u32::try_from(
-            view.bounds[2]
-                .checked_add(2)
-                .ok_or_else(|| failure("height width overflow"))?,
-        )
-        .map_err(|_| failure("height width overflow"))?;
-        let height = u32::try_from(
-            view.bounds[3]
-                .checked_add(2)
-                .ok_or_else(|| failure("height height overflow"))?,
-        )
-        .map_err(|_| failure("height height overflow"))?;
+        let [x0, y0, field_width, field_height] = self.field()?;
+        let origin = [x0, y0];
+        let width = u32::try_from(field_width).map_err(|_| failure("height width overflow"))?;
+        let height = u32::try_from(field_height).map_err(|_| failure("height height overflow"))?;
         let height_count = usize::try_from(u64::from(width) * u64::from(height))
             .map_err(|_| failure("height budget overflow"))?;
         if height_count > tilewright_render_world::MAXIMUM_HEIGHT_FIELD_CELLS {
@@ -533,6 +519,46 @@ impl Adapter<'_> {
             height,
             heights,
         })
+    }
+    /// The view's height field, `[x, y, width, height]`: the view and one
+    /// tile around it, and top-down also as far left and up as the
+    /// catalog's largest ground footprint reaches into the view, so a
+    /// ground object whose footprint covers the view's first tiles has its
+    /// head tile on the field (ADR 0021). Bounded by the 64-tile footprint.
+    fn field(&self) -> Result<[i64; 4], PreviewError> {
+        let bounds = self.view.bounds;
+        let reach = self.ground_reach();
+        let low = |start: i64, reach: i64| {
+            start
+                .checked_sub(1 + reach)
+                .ok_or_else(|| failure("height origin overflow"))
+        };
+        let side = |size: i64, reach: i64| {
+            size.checked_add(2 + reach)
+                .ok_or_else(|| failure("height field overflow"))
+        };
+        Ok([
+            low(bounds[0], reach[0])?,
+            low(bounds[1], reach[1])?,
+            side(bounds[2], reach[0])?,
+            side(bounds[3], reach[1])?,
+        ])
+    }
+    /// How far left and up the height field reaches past its ring: the
+    /// catalog's largest ground footprint less one tile, top-down only
+    /// (isometric ground covers one tile).
+    fn ground_reach(&self) -> [i64; 2] {
+        match self.view.camera.projection {
+            Projection::TopDown { .. } => self
+                .catalog
+                .prototypes
+                .values()
+                .filter(|entry| entry.anchor == Anchor::Ground)
+                .map(|entry| entry.placement.tiles())
+                .map(|[w, h]| [i64::from(w) - 1, i64::from(h) - 1])
+                .fold([0, 0], |a, b| [a[0].max(b[0]), a[1].max(b[1])]),
+            Projection::Isometric { .. } => [0, 0],
+        }
     }
     /// The art of `proto`, or placeholder art when the catalog does not
     /// map it.
@@ -599,8 +625,8 @@ impl Adapter<'_> {
     /// How far beyond the view the scan for placed objects reaches: as far
     /// as the largest footprint and the tallest and widest standing art of
     /// the catalog, and the standing placeholder art, can reach, raised or
-    /// lowered by `lift` pixels, and at least the one tile of the height
-    /// field's ring, where ground objects may lie (see [`reach::margin`]).
+    /// lowered by `lift` pixels, and at least as far as the height field,
+    /// where ground objects may lie (see [`reach::margin`]).
     fn scan_margin(&self, lift: f64) -> [i64; 4] {
         let projection = self.view.camera.projection;
         let mut arts = vec![Art::new(
@@ -636,17 +662,34 @@ impl Adapter<'_> {
                 [1.0, 1.0],
             ));
         }
-        reach::margin(projection, arts.iter(), lift).map(|side| side.max(1))
+        // At least the height field, where ground objects may lie.
+        let ground = self.ground_reach();
+        let sides = reach::margin(projection, arts.iter(), lift);
+        [
+            sides[0].max(1 + ground[0]),
+            sides[1].max(1 + ground[1]),
+            sides[2].max(1),
+            sides[3].max(1),
+        ]
     }
-    /// The largest `|height|` of the view plane's spatial layer and the
-    /// largest `|z|` of its placed objects, in height units, for the scan
-    /// margin: read once per World revision, plane and layer, and kept with
-    /// the loaded art.
+    /// The largest `|height|` and the largest `|z|` of placed objects of
+    /// the view's plane and spatial layer within [`reach::MAXIMUM_REACH_TILES`]
+    /// of the view (the chunks the widest scan could visit), in height
+    /// units, for the scan margin: twice the height (an object at one sign
+    /// against view tiles at the other) plus the z. Kept with the loaded art
+    /// for the World revision, plane, layer and chunk window it was read
+    /// for, so it is read again only when one of them changes.
     fn layer_lift(&self) -> i64 {
         let view = self.view;
-        let key = (self.world.source_digest(), view.plane.clone(), view.layer);
-        let mut loaded = self.cache.lock();
-        if let Some((cached, lift)) = &loaded.lift
+        let window = reach::grown(view.bounds, [reach::MAXIMUM_REACH_TILES; 4]);
+        let (first, last) = chunk_span(window);
+        let key = (
+            self.world.source_digest(),
+            view.plane.clone(),
+            view.layer,
+            [first, last],
+        );
+        if let Some((cached, lift)) = &self.cache.lock().lift
             && *cached == key
         {
             return *lift;
@@ -654,22 +697,22 @@ impl Adapter<'_> {
         let mut height = 0i64;
         let mut z = 0i64;
         if let Some(plane) = self.world.planes().get(&view.plane) {
-            for ((layer, _, _), chunk) in &plane.chunks {
-                if *layer != view.layer {
-                    continue;
-                }
-                for h in &chunk.heights {
-                    height = height.max(i64::from(*h).abs());
-                }
-                for object in &chunk.objects {
-                    z = z.max(i64::from(object.z).abs());
+            for cx in first[0]..=last[0] {
+                for cy in first[1]..=last[1] {
+                    let Some(chunk) = plane.chunks.get(&(view.layer, cx, cy)) else {
+                        continue;
+                    };
+                    for h in &chunk.heights {
+                        height = height.max(i64::from(*h).abs());
+                    }
+                    for object in &chunk.objects {
+                        z = z.max(i64::from(object.z).abs());
+                    }
                 }
             }
         }
-        // An object at the largest height with the largest z, against a
-        // view tile at the largest height of the other sign.
         let lift = height.saturating_mul(2).saturating_add(z);
-        loaded.lift = Some((key, lift));
+        self.cache.lock().lift = Some((key, lift));
         lift
     }
     /// The lowest and highest height of the view's tiles, in height units
@@ -769,13 +812,7 @@ impl Adapter<'_> {
             .checked_mul(i64::from(world.profile().layer_height.unwrap_or(0)))
             .and_then(|v| i32::try_from(v).ok())
             .ok_or_else(|| failure("stacked layer height outside renderer range"))?;
-        // The height field covers the view and one tile around it.
-        let field = [
-            view.bounds[0] - 1,
-            view.bounds[1] - 1,
-            view.bounds[2] + 2,
-            view.bounds[3] + 2,
-        ];
+        let field = self.field()?;
         let mut placed = Placed::default();
         let mut drawn = 0usize;
         // Objects whose art can reach the view: the chunks under the view

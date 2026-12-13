@@ -645,6 +645,11 @@ fn an_unmapped_prototype_renders_with_placeholder_art_and_says_so() {
 /// Adds `pole`, 32 x 511 standing art at scale 16 (8,176 pixels tall), to
 /// the neutral copy at `root`, with one object on (0, 250).
 fn with_pole(root: &Path) {
+    with_poles(root, &[[0, 26]]);
+}
+
+/// [`with_pole`] with objects at `at` in chunk (0, 7), rows 224 to 255.
+fn with_poles(root: &Path, at: &[[u16; 2]]) {
     let write_json = |path: &str, value: &Value| {
         let path = root.join(path);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -678,7 +683,9 @@ fn with_pole(root: &Path) {
     write_json(
         "planes/main/layers/0/0_7.jsonc",
         &json!({"format": "tilewright.chunk/1", "plane": "main", "layer": 0, "chunk": [0, 7],
-            "objects": [{"uid": "pole_1", "at": [0, 26], "proto": "pole", "layer": "item"}]}),
+            "objects": at.iter().enumerate().map(|(n, at)| json!(
+                {"uid": format!("pole_{}", n + 1), "at": at, "proto": "pole", "layer": "item"}
+            )).collect::<Vec<_>>()}),
     );
 }
 
@@ -690,17 +697,40 @@ fn a_render_too_large_for_art_from_outside_its_region_names_that_art() {
     assert_eq!(value["code"], "output.budget");
     let message = value["message"].as_str().unwrap();
     assert!(
-        message.contains(
-            "the art of 1 object(s) outside the region reaches into it and is drawn whole: pole_1."
+        !message.contains("pole_1") && message.contains(
+            "The region fits, but art of 1 object(s) from outside it reaches in and is drawn whole, from tiles (0, 250)."
         ),
         "{message}"
     );
-    // A region too large on its own names nothing more.
-    let value = refusal(&root, &["--region", "0", "0", "8", "6", "--scale", "8"]);
+}
+
+#[test]
+fn a_region_too_large_on_its_own_names_no_outside_art() {
+    // 257 tiles of 32 pixels are 8,224 pixels wide: the region alone is too
+    // wide, though the pole's art reaches it too.
+    let (_directory, root) = neutral_copy();
+    with_pole(&root);
+    set_view(&root, [0, 0, 300, 8]);
+    let value = refusal(&root, &["--region", "0", "0", "257", "1"]);
+    assert_eq!(value["code"], "output.budget");
+    let message = value["message"].as_str().unwrap();
+    assert!(!message.contains("from outside it"), "{message}");
+}
+
+#[test]
+fn a_refusal_lists_the_first_two_outside_tiles() {
+    // Nine poles reach the region's eight tiles of row 0 from rows 249 and
+    // 250.
+    let (_directory, root) = neutral_copy();
+    let mut at: Vec<[u16; 2]> = (0..8).map(|x| [x, 26]).collect();
+    at.push([0, 25]);
+    with_poles(&root, &at);
+    let value = refusal(&root, &["--region", "0", "0", "8", "1"]);
+    let message = value["message"].as_str().unwrap();
     assert!(
-        !value["message"]
-            .as_str()
-            .unwrap()
-            .contains("outside the region")
+        message.contains(
+            "The region fits, but art of 9 object(s) from outside it reaches in and is drawn whole, from tiles (0, 249), (0, 250), ...."
+        ),
+        "{message}"
     );
 }
