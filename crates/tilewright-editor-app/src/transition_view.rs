@@ -173,15 +173,18 @@ impl Application {
                 cells: &key.cells,
             },
         )?;
+        // A hidden layer's derived tiles get no ghost: its art is not drawn.
+        let shown = |grid: &str| !self.view.hidden_layers.contains(grid);
         let drawn: Vec<(&str, [i64; 2], &str)> = preview
             .changes
             .iter()
+            .filter(|change| shown(&change.grid))
             .filter_map(|change| Some((change.grid.as_str(), change.at, change.after.as_deref()?)))
             .collect();
         let taken: BTreeSet<(String, [i64; 2])> = preview
             .changes
             .iter()
-            .filter(|change| change.after.is_none())
+            .filter(|change| change.after.is_none() && shown(&change.grid))
             .map(|change| (change.grid.clone(), change.at))
             .collect();
         let ghosts = self

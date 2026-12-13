@@ -20,7 +20,9 @@
 //! - **What counts** is every top-level object placed on a tile of the
 //!   rectangle, on the view's plane and spatial layer. Objects of other
 //!   layers or planes, inventory entries and tiles outside the view never
-//!   count.
+//!   count. Neither do objects on a render layer the window hides
+//!   ([`Contents::of_shown`], ADR 0021, E3): they are not drawn, so they
+//!   are left out of the copy and counted.
 //! - **Order:** tile by tile, row by row (`y`, then `x`), and on one tile
 //!   in its stacking order (the chunk's list order), so a stamped copy
 //!   stacks each tile's objects as they were.
@@ -88,12 +90,24 @@ impl Area {
 pub struct Contents {
     pub objects: Vec<StampObject>,
     pub ungranted: Vec<String>,
+    /// Objects of the rectangle on hidden render layers, left out.
+    pub hidden: usize,
 }
 
 impl Contents {
     /// The rectangle's objects in the committed `world` (see the module
     /// notes for which objects count and their order).
     pub fn of(world: &World, catalog: &PreviewCatalog, area: Area) -> Self {
+        Self::of_shown(world, catalog, area, &BTreeSet::new())
+    }
+    /// [`Self::of`] without the objects on the `hidden` render layers,
+    /// which are counted in [`Self::hidden`].
+    pub fn of_shown(
+        world: &World,
+        catalog: &PreviewCatalog,
+        area: Area,
+        hidden: &BTreeSet<String>,
+    ) -> Self {
         let (plane_id, layer, _) = catalog.view();
         let Some(plane) = world.planes().get(plane_id) else {
             return Self::default();
@@ -105,6 +119,7 @@ impl Contents {
         let chunks = |from: i64, to: i64| from.div_euclid(size)..=to.div_euclid(size);
         // Each counted object's plane tile and prototype.
         let mut found: Vec<([i64; 2], &str)> = Vec::new();
+        let mut left_out = 0;
         for cy in chunks(area.from[1], area.to[1]) {
             for cx in chunks(area.from[0], area.to[0]) {
                 let Some(chunk) = plane.chunks.get(&(layer, cx, cy)) else {
@@ -115,7 +130,16 @@ impl Contents {
                         continue;
                     };
                     let tile = [cx * size + i64::from(lx), cy * size + i64::from(ly)];
-                    if area.contains(tile) {
+                    if !area.contains(tile) {
+                        continue;
+                    }
+                    if object
+                        .layer
+                        .as_ref()
+                        .is_some_and(|layer| hidden.contains(layer))
+                    {
+                        left_out += 1;
+                    } else {
                         found.push((tile, &object.proto));
                     }
                 }
@@ -139,6 +163,7 @@ impl Contents {
                 })
                 .collect(),
             ungranted: ungranted.into_iter().map(str::to_owned).collect(),
+            hidden: left_out,
         }
     }
     /// Why a copy of these contents is refused, if it is.
@@ -225,6 +250,8 @@ pub enum CaptureGesture {
 pub struct CapturedCopy {
     objects: Vec<StampObject>,
     area: Area,
+    /// Objects of the rectangle on hidden render layers, left out.
+    hidden: usize,
 }
 
 impl CapturedCopy {
@@ -237,14 +264,33 @@ impl CapturedCopy {
         catalog: &PreviewCatalog,
         area: Area,
     ) -> Result<Self, CaptureRefusal> {
-        let contents = Contents::of(world, catalog, area);
+        Self::capture_shown(world, catalog, area, &BTreeSet::new())
+    }
+    /// [`Self::capture`] without the objects on the `hidden` render
+    /// layers ([`Contents::of_shown`]).
+    ///
+    /// # Errors
+    /// [`Contents::refusal`].
+    pub fn capture_shown(
+        world: &World,
+        catalog: &PreviewCatalog,
+        area: Area,
+        hidden: &BTreeSet<String>,
+    ) -> Result<Self, CaptureRefusal> {
+        let contents = Contents::of_shown(world, catalog, area, hidden);
         match contents.refusal() {
             Some(refusal) => Err(refusal),
             None => Ok(Self {
                 objects: contents.objects,
                 area,
+                hidden: contents.hidden,
             }),
         }
+    }
+    /// How many objects of the rectangle on hidden render layers were left
+    /// out of the copy.
+    pub fn hidden(&self) -> usize {
+        self.hidden
     }
     /// The objects in capture order, with offsets from the anchor, as
     /// copied (before any turn or mirror).

@@ -16,16 +16,17 @@ tilewright-editor overview [--json] ROOT
 tilewright-editor tile [--json] ROOT PLANE LAYER X Y
 tilewright-editor catalog [--json] [--match TEXT] ROOT
 tilewright-editor lint [--json] ROOT
-tilewright-editor render [--json] --out FILE [--region X Y W H] [--scale N] ROOT
+tilewright-editor render [--json] --out FILE [--region X Y W H] [--scale N]
+                         [--hide-layers NAME[,NAME...]] ROOT
 ```
 
 `ROOT` is a world source root, the directory holding `world.jsonc`, given as
 a path the way `open ROOT` takes it (it need not be UTF-8). This and every
 later command spell it the same way: a positional `ROOT` right after the
 command. Options (`--json`, `--match TEXT`, `--out FILE`, `--region X Y W H`,
-`--scale N`) may come anywhere after the command, each at most once; an
+`--scale N`, `--hide-layers NAME[,NAME...]`) may come anywhere after the command, each at most once; an
 argument starting with `--` is always an option, so a root cannot start with
-`--`, and `--match` and `--out` refuse a value that starts with `--` (a usage
+`--`, and `--match`, `--out` and `--hide-layers` refuse a value that starts with `--` (a usage
 error, so `catalog --match --json ROOT` is not a search for `--json`). `LAYER` is
 a spatial layer (32-bit) and `X Y` are plane tile coordinates (64-bit).
 
@@ -199,7 +200,9 @@ other worlds are unchanged. Every report with a `catalog` member has it:
   `width` and `height` in pixels of the image written, and `mark_rows` when
   the image carries the project-art mark: its last `mark_rows` rows are the
   mark, and `height` counts them; on an image widened for the mark also
-  `mark_columns`, its last columns, which `width` counts), `diagnostics` (the notes the preview adds
+  `mark_columns`, its last columns, which `width` counts; and
+  `hidden_layers`, the render layers `--hide-layers` left out, in the
+  profile's render-layer order, only when it is given), `diagnostics` (the notes the preview adds
   when it prepares the region, each a `code` and a `message`) and `png`
   (`bytes`, and `sha256` of the file written). The report never names the
   output path.
@@ -322,6 +325,21 @@ from, and writes it as an RGBA PNG.
   H`, a tile rectangle (`W` and `H` at least 1) that must lie inside the view
   bounds (`target.unknown` otherwise). A region of more than 4,096 tiles is
   refused (`output.budget`) before it is compared with the view.
+- **Hidden layers.** `--hide-layers NAME[,NAME...]` leaves out render
+  layers of the World profile, as the desktop's Layers row does
+  ([OFFLINE-PROTOTYPE.md](OFFLINE-PROTOTYPE.md#layers),
+  [ADR 0021](../decisions/0021-sprite-display.md), E3): a hidden ground
+  layer draws none of its terrain, any hidden render layer none of its
+  placed objects, and everything else is drawn as without the option. It
+  is read strictly: 1 to 64 distinct names separated by single commas, each
+  1 to 128 bytes (a usage error otherwise, exit 2), and each a render layer
+  of the profile, or the render is refused (`target.unknown`, exit 4, with
+  the name's place in the list, never the name). The image is framed as
+  below to the region and what is still drawn, so hiding art that reached
+  past its tile can make it smaller; with every layer hidden it is the
+  region's tiles in the clear colour. The report lists the hidden layers
+  in `image.hidden_layers`. Nothing is written to the world, and `lint` is
+  unaffected.
 - **How it is framed.** The camera is the desktop's default view camera
   narrowed to the region: centred on it, each art pixel `--scale` screen
   pixels (an integer from 1 to 8, default 1). The image is that camera's
@@ -481,6 +499,7 @@ followed by `name_clipped: true`. The numbers live in
 | `render`: `--scale` | 1 to 8 |
 | `render`: PNG bytes | 68,165,632 |
 | `render`: diagnostics listed | 16 |
+| `render`: `--hide-layers` names; bytes of one name | 64; 128 |
 
 Beyond loading the world, each command does work proportional to the world's
 size at most. The bounds are computed so that every report fits the output
@@ -501,7 +520,7 @@ list cut here ([docs/MCP.md](MCP.md#paging)).
 | 1 | `lint` only: at least one finding is an error. |
 | 2 | Usage error: nothing is printed on stdout and the usage goes to stderr. |
 | 3 | The world does not load: the load failure is the output. |
-| 4 | Refused, with a stable code: `target.unknown` (the tile's plane does not exist, or the region is not inside the view), `output.budget` (a report, region, image or scene past its bound), and for `render` `catalog.absent`, `catalog.invalid`, `preview.unprepared` (no view to draw; lint says why), `render.failed` (the reference renderer failed), `output.directory`, `output.name`, `output.inside-world` or `output.exists`. |
+| 4 | Refused, with a stable code: `target.unknown` (the tile's plane does not exist, the region is not inside the view, or `--hide-layers` names a layer that is not a render layer of the profile), `output.budget` (a report, region, image or scene past its bound), and for `render` `catalog.absent`, `catalog.invalid`, `preview.unprepared` (no view to draw; lint says why), `render.failed` (the reference renderer failed), `output.directory`, `output.name`, `output.inside-world` or `output.exists`. |
 | 5 | `render` only: the image could not be written (`output.write`); nothing that was at the name is touched, and this command leaves no file of its own unless the message says its partly written file may be left (on Windows, or on Unix where World could not confirm the entry is its file and remove it; see [What it writes](#what-it-writes)). A name taken between the check and the write is `output.exists` (exit 4) instead. |
 
 `lint` follows the world CLI's `diff` convention (0 clean, 1 findings, 2

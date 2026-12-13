@@ -73,14 +73,23 @@ fn texts(app: &mut Application) -> Vec<String> {
     rows(app).into_iter().map(|row| row.0).collect()
 }
 
-/// Clicks the first laid-out row with `control` through a real pointer
-/// event, and returns its place among the sidebar's rows.
+/// Clicks the first row with `control` through a real pointer event,
+/// scrolling the sidebar down until it is laid out, and returns its place
+/// among the sidebar's rows, the rows scrolled past counted.
 fn click_first(app: &mut Application, control: &Control) -> usize {
     acknowledge_ui(app);
-    let at = rows(app)
-        .iter()
-        .position(|row| row.1.as_ref() == Some(control))
-        .unwrap_or_else(|| panic!("no row for {control:?}"));
+    app.sidebar_scroll = 0;
+    let at = loop {
+        if let Some(at) = rows(app)
+            .iter()
+            .position(|row| row.1.as_ref() == Some(control))
+        {
+            break at + app.sidebar_scroll;
+        }
+        assert!(app.sidebar_scroll < 64, "no row for {control:?}");
+        app.sidebar_scroll += 1;
+    };
+    acknowledge_ui(app);
     let widget = app
         .ui
         .widgets

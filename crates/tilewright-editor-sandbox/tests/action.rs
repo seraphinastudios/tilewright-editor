@@ -284,6 +284,7 @@ fn every_edit_kind_round_trips_exactly_with_edge_values() {
             layer: i32::MIN,
             cells: vec![[-MAX, -MAX], [MAX, MAX]],
             protos: None,
+            skip_layers: None,
             expected: [0xff; 32],
         },
         Action::RemoveObjects {
@@ -295,6 +296,7 @@ fn every_edit_kind_round_trips_exactly_with_edge_values() {
                     .map(|index| format!("{index:03}{}", "x".repeat(limits::TEXT_BYTES - 3)))
                     .collect(),
             ),
+            skip_layers: None,
             expected: revision,
         },
         Action::SetPortal {
@@ -1444,6 +1446,7 @@ fn edit(kind: usize, expected: [u8; 32]) -> Action {
             layer: 0,
             cells: vec![[0, 3], [1, 4], [3, 2], [7, 0]],
             protos: Some(vec!["gate".into(), "marker".into()]),
+            skip_layers: None,
             expected,
         },
         // A graded road with a palette bank along row 4 and up column 6.
@@ -1852,6 +1855,7 @@ fn an_area_removal_has_one_form_and_names_each_fault() {
             layer,
             cells,
             protos: Some(protos),
+            skip_layers: None,
             expected: revision,
         };
         assert_eq!(encode_action(&bad).unwrap_err().message(), expected);
@@ -2091,4 +2095,89 @@ fn a_road_has_one_form_and_names_each_fault() {
         assert_eq!(error.code(), code, "{bad:?}");
         assert_eq!(error.message(), expected, "{bad:?}");
     }
+}
+
+/// An area removal's `skip_layers` (ADR 0021, E3) is written only when
+/// some layers are skipped: 1 to the engine's bound of strings, distinct
+/// and in increasing order; every fault is refused by the reader and the
+/// writer alike. Whether each is a render layer is the engine's check.
+#[test]
+fn an_area_removal_skips_layers_only_as_a_sorted_list_of_names() {
+    let plain = edit(24, [7; 32]);
+    let Action::RemoveObjects {
+        plane,
+        layer,
+        cells,
+        protos,
+        expected,
+        ..
+    } = plain.clone()
+    else {
+        unreachable!()
+    };
+    let skipping = |layers: Vec<String>| Action::RemoveObjects {
+        plane: plane.clone(),
+        layer,
+        cells: cells.clone(),
+        protos: protos.clone(),
+        skip_layers: Some(layers),
+        expected,
+    };
+    // Absent is None; present round trips, at the bound too.
+    assert!(encode_action(&plain).unwrap().get("skip_layers").is_none());
+    let one = skipping(vec!["sys".into()]);
+    assert_eq!(encode_action(&one).unwrap()["skip_layers"], json!(["sys"]));
+    round_trip(&one);
+    let most: Vec<String> = (0..limits::SKIP_LAYERS)
+        .map(|index| format!("l{index:03}"))
+        .collect();
+    round_trip(&skipping(most.clone()));
+    let encoded = encode_action(&one).unwrap();
+    let with = |value: Value| {
+        let mut changed = encoded.clone();
+        changed["skip_layers"] = value;
+        changed.to_string()
+    };
+    let mut too_many = most;
+    too_many.push("l999".into());
+    for (value, code) in [
+        (json!([]), RefusalCode::ActionInvalid),
+        (json!(["sys", "item"]), RefusalCode::ActionInvalid),
+        (json!(["sys", "sys"]), RefusalCode::ActionInvalid),
+        (json!([3]), RefusalCode::ActionInvalid),
+        (json!("sys"), RefusalCode::ActionInvalid),
+        (Value::Null, RefusalCode::ActionInvalid),
+        (json!(true), RefusalCode::ActionInvalid),
+        (json!(too_many.clone()), RefusalCode::ActionBudget),
+    ] {
+        assert_eq!(read(&with(value.clone())), Err(code), "{value}");
+    }
+    // The reader and the writer find the same fault first, in the order
+    // `protos` is checked: the count, then each string, then the order.
+    let long = "x".repeat(limits::TEXT_BYTES + 1);
+    let mut long_and_many = too_many.clone();
+    long_and_many[0].clone_from(&long);
+    for (layers, code) in [
+        (Vec::new(), RefusalCode::ActionInvalid),
+        (too_many, RefusalCode::ActionBudget),
+        (long_and_many, RefusalCode::ActionBudget),
+        (
+            vec!["sys".to_owned(), "item".to_owned()],
+            RefusalCode::ActionInvalid,
+        ),
+        // Out of order and too long: the string comes first.
+        (
+            vec!["sys".to_owned(), long.clone()],
+            RefusalCode::ActionBudget,
+        ),
+        (vec![long, "a".to_owned()], RefusalCode::ActionBudget),
+    ] {
+        let written = encode_action(&skipping(layers.clone())).unwrap_err();
+        assert_eq!(written.code(), code, "{layers:?}");
+        assert_eq!(read(&with(json!(layers))), Err(code), "{layers:?}");
+    }
+    // Only an area removal takes it.
+    let mut other = encode_action(&edit(0, [7; 32])).unwrap();
+    other["skip_layers"] = json!(["sys"]);
+    assert_eq!(read(&other.to_string()), Err(RefusalCode::ActionInvalid));
 }

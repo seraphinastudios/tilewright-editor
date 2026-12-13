@@ -1,7 +1,7 @@
 # ADR 0021: sprite display in the preview
 
 Status: accepted, 2026-12-12 (sprite display, editor pull request E1 of 2);
-amended 2026-12-13 by E2.
+amended 2026-12-13 by E2 and by E3.
 
 A world imported from a project with a large sprite library should show
 its art faithfully in the preview, in isometric views especially. Before
@@ -382,6 +382,68 @@ was released (below).
   `at`. An object drawn from outside the view is picked and selected as
   any other, but per-prototype grants treat it as outside the view.
   Footprint-aware tools are a later owner choice.
+
+## E3: show and hide render layers
+
+Status: accepted, 2026-12-13 (an addition after the first set). In a sample
+of imported maps, about 23% carry objects on render layers that only editors
+show, such as system markers, and the preview draws them over the art. E3
+lets a person hide any render layer of the World profile in the view.
+
+- **View state only.** The hidden layers are a set of render-layer names
+  on the preview's view (`ViewSpec::hidden_layers`), never a catalog or
+  World member: nothing is written, every session starts with every layer
+  shown, and the World format does not change. Each name must be a render
+  layer of the profile, or preparing the view is refused.
+- **What the preview leaves out.** A hidden ground layer emits none of its
+  terrain cells, and any hidden render layer none of its placed objects,
+  so neither is drawn, ordered or picked. Nothing else changes: the
+  height field, the reach and culling rules, the scan margin, the bounds
+  and the ranks are worked out as with every layer shown, so the other
+  layers draw exactly as before. The default, the empty set, gives the
+  same scene and frame as before E3 (tested; no golden changed). The cell
+  reference scene, which the tools aim at, is not art and is unchanged.
+- **Desktop.** The Layers row sits with the other view toggles, right
+  after the height toggle, in every mode, and says "Layers: all shown" or
+  "Layers: 1 of 3 hidden"; it lists or folds one row per render layer,
+  "item: shown" or "item: hidden", which hides or shows it. No key: every
+  free letter is taken. A first version put the row last in the sidebar,
+  where the Place palette filter's pull-back scrolled it into the matches'
+  place; with the toggles it is always where they are. It is always laid
+  out, so in a small window a filtered palette can leave one match below
+  the fold, one scroll away. A toggle draws the
+  view again as a resize does, so an open draft or portal step stays. A
+  click says what it did on the status line, and while any layer is hidden
+  the details name them in the profile's order. Hiding the layer of the
+  selected object, or the ground layer of the selected cell, clears the
+  selection. Portal badges leave out objects of hidden layers.
+- **What is shown is what is edited.** Placing, stamping or copying onto a
+  hidden render layer (by the grant's layer of each prototype), and
+  painting, filling, scattering or drawing a road on a hidden ground layer,
+  are refused before anything is prepared, naming the layer to show; the
+  status line says so before any click or stroke in Place and Terrain
+  mode. Showing the layer by itself would change the view without being
+  asked. An area erase and a copy leave the objects of hidden layers out
+  and count them. The erase names them in the action itself, the optional
+  `skip_layers` of `remove_objects` (ADR 0018, Determinism), which the
+  desktop fills from the hidden layers for its preview and its release
+  alike; view state is never an engine input, so a recorded step removes
+  the same objects wherever it is dispatched again (delta review fix,
+  2026-12-13). Every change is
+  checked drawable with every layer shown, so hiding layers never lets an
+  undrawable change be saved (review fix, 2026-12-13). Undo and Redo are
+  never refused and may change a hidden layer; the status line then says
+  so. Heights, zones and anchors write no render layer.
+- **CLI and MCP.** `render --hide-layers NAME[,NAME...]` and the MCP
+  `render` tool's `hidden_layers` take the same set, read strictly (1 to
+  64 distinct names, each 1 to 128 bytes or characters, and each a render
+  layer of the profile: `target.unknown` otherwise, naming the place in
+  the list, never the name). The image is framed to the region and what is
+  still drawn, and the report's `image.hidden_layers` lists the hidden
+  layers in the profile's order, only when some are given, so other
+  reports are byte-identical. `lint` is unaffected.
+- **Not here.** Locking layers, picking within a stack or cycling through
+  it, draw-order editing, animation and facings.
 
 ## Isometric order (renderer 0.9.0)
 

@@ -300,7 +300,12 @@ pub enum Action {
     /// and uid, so objects without a uid are reached too. `protos`
     /// narrows it to those prototypes (`None`: every granted one); every
     /// prototype it names must be granted. Objects the catalog does not
-    /// grant stay, and a note counts them. More than
+    /// grant stay, and a note counts them. `skip_layers` names render
+    /// layers whose objects stay too, counted in a note (`None`: none),
+    /// 1 to [`crate::remove_objects::MAXIMUM_SKIP_LAYERS`] render layers of
+    /// the profile, distinct and in increasing order: the desktop fills it
+    /// with the layers it hides, so the recorded action says exactly what
+    /// it removes (ADR 0021, E3). More than
     /// [`crate::remove_objects::MAXIMUM_REMOVED_OBJECTS`] objects refuse
     /// the whole action, never cut short.
     RemoveObjects {
@@ -308,6 +313,7 @@ pub enum Action {
         layer: i32,
         cells: Vec<[i64; 2]>,
         protos: Option<Vec<String>>,
+        skip_layers: Option<Vec<String>>,
         expected: [u8; 32],
     },
     /// Place one new object of a granted prototype on plane tile `x, y` of
@@ -1309,7 +1315,7 @@ impl Session {
         plane: &str,
         layer: i32,
         cells: &[[i64; 2]],
-        protos: Option<&[String]>,
+        (protos, skip_layers): (Option<&[String]>, Option<&[String]>),
         expected: [u8; 32],
     ) -> Result<crate::remove_objects::RemovalPlan, SessionError> {
         self.previewable(expected)?;
@@ -1319,7 +1325,7 @@ impl Session {
             plane,
             layer,
             cells,
-            protos,
+            (protos, skip_layers),
         )
     }
     /// The cells of one scatter stroke that its `terrain.set` changes, each
@@ -1844,6 +1850,7 @@ impl Session {
                     layer,
                     cells,
                     protos,
+                    skip_layers,
                     ..
                 } => crate::remove_objects::plan(
                     committed,
@@ -1851,7 +1858,7 @@ impl Session {
                     plane,
                     *layer,
                     cells,
-                    protos.as_deref(),
+                    (protos.as_deref(), skip_layers.as_deref()),
                 )
                 .map(|found| crate::remove_objects::notes(committed, plane, *layer, &found))
                 .unwrap_or_default(),
@@ -2363,6 +2370,7 @@ impl Session {
                 layer,
                 cells,
                 protos,
+                skip_layers,
                 expected,
             } => {
                 let found = crate::remove_objects::plan(
@@ -2371,7 +2379,7 @@ impl Session {
                     &plane,
                     layer,
                     &cells,
-                    protos.as_deref(),
+                    (protos.as_deref(), skip_layers.as_deref()),
                 )?;
                 let operations: Vec<Value> = found
                     .removals

@@ -22,6 +22,11 @@
 //!   stack index), so the indices of the objects below stay valid while
 //!   World carries the removals out in order;
 //! - objects the catalog does not grant stay, and a note counts them;
+//! - `skip_layers` is `None` or 1 to [`MAXIMUM_SKIP_LAYERS`] render layers
+//!   of the profile, distinct and in increasing order; granted objects the
+//!   filter holds on one of them stay, and a note counts them (the desktop
+//!   names the layers it hides, so a person removes only what is drawn and
+//!   the action records it; ADR 0021, E3);
 //! - more than [`MAXIMUM_REMOVED_OBJECTS`] objects refuse the whole action
 //!   with `input.budget`, never cut short; none refuse it with
 //!   `change.none`.
@@ -47,6 +52,9 @@ pub const MAXIMUM_REMOVED_OBJECTS: usize = 1024;
 /// The most prototypes a `remove_objects` filter names.
 pub const MAXIMUM_FILTER_PROTOS: usize = 64;
 
+/// The most render layers a `remove_objects` skips.
+pub const MAXIMUM_SKIP_LAYERS: usize = 64;
+
 /// One object a `remove_objects` removes: its plane tile, its stack index
 /// among the tile's objects in the committed World (which is also its
 /// index when World removes it, since the objects above it on its tile are
@@ -66,6 +74,9 @@ pub struct Removal {
 pub struct RemovalPlan {
     pub removals: Vec<Removal>,
     pub ungranted: usize,
+    /// Granted objects the filter holds on a skipped render layer, which
+    /// stay.
+    pub hidden: usize,
 }
 
 /// A filter's shape: 1 to [`MAXIMUM_FILTER_PROTOS`] prototypes, distinct
@@ -87,6 +98,44 @@ pub fn check_filter(protos: &[String]) -> Result<(), SessionError> {
         return Err(refuse(
             RefusalCode::InputInvalid,
             "an object filter's prototypes must be distinct and ordered",
+        ));
+    }
+    Ok(())
+}
+
+/// A skip list's shape: 1 to [`MAXIMUM_SKIP_LAYERS`] render layers of the
+/// profile, distinct and in increasing order.
+///
+/// # Errors
+/// `input.budget` for none or too many, `input.invalid` for an order that
+/// is not strictly increasing, `target.unknown` for a name that is not a
+/// render layer, naming its position.
+pub fn check_skip_layers(world: &World, layers: &[String]) -> Result<(), SessionError> {
+    if layers.is_empty() || layers.len() > MAXIMUM_SKIP_LAYERS {
+        return Err(refuse(
+            RefusalCode::InputBudget,
+            &format!(
+                "skipped layers name 1 to {MAXIMUM_SKIP_LAYERS} render layers, or are left out for none"
+            ),
+        ));
+    }
+    if !layers.windows(2).all(|pair| pair[0] < pair[1]) {
+        return Err(refuse(
+            RefusalCode::InputInvalid,
+            "skipped layers must be distinct and ordered",
+        ));
+    }
+    let profile = world.profile();
+    if let Some(index) = layers
+        .iter()
+        .position(|layer| profile.render_layer_index(layer).is_none())
+    {
+        return Err(SessionError::new(
+            RefusalCode::TargetUnknown,
+            format!(
+                "skipped layer {} is not a render layer of the profile",
+                index + 1
+            ),
         ));
     }
     Ok(())
@@ -120,7 +169,7 @@ pub fn plan(
     plane: &str,
     layer: i32,
     cells: &[[i64; 2]],
-    protos: Option<&[String]>,
+    (protos, skip_layers): (Option<&[String]>, Option<&[String]>),
 ) -> Result<RemovalPlan, SessionError> {
     crate::session::stroke_cells(cells)?;
     if !cells
@@ -151,6 +200,10 @@ pub fn plan(
             ));
         }
     }
+    if let Some(layers) = skip_layers {
+        check_skip_layers(world, layers)?;
+    }
+    let hidden = skip_layers.unwrap_or_default();
     let mut found = RemovalPlan::default();
     let Some(source) = world.planes().get(plane) else {
         return Err(refuse(RefusalCode::TargetUnknown, "unknown plane"));
@@ -175,6 +228,14 @@ pub fn plan(
             if protos.is_some_and(|protos| protos.binary_search(&object.proto).is_err()) {
                 continue;
             }
+            if object
+                .layer
+                .as_ref()
+                .is_some_and(|layer| hidden.binary_search(layer).is_ok())
+            {
+                found.hidden += 1;
+                continue;
+            }
             found.removals.push(Removal {
                 at,
                 index,
@@ -193,7 +254,7 @@ pub fn plan(
         ));
     }
     if found.removals.is_empty() {
-        let message = match found.ungranted {
+        let mut message = match found.ungranted {
             0 => "object removal changes nothing: the covered tiles hold no object to remove"
                 .to_owned(),
             count => format!(
@@ -202,6 +263,9 @@ pub fn plan(
                 if count == 1 { "stays" } else { "stay" }
             ),
         };
+        if found.hidden > 0 {
+            let _ = write!(message, "; {}", hidden_words(found.hidden));
+        }
         return Err(SessionError::new(RefusalCode::ChangeNone, message));
     }
     Ok(found)
@@ -218,6 +282,16 @@ pub fn operation(plane: &str, layer: i32, removal: &Removal) -> serde_json::Valu
     }
     serde_json::json!({"op": "object.remove", "plane": plane, "layer": layer,
         "at": removal.at, "index": removal.index, "expect": expect})
+}
+
+/// The words for `count` objects of hidden layers that stay.
+#[must_use]
+pub fn hidden_words(count: usize) -> String {
+    if count == 1 {
+        "1 object on a skipped layer stays".to_owned()
+    } else {
+        format!("{count} objects on skipped layers stay")
+    }
 }
 
 /// At most this many names are listed in the summary per kind.
@@ -315,6 +389,25 @@ pub(crate) fn notes(
         );
     }
     let mut lines = vec![line];
+    lines.extend(staying(found));
+    lines
+}
+
+/// The notes on the objects of the covered tiles that stay: those of
+/// skipped layers, then the ungranted ones.
+fn staying(found: &RemovalPlan) -> Vec<String> {
+    let mut lines = Vec::new();
+    if found.hidden > 0 {
+        lines.push(format!(
+            "{}: skip_layers names {}.",
+            hidden_words(found.hidden),
+            if found.hidden == 1 {
+                "its layer"
+            } else {
+                "their layers"
+            },
+        ));
+    }
     if found.ungranted > 0 {
         lines.push(format!(
             "{} object{} on the covered tiles {} not granted by the catalog and {}.",

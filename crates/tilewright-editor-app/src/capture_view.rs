@@ -217,7 +217,12 @@ impl Application {
             }
         }
         let world = self.session.history().document().world();
-        let outcome = self.tools.finish_capture(world, self.session.catalog());
+        // Objects of hidden layers are not drawn, so they are not copied.
+        let outcome = self.tools.finish_capture_shown(
+            world,
+            self.session.catalog(),
+            &self.view.hidden_layers,
+        );
         self.forget_hover();
         self.presented_generation = None;
         match outcome {
@@ -251,13 +256,22 @@ impl Application {
         let Some(area) = self.tools.capture_area(catalog) else {
             return Some(CAPTURE_ARMED.into());
         };
-        let contents = Contents::of(self.session.history().document().world(), catalog, area);
+        let contents = Contents::of_shown(
+            self.session.history().document().world(),
+            catalog,
+            area,
+            &self.view.hidden_layers,
+        );
         let what = match contents.refusal() {
             None => format!(
                 "{}; release to copy.",
                 objects_words(contents.objects.len())
             ),
             Some(refusal) => format!("{}; release copies nothing.", refusal.short()),
+        };
+        let what = match contents.hidden {
+            0 => what,
+            count => format!("{what} {}", hidden_left_out(count)),
         };
         let [width, height] = area.size();
         Some(format!(
@@ -275,6 +289,11 @@ impl Application {
             }
         ))
     }
+}
+
+/// The words for `count` objects of hidden layers a copy leaves out.
+pub(super) fn hidden_left_out(count: usize) -> String {
+    format!("{} on hidden layers left out.", objects_words(count))
 }
 
 /// The rectangle being dragged, marked like a stamp's preview: every tile

@@ -20,6 +20,7 @@ use crate::budget::{
 use crate::schema::{Schema, Shape};
 use crate::snapshot::{Snapshot, State, Valid};
 use std::path::{Path, PathBuf};
+use tilewright_editor_observe::limits::{MAXIMUM_HIDDEN_LAYERS, MAXIMUM_LAYER_NAME_BYTES};
 use tilewright_editor_observe::node::{Map, Node, json_string, to_compact_json};
 use tilewright_editor_observe::world::load_failure_paged;
 use tilewright_editor_observe::{catalog, lint, overview, render, tile};
@@ -166,7 +167,7 @@ impl Tool {
             ),
             Self::Render => object(
                 format!(
-                    r#""region":{{"type":"array","items":{{"type":"integer","minimum":-{MAXIMUM_COORDINATE},"maximum":{MAXIMUM_COORDINATE}}},"minItems":4,"maxItems":4,"description":"Tiles [x, y, width, height] inside the catalog's view; width and height must be at least 1, which the server checks; the whole view by default."}},"scale":{{"type":"integer","minimum":1,"maximum":{MAXIMUM_SCALE},"default":1,"description":"Screen pixels per art pixel."}},{REVISION}"#
+                    r#""region":{{"type":"array","items":{{"type":"integer","minimum":-{MAXIMUM_COORDINATE},"maximum":{MAXIMUM_COORDINATE}}},"minItems":4,"maxItems":4,"description":"Tiles [x, y, width, height] inside the catalog's view; width and height must be at least 1, which the server checks; the whole view by default."}},"scale":{{"type":"integer","minimum":1,"maximum":{MAXIMUM_SCALE},"default":1,"description":"Screen pixels per art pixel."}},"hidden_layers":{{"type":"array","items":{{"type":"string","minLength":1,"maxLength":{MAXIMUM_LAYER_NAME_BYTES}}},"minItems":1,"maxItems":{MAXIMUM_HIDDEN_LAYERS},"uniqueItems":true,"description":"Render layers of the world's profile not to draw: their terrain and objects are left out of the image, which is framed to the region and what is still drawn; each must be a render layer, which the server checks. Every layer is drawn by default."}},{REVISION}"#
                 ),
                 "",
             ),
@@ -779,6 +780,8 @@ fn render_schema() -> Schema {
                 .integer("scale")
                 .integer("width")
                 .integer("height")
+                // Only while render layers are hidden.
+                .maybe("hidden_layers", Schema::World.list())
                 // Only on an image with the project-art mark.
                 .maybe("mark_rows", Schema::Integer)
                 // Only on an image widened for the mark.
@@ -953,6 +956,7 @@ struct Arguments<'a> {
     filter: Option<&'a str>,
     region: Option<[i64; 4]>,
     scale: Option<u32>,
+    hidden: Option<Vec<String>>,
 }
 
 /// The arguments each tool takes.
@@ -963,7 +967,7 @@ const fn allowed(tool: Tool) -> &'static [&'static str] {
             "plane", "layer", "x", "y", "section", "limit", "cursor", "revision",
         ],
         Tool::Catalog => &["match", "section", "limit", "cursor", "revision"],
-        Tool::Render => &["region", "scale", "revision"],
+        Tool::Render => &["region", "scale", "hidden_layers", "revision"],
         Tool::Refresh => &[],
     }
 }
@@ -1100,6 +1104,11 @@ fn read_arguments<'a>(
                         .filter(|scale| (1..=MAXIMUM_SCALE).contains(scale))
                         .ok_or(arguments_error("scale must be an integer from 1 to 4"))?,
                 );
+            }
+            "hidden_layers" => {
+                arguments.hidden = Some(hidden_layers(value).ok_or(arguments_error(
+                    "hidden_layers must be 1 to 64 distinct strings of 1 to 128 characters",
+                ))?);
             }
             _ => unreachable!("every allowed argument is read"),
         }
@@ -1264,6 +1273,27 @@ fn report_call(tool: Tool, members: &[Member], snapshot: &Snapshot) -> Result<Su
     Success::of(to_compact_json(&structured))
 }
 
+/// `render`'s `hidden_layers`, read strictly: 1 to
+/// [`MAXIMUM_HIDDEN_LAYERS`] distinct strings, each 1 to
+/// [`MAXIMUM_LAYER_NAME_BYTES`] characters. Whether each is a render layer
+/// of the profile is checked when the region is framed.
+fn hidden_layers(value: &Value) -> Option<Vec<String>> {
+    let items = value
+        .as_array()
+        .filter(|items| (1..=MAXIMUM_HIDDEN_LAYERS).contains(&items.len()))?;
+    let mut hidden: Vec<String> = Vec::with_capacity(items.len());
+    for item in items {
+        let name = item
+            .as_str()
+            .filter(|name| (1..=MAXIMUM_LAYER_NAME_BYTES).contains(&name.chars().count()))?;
+        if hidden.iter().any(|seen| seen == name) {
+            return None;
+        }
+        hidden.push(name.to_owned());
+    }
+    Some(hidden)
+}
+
 /// `render`: a region drawn and encoded in memory, within the image caps.
 fn render_call(
     members: &[Member],
@@ -1275,7 +1305,12 @@ fn render_call(
     let valid = valid(snapshot)?;
     let observed = &valid.observed;
     let scale = arguments.scale.unwrap_or(1);
-    let framed = render::frame_view(observed, arguments.region, scale)?;
+    let framed = render::frame_view_hiding(
+        observed,
+        arguments.region,
+        scale,
+        arguments.hidden.as_deref().unwrap_or_default(),
+    )?;
     let [width, height] = framed.size();
     if width > MAXIMUM_IMAGE_SIDE
         || height > MAXIMUM_IMAGE_SIDE

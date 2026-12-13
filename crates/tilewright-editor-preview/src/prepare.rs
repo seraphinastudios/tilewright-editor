@@ -300,6 +300,13 @@ fn checked_view(
         return Err(failure("view plane/layer outside catalog scope"));
     }
     let profile = world.profile();
+    if view
+        .hidden_layers
+        .iter()
+        .any(|name| profile.render_layer_index(name).is_none())
+    {
+        return Err(failure("hidden layer is not a render layer of the profile"));
+    }
     let plane = world
         .planes()
         .get(&view.plane)
@@ -852,6 +859,15 @@ impl Adapter<'_> {
                 if !inside(scan, x, y) {
                     continue;
                 }
+                // A hidden render layer emits none of its objects: they
+                // are neither drawn nor picked (ADR 0021, E3).
+                if object
+                    .layer
+                    .as_deref()
+                    .is_some_and(|layer| view.hidden_layers.contains(layer))
+                {
+                    continue;
+                }
                 let (art, offset, scale) = self.placed_art(&object.proto)?;
                 // The renderer bends ground against the height field and
                 // counts tiles outside it as height 0, so ground objects
@@ -923,6 +939,10 @@ impl Adapter<'_> {
                     .as_ref()
                     .map(|t| t.resolve_chunk(plane, view.layer, cx, cy));
                 for (ground, grid) in profile.ground_layers.iter().enumerate() {
+                    // A hidden ground layer emits none of its cells.
+                    if view.hidden_layers.contains(grid) {
+                        continue;
+                    }
                     let layer_rank = rank(world, grid)?;
                     for local_y in 0..CHUNK_SIZE {
                         for local_x in 0..CHUNK_SIZE {

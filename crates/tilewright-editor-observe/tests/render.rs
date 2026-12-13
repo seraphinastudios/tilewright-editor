@@ -480,6 +480,7 @@ fn render_arguments_are_checked() {
             out: "a.png".into(),
             region: Some([-3, 4, 5, 6]),
             scale: 8,
+            hidden: Vec::new(),
             json: true,
         }
     );
@@ -748,4 +749,180 @@ fn a_refusal_lists_each_outside_tile_once() {
         ),
         "{message}"
     );
+}
+
+#[test]
+fn hide_layers_reads_names_and_long_lists_are_usage_errors() {
+    let parsed = request(&["--out", "a.png", "--hide-layers", "item,floor", "ROOT"]).unwrap();
+    assert_eq!(parsed.hidden, ["item", "floor"]);
+    assert!(
+        request(&["--out", "a.png", "ROOT"])
+            .unwrap()
+            .hidden
+            .is_empty()
+    );
+    let longest = "a".repeat(128);
+    assert_eq!(
+        request(&["--out", "a.png", "--hide-layers", &longest, "ROOT"])
+            .unwrap()
+            .hidden,
+        std::slice::from_ref(&longest)
+    );
+    let names: Vec<String> = (0..64).map(|index| format!("l{index}")).collect();
+    assert_eq!(
+        request(&["--out", "a", "--hide-layers", &names.join(","), "ROOT"])
+            .unwrap()
+            .hidden
+            .len(),
+        64
+    );
+    for (list, problem) in [
+        (
+            (0..65)
+                .map(|index| format!("l{index}"))
+                .collect::<Vec<_>>()
+                .join(","),
+            "--hide-layers names at most 64 layers",
+        ),
+        (
+            format!("{longest}a"),
+            "--hide-layers names must be 1 to 128 bytes",
+        ),
+    ] {
+        let outcome = request(&["--out", "a", "--hide-layers", &list, "ROOT"]).expect_err("usage");
+        assert_eq!(outcome.code, cli::EXIT_USAGE);
+        assert!(outcome.stderr.contains(problem), "{}", outcome.stderr);
+    }
+    for (arguments, problem) in [
+        (
+            &["--out", "a", "ROOT", "--hide-layers"][..],
+            "--hide-layers takes render layer names",
+        ),
+        (
+            &["--out", "a", "--hide-layers", "--json", "ROOT"][..],
+            "--hide-layers NAME may not start with --",
+        ),
+        (
+            &["--out", "a", "--hide-layers", "", "ROOT"][..],
+            "--hide-layers names must be 1 to 128 bytes",
+        ),
+        (
+            &["--out", "a", "--hide-layers", "item,", "ROOT"][..],
+            "--hide-layers names must be 1 to 128 bytes",
+        ),
+        (
+            &["--out", "a", "--hide-layers", "item,,edge", "ROOT"][..],
+            "--hide-layers names must be 1 to 128 bytes",
+        ),
+        (
+            &["--out", "a", "--hide-layers", "item,item", "ROOT"][..],
+            "--hide-layers names a layer twice",
+        ),
+        (
+            &[
+                "--out",
+                "a",
+                "--hide-layers",
+                "item",
+                "--hide-layers",
+                "edge",
+                "ROOT",
+            ][..],
+            "repeated option --hide-layers",
+        ),
+    ] {
+        let outcome = request(arguments).expect_err("usage error");
+        assert_eq!(outcome.code, cli::EXIT_USAGE, "{arguments:?}");
+        assert!(
+            outcome.stderr.contains(problem),
+            "{arguments:?}: {}",
+            outcome.stderr
+        );
+    }
+}
+
+/// The desktop's default view of `root` with `hidden` render layers, as
+/// the CPU reference renderer draws it.
+fn desktop_frame_hiding(root: &Path, hidden: &[&str]) -> ReferenceFrame {
+    let document = tilewright_editor_document::WorldDocument::open(root).unwrap();
+    let (catalog, resources) = loader::load(
+        document.source(),
+        document.world(),
+        PreviewLimits::default(),
+    )
+    .unwrap();
+    let mut view = catalog.default_view(document.world(), 1280, 800, 1);
+    view.hidden_layers = hidden.iter().map(|name| (*name).to_owned()).collect();
+    tilewright_editor_preview::prepare(
+        document.world(),
+        &catalog,
+        &resources,
+        &view,
+        PreviewLimits::default(),
+    )
+    .unwrap()
+    .reference_frame()
+    .unwrap()
+}
+
+#[test]
+fn hidden_layers_are_left_out_and_the_report_lists_them() {
+    let root = fixture_world("prototype-neutral");
+    let whole = draw(&root, &[]).unwrap().frame;
+    for (list, hidden, listed) in [
+        ("item", &["item"][..], &["item"][..]),
+        ("edge", &["edge"][..], &["edge"][..]),
+        // Listed in the profile's render-layer order.
+        ("item,floor", &["floor", "item"][..], &["floor", "item"][..]),
+    ] {
+        let rendered = draw(&root, &["--hide-layers", list]).unwrap();
+        let frame = rendered.frame.clone();
+        // Nothing in the sample reaches past the view, with or without the
+        // hidden layers, so the image is still the view's 8 × 6 tiles: the
+        // middle of the desktop's view with the same layers hidden.
+        assert_eq!([frame.width, frame.height], [256, 192], "{list}");
+        assert_ne!(frame.rgba8, whole.rgba8, "{list}");
+        assert_eq!(
+            frame.rgba8,
+            crop(
+                &desktop_frame_hiding(&root, hidden),
+                (1280 - 256) / 2,
+                (800 - 192) / 2,
+                256,
+                192
+            ),
+            "{list}"
+        );
+        let value = report(rendered);
+        assert_eq!(value["image"]["hidden_layers"], json!(listed), "{list}");
+        assert_eq!(value["image"]["width"], 256);
+    }
+    // Without the option the report has no hidden_layers member.
+    let value = report(draw(&root, &[]).unwrap());
+    assert!(value["image"].get("hidden_layers").is_none());
+    // Every layer hidden draws nothing: the image is still framed to the
+    // region's tiles, all the clear colour.
+    let none = draw(&root, &["--hide-layers", "floor,edge,item"]).unwrap();
+    assert_eq!([none.frame.width, none.frame.height], [256, 192]);
+    assert_eq!(none.frame.rgba8, [10, 13, 18, 255].repeat(256 * 192));
+}
+
+#[test]
+fn a_hidden_layer_must_be_a_render_layer_of_the_profile() {
+    let root = fixture_world("prototype-neutral");
+    for (list, place) in [
+        ("sys", "1 of 1"),
+        ("item,Item", "2 of 2"),
+        ("floor,zone,item", "2 of 3"),
+    ] {
+        let value = refusal(&root, &["--hide-layers", list]);
+        assert_eq!(value["code"], "target.unknown", "{list}");
+        assert_eq!(
+            value["message"],
+            format!(
+                "A hidden layer must be a render layer of the world's profile. Name {place} is not one."
+            ),
+            "{list}"
+        );
+    }
 }

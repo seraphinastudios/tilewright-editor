@@ -147,7 +147,9 @@ these depths. The byte-for-byte comparison with the runner holds for
 requests within both readers' limits.
 
 The observe tools are the read-only server's: the same reports, paging,
-cursors, `revision` argument, `render` image and caps, and errors, which
+cursors, `revision` argument, `render` image, caps and `hidden_layers`
+argument (render layers left out of the image, view state only, never
+written to the sandbox world), and errors, which
 are the read-only server's one line `<tool> failed: <code>: <message>`
 without structured content ([docs/MCP.md](MCP.md#errors)). `refresh` is
 not offered: the snapshot follows the sandbox on its own (below). A sandbox
@@ -261,7 +263,11 @@ order: the action removes every granted top-level object on its `cells`
 that the filter holds, objects with and without a uid alike, with its
 inventory, as one change and one undo step (tile by tile in the order of
 `cells`, each tile from the top of its stack down), leaves the objects the
-catalog does not grant (a warning counts them), and refuses more than
+catalog does not grant (a warning counts them) and, with the optional
+`skip_layers` (1 to 64 render layers of the profile, distinct and in
+increasing byte order, as the desktop records the layers it hides), the
+objects of those layers (a warning counts them; an unknown layer is
+target.unknown), and refuses more than
 1,024 objects whole with input.budget, naming the count; its first warning
 sums the removal up: the objects by prototype, the inventory deleted with
 them, the uids freed and any portal or anchor that targets a cleared tile

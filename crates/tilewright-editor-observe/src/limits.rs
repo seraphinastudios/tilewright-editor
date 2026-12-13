@@ -92,5 +92,14 @@ pub const MAXIMUM_RENDER_SCALE: u32 = 8;
 /// far less than the extra MiB here.
 pub const MAXIMUM_PNG_BYTES: usize = 4 * 16_777_216 + 8_192 + (1 << 20);
 
+/// `render`: most render layers `--hide-layers` (and the MCP `render`
+/// tool's `hidden_layers`) may name. Each must be a render layer of the
+/// World profile.
+pub const MAXIMUM_HIDDEN_LAYERS: usize = 64;
+
+/// `render`: most bytes of one hidden layer name, World's identifier
+/// limit.
+pub const MAXIMUM_LAYER_NAME_BYTES: usize = 128;
+
 /// `render`: preview diagnostics listed in the report.
 pub const MAXIMUM_RENDER_DIAGNOSTICS: usize = 16;

@@ -35,8 +35,11 @@ in the Action JSON form and the MCP `edit` tool (the 24th kind).
 `cells` follows the stroke rule: 1 to 4,096 distinct cells in increasing
 order, each a tile of the active view. `protos` is `null` (every granted
 prototype) or 1 to 64 distinct prototypes in increasing byte order, each
-granted. Like every stroke kind the cells are recorded, so the desktop's
-brush stays the desktop's.
+granted. `skip_layers` (added 2026-12-13, ADR 0021 E3) is left out for
+none, or 1 to 64 render layers of the profile in increasing byte order,
+whose objects stay; the desktop names the layers it hides there. Like
+every stroke kind the cells are recorded, so the desktop's brush stays the
+desktop's.
 
 ## The rule (frozen for `remove_objects`)
 
@@ -68,8 +71,12 @@ needs a new kind.
   a chunk only when the change leaves it wholly empty, and Undo recreates
   it with its exact text.
 - **Determinism.** The plan is a pure function of the cells, the filter,
-  the catalog's grants and active view, and the committed World. No uid is
-  drawn and nothing is random.
+  the skipped layers, the catalog's grants and active view, and the
+  committed World. No uid is drawn and nothing is random. The optional
+  `skip_layers` (ADR 0021, E3) is part of the action, never view state:
+  the desktop names there the render layers it hides, so a recorded
+  removal removes the same objects wherever it is dispatched again
+  (amended 2026-12-13).
 
 ## Refusals, in order
 
@@ -80,13 +87,17 @@ needs a new kind.
 3. The grants: a catalog that grants no object prototype is grant.missing;
    then the filter's shape (none or more than 64 is input.budget, an order
    that is not strictly increasing input.invalid); then a filter prototype
-   the catalog does not grant is grant.missing, naming its position.
+   the catalog does not grant is grant.missing, naming its position; then
+   the skipped layers' shape (none or more than 64 is input.budget, an
+   order that is not strictly increasing input.invalid), and a skipped
+   layer that is not a render layer of the profile is target.unknown,
+   naming its position.
 4. The cap: more than 1,024 objects to remove is input.budget, naming the
    count ("the covered tiles hold 1029 objects to remove, more than the
    1024 one action removes; remove them in smaller areas"). Nothing is cut
    short.
-5. Nothing to remove is change.none, saying how many ungranted objects
-   stay there when there are any.
+5. Nothing to remove is change.none, saying how many ungranted objects,
+   and objects of skipped layers, stay there when there are any.
 
 Then, as for every edit, a stale `expected` is revision.stale, and World's
 refusal of the prepared transaction world.refused.

@@ -29,6 +29,13 @@ pub enum Control {
     ZoneOverlay,
     /// Show or hide the height tint, in every mode.
     HeightOverlay,
+    /// The sidebar's Layers row: list or fold the rows of the render
+    /// layers, which show or hide each.
+    LayerList,
+    /// A row of the sidebar's Layers group: show or hide this render layer
+    /// of the World profile in the view, for this session only (ADR 0021,
+    /// E3). View state: nothing is written to the World.
+    LayerVisibility(String),
     /// Sculpt mode: raise and lower heights with the brush; offered only
     /// when the catalog grants `editing.heights`.
     Sculpt,

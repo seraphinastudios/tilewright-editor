@@ -1000,11 +1000,13 @@ and records the final offsets, so the engine still has no transform.
 
 ## Remove objects
 
-`RemoveObjects { plane, layer, cells, protos, expected }` removes every
-granted object on the covered tiles in one change
+`RemoveObjects { plane, layer, cells, protos, skip_layers, expected }`
+removes every granted object on the covered tiles in one change
 ([ADR 0018](../decisions/0018-remove-objects.md)). `cells` are a brush
 stroke's; `protos` is `None` for every granted prototype or a filter of
-prototypes. When it is prepared, the engine
+prototypes; `skip_layers` is `None` or the render layers whose objects
+stay (the desktop names the layers it hides, ADR 0021, E3). When it is
+prepared, the engine
 (`tilewright_editor_ui::remove_objects` and the session), in this order:
 
 1. checks the cells by the stroke rule: 1 to 4,096 (input.budget), distinct
@@ -1015,16 +1017,21 @@ prototypes. When it is prepared, the engine
    prototype; checks the filter, 1 to 64 prototypes (`MAXIMUM_FILTER_PROTOS`,
    input.budget) distinct and increasing (input.invalid); and refuses, with
    grant.missing, a filter prototype the catalog does not grant, naming its
-   position;
+   position; checks `skip_layers`, 1 to 64 render layers
+   (`MAXIMUM_SKIP_LAYERS`, input.budget) distinct and increasing
+   (input.invalid), and refuses, with target.unknown, one that is not a
+   render layer of the profile, naming its position;
 4. collects, cell by cell in order and on each tile from the top of its
    stack down (descending stack index among the tile's top-level objects),
    every object whose prototype is granted and in the filter; objects the
-   catalog does not grant stay and are counted. Cells of chunks that do
-   not exist hold nothing;
+   catalog does not grant stay and are counted. So do granted objects the
+   filter holds on a skipped layer, and a note says "1 object on a skipped
+   layer stays: skip_layers names its layer." Cells of chunks
+   that do not exist hold nothing;
 5. refuses more than 1,024 objects (`MAXIMUM_REMOVED_OBJECTS`) whole with
    input.budget, naming the count, never cutting the list short; then
    refuses an empty list with change.none, saying how many ungranted
-   objects stay;
+   objects, and objects of skipped layers, stay;
 6. refuses a stale revision with revision.stale;
 7. prepares one transaction of one `object.remove` per object, in that
    order, each addressed by `plane`, `layer`, `at` and `index` and
@@ -1033,17 +1040,21 @@ prototypes. When it is prepared, the engine
    first keeps each lower object's index, so every index is the object's
    index in the committed World. Objects without a uid are removed alike.
 
-No refusal code is new. The rule is frozen for `remove_objects`. Undo is
+No refusal code is new. The rule is frozen for `remove_objects`, with
+`skip_layers` part of it: everything the plan depends on is in the action
+or the committed World, so a step dispatched again removes the same
+objects; an action without `skip_layers` is exactly the rule before it
+(amended for ADR 0021, E3). Undo is
 World's exact inverse: every object, inventory included, back at its
 index, byte for byte, in one step. The cap is measured against World's
 4 GiB work limit with chunk files at the editor's 1 MiB per-document load
 bound: a full 1,024 removals from one such chunk take 46.9 % of it (ADR
 0018, "The cap").
 
-`Session::remove_objects_changes(plane, layer, cells, protos, expected)`
-returns what the dispatch would remove (the removals in order, each its
-tile, index, prototype and uid, and the count of ungranted objects that
-stay) from the same code, reading only the committed World; its refusals
+`Session::remove_objects_changes(plane, layer, cells, (protos,
+skip_layers), expected)` returns what the dispatch would remove (the
+removals in order, each its tile, index, prototype and uid, and the counts
+of ungranted objects and objects of skipped layers that stay) from the same code, reading only the committed World; its refusals
 are the dispatch's.
 
 The change's notes start with a summary: "Removes 5 objects from 3 tiles:

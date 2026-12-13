@@ -95,6 +95,14 @@ pub struct ViewSpec {
     pub frame_revision: u64,
     /// Terrain mask target. Required when terrain picking is desired.
     pub grid: Option<String>,
+    /// Render layers of the World profile this view does not draw: view
+    /// state only, never written to the World (ADR 0021, E3). A hidden
+    /// ground layer emits none of its terrain cells and a hidden render
+    /// layer none of its placed objects, so neither is drawn or picked.
+    /// The cell reference scene for `grid` is unaffected. Empty, the
+    /// default, draws every layer. Each name must be a render layer of
+    /// the profile, or preparing the view is refused.
+    pub hidden_layers: std::collections::BTreeSet<String>,
 }
 
 #[derive(Clone, Copy, Debug)]

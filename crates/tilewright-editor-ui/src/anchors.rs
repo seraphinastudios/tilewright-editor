@@ -274,6 +274,16 @@ pub fn view_anchors<'w>(world: &'w World, catalog: &PreviewCatalog) -> Vec<(&'w 
 /// The tiles of the active view that hold an object with a portal: a placed
 /// object with one, or a placed object with one in its inventory.
 pub fn view_portal_tiles(world: &World, catalog: &PreviewCatalog) -> BTreeSet<[i64; 2]> {
+    view_portal_tiles_shown(world, catalog, &BTreeSet::new())
+}
+
+/// [`view_portal_tiles`] counting only the objects that are not on one of
+/// the `hidden` render layers, which the view does not draw.
+pub fn view_portal_tiles_shown(
+    world: &World,
+    catalog: &PreviewCatalog,
+    hidden: &BTreeSet<String>,
+) -> BTreeSet<[i64; 2]> {
     let (plane, layer, _) = catalog.view();
     let Some(source) = world.planes().get(plane) else {
         return BTreeSet::new();
@@ -288,7 +298,8 @@ pub fn view_portal_tiles(world: &World, catalog: &PreviewCatalog) -> BTreeSet<[i
             let Some([x, y]) = placed.at.and_then(|at| plane_tile(size, cx, cy, at)) else {
                 continue;
             };
-            if catalog.tile_in_active_view(plane, layer, x, y) && holds_portal(placed) {
+            let shown = placed.layer.as_ref().is_none_or(|l| !hidden.contains(l));
+            if shown && catalog.tile_in_active_view(plane, layer, x, y) && holds_portal(placed) {
                 tiles.insert([x, y]);
             }
         }

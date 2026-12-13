@@ -89,6 +89,8 @@ mod area_erase_view;
 mod capture_view;
 #[path = "favourites_view.rs"]
 mod favourites_view;
+#[path = "layers_view.rs"]
+mod layers_view;
 #[path = "road_style_view.rs"]
 mod road_style_view;
 #[path = "transition_view.rs"]
@@ -230,9 +232,12 @@ struct AnchorView {
     portal_tiles: std::collections::BTreeSet<[i64; 2]>,
 }
 impl AnchorView {
+    /// The facts of the shown World, the portal badges leaving out the
+    /// objects of the `hidden` render layers, which are not drawn.
     fn of(
         world: &tilewright_source::World,
         catalog: &tilewright_editor_preview::PreviewCatalog,
+        hidden: &std::collections::BTreeSet<String>,
     ) -> Self {
         let plane = catalog.view().0;
         let mut named = std::collections::BTreeMap::<String, Vec<String>>::new();
@@ -256,7 +261,7 @@ impl AnchorView {
                 .into_iter()
                 .map(|(_, at)| at)
                 .collect(),
-            portal_tiles: anchors::view_portal_tiles(world, catalog),
+            portal_tiles: anchors::view_portal_tiles_shown(world, catalog, hidden),
         }
     }
     /// How many portals name anchor `id` of the view's plane.
@@ -587,6 +592,9 @@ enum ViewNote {
     /// A pan stopped at the edge of a held view window; the status line
     /// says what holds it.
     Held(&'static str),
+    /// A Layers row showed or hid a render layer; the status line says
+    /// which.
+    Layer(String),
 }
 
 /// The status line after a rebuild ended a rendering block.
@@ -740,6 +748,9 @@ struct Application {
     /// The result preview of a terrain edit on the transitions' terrain
     /// layer: the derived tiles it changes, cached per plan.
     transitions: transition_view::TransitionCache,
+    /// The Layers row's own state (the hidden layers themselves are
+    /// `view.hidden_layers`).
+    layers: layers_view::LayersState,
 }
 
 /// This command is intentionally a deployment seam, not arbitrary recovery-path
@@ -833,6 +844,7 @@ pub fn run(arguments: &[String]) -> Result<()> {
         roads: RoadMemory::default(),
         undone: false,
         transitions: transition_view::TransitionCache::default(),
+        layers: layers_view::LayersState::default(),
     };
     if let Some(root) = palettes_root {
         let personal = favourites_view::Personal::open(SourceRoot::new(&root))?;
@@ -1104,7 +1116,11 @@ impl Application {
             .revalidate_zones(self.session.world(), self.session.catalog());
         self.tools
             .revalidate_anchors(self.session.world(), self.session.catalog());
-        self.anchor_view = Some(AnchorView::of(self.session.world(), self.session.catalog()));
+        self.anchor_view = Some(AnchorView::of(
+            self.session.world(),
+            self.session.catalog(),
+            &self.view.hidden_layers,
+        ));
         self.prepare_scene().map_err(view)
     }
 
@@ -1188,11 +1204,26 @@ impl Application {
     /// a change that cannot be drawn is refused before anything is saved.
     fn advised_action(&mut self, action: Action, advice: &str) -> Result<()> {
         self.refuse_while_paused()?;
+        // An edit that would write to a hidden layer is refused before
+        // anything is prepared (ADR 0021, E3).
+        self.refuse_hidden(&action)?;
+        // An area erase records the layers it skips.
+        let action = self.skipping_hidden(action);
         let undo = matches!(action, Action::Undo);
         let depths = self.session.history().depths();
+        // What the hidden layers hold, to say when an Undo or Redo changed
+        // them; empty while none is hidden.
+        let history = matches!(action, Action::Undo | Action::Redo);
+        let hidden_before = history.then(|| self.hidden_content());
         let mut undrawable = None;
+        // The change must be drawable with every layer shown, whatever the
+        // window hides: hiding never lets an undrawable change be saved.
+        let shown = ViewSpec {
+            hidden_layers: std::collections::BTreeSet::new(),
+            ..self.view.clone()
+        };
         let result = self.funnel(|app| {
-            let view = &app.view;
+            let view = &shown;
             let refused = &mut undrawable;
             let root = app.session.history().document().source().try_clone();
             app.session
@@ -1227,6 +1258,8 @@ impl Application {
         // What the status line says reverses the last saved change.
         if self.session.history().depths() != depths {
             self.undone = undo;
+            self.layers.changed =
+                hidden_before.is_some_and(|before| before != self.hidden_content());
         }
         result
     }
@@ -2158,6 +2191,10 @@ impl Application {
 
     /// The status line while a road is drawn.
     fn road_status(&self) -> Option<String> {
+        // On a hidden grid the status line says the edit would be refused.
+        if self.terrain_hidden_status().is_some() {
+            return None;
+        }
         // A session that cannot edit keeps its own status line.
         if !self.session.can_edit() {
             return None;
@@ -2427,6 +2464,10 @@ impl Application {
 
     /// The status line while hovering with the Fill or Replace rule.
     fn fill_status(&self) -> Option<String> {
+        // On a hidden grid the status line says the edit would be refused.
+        if self.terrain_hidden_status().is_some() {
+            return None;
+        }
         // A pause or a block keeps its own status line.
         if self.blocked.is_some() || !self.session.can_edit() {
             return None;
@@ -2672,6 +2713,8 @@ impl Application {
         }
         self.zone_toggle_row(&mut rows);
         self.height_rows(&mut rows);
+        // With the other view toggles, in every mode.
+        self.layer_rows(&mut rows);
         self.sculpt_rows(&mut rows);
         if mode == ToolMode::Terrain {
             self.brush_rows(&mut rows);
@@ -3429,6 +3472,7 @@ impl Application {
             _ => std::borrow::Cow::Owned(AnchorView::of(
                 self.session.world(),
                 self.session.catalog(),
+                &self.view.hidden_layers,
             )),
         }
     }
@@ -5157,6 +5201,7 @@ impl Application {
                     .unwrap_or_else(|| (*status).into());
             }
             Some(ViewNote::Resumed) => return VIEW_RESUMED.into(),
+            Some(ViewNote::Layer(status)) => return status.clone(),
             None => {}
         }
         if !self.session.catalog().editable() {
@@ -5216,15 +5261,35 @@ impl Application {
         }
         match self.session.status().phase {
             SessionPhase::Ready if self.session.status().applied == Some(true) => {
-                return saved_status(self.session.notes(), self.undone);
+                let status = saved_status(self.session.notes(), self.undone);
+                return if self.layers.changed {
+                    status + layers_view::HIDDEN_CHANGED
+                } else {
+                    status
+                };
+            }
+            // Terrain mode on a hidden grid: a stroke or click would be
+            // refused, so this comes before its previews.
+            SessionPhase::Ready if self.terrain_hidden_status().is_some() => {
+                return self.terrain_hidden_status().unwrap_or_default();
             }
             SessionPhase::Ready if self.tools.erasing_objects() && self.area_erase_ready().is_some() => {
                 return self.area_erase_ready().unwrap_or_default();
             }
             SessionPhase::Ready if self.stamping() => {
                 let name = self.stamp_name().unwrap_or_default();
+                // A member on a hidden layer: the click would be refused.
+                if let Some(layer) = self.stamp_hidden() {
+                    return format!(
+                        "Layer {layer} is hidden: show it in the Layers list to stamp {name}."
+                    );
+                }
+                let left_out = match self.tools.copy_choice().map(tilewright_editor_ui::capture::CapturedCopy::hidden) {
+                    None | Some(0) => String::new(),
+                    Some(count) => format!(" {}", capture_view::hidden_left_out(count)),
+                };
                 return format!(
-                    "Ready. Click a tile to stamp {name} ({}); R turns, M mirrors{}.",
+                    "Ready. Click a tile to stamp {name} ({}); R turns, M mirrors{}.{left_out}",
                     objects_words(self.stamp_count()),
                     if self.tools.copy_choice().is_some() {
                         ", Esc drops it"
@@ -5237,7 +5302,11 @@ impl Application {
                 return self.tools.placement_choice().map_or_else(
                     || "Choose a type to place in the sidebar.".into(),
                     |proto| {
-                        if self
+                        if let Some(layer) = self.placement_hidden(proto) {
+                            format!(
+                                "Layer {layer} is hidden: show it in the Layers list to place {proto}."
+                            )
+                        } else if self
                             .tools
                             .filtered_palette(self.session.catalog())
                             .contains(&proto)
@@ -5331,6 +5400,10 @@ impl Application {
         }
         if let Some(reason) = &self.notice {
             details.push(reason.clone());
+        }
+        // While layers are hidden the details always say so.
+        if !self.view.hidden_layers.is_empty() {
+            details.push(self.hidden_line());
         }
         // The status line may cut a refusal of the running sculpt stroke;
         // the details give it whole.
@@ -5437,6 +5510,11 @@ impl Application {
                 self.tools.toggle_heights();
                 Ok(())
             }
+            Control::LayerList => {
+                self.layers.listed = !self.layers.listed;
+                Ok(())
+            }
+            Control::LayerVisibility(name) => self.toggle_layer(&name),
             Control::KeepWalkable => self.toggle_keep_walkable(),
             Control::CliffSide => {
                 if !self.cliff_chosen() {
@@ -8008,6 +8086,8 @@ fn road_allows(control: &Control) -> bool {
             | Control::MatchTerrain
             | Control::ZoneOverlay
             | Control::HeightOverlay
+            | Control::LayerList
+            | Control::LayerVisibility(_)
             | Control::BrushSize(_)
             | Control::BrushShape
             | Control::TerrainRule(_)

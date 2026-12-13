@@ -2425,7 +2425,8 @@ cell cap, "Brush limit reached."), and the release records one
 [ADR 0018](../decisions/0018-remove-objects.md)). It removes every
 top-level object of the view's plane and spatial layer on the covered
 tiles whose prototype `editing.objects` grants, with its inventory;
-objects the catalog does not grant stay. (The engine removes objects
+objects the catalog does not grant stay, and so do objects of hidden
+render layers, which are not drawn ([Layers](#layers)). (The engine removes objects
 without a uid too, by tile and index, but the desktop's preview does not
 open a World that holds one.)
 No new key is needed: the row is the choice, as Terrain mode's Empty row
@@ -2656,7 +2657,8 @@ What a copy holds:
 - **Which objects count:** every top-level object placed on a tile of the
   rectangle, on the view's plane and spatial layer. Objects of other
   layers or planes, carried (inventory) objects and anything outside the
-  view never count.
+  view never count, nor do objects of hidden render layers, which are not
+  drawn: they are left out and counted ([Layers](#layers)).
 - **Order and anchor:** the objects are listed tile by tile, row by row
   (`y`, then `x`), and on one tile in its stacking order, so each tile's
   stack comes out as it was. The rectangle's tile with the smallest `x`
@@ -2827,6 +2829,81 @@ selection go back, and every other pan and zoom still works. Copy area
 works in a view-only window too: copying prepares nothing. The scripted
 demonstration
 does not pan, so its frames do not change.
+
+### Layers
+
+Imported worlds often carry objects on render layers that only editors
+show, such as system markers, drawn over the art. The sidebar's Layers row
+shows and hides each render layer of the World profile in the view
+([ADR 0021](../decisions/0021-sprite-display.md), E3). Hiding is view
+state only: it lasts for the session, is never written to the World, its
+catalog or any file, and each window starts with every layer shown. One
+rule holds throughout: what is shown is what is edited.
+
+- **Rows.** The Layers row sits with the other view toggles, right after
+  the height toggle, in every mode: "Layers: all shown", or "Layers: 1 of
+  3 hidden". A click lists one row per render layer below it, in the
+  profile's order, "floor: shown" or "floor: hidden", lit while the layer
+  is shown, and a second click folds them. A click on a layer's row hides
+  or shows it. There is no key: every free letter is taken. The rows
+  scroll with the toggles above them. While a road is drawn they still
+  work and keep the road, and a toggle keeps an open text draft and a
+  portal step too: the view is drawn again as after a resize.
+- **What hiding does.** A hidden ground layer draws none of its terrain
+  cells, and a hidden render layer none of its placed objects; neither is
+  picked, so a click in Select mode reaches what is drawn below. Everything
+  else is drawn and ordered as with every layer shown, and showing the
+  layer again draws exactly the frame from before (tested). Portal badges
+  leave out objects of hidden layers; anchor badges stay. The cell grid
+  that Terrain, Zone, Sculpt and Anchor mode select tiles on, and Place
+  mode aims at, is not art and stays, so a tile can still be selected in
+  those modes with its ground layer hidden; the result preview's ghosts
+  of derived tiles on a hidden layer are left out.
+- **Status lines.** A click on a layer's row says "Layer item hidden: it
+  is not drawn or picked until shown again." or "Layer item shown." on the
+  status line; while any layer is hidden the details below it say "Hidden
+  layers, not drawn or picked: floor, item. The Layers row lists them to
+  show.", in the profile's order. A view that cannot be drawn with the
+  layer shown keeps it hidden and says why.
+- **Selection.** Hiding the layer of the selected object, or the ground
+  layer of the selected cell, clears the selection.
+- **Placing and painting on a hidden layer are refused.** An edit that
+  would write to a hidden layer is refused before anything is prepared,
+  and nothing is saved: placing an object, a stamp or a copy any of whose
+  prototypes' grant puts it on a hidden render layer, and painting,
+  filling, replacing, scattering or drawing a road on a hidden ground
+  layer. The details say "Layer item is hidden: show it in the sidebar's
+  Layers list to edit it. Nothing was saved." The status line says so
+  before any click or stroke: "Layer item is hidden: show it in the Layers
+  list to place bush." (or "to stamp camp."), and in Terrain mode on a
+  hidden grid "Layer floor is hidden: show it in the Layers list to paint
+  it." The layer is never shown by itself, so nothing appears that the
+  person did not ask for.
+- **Erasing and copying leave hidden objects out.** An area erase
+  removes only the objects that are drawn: granted objects of hidden
+  layers stay, the drag's status line counts them (", 1 on a hidden layer
+  stays") and so does the saved change's note ("1 object on a skipped layer
+  stays: skip_layers names its layer."); the preview and the
+  release share one plan, so they always agree. The recorded change names
+  the layers it skipped (`skip_layers`), so it removes the same objects
+  wherever it is dispatched again. A copy of an area
+  leaves the objects of hidden layers out too, and Place mode's status
+  line says how many: "2 objects on hidden layers left out."
+- **Undo and Redo may change a hidden layer.** They are never refused:
+  they restore what was saved. When a step changes what a hidden layer
+  holds, the status line adds "It changed a hidden layer: the Layers list
+  shows it." Heights, zones and anchors write no render layer and are not
+  refused. Every change is checked drawable with every layer shown, so
+  hiding layers never lets a change be saved that could not be drawn once
+  they are shown again.
+- **CLI and MCP.** `render --hide-layers NAME[,NAME...]`
+  ([docs/CLI.md](CLI.md#render)) and the MCP `render` tool's
+  `hidden_layers` ([docs/MCP.md](MCP.md#tools)) draw the same way; `lint`
+  is unaffected.
+- **Evidence.** The scripted demonstration hides no layer, so its World
+  pixels and frame records are unchanged; its frames show the folded
+  Layers row after the height toggle, and every sidebar row below it one
+  row lower.
 
 ## Placeholder art
 

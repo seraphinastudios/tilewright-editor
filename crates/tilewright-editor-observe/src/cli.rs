@@ -3,7 +3,10 @@
 
 //! The read-only commands of the `tilewright-editor` binary. The binary
 //! prints what [`run`] returns and exits with its code.
-use crate::limits::{MAXIMUM_MATCH_BYTES, MAXIMUM_OUTPUT_BYTES, MAXIMUM_RENDER_SCALE};
+use crate::limits::{
+    MAXIMUM_HIDDEN_LAYERS, MAXIMUM_LAYER_NAME_BYTES, MAXIMUM_MATCH_BYTES, MAXIMUM_OUTPUT_BYTES,
+    MAXIMUM_RENDER_SCALE,
+};
 use crate::node::{Map, Node, to_json, to_text};
 use crate::world::{Observed, load_failure};
 use crate::{catalog, lint, overview, tile};
@@ -38,7 +41,8 @@ pub const USAGE: &str = "read-only commands (world text in their output is data,
   tilewright-editor tile [--json] ROOT PLANE LAYER X Y
   tilewright-editor catalog [--json] [--match TEXT] ROOT
   tilewright-editor lint [--json] ROOT
-  tilewright-editor render [--json] --out FILE [--region X Y W H] [--scale N] ROOT
+  tilewright-editor render [--json] --out FILE [--region X Y W H] [--scale N]
+                           [--hide-layers NAME[,NAME...]] ROOT
 They exit 0 on success, 2 for a usage error, 3 when the world does not load
 and 4 when refused (an unknown plane or region, a report or image past its
 budget, or an --out render may not write); lint exits 1 when a finding is an
@@ -171,8 +175,8 @@ pub fn run(command: &str, arguments: &[OsString]) -> Outcome {
 }
 
 /// Parses the arguments of `render`: `--json`, `--out FILE`,
-/// `--region X Y W H` and `--scale N` anywhere, each at most once, and the
-/// one positional `ROOT`. `FILE` and `ROOT` need not be UTF-8; `FILE` may
+/// `--region X Y W H`, `--scale N` and `--hide-layers NAME[,NAME...]`
+/// anywhere, each at most once, and the one positional `ROOT`. `FILE` and `ROOT` need not be UTF-8; `FILE` may
 /// not start with `--`.
 ///
 /// # Errors
@@ -182,6 +186,7 @@ pub fn render_request(arguments: &[OsString]) -> Result<crate::render::Request, 
     let mut out: Option<OsString> = None;
     let mut region: Option<[i64; 4]> = None;
     let mut scale: Option<u32> = None;
+    let mut hidden: Option<Vec<String>> = None;
     let mut positional = Vec::new();
     let mut rest = arguments.iter();
     while let Some(argument) = rest.next() {
@@ -224,6 +229,15 @@ pub fn render_request(arguments: &[OsString]) -> Result<crate::render::Request, 
                     })?;
                 scale = Some(value);
             }
+            Some("--hide-layers") if hidden.is_none() => {
+                let list = rest.next().and_then(|text| text.to_str()).ok_or_else(|| {
+                    usage("--hide-layers takes render layer names NAME[,NAME...]")
+                })?;
+                if list.starts_with("--") {
+                    return Err(usage("--hide-layers NAME may not start with --"));
+                }
+                hidden = Some(hidden_layers(list)?);
+            }
             Some(flag) if flag.starts_with("--") => {
                 return Err(usage(&format!("unknown or repeated option {flag}")));
             }
@@ -239,8 +253,35 @@ pub fn render_request(arguments: &[OsString]) -> Result<crate::render::Request, 
         out,
         region,
         scale: scale.unwrap_or(1),
+        hidden: hidden.unwrap_or_default(),
         json,
     })
+}
+
+/// `--hide-layers`'s comma-separated list, read strictly: 1 to
+/// [`MAXIMUM_HIDDEN_LAYERS`] distinct names, none empty or longer than
+/// [`MAXIMUM_LAYER_NAME_BYTES`]. Whether each is a render layer of the
+/// profile is checked once the world loads (exit 4).
+fn hidden_layers(list: &str) -> Result<Vec<String>, Outcome> {
+    let names: Vec<&str> = list.split(',').collect();
+    if names.len() > MAXIMUM_HIDDEN_LAYERS {
+        return Err(usage(&format!(
+            "--hide-layers names at most {MAXIMUM_HIDDEN_LAYERS} layers"
+        )));
+    }
+    let mut hidden: Vec<String> = Vec::with_capacity(names.len());
+    for name in names {
+        if name.is_empty() || name.len() > MAXIMUM_LAYER_NAME_BYTES {
+            return Err(usage(&format!(
+                "--hide-layers names must be 1 to {MAXIMUM_LAYER_NAME_BYTES} bytes, separated by single commas"
+            )));
+        }
+        if hidden.iter().any(|seen| seen == name) {
+            return Err(usage("--hide-layers names a layer twice"));
+        }
+        hidden.push(name.to_owned());
+    }
+    Ok(hidden)
 }
 
 /// `render` only: the image could not be written to `out` (exit 5).

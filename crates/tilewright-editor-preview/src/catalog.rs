@@ -586,6 +586,7 @@ impl PreviewCatalog {
                 .next()
                 .cloned()
                 .or_else(|| world.profile().ground_layers.first().cloned()),
+            hidden_layers: std::collections::BTreeSet::new(),
         }
     }
 }

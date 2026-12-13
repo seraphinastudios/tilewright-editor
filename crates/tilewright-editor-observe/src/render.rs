@@ -40,6 +40,9 @@ pub struct Request {
     pub region: Option<[i64; 4]>,
     /// Screen pixels per art pixel, 1 to `MAXIMUM_RENDER_SCALE`.
     pub scale: u32,
+    /// Render layers not drawn (`--hide-layers`), distinct; each must be a
+    /// render layer of the World profile, which [`frame_region`] checks.
+    pub hidden: Vec<String>,
     pub json: bool,
 }
 
@@ -155,6 +158,7 @@ pub fn draw(
     let Framed {
         prepared,
         view: (plane, layer, region, tiles),
+        hidden,
     } = framed;
     let failed = || {
         refusal(
@@ -172,7 +176,7 @@ pub fn draw(
         observed,
         scale,
         (plane, layer, region, tiles),
-        &frame,
+        (&frame, &hidden),
         added,
         &prepared.diagnostics,
     );
@@ -185,6 +189,8 @@ pub struct Framed<'a> {
     pub prepared: tilewright_editor_preview::PreparedPreview,
     /// Plane, spatial layer, region and its tile count.
     pub view: (&'a str, i32, [i64; 4], usize),
+    /// The render layers not drawn, in the profile's render-layer order.
+    pub hidden: Vec<String>,
 }
 
 impl Framed<'_> {
@@ -214,7 +220,7 @@ impl Framed<'_> {
 /// # Errors
 /// The refusal to print (exit 4).
 pub fn frame_region<'a>(observed: &'a Observed, request: &Request) -> Result<Framed<'a>, Outcome> {
-    frame_view(observed, request.region, request.scale)
+    frame_view_hiding(observed, request.region, request.scale, &request.hidden)
         .map_err(|refusal| refused(refusal.code, &refusal.text(), request.json))
 }
 
@@ -227,6 +233,22 @@ pub fn frame_view(
     region: Option<[i64; 4]>,
     scale: u32,
 ) -> Result<Framed<'_>, Refusal> {
+    frame_view_hiding(observed, region, scale, &[])
+}
+
+/// [`frame_view`] without the render layers `hidden` names (ADR 0021,
+/// E3): their terrain and objects are not drawn, and the image is framed
+/// to what is. Every name must be a render layer of the World profile.
+///
+/// # Errors
+/// Why the region cannot be framed: `target.unknown` for a name that is
+/// not a render layer, naming its place in the list.
+pub fn frame_view_hiding<'a>(
+    observed: &'a Observed,
+    region: Option<[i64; 4]>,
+    scale: u32,
+    hidden: &[String],
+) -> Result<Framed<'a>, Refusal> {
     let (catalog, resources) = match &observed.catalog {
         Catalog::Absent => {
             return Err(refusal(
@@ -253,6 +275,7 @@ pub fn frame_view(
         ));
     }
     let world = observed.world();
+    let hidden = hidden_layers(world, hidden)?;
     // A region that cannot be prepared is the world's fault when the
     // desktop's own default view cannot be prepared either; otherwise it is
     // this render's work (the region at this scale) that is too much.
@@ -299,7 +322,7 @@ pub fn frame_view(
         world,
         catalog,
         resources,
-        &view(catalog, world, region, scale, [MEASURE, MEASURE]),
+        &view(catalog, world, (region, &hidden), scale, [MEASURE, MEASURE]),
         measuring,
     )
     .map_err(|_| unprepared())?;
@@ -320,14 +343,49 @@ pub fn frame_view(
         world,
         catalog,
         resources,
-        &view(catalog, world, region, scale, [width, height]),
+        &view(catalog, world, (region, &hidden), scale, [width, height]),
         PreviewLimits::default(),
     )
     .map_err(|_| unprepared())?;
     Ok(Framed {
         prepared,
         view: (plane, layer, region, tiles),
+        hidden,
     })
+}
+
+/// The render layers `hidden` names, in the profile's render-layer order.
+///
+/// # Errors
+/// `target.unknown` for a name that is not a render layer of the profile,
+/// naming its place in the list: error lines never carry the name.
+fn hidden_layers(
+    world: &tilewright_source::World,
+    hidden: &[String],
+) -> Result<Vec<String>, Refusal> {
+    let profile = world.profile();
+    if let Some(index) = hidden
+        .iter()
+        .position(|name| profile.render_layer_index(name).is_none())
+    {
+        return Err(Refusal {
+            detail: Some(format!(
+                " Name {} of {} is not one.",
+                index + 1,
+                hidden.len()
+            )),
+            ..refusal(
+                "target.unknown",
+                "A hidden layer must be a render layer of the world's profile.",
+            )
+        });
+    }
+    Ok(profile
+        .render_layers
+        .iter()
+        .filter(|name| hidden.contains(name))
+        .cloned()
+        .collect())
 }
 
 /// Most head tiles a refusal lists of objects whose art reaches into a
@@ -415,7 +473,7 @@ fn report(
     observed: &Observed,
     scale: u32,
     (plane, layer, region, tiles): (&str, i32, [i64; 4], usize),
-    frame: &ReferenceFrame,
+    (frame, hidden): (&ReferenceFrame, &[String]),
     mark: Option<(u32, u32)>,
     diagnostics: &[tilewright_editor_preview::PreviewDiagnostic],
 ) -> Map {
@@ -434,6 +492,12 @@ fn report(
         Some((rows, 0)) => image.with("mark_rows", rows),
         Some((rows, columns)) => image.with("mark_rows", rows).with("mark_columns", columns),
         None => image,
+    };
+    // Only while layers are hidden, so other reports are unchanged.
+    let image = if hidden.is_empty() {
+        image
+    } else {
+        image.ids("hidden_layers", hidden.iter().map(String::as_str))
     };
     observed
         .header(FORMAT)
@@ -471,17 +535,19 @@ fn inside(region: [i64; 4], bounds: [i64; 4]) -> bool {
     })
 }
 
-/// The desktop's default view of the catalog, narrowed to `region`: the
-/// camera centred on it at zoom `scale`, with a `size` viewport.
+/// The desktop's default view of the catalog, narrowed to `region` and
+/// without the `hidden` render layers: the camera centred on it at zoom
+/// `scale`, with a `size` viewport.
 fn view(
     catalog: &tilewright_editor_preview::PreviewCatalog,
     world: &tilewright_source::World,
-    region: [i64; 4],
+    (region, hidden): ([i64; 4], &[String]),
     scale: u32,
     size: [u32; 2],
 ) -> ViewSpec {
     let mut view = catalog.default_view(world, size[0], size[1], 1);
     view.bounds = region;
+    view.hidden_layers = hidden.iter().cloned().collect();
     #[allow(clippy::cast_precision_loss)]
     let center = [
         region[0] as f64 + region[2] as f64 / 2.0,
