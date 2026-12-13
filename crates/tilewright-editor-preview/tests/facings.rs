@@ -867,7 +867,7 @@ fn footprints_reaching_past_the_height_field_stand_at_their_heads_height() {
     for rotation in 0..4 {
         let view = loaded.view(rotation);
         let prepared = loaded.prepared_view(&view);
-        for (uid, head) in [("west", [2_i32, 5]), ("east", [7, 5])] {
+        for (object, head) in [("west", [2_i32, 5]), ("east", [7, 5])] {
             let corners =
                 (head[0]..=head[0] + 3).flat_map(|x| (head[1]..=head[1] + 1).map(move |y| [x, y]));
             let [fx, fy] = corners
@@ -877,15 +877,15 @@ fn footprints_reaching_past_the_height_field_stand_at_their_heads_height() {
                 });
             let lift =
                 f64::from(i32::try_from(height(i64::from(head[0]), i64::from(head[1]))).unwrap());
-            let [art_left, _, art_right, art_bottom] = rect(&prepared, uid);
+            let [art_left, _, art_right, art_bottom] = rect(&prepared, object);
             assert_eq!(
                 f64::from(f32::midpoint(art_left, art_right)),
                 fx,
-                "{uid} turn {rotation}"
+                "{object} turn {rotation}"
             );
             assert!(
                 (f64::from(art_bottom) - (fy - 0.5 - lift)).abs() <= 0.5,
-                "{uid} turn {rotation}: {art_bottom} against {fy} - {lift}"
+                "{object} turn {rotation}: {art_bottom} against {fy} - {lift}"
             );
         }
     }
