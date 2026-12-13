@@ -1015,6 +1015,11 @@ fn the_catalog_lists_a_facing_member_and_lint_warns_of_facings_without_art() {
             if entry["proto"] == "stone" {
                 entry["facing"] = json!({"field": "facing", "resources": {"e": "crate"}});
             }
+            // An axis pair with only `n` mapped.
+            if entry["proto"] == "lamp" {
+                entry["facing"] = json!({"field": "facing", "resources": {"n": "lamp"},
+                    "order": ["n", "w"]});
+            }
         }
     });
     let (catalog, _) = json_of("catalog", &root, &[], 0);
@@ -1065,7 +1070,10 @@ fn the_catalog_lists_a_facing_member_and_lint_warns_of_facings_without_art() {
         .find(|finding| finding["code"] == "catalog.facing_unmapped")
         .expect("an unmapped facing finding");
     assert_eq!(unmapped["severity"], "warning");
-    assert_eq!(unmapped["location"]["prototypes"], json!(["marker"]));
+    assert_eq!(
+        unmapped["location"]["prototypes"],
+        json!(["lamp", "marker"])
+    );
     // A catalog without facing members has no such finding.
     let (plain, _) = json_of("lint", &fixture_world("prototype-neutral"), &[], 0);
     assert!(!plain.to_string().contains("preview.facing-default"));

@@ -678,6 +678,14 @@ fn an_axis_pair_swaps_on_every_quarter_turn() {
         four.catalog.facing("chair").unwrap().unmapped_in_order(),
         ["w"]
     );
+    // An axis pair with only one value mapped: lint's gap is the other.
+    let gap = load(&Fixture::new(chair(json!({"field": "facing",
+        "resources": {"n": "chair_n"}, "order": ["n", "w"]}))))
+    .unwrap();
+    assert_eq!(
+        gap.catalog.facing("chair").unwrap().unmapped_in_order(),
+        ["w"]
+    );
     // A mapped value missing from `order` may still be placed.
     let partial = load(&Fixture::new(chair(json!({"field": "facing",
         "resources": {"n": "chair_n", "e": "chair_e", "s": "chair_s"}, "order": ["n", "e"]}))))
@@ -830,4 +838,55 @@ fn the_bend_limit_judges_facing_art_too() {
     .unwrap();
     assert_eq!((limit.width, limit.height), (32, 48));
     assert_eq!(limit.resources, ["rug_tall"]);
+}
+
+#[test]
+fn footprints_reaching_past_the_height_field_stand_at_their_heads_height() {
+    // 3 x 1 footprints from (2, 5) and (7, 5) beside the view [4, 4, 4, 4],
+    // whose height field is x 3 to 8: each has a tile outside the field,
+    // and a turn makes the head the renderer is given a tile inside or
+    // outside it. Each stands at its own head tile's height in every turn.
+    let mut fixture = Fixture::new(json!({"proto": "chair", "resource": "chair",
+        "anchor": "standing", "footprint": [3, 1]}))
+    .object("west", "chair", [2, 5], None)
+    .object("east", "chair", [7, 5], None);
+    let height = |x: i64, y: i64| match [x, y] {
+        [2, 5] => 3,
+        [3, 5] => 5,
+        [4, 5] => 7,
+        [7, 5] => 2,
+        [8, 5] => 6,
+        [9, 5] => 10,
+        _ => 0,
+    };
+    let rows: Vec<Value> = (0..32)
+        .map(|y| Value::from((0..32).map(|x| height(x, y)).collect::<Vec<i64>>()))
+        .collect();
+    fixture.height = json!({"rows": rows});
+    let loaded = load(&fixture).unwrap();
+    for rotation in 0..4 {
+        let view = loaded.view(rotation);
+        let prepared = loaded.prepared_view(&view);
+        for (uid, head) in [("west", [2_i32, 5]), ("east", [7, 5])] {
+            let corners =
+                (head[0]..=head[0] + 3).flat_map(|x| (head[1]..=head[1] + 1).map(move |y| [x, y]));
+            let [fx, fy] = corners
+                .map(|[x, y]: [i32; 2]| screen(&view, [f64::from(x), f64::from(y)], rotation))
+                .fold([0.0, f64::NEG_INFINITY], |best, p| {
+                    if p[1] > best[1] { p } else { best }
+                });
+            let lift =
+                f64::from(i32::try_from(height(i64::from(head[0]), i64::from(head[1]))).unwrap());
+            let [art_left, _, art_right, art_bottom] = rect(&prepared, uid);
+            assert_eq!(
+                f64::from(f32::midpoint(art_left, art_right)),
+                fx,
+                "{uid} turn {rotation}"
+            );
+            assert!(
+                (f64::from(art_bottom) - (fy - 0.5 - lift)).abs() <= 0.5,
+                "{uid} turn {rotation}: {art_bottom} against {fy} - {lift}"
+            );
+        }
+    }
 }

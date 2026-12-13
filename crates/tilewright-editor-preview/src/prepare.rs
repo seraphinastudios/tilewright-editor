@@ -825,14 +825,23 @@ impl Adapter<'_> {
     }
     /// The largest `|height|` and the largest `|z|` of placed objects of
     /// the view's plane and spatial layer within [`reach::MAXIMUM_REACH_TILES`]
-    /// of the view (the chunks the widest scan could visit), in height
+    /// of the view, and in a turned view that plus the largest footprint
+    /// side less one tile (the chunks the widest scan could visit, the
+    /// turned view's widened chunk lookup included), in height
     /// units, for the scan margin: twice the height (an object at one sign
     /// against view tiles at the other) plus the z. Kept with the loaded art
     /// for the World revision, plane, layer and chunk window it was read
     /// for, so it is read again only when one of them changes.
     fn layer_lift(&self) -> i64 {
         let view = self.view;
-        let window = reach::grown(view.bounds, [reach::MAXIMUM_REACH_TILES; 4]);
+        // A turned view looks up chunks further by the largest footprint
+        // side less one tile ([`Self::scans`]).
+        let corner = if self.turn == Turn::NONE {
+            0
+        } else {
+            self.largest_footprint_side() - 1
+        };
+        let window = reach::grown(view.bounds, [reach::MAXIMUM_REACH_TILES + corner; 4]);
         let (first, last) = chunk_span(window);
         let key = (
             self.world.source_digest(),

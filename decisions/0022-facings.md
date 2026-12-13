@@ -53,8 +53,8 @@ It is read strictly at load; each refusal names the prototype:
   ([ADR 0021](0021-sprite-display.md), the largest quad span), with the
   entry's anchor, pivot, scale and footprint, which every facing shares;
   the pivot's default, the bottom centre, is each art's own.
-- `order`, optional: 2 to 64 distinct values of the field, clockwise and
-  evenly spaced around a full turn. Values in `order` need not have art.
+- `order`, optional: 2 to 64 distinct values of the field, listed
+  clockwise: 4 or 8 values evenly spaced around a full turn, or 2 values forming an axis pair (90° apart); other counts never turn with the view. Values in `order` need not have art.
 - No other member.
 
 The entry's own `resource` stays the default art. The `catalog` report

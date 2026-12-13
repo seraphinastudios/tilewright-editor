@@ -3122,9 +3122,10 @@ already edit.
 - **`resources`**: 1 to 64 of the field's values, each mapped to a
   catalog resource. Every facing's art shares the entry's anchor, pivot,
   scale and footprint, and is checked as the entry's own art is.
-- **`order`**, optional: 2 to 64 distinct values of the field, clockwise
-  and evenly spaced around a full turn. Its values need not all have art.
-  A placement may write any value in `order` or mapped to art.
+- **`order`**, optional: 2 to 64 distinct values of the field, listed
+  clockwise: 4 or 8 values evenly spaced around a full turn, or 2 values forming an axis pair (90° apart); other counts never turn with the view. Its values need not all have art. Place writes only
+  values the member names (in `order` or mapped); other field values need
+  a field edit.
 - Anything else, a field that is not a string with values, a value that is
   not one of the field's, or a resource the catalog does not declare,
   refuses the catalog when it loads, with a message naming the prototype.
@@ -3161,10 +3162,11 @@ plane before the shared renderer projects it, so draw order, height
 bending, culling, footprints and picking all follow, with no renderer
 change; ground art and each object's own art are drawn as they are.
 
-- **Facings turn with the view** when `order` lists 4 or 8 values: an
-  object facing `n` in a view turned 90° shows its `e` art, so you see
-  the side that now faces you. An `order` of exactly 2 values is an axis
-  pair, such as `["ns", "ew"]`, which swaps on every quarter turn. Any
+- **Facings turn with the view** when `order` lists 4 or 8 values evenly
+  spaced around a full turn: an object facing `n` in a view turned 90°
+  shows its `e` art, so you see the side that now faces you. An `order` of
+  2 values forming an axis pair (90° apart), such as `["ns", "ew"]`, swaps
+  on every quarter turn. Any
   other count, or no `order`, draws each object with its stored value's
   art in every view. While the view is turned the Facing row says how it
   shows the next placement: "Facing: n (seen as e)  R". `lint` warns

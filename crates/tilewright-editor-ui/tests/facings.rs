@@ -330,3 +330,30 @@ fn a_facing_the_reloaded_catalog_no_longer_offers_falls_back() {
     tools.turn_facing(catalog).unwrap();
     assert_eq!(tools.facing_choice(catalog), Some("s"));
 }
+
+#[test]
+fn the_grant_default_starts_the_facing_even_outside_the_order() {
+    // `s` has art but is not in the two-value order: the member names it,
+    // so the grant's default starts the choice.
+    let (_dir, session) = fixture(
+        json!({"field": "facing", "resources": {"n": "marker", "e": "stone", "s": "bush"},
+            "order": ["n", "e"]}),
+        Some(json!({"defaults": {"facing": "s"}})),
+    );
+    let catalog = session.catalog();
+    let mut tools = ToolState::default();
+    tools.set_mode(ToolMode::Place);
+    tools.choose_placement(catalog, "marker").unwrap();
+    assert_eq!(tools.facing_choice(catalog), Some("s"));
+    let revision = session.history().document().revision();
+    let Action::Place { facing, .. } = tools
+        .place_action(catalog, &cell(2, 2), revision, false)
+        .unwrap()
+    else {
+        panic!("not a placement");
+    };
+    assert_eq!(facing.as_deref(), Some("s"));
+    // R then steps into the order from its start.
+    tools.turn_facing(catalog).unwrap();
+    assert_eq!(tools.facing_choice(catalog), Some("n"));
+}

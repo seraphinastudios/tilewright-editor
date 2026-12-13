@@ -348,16 +348,17 @@ pub struct Facing {
     pub field: String,
     /// Each mapped value with the resource id it draws with, in byte order.
     pub resources: BTreeMap<String, String>,
-    /// The values in clockwise order, evenly spaced around a full turn;
-    /// empty when the entry leaves `order` out.
+    /// The values in clockwise order: 4 or 8 values evenly spaced around a
+    /// full turn, or 2 values forming an axis pair (90° apart); other counts
+    /// never turn with the view. Empty when the entry leaves `order` out.
     pub order: Vec<String>,
 }
 
 impl Facing {
-    /// Whether facings turn with the view: `order` lists 4 or 8 values,
-    /// so a quarter turn of the view is a whole number of steps, or 2
-    /// values, an axis pair (such as `ns` and `ew`) that swaps on every
-    /// quarter turn (owner decision, 2026-12-14).
+    /// Whether facings turn with the view: `order` lists 2, 4 or 8 values.
+    /// With 4 or 8 a quarter turn of the view is a whole number of steps;
+    /// 2 values are an axis pair (such as `ns` and `ew`, 90° apart) that
+    /// swaps on every quarter turn (owner decision, 2026-12-14).
     pub fn turns_with_view(&self) -> bool {
         matches!(self.order.len(), 2 | 4 | 8)
     }
@@ -398,8 +399,9 @@ impl Facing {
         let index = at.map_or(0, |at| (at + 1) % cycle.len());
         cycle[index].to_owned()
     }
-    /// Whether `value` is one a placement may write: in `order` or
-    /// mapped to art, as a field edit may write any of the field's values.
+    /// Whether a placement may write `value`. Place writes only values the
+    /// member names (in `order` or mapped); other field values need a field
+    /// edit.
     pub fn offers(&self, value: &str) -> bool {
         self.resources.contains_key(value) || self.order.iter().any(|v| v == value)
     }
