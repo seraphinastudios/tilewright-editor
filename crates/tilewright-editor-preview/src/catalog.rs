@@ -355,14 +355,18 @@ pub struct Facing {
 
 impl Facing {
     /// Whether facings turn with the view: `order` lists 4 or 8 values,
-    /// so a quarter turn of the view is a whole number of steps.
+    /// so a quarter turn of the view is a whole number of steps, or 2
+    /// values, an axis pair (such as `ns` and `ew`) that swaps on every
+    /// quarter turn (owner decision, 2026-12-14).
     pub fn turns_with_view(&self) -> bool {
-        matches!(self.order.len(), 4 | 8)
+        matches!(self.order.len(), 2 | 4 | 8)
     }
     /// The value whose art an object facing `value` draws with in a view
     /// turned `rotation` quarter turns clockwise: `value` itself unless
     /// facings turn with the view and `value` is in `order`, else the value
-    /// `rotation × order.len() / 4` steps clockwise of it. The view turns
+    /// `rotation × order.len() / 4` steps clockwise of it (4 or 8 values),
+    /// or `rotation` steps (2 values: an axis pair swaps on every quarter
+    /// turn). The view turns
     /// the World clockwise on screen, so an object seen from the new side
     /// shows the art of the facing that much further clockwise.
     pub fn shown<'a>(&'a self, value: &'a str, rotation: u8) -> &'a str {
@@ -373,7 +377,8 @@ impl Facing {
             return value;
         };
         let count = self.order.len();
-        let steps = usize::from(rotation % 4) * count / 4;
+        let turns = usize::from(rotation % 4);
+        let steps = if count == 2 { turns } else { turns * count / 4 };
         &self.order[(index + steps) % count]
     }
     /// The values Place mode steps through, clockwise: `order` when the
@@ -393,9 +398,22 @@ impl Facing {
         let index = at.map_or(0, |at| (at + 1) % cycle.len());
         cycle[index].to_owned()
     }
-    /// Whether `value` is one Place mode may choose: in [`Self::cycle`].
+    /// Whether `value` is one a placement may write: in `order` or
+    /// mapped to art, as a field edit may write any of the field's values.
     pub fn offers(&self, value: &str) -> bool {
-        self.cycle().contains(&value)
+        self.resources.contains_key(value) || self.order.iter().any(|v| v == value)
+    }
+    /// The values of a view-turning `order` without art: an object turned
+    /// onto one draws the default art (lint's `catalog.facing_unmapped`).
+    pub fn unmapped_in_order(&self) -> Vec<&str> {
+        if !self.turns_with_view() {
+            return Vec::new();
+        }
+        self.order
+            .iter()
+            .filter(|value| !self.resources.contains_key(*value))
+            .map(String::as_str)
+            .collect()
     }
 }
 

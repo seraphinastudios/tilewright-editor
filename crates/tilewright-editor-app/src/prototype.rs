@@ -5051,12 +5051,26 @@ impl Application {
                 width: ui.sidebar_width(),
                 height: TEXT_ROW_HEIGHT,
             },
-            format!("Facing: {facing}  R"),
+            match self.seen_facing(facing) {
+                Some(seen) => format!("Facing: {facing} (seen as {seen})  R"),
+                None => format!("Facing: {facing}  R"),
+            },
             Some(Control::FacingTurn),
             enabled,
             false,
         );
         y + TEXT_ROW_HEIGHT + ROW_GAP
+    }
+
+    /// How the turned view shows a placement facing `facing`, when that
+    /// differs from `facing` (ADR 0022).
+    fn seen_facing(&self, facing: &str) -> Option<String> {
+        let member = self
+            .tools
+            .placement_choice()
+            .and_then(|proto| self.session.catalog().facing(proto))?;
+        let seen = member.shown(facing, self.view.rotation);
+        (seen != facing).then(|| seen.to_owned())
     }
 
     /// The status panel under the World view: the status line, then the
@@ -8683,6 +8697,7 @@ fn movement_marks(app: &Application) -> Vec<tilewright_scene::Quad> {
         &app.prepared,
         &movement::marks(&sides),
         cell_shape(app),
+        app.view.rotation,
     )
 }
 

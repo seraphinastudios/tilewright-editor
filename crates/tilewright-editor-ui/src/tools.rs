@@ -379,7 +379,7 @@ pub fn erase_label(world: &World, grid: &str) -> String {
 /// The facing a newly chosen prototype starts with (ADR 0022): the
 /// grant's default for the facing field when the member offers it, else
 /// the member's first value; `None` without a `facing` member.
-fn initial_facing(catalog: &PreviewCatalog, proto: &str) -> Option<String> {
+fn initial_facing<'a>(catalog: &'a PreviewCatalog, proto: &str) -> Option<&'a str> {
     let member = catalog.facing(proto)?;
     let default = catalog
         .editing()
@@ -391,9 +391,20 @@ fn initial_facing(catalog: &PreviewCatalog, proto: &str) -> Option<String> {
                 .iter()
                 .find(|(name, _)| *name == member.field)
         })
-        .and_then(|(_, value)| serde_json::from_str::<String>(value).ok())
-        .filter(|value| member.offers(value));
-    Some(default.unwrap_or_else(|| member.next(None)))
+        .and_then(|(_, value)| serde_json::from_str::<String>(value).ok());
+    // Borrowed from the member, so it lives as long as the catalog.
+    let offered = |value: &str| {
+        member
+            .resources
+            .keys()
+            .chain(&member.order)
+            .find(|offered| offered.as_str() == value)
+            .map(String::as_str)
+    };
+    default
+        .as_deref()
+        .and_then(offered)
+        .or_else(|| member.cycle().first().copied())
 }
 
 /// The prototypes `editing.objects` lets the author place, sorted by
@@ -1726,7 +1737,7 @@ impl ToolState {
             ));
         }
         if self.placement.as_deref() != Some(prototype) || self.facing.is_none() {
-            self.facing = initial_facing(catalog, prototype);
+            self.facing = initial_facing(catalog, prototype).map(str::to_owned);
         }
         self.placement = Some(prototype.into());
         self.stamp = None;
@@ -1736,13 +1747,19 @@ impl ToolState {
     }
     /// The facing the next placement gets: while the chosen prototype has
     /// a catalog `facing` member and no stamp or copy is chosen.
-    pub fn facing_choice(&self, catalog: &PreviewCatalog) -> Option<&str> {
+    ///
+    /// A facing the member no longer offers (a catalog reloaded under it)
+    /// is never used: the prototype's initial facing stands in.
+    pub fn facing_choice<'a>(&'a self, catalog: &'a PreviewCatalog) -> Option<&'a str> {
         let proto = self.placement.as_deref()?;
-        catalog.facing(proto)?;
+        let member = catalog.facing(proto)?;
         if self.stamp_chosen() || self.erase_objects {
             return None;
         }
-        self.facing.as_deref()
+        self.facing
+            .as_deref()
+            .filter(|value| member.offers(value))
+            .or_else(|| initial_facing(catalog, proto))
     }
     /// R in Place mode with a prototype with a catalog `facing` member
     /// chosen: the next placement's facing turns one step clockwise, to
@@ -1753,14 +1770,14 @@ impl ToolState {
         if self.mode != ToolMode::Place {
             return Err(ToolError("Facings are only in Place mode"));
         }
+        let refused = ToolError("Choose a prototype with facings in the palette first");
+        let current = self.facing_choice(catalog).ok_or(refused)?.to_owned();
         let member = self
-            .facing_choice(catalog)
-            .and(self.placement.as_deref())
+            .placement
+            .as_deref()
             .and_then(|proto| catalog.facing(proto))
-            .ok_or(ToolError(
-                "Choose a prototype with facings in the palette first",
-            ))?;
-        self.facing = Some(member.next(self.facing.as_deref()));
+            .ok_or(refused)?;
+        self.facing = Some(member.next(Some(&current)));
         Ok(())
     }
     /// Whether Place mode's Erase objects row is chosen.
@@ -2145,10 +2162,15 @@ impl ToolState {
         else {
             return Err(ToolError("Place requires a tile"));
         };
-        let facing = catalog
-            .facing(proto)
-            .and(self.facing.clone())
-            .or_else(|| initial_facing(catalog, proto));
+        // The facing as chosen while the member still offers it; else the
+        // prototype's initial facing.
+        let facing = catalog.facing(proto).and_then(|member| {
+            self.facing
+                .as_deref()
+                .filter(|value| member.offers(value))
+                .or_else(|| initial_facing(catalog, proto))
+                .map(str::to_owned)
+        });
         Ok(Action::Place {
             plane: plane.clone(),
             layer: *layer,

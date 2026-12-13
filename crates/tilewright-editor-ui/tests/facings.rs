@@ -301,3 +301,32 @@ fn turning_an_existing_object_is_the_field_edit() {
     };
     assert!(session.dispatch(bad, &mut records).is_err());
 }
+
+#[test]
+fn a_facing_the_reloaded_catalog_no_longer_offers_falls_back() {
+    let (_dir, first) = fixture(member(), None);
+    let mut tools = ToolState::default();
+    tools.set_mode(ToolMode::Place);
+    tools.choose_placement(first.catalog(), "marker").unwrap();
+    for _ in 0..3 {
+        tools.turn_facing(first.catalog()).unwrap();
+    }
+    assert_eq!(tools.facing_choice(first.catalog()), Some("w"));
+    // The same session state under a catalog whose member has no `w`.
+    let (_dir, second) = fixture(
+        json!({"field": "facing", "resources": {"s": "bush", "e": "stone"}}),
+        None,
+    );
+    let catalog = second.catalog();
+    assert_eq!(tools.facing_choice(catalog), Some("e"));
+    let revision = second.history().document().revision();
+    let Action::Place { facing, .. } = tools
+        .place_action(catalog, &cell(2, 2), revision, false)
+        .unwrap()
+    else {
+        panic!("not a placement");
+    };
+    assert_eq!(facing.as_deref(), Some("e"));
+    tools.turn_facing(catalog).unwrap();
+    assert_eq!(tools.facing_choice(catalog), Some("s"));
+}

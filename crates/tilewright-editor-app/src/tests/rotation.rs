@@ -245,3 +245,53 @@ fn r_turns_the_next_facing_and_a_click_places_it_in_one_step() {
         "Reopen verified committed source revision"
     );
 }
+
+#[test]
+fn move_nudges_keep_their_screen_direction_in_a_turned_view() {
+    let (_temporary, mut app) = zone_application(isometric_with_facings);
+    app.control(Control::Move).unwrap();
+    let tile = |app: &Application| {
+        tilewright_editor_preview::placed_tile(app.session.world(), "marker_1")
+            .unwrap()
+            .2
+    };
+    for turns in 0..4u8 {
+        app.view.rotation = turns;
+        app.rebuild().unwrap();
+        app.action(Action::Select {
+            generation: app.view.frame_revision,
+            key: SelectionKey::Object {
+                uid: "marker_1".into(),
+            },
+        })
+        .unwrap();
+        acknowledge_ui(&mut app);
+        for (keycode, expected) in [
+            (Keycode::Right, [32.0, 16.0]),
+            (Keycode::Left, [-32.0, -16.0]),
+            (Keycode::Down, [-32.0, 16.0]),
+            (Keycode::Up, [32.0, -16.0]),
+        ] {
+            let before = tile(&app);
+            press(&mut app, keycode).unwrap();
+            let after = tile(&app);
+            assert_eq!(
+                step(&app, before, after),
+                expected,
+                "turn {turns} {keycode:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_facing_row_says_how_a_turned_view_shows_the_facing() {
+    let (_temporary, mut app) = zone_application(isometric_with_facings);
+    press(&mut app, Keycode::P).unwrap();
+    app.control(Control::PlacePalette("marker".into())).unwrap();
+    assert!(sidebar_texts(&mut app).contains(&"Facing: n  R".to_owned()));
+    press_widget(&mut app, &Control::TurnView).unwrap();
+    assert!(sidebar_texts(&mut app).contains(&"Facing: n (seen as e)  R".to_owned()));
+    press(&mut app, Keycode::R).unwrap();
+    assert!(sidebar_texts(&mut app).contains(&"Facing: e (seen as s)  R".to_owned()));
+}

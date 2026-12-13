@@ -524,7 +524,8 @@ pub fn tile_outline(parts: &[&Quad], shape: CellShape) -> Option<TileOutline> {
 /// of the tile as drawn ([`tile_outline`]): on a bent isometric tile, along
 /// its bent edge. The side toward plane `x + 1` is a top-down tile's right
 /// edge and an isometric tile's lower right edge (`y + 1`: bottom, lower
-/// left). They take the badges' place after the last World quad, above
+/// left). In a view turned `turns` quarter turns (ADR 0022) each plane
+/// side is the drawn edge that many places further clockwise. They take the badges' place after the last World quad, above
 /// every tile and object; pass them before the sculpt marks and badges,
 /// which then draw over them. A tile the view does not draw gets none.
 /// Unpickable; they need no cell slots.
@@ -532,6 +533,7 @@ pub fn movement_overlay(
     prepared: &PreparedPreview,
     marks: &BTreeMap<[i64; 2], tilewright_editor_ui::movement::Sides>,
     shape: CellShape,
+    turns: u8,
 ) -> Vec<Quad> {
     use tilewright_editor_ui::movement::Side;
     use tilewright_source::Move;
@@ -559,7 +561,7 @@ pub fn movement_overlay(
                 Some(Move::Blocked) => BLOCKED_MARK,
                 Some(Move::Step) | None => continue,
             };
-            let Some(positions) = side_strip(outline, side) else {
+            let Some(positions) = side_strip(outline, side, turns) else {
                 continue;
             };
             strips.push(Quad {
@@ -588,17 +590,29 @@ pub fn movement_overlay(
 /// at most [`MOVEMENT_MARK_WIDTH`] inside it (a quarter of the centre's
 /// distance from the side, when that is less). `None` for a side the centre
 /// lies on (a tile with no area).
+///
+/// The outline's corners are the drawn tile's, clockwise from the one
+/// between its `-x` and `-y` sides unturned. The plane's sides, clockwise,
+/// are `-y`, `+x`, `+y`, `-x`; a view turned `turns` quarter turns
+/// clockwise (ADR 0022) draws side `s` as edge `(s + turns) mod 4`.
 pub fn side_strip(
     outline: TileOutline,
     side: tilewright_editor_ui::movement::Side,
+    turns: u8,
 ) -> Option<[[f32; 2]; 4]> {
     use tilewright_editor_ui::movement::Side;
     let [c0, c1, c2, c3] = outline.corners;
-    let (from, to) = match side {
-        Side::MinusY => (c0, c1),
-        Side::PlusX => (c1, c2),
-        Side::PlusY => (c2, c3),
-        Side::MinusX => (c3, c0),
+    let plane = match side {
+        Side::MinusY => 0,
+        Side::PlusX => 1,
+        Side::PlusY => 2,
+        Side::MinusX => 3,
+    };
+    let (from, to) = match (plane + usize::from(turns % 4)) % 4 {
+        0 => (c0, c1),
+        1 => (c1, c2),
+        2 => (c2, c3),
+        _ => (c3, c0),
     };
     let centre = outline.centre;
     let (dx, dy) = (to[0] - from[0], to[1] - from[1]);

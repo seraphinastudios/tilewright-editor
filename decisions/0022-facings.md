@@ -1,6 +1,8 @@
 # ADR 0022: facings and view rotation in the preview
 
-Status: accepted, 2026-12-14 (sprite display F1).
+Status: accepted, 2026-12-14 (sprite display F1). The owner kept the
+value rule, the Place gesture and the keyless View row proposed below, and
+added axis pairs, on 2026-12-14.
 
 A prototype often has art for several directions: a chair facing each
 way, a door in each wall. The World can already store an object's
@@ -69,15 +71,26 @@ Value names alone do not say how a value turns, so the rule is the
   wrapping. Without `order` it steps through the mapped values in byte
   order.
 - **View rotation.** Facings turn with the view only when `order` lists
-  4 or 8 values: then a quarter turn of the view is exactly 1 or 2 steps.
-  Any other count, or no `order`, draws every object with its stored
-  value's art in every view. A value that is not in `order` is drawn as
-  stored too.
+  2, 4 or 8 values. With 4 or 8 a quarter turn of the view is exactly 1 or
+  2 steps. With 2 the values are an axis pair (such as `ns` and `ew`, for
+  art that looks the same from opposite sides), which swaps on every
+  quarter turn (owner decision, 2026-12-14). Any other count, or no
+  `order`, draws every object with its stored value's art in every view. A
+  value that is not in `order` is drawn as stored too.
 - **The shown value.** The view turns the World clockwise on screen
   (below), so an object whose stored value is `order[i]` is seen in a
   view turned `t` quarter turns as `order[(i + t · n / 4) mod n]`, with
-  `n` 4 or 8, and draws that value's art. A chair facing `n` in a view
-  turned 90° shows its `e` art.
+  `n` 4 or 8, or `order[(i + t) mod 2]` for an axis pair, and draws that
+  value's art. A chair facing `n` in a view turned 90° shows its `e` art.
+- **What a placement may write.** Any value in `order` or mapped to art,
+  as a field edit may write any of the field's values; R steps only
+  through the values above. A facing chosen earlier that the member no
+  longer offers (a catalog reloaded under the session) is replaced by the
+  prototype's initial facing.
+- **A lint warning for gaps.** `catalog.facing_unmapped` (a warning, the
+  prototypes listed in its location) names prototypes whose `order` turns
+  with the view while some value in it has no art: a turned view then
+  draws their default art there.
 
 The alternative was angles or compass names with a fixed meaning; the
 owner chose project-named values, and `order` is the least the editor
@@ -100,13 +113,29 @@ needs to know about them.
   tile's centre lands on its turned tile's centre
   (`crates/tilewright-editor-preview/src/turn.rs`). Projection, ground-first
   order, height bending and picking are then the renderer's own on the
-  turned plane, so they are correct by construction.
+  turned plane. Two things are not the same after a turn, and the preview
+  corrects them (review fixes, 2026-12-14):
+  - **The head tile.** A footprint's head is its minimum corner, which a
+    turn makes another corner of the same tiles. The renderer lifts
+    standing art by the height of the head it is given, so the preview
+    adds the difference between the object's own head tile's height and
+    the height of the plane tile under the turned head to its `z` (or the
+    whole height when that tile is outside the height field): a
+    multi-tile object stands at the same height in every turn.
+  - **Culling.** An object is kept when its turned head lies in the
+    turned scan; the chunks looked up reach the largest footprint side,
+    less one tile, further than the turned scan, since the plane head may
+    lie that far from the turned one. Before this fix a turned view could
+    drop a long footprint that met the view.
 - **What rotates.** Terrain cells, placed objects and their footprints,
   heights (the renderer bends ground from the turned field), the cell
   reference grid every tool aims at, the result preview's ghosts, culling
   (worked out in the turned plane, where the art's screen rectangle and
-  the scan's sides are, then turned back to find the chunks) and the
-  facings of objects whose `order` turns with the view.
+  the scan's sides are, then turned back to find the chunks), the height
+  tint's slope and fall strips (plane sides `-y`, `+x`, `+y`, `-x`
+  clockwise; side `s` is drawn on edge `(s + t) mod 4`) and the facings of
+  objects whose `order` turns with the view. Anchor and portal badges keep
+  their screen corners: they follow the screen, not the plane.
 - **What stays.** Every input and output in plane tiles: `ViewSpec::bounds`,
   the camera's centre, the view window, the edit area, selection keys,
   picks, every action, every tool's cells and stamps' recorded offsets.
@@ -154,7 +183,8 @@ without art) counts the same way in that view.
   the member offers it, else the member's first value; choosing the same
   prototype again keeps it.
 - The status line says it: "Ready. Click a tile to place chair facing e
-  (R turns it)."
+  (R turns it)." In a turned view the row also says how the view shows it:
+  "Facing: n (seen as e)  R".
 - The chosen value is the stored value, the same in every view.
 - **One step.** `Action::Place` gains an optional `facing`: the session
   checks that the prototype's member offers the value (`input.invalid`

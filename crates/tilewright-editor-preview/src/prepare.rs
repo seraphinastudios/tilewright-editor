@@ -494,7 +494,12 @@ fn turned_heights(field: HeightField, turn: Turn) -> Result<HeightField, Preview
 struct Lifted {
     height: i32,
     base: i32,
-    in_field: bool,
+    /// The height of the plane tile under the head tile the renderer is
+    /// given, when that tile is in the view's height field: the renderer
+    /// lifts standing art by that tile's height. In a turned view it is
+    /// another corner of the footprint than the object's own head tile
+    /// (ADR 0022); unturned it is the head tile itself.
+    under: Option<i32>,
 }
 
 /// What preparing the placed objects found for the notes.
@@ -861,6 +866,53 @@ impl Adapter<'_> {
         self.cache.lock().lift = Some((key, lift));
         lift
     }
+    /// The turned scan around the turned view bounds `turned_bounds`, and
+    /// the plane rectangle whose chunks are looked up for it. An object is
+    /// kept when its turned head lies in the turned scan. Its plane head is
+    /// another corner of its footprint in a turned view, at most the
+    /// largest footprint side less one tile away, so the chunks looked up
+    /// reach that much further (ADR 0022).
+    fn scans(
+        &self,
+        turned_bounds: [i64; 4],
+        lift: f64,
+    ) -> Result<([i64; 4], [i64; 4]), PreviewError> {
+        let turned_scan = reach::grown(turned_bounds, self.scan_margin(lift));
+        let corner = if self.turn == Turn::NONE {
+            0
+        } else {
+            self.largest_footprint_side() - 1
+        };
+        let scan = reach::grown(self.turn.inverse().rect(turned_scan)?, [corner; 4]);
+        Ok((turned_scan, scan))
+    }
+    /// The largest footprint side of the catalog's entries, at least 1.
+    fn largest_footprint_side(&self) -> i64 {
+        self.catalog
+            .prototypes
+            .values()
+            .map(|entry| {
+                let [w, h] = entry.placement.tiles();
+                i64::from(w.max(h))
+            })
+            .max()
+            .unwrap_or(1)
+            .max(1)
+    }
+    /// The height of plane tile `tile` relative to the layer (0 where no
+    /// chunk holds it).
+    fn plane_height(&self, [x, y]: [i64; 2]) -> Result<i32, PreviewError> {
+        let view = self.view;
+        let plane = &self.world.planes()[&view.plane];
+        let index = usize::try_from(y.rem_euclid(32) * 32 + x.rem_euclid(32))
+            .map_err(|_| failure("height index overflow"))?;
+        Ok(plane
+            .chunks
+            .get(&(view.layer, x.div_euclid(32), y.div_euclid(32)))
+            .and_then(|chunk| chunk.heights.get(index))
+            .copied()
+            .unwrap_or(0))
+    }
     /// The lowest and highest height of the view's tiles, in height units
     /// relative to the layer (the stacking base is common to everything).
     fn view_heights(&self) -> [i32; 2] {
@@ -930,16 +982,22 @@ impl Adapter<'_> {
         } else {
             rendered.offset_px = offset;
             rendered.scale = scale;
-            rendered.z = object.z;
-            // Outside the height field the renderer counts the
-            // tile as height 0, so its height goes into `z`.
-            if !lifted.in_field {
-                rendered.z = lifted
+            // The renderer lifts the art by the height of the tile under
+            // the head it is given; the object stands at its own head
+            // tile's height, so the difference goes into `z`. Outside the
+            // height field the renderer counts the tile as height 0, so
+            // the whole height goes into `z`.
+            rendered.z = match lifted.under {
+                Some(under) => object
+                    .z
+                    .checked_add(lifted.height)
+                    .and_then(|z| z.checked_sub(under)),
+                None => lifted
                     .base
                     .checked_add(lifted.height)
-                    .and_then(|h| h.checked_add(object.z))
-                    .ok_or_else(|| failure("stacked object height overflow"))?;
+                    .and_then(|h| h.checked_add(object.z)),
             }
+            .ok_or_else(|| failure("stacked object height overflow"))?;
         }
         if !object.inventory.is_empty() {
             placed.inventory += 1;
@@ -979,9 +1037,7 @@ impl Adapter<'_> {
         // then turned back to find the chunks (ADR 0022).
         let turn = self.turn;
         let turned_bounds = turn.rect(view.bounds)?;
-        let scan = turn
-            .inverse()
-            .rect(reach::grown(turned_bounds, self.scan_margin(lift)))?;
+        let (turned_scan, scan) = self.scans(turned_bounds, lift)?;
         let [low, high] = self.view_heights();
         let culled = reach::View {
             bounds: turned_bounds,
@@ -1037,10 +1093,19 @@ impl Adapter<'_> {
                 };
                 let raise = (f64::from(height) + f64::from(z)) * ppu;
                 let (head, footprint) = turn.footprint([x, y], art.footprint)?;
+                if !inside(turned_scan, head[0], head[1]) {
+                    continue;
+                }
                 let turned_art = Art { footprint, ..art };
                 if !reach::reaches(projection, head, &turned_art, raise, culled) {
                     continue;
                 }
+                // The plane tile under the turned head, whose height the
+                // renderer lifts the art by.
+                let below = turn.inverse().tile(head)?;
+                let under = inside(field, below[0], below[1])
+                    .then(|| self.plane_height(below))
+                    .transpose()?;
                 drawn = drawn
                     .checked_add(1)
                     .filter(|n| *n <= limits.maximum_objects)
@@ -1051,7 +1116,7 @@ impl Adapter<'_> {
                     Lifted {
                         height,
                         base,
-                        in_field: inside(field, x, y),
+                        under,
                     },
                     (art, offset, scale),
                     placeholders,

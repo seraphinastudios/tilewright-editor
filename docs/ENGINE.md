@@ -106,7 +106,7 @@ tiles.
 
 `Place { plane, layer, x, y, proto, facing, expected }` places one object.
 With `facing`, the prototype's catalog `facing` member must offer the value
-(its `order`, or else its mapped values; input.invalid otherwise), and the
+(a value in its `order` or mapped to art; input.invalid otherwise), and the
 member's field is written with it in the same `object.insert`, in place of
 any grant default for the field, so the placement stays one change and one
 undo step ([ADR 0022](../decisions/0022-facings.md)). `None` writes the

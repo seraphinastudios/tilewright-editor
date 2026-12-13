@@ -165,7 +165,12 @@ impl Fixture {
                 "notice":"authored deterministic geometric fixture"}),
             );
         }
-        for proto in ["grass", "tower", "chair"] {
+        let protos: Vec<String> = self
+            .prototypes
+            .iter()
+            .map(|entry| entry["proto"].as_str().unwrap().to_owned())
+            .collect();
+        for proto in &protos {
             put(
                 root,
                 &format!("defs/proto/{proto}.jsonc"),
@@ -641,4 +646,188 @@ fn an_unturned_view_is_the_view_as_before_and_turns_are_bounded() {
     .err()
     .unwrap();
     assert!(error.0.contains("only an isometric view"), "{error}");
+}
+
+#[test]
+fn an_axis_pair_swaps_on_every_quarter_turn() {
+    // Owner decision, 2026-12-14: a clockwise `order` of exactly two values
+    // swaps on every quarter turn.
+    let fixture = Fixture::new(chair(json!({"field": "facing",
+        "resources": {"n": "chair_n", "e": "chair_e"}, "order": ["n", "e"]})))
+    .object("ns", "chair", [5, 5], Some("n"))
+    .object("ew", "chair", [6, 5], Some("e"));
+    let loaded = load(&fixture).unwrap();
+    let member = loaded.catalog.facing("chair").unwrap();
+    assert!(member.turns_with_view());
+    for (rotation, (ns, ew)) in
+        (0..4).zip([(NORTH, EAST), (EAST, NORTH), (NORTH, EAST), (EAST, NORTH)])
+    {
+        let prepared = loaded.prepared(rotation);
+        assert_eq!(color_of(&prepared, "ns"), ns, "turn {rotation}");
+        assert_eq!(color_of(&prepared, "ew"), ew, "turn {rotation}");
+        assert_eq!(
+            member.shown("n", rotation),
+            if rotation % 2 == 0 { "n" } else { "e" }
+        );
+    }
+    // A value not in the pair, or a 3-value order, stays put.
+    assert_eq!(member.shown("s", 1), "s");
+    assert!(member.unmapped_in_order().is_empty());
+    let four = load(&Fixture::new(chair(facing()))).unwrap();
+    assert_eq!(
+        four.catalog.facing("chair").unwrap().unmapped_in_order(),
+        ["w"]
+    );
+    // A mapped value missing from `order` may still be placed.
+    let partial = load(&Fixture::new(chair(json!({"field": "facing",
+        "resources": {"n": "chair_n", "e": "chair_e", "s": "chair_s"}, "order": ["n", "e"]}))))
+    .unwrap();
+    let member = partial.catalog.facing("chair").unwrap();
+    assert!(member.offers("s") && member.offers("n") && !member.offers("w"));
+}
+
+/// Whether every footprint that meets the view is drawn under each turn:
+/// a footprint of 1 x 6, then one of 6 x 1 (each alone in its catalog, so
+/// the scan's sides are its own), at every head tile around a view far
+/// from the chunk's edges.
+#[test]
+fn a_turned_view_draws_every_footprint_that_meets_it() {
+    for [w, h] in [[1_i64, 6], [6, 1]] {
+        let mut fixture = Fixture::new(json!({"proto": "chair", "resource": "chair",
+            "anchor": "standing", "footprint": [w, h]}));
+        // No tall art: the scan reaches only as far as the footprint needs.
+        fixture.prototypes.retain(|entry| entry["proto"] != "tower");
+        fixture.bounds = [12, 12, 4, 4];
+        let mut expected = Vec::new();
+        for x in 2..22 {
+            for y in 2..22 {
+                let uid = format!("chair_{x}_{y}");
+                fixture = fixture.object(&uid, "chair", [x, y], None);
+                if x < 16 && x + w > 12 && y < 16 && y + h > 12 {
+                    expected.push(uid);
+                }
+            }
+        }
+        // The reviewer's probe, moved with the view: 1 x 6 from (13, 9).
+        if w == 1 {
+            assert!(expected.contains(&"chair_13_9".to_owned()));
+        }
+        let loaded = load(&fixture).unwrap();
+        for rotation in 0..4 {
+            let prepared = loaded.prepared(rotation);
+            let missing: Vec<&String> = expected
+                .iter()
+                .filter(|uid| id_of(&prepared, uid).is_none())
+                .collect();
+            assert!(
+                missing.is_empty(),
+                "{w} x {h}, turn {rotation}: {missing:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_footprint_stands_at_its_head_tiles_height_in_every_turn() {
+    // A 3 x 1 footprint from (5, 5); its head tile is 4 high and its far
+    // tile 8. The renderer lifts art by the height of the head it is
+    // given, which a turn makes another corner: the art still stands 4
+    // high in every turn.
+    let mut fixture = Fixture::new(json!({"proto": "chair", "resource": "chair",
+        "anchor": "standing", "footprint": [3, 1]}))
+    .object("bench", "chair", [5, 5], None);
+    let rows: Vec<Value> = (0..32)
+        .map(|y| {
+            Value::from(
+                (0..32)
+                    .map(|x| match [x, y] {
+                        [5, 5] => 4,
+                        [7, 5] => 8,
+                        _ => 0,
+                    })
+                    .collect::<Vec<i64>>(),
+            )
+        })
+        .collect();
+    fixture.height = json!({"rows": rows});
+    let loaded = load(&fixture).unwrap();
+    for rotation in 0..4 {
+        let view = loaded.view(rotation);
+        let prepared = loaded.prepared_view(&view);
+        let corners = (5..=8).flat_map(|x| (5..=6).map(move |y| [x, y]));
+        let [fx, fy] = corners
+            .map(|[x, y]: [i32; 2]| screen(&view, [f64::from(x), f64::from(y)], rotation))
+            .fold([0.0, f64::NEG_INFINITY], |best, p| {
+                if p[1] > best[1] { p } else { best }
+            });
+        let [left, _, right, bottom] = rect(&prepared, "bench");
+        assert_eq!(f64::from(f32::midpoint(left, right)), fx, "turn {rotation}");
+        assert!(
+            (f64::from(bottom) - (fy - 0.5 - 4.0)).abs() <= 0.5,
+            "turn {rotation}: {bottom} against {fy}"
+        );
+    }
+}
+
+#[test]
+fn ghosts_of_derived_tiles_land_on_their_turned_tiles() {
+    let loaded = load(&Fixture::new(chair(facing()))).unwrap();
+    for rotation in 0..4 {
+        let prepared = loaded.prepared(rotation);
+        let ghosts = prepared
+            .ghost_quads(
+                &loaded.world,
+                &loaded.catalog,
+                &loaded.cache,
+                &[("floor", [5, 6], "grass")],
+                [1.0, 1.0, 1.0, 0.5],
+            )
+            .unwrap();
+        let id = prepared
+            .cell_picks
+            .iter()
+            .find_map(|(id, key)| {
+                matches!(key, SelectionKey::Cell { x: 5, y: 6, .. }).then_some(*id)
+            })
+            .unwrap();
+        let cell = prepared
+            .cell_scene
+            .quads()
+            .iter()
+            .find(|quad| quad.semantic_id == id)
+            .unwrap();
+        let centre = |positions: &[[f32; 2]; 4]| {
+            positions
+                .iter()
+                .fold([0.0, 0.0], |[a, b], [x, y]| [a + x / 4.0, b + y / 4.0])
+        };
+        assert_eq!(ghosts.len(), 1);
+        assert_eq!(
+            centre(&ghosts[0].positions),
+            centre(&cell.positions),
+            "turn {rotation}"
+        );
+    }
+}
+
+#[test]
+fn the_bend_limit_judges_facing_art_too() {
+    let mut fixture = Fixture::new(chair(facing()));
+    fixture.arts.push(Art("rug", (32, 16), GRASS));
+    fixture.arts.push(Art("rug_tall", (32, 48), GRASS));
+    fixture.prototypes.push(
+        json!({"proto": "rug", "resource": "rug", "anchor": "ground",
+        "facing": {"field": "facing", "resources": {"e": "rug_tall"}}}),
+    );
+    let loaded = load(&fixture).unwrap();
+    let limit = tilewright_editor_preview::bend_limit(
+        &loaded.world,
+        &loaded.catalog,
+        &loaded.cache,
+        2048,
+        PreviewLimits::default(),
+    )
+    .unwrap();
+    assert_eq!((limit.width, limit.height), (32, 48));
+    assert_eq!(limit.resources, ["rug_tall"]);
 }

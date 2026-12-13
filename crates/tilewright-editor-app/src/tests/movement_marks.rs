@@ -506,7 +506,7 @@ fn strips_keep_their_side_and_width() {
             (Side::MinusX, corners[3], corners[0]),
         ];
         for (side, a, b) in edges {
-            let strip = side_strip(outline, side).unwrap();
+            let strip = side_strip(outline, side, 0).unwrap();
             let [from, to, inner, inner_from] = strip;
             assert_eq!([from, to], [a, b], "{side:?}");
             // The inner edge is parallel to the side, `width` inside it
@@ -524,7 +524,7 @@ fn strips_keep_their_side_and_width() {
             corners: [[3.0, 3.0], [3.0, 9.0], [3.0, 9.0], [3.0, 3.0]],
             centre: [3.0, 6.0],
         };
-        assert!(side_strip(flat, Side::PlusX).is_none());
+        assert!(side_strip(flat, Side::PlusX, 0).is_none());
     }
 }
 
@@ -615,5 +615,92 @@ fn marks_follow_the_view_window_into_an_editable_and_a_view_only_window() {
         assert_eq!(quads.iter().filter(|q| q.color == FALL_MARK).count(), 12);
         assert_eq!(quads.iter().filter(|q| q.color == BLOCKED_MARK).count(), 6);
         assert_strips_on_drawn_edges(&mut app, CellShape::Square, &label);
+    }
+}
+
+/// The centre of tile `tile` as drawn: the mean of its cell quads' corners.
+fn drawn_centre(app: &Application, tile: [i64; 2]) -> [f32; 2] {
+    let points: Vec<[f32; 2]> = app
+        .prepared
+        .cell_scene
+        .quads()
+        .iter()
+        .filter(|quad| {
+            matches!(
+                app.prepared.cell_picks.get(&quad.semantic_id),
+                Some(SelectionKey::Cell { x, y, .. }) if [*x, *y] == tile
+            )
+        })
+        .flat_map(|quad| quad.positions)
+        .collect();
+    assert!(!points.is_empty(), "{tile:?} is drawn");
+    #[allow(clippy::cast_precision_loss)]
+    let count = points.len() as f32;
+    let sum = points
+        .iter()
+        .fold([0.0, 0.0], |[a, b], [x, y]| [a + x, b + y]);
+    [sum[0] / count, sum[1] / count]
+}
+
+#[test]
+fn in_a_turned_view_each_strip_lies_toward_its_neighbour() {
+    // ADR 0022: the raised (2, 2) has a fall strip on each of its four
+    // sides; in every turned view each lies on the edge toward the plane
+    // neighbour across that side, in its side's tone, as do the
+    // neighbours' blocked strips toward it.
+    let (_temporary, mut app) = zone_application(|root| {
+        heights(root, -64, 64, |x, y| if (x, y) == (2, 2) { 8 } else { 0 });
+        rule(root, 4, 4);
+        wide_isometric(root);
+    });
+    route(&mut app, &key(Keycode::H)).unwrap();
+    let step = |side: Side| match side {
+        Side::MinusY => [0, -1],
+        Side::PlusX => [1, 0],
+        Side::PlusY => [0, 1],
+        Side::MinusX => [-1, 0],
+    };
+    for turns in 1..4u8 {
+        app.view.rotation = turns;
+        app.rebuild().unwrap();
+        acknowledge_ui(&mut app);
+        let marks = marked(&app);
+        let quads = mark_quads(&mut app);
+        let mut raised = Vec::new();
+        for quad in &quads {
+            let Some(SelectionKey::Cell { x, y, .. }) =
+                app.prepared.cell_picks.get(&quad.semantic_id)
+            else {
+                panic!("a strip of no cell");
+            };
+            let tile = [*x, *y];
+            let mid = quad
+                .positions
+                .iter()
+                .fold([0.0, 0.0], |[a, b], [x, y]| [a + x / 4.0, b + y / 4.0]);
+            // The side whose neighbour's drawn centre is nearest the strip.
+            let side = Side::ALL
+                .into_iter()
+                .min_by(|a, b| {
+                    let distance = |side: Side| {
+                        let [dx, dy] = step(side);
+                        let [nx, ny] = drawn_centre(&app, [tile[0] + dx, tile[1] + dy]);
+                        (nx - mid[0]).hypot(ny - mid[1])
+                    };
+                    distance(*a).total_cmp(&distance(*b))
+                })
+                .unwrap();
+            let color = match marks[&tile][side.index()] {
+                Some(Move::Fall(_)) => FALL_MARK,
+                Some(Move::Blocked) => BLOCKED_MARK,
+                other => panic!("turn {turns}: {tile:?} {side:?} is {other:?}"),
+            };
+            assert_eq!(quad.color, color, "turn {turns}: {tile:?} {side:?}");
+            if tile == [2, 2] {
+                raised.push(side);
+            }
+        }
+        raised.sort_by_key(|side| side.index());
+        assert_eq!(raised, Side::ALL.to_vec(), "turn {turns}");
     }
 }

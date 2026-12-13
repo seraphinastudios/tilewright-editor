@@ -3124,6 +3124,7 @@ already edit.
   scale and footprint, and is checked as the entry's own art is.
 - **`order`**, optional: 2 to 64 distinct values of the field, clockwise
   and evenly spaced around a full turn. Its values need not all have art.
+  A placement may write any value in `order` or mapped to art.
 - Anything else, a field that is not a string with values, a value that is
   not one of the field's, or a resource the catalog does not declare,
   refuses the catalog when it loads, with a message naming the prototype.
@@ -3162,8 +3163,17 @@ change; ground art and each object's own art are drawn as they are.
 
 - **Facings turn with the view** when `order` lists 4 or 8 values: an
   object facing `n` in a view turned 90° shows its `e` art, so you see
-  the side that now faces you. Any other count, or no `order`, draws each
-  object with its stored value's art in every view.
+  the side that now faces you. An `order` of exactly 2 values is an axis
+  pair, such as `["ns", "ew"]`, which swaps on every quarter turn. Any
+  other count, or no `order`, draws each object with its stored value's
+  art in every view. While the view is turned the Facing row says how it
+  shows the next placement: "Facing: n (seen as e)  R". `lint` warns
+  (`catalog.facing_unmapped`) about an `order` that turns with the view
+  but has values without art.
+- **Multi-tile objects** stand at their own head tile's height in every
+  turn, and are drawn whenever their footprint meets the view. The height
+  tint's slope and fall strips stay on the side toward the neighbour they
+  judge; anchor and portal badges keep their screen corners.
 - **Every tool keeps plane tiles.** Clicks, brushes, the cell grid,
   selection, stamps, copies, roads and the edit area pick and record plane
   tiles, as unturned. WASD pans and Move mode's nudges move by screen
