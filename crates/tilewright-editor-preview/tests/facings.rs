@@ -504,14 +504,21 @@ fn a_turned_view_places_objects_and_footprints_on_their_turned_tiles() {
                     if p[1] > best[1] { p } else { best }
                 })
         };
-        for (uid, tiles) in [("bench", [[5, 5], [7, 5]]), ("lone", [[4, 7], [4, 7]])] {
-            let [left, _, right, bottom] = rect(&prepared, uid);
+        for (index, (object, tiles)) in [("bench", [[5, 5], [7, 5]]), ("lone", [[4, 7], [4, 7]])]
+            .into_iter()
+            .enumerate()
+        {
+            let [left, _, right, bottom] = rect(&prepared, object);
             let [fx, fy] = front(tiles);
-            assert_eq!(f64::from(left + right) / 2.0, fx, "{uid} turn {rotation}");
+            assert_eq!(
+                f64::from(left + right) / 2.0,
+                fx,
+                "object {index} turn {rotation}"
+            );
             // Standing art's foot is lifted half a pixel (ADR 0021).
             assert!(
                 (f64::from(bottom) - (fy - 0.5)).abs() <= 0.5,
-                "{uid} turn {rotation}"
+                "object {index} turn {rotation}"
             );
         }
     }
