@@ -2152,13 +2152,29 @@ fn an_area_removal_skips_layers_only_as_a_sorted_list_of_names() {
     ] {
         assert_eq!(read(&with(value.clone())), Err(code), "{value}");
     }
-    // The writer refuses the same shapes.
-    for layers in [
-        Vec::new(),
-        vec!["sys".to_owned(), "item".to_owned()],
-        too_many,
+    // The reader and the writer find the same fault first, in the order
+    // `protos` is checked: the count, then each string, then the order.
+    let long = "x".repeat(limits::TEXT_BYTES + 1);
+    let mut long_and_many = too_many.clone();
+    long_and_many[0].clone_from(&long);
+    for (layers, code) in [
+        (Vec::new(), RefusalCode::ActionInvalid),
+        (too_many, RefusalCode::ActionBudget),
+        (long_and_many, RefusalCode::ActionBudget),
+        (
+            vec!["sys".to_owned(), "item".to_owned()],
+            RefusalCode::ActionInvalid,
+        ),
+        // Out of order and too long: the string comes first.
+        (
+            vec!["sys".to_owned(), long.clone()],
+            RefusalCode::ActionBudget,
+        ),
+        (vec![long, "a".to_owned()], RefusalCode::ActionBudget),
     ] {
-        assert!(encode_action(&skipping(layers)).is_err());
+        let written = encode_action(&skipping(layers.clone())).unwrap_err();
+        assert_eq!(written.code(), code, "{layers:?}");
+        assert_eq!(read(&with(json!(layers))), Err(code), "{layers:?}");
     }
     // Only an area removal takes it.
     let mut other = encode_action(&edit(0, [7; 32])).unwrap();

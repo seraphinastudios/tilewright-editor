@@ -446,8 +446,10 @@ fn an_area_erase_leaves_the_objects_of_hidden_layers_and_says_so() {
     assert!(world.object("marker_1").is_some());
     assert!(world.object("lamp_1").is_some());
     assert!(
-        app.session.notes().iter().any(|note| note
-            == "1 object on a hidden layer stays: it is not drawn, so it is not removed."),
+        app.session
+            .notes()
+            .iter()
+            .any(|note| note == "1 object on a skipped layer stays: skip_layers names its layer."),
         "{:?}",
         app.session.notes()
     );
@@ -464,7 +466,7 @@ fn an_area_erase_leaves_the_objects_of_hidden_layers_and_says_so() {
         .unwrap_err();
     // The desktop filled in its hidden layers.
     assert!(
-        refused.ends_with("; 1 object on a hidden layer stays"),
+        refused.ends_with("; 1 object on a skipped layer stays"),
         "{refused}"
     );
     assert_eq!(app.session.history().depths(), (1, 0));
@@ -829,4 +831,74 @@ fn an_undo_in_terrain_mode_on_a_hidden_grid_says_it_changed_it() {
     app.control(Control::LayerVisibility("edge".into()))
         .unwrap();
     assert!(!app.layers.changed);
+}
+
+#[test]
+fn an_erase_whose_skip_list_leaves_out_a_hidden_layer_is_refused() {
+    let (_temporary, mut app) = delete_application(with_sys);
+    toggle(&mut app, "sys");
+    toggle(&mut app, "edge");
+    let erase = |app: &Application, skip: Option<Vec<String>>| Action::RemoveObjects {
+        plane: "main".into(),
+        layer: 0,
+        cells: vec![[3, 2]],
+        protos: None,
+        skip_layers: skip,
+        expected: super::fixtures::revision(&app.session),
+    };
+    // A list without sys, which the view hides, is refused naming it.
+    assert_eq!(
+        app.action(erase(&app, Some(vec!["edge".into()]))),
+        Err(hidden_refusal("sys"))
+    );
+    assert_eq!(app.session.history().depths(), (0, 0));
+    // A superset of the hidden layers is taken as given: skipping item too
+    // leaves nothing granted to remove, the engine's change.none.
+    let more = app
+        .action(erase(
+            &app,
+            Some(vec!["edge".into(), "item".into(), "sys".into()]),
+        ))
+        .unwrap_err();
+    assert!(more.contains("changes nothing"), "{more}");
+    assert_eq!(app.session.history().depths(), (0, 0));
+    app.action(erase(&app, Some(vec!["edge".into(), "sys".into()])))
+        .unwrap();
+    assert_eq!(app.session.history().depths(), (1, 0));
+    assert!(app.session.world().object("marker_1").is_some());
+}
+
+#[test]
+fn terrain_mode_judges_a_road_style_by_its_own_grid() {
+    use tilewright_editor_ui::tools::TerrainRule;
+    let (_temporary, mut app) = delete_application(|root| {
+        super::fixtures::edit_json(root, "preview.jsonc", |catalog| {
+            catalog["editing"]["road_styles"] = serde_json::json!([
+                {"name": "trail", "grid": "floor", "center": {"value": "sand"}, "radius": 1},
+            ]);
+        });
+    });
+    app.control(Control::Terrain).unwrap();
+    app.control(Control::TerrainRule(TerrainRule::Road))
+        .unwrap();
+    app.control(Control::RoadStyle("trail".into())).unwrap();
+    // The view's grid set apart from the style's, so the two disagree.
+    app.view.grid = Some("edge".into());
+    let refusal = "Layer floor is hidden: show it in the Layers list to paint it.";
+    // The style's grid hidden: refused, though the view's grid is shown.
+    app.control(Control::LayerVisibility("floor".into()))
+        .unwrap();
+    app.view_note = None;
+    assert_eq!(app.status_label(), refusal);
+    // The view's grid hidden, the style's shown: not refused.
+    app.control(Control::LayerVisibility("floor".into()))
+        .unwrap();
+    app.control(Control::LayerVisibility("edge".into()))
+        .unwrap();
+    app.view_note = None;
+    assert!(
+        !app.status_label().contains("is hidden"),
+        "{}",
+        app.status_label()
+    );
 }

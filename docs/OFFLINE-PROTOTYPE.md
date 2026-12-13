@@ -2882,8 +2882,8 @@ rule holds throughout: what is shown is what is edited.
 - **Erasing and copying leave hidden objects out.** An area erase
   removes only the objects that are drawn: granted objects of hidden
   layers stay, the drag's status line counts them (", 1 on a hidden layer
-  stays") and so does the saved change's note ("1 object on a hidden layer
-  stays: it is not drawn, so it is not removed."); the preview and the
+  stays") and so does the saved change's note ("1 object on a skipped layer
+  stays: skip_layers names its layer."); the preview and the
   release share one plan, so they always agree. The recorded change names
   the layers it skipped (`skip_layers`), so it removes the same objects
   wherever it is dispatched again. A copy of an area

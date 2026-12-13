@@ -523,7 +523,8 @@ pub fn decode_action(value: &jsonc::Value) -> Result<Action, ActionError> {
     };
     // A height edit may also hold `walkable`, a ramp `check_walkable`, a
     // stroke or a fill `by_terrain`, and a road both `check_walkable` and
-    // `by_terrain`, each only as `true`.
+    // `by_terrain`, each only as `true`; an area removal may hold
+    // `skip_layers`, a list of render layers, only when some are skipped.
     let optional_members: &[&str] = match kind {
         "adjust_heights" | "flatten_heights" | "smooth_heights" => &["walkable"],
         "ramp_heights" => &["check_walkable"],
@@ -968,6 +969,8 @@ impl<'v> Fields<'v> {
             .get(key)
             .as_array()
             .ok_or_else(|| invalid(format!("action member {key} is an array of render layers")))?;
+        // As for `protos`: the count, then each string, then the order.
+        skip_count(items.len())?;
         let layers = items
             .iter()
             .map(|item| {
@@ -977,7 +980,7 @@ impl<'v> Fields<'v> {
                     .map(str::to_owned)
             })
             .collect::<Result<Vec<_>, _>>()?;
-        skip_shape(&layers)?;
+        skip_order(&layers)?;
         Ok(layers)
     }
     /// A road's points: 2 to [`limits::ROAD_POINTS`] cells within the
@@ -1355,20 +1358,24 @@ fn filter_order(protos: &[String]) -> Result<(), ActionError> {
     }
     Ok(())
 }
-/// The engine's rule for skipped layers' shape: 1 to
-/// [`limits::SKIP_LAYERS`], distinct and in increasing order.
-fn skip_shape(layers: &[String]) -> Result<(), ActionError> {
-    if layers.len() > limits::SKIP_LAYERS {
+/// The engine's bound on skipped layers: 1 to [`limits::SKIP_LAYERS`].
+/// Too many is over a bound; none has no form.
+fn skip_count(count: usize) -> Result<(), ActionError> {
+    if count > limits::SKIP_LAYERS {
         return Err(budget(format!(
             "skipped layers name at most {} render layers",
             limits::SKIP_LAYERS
         )));
     }
-    if layers.is_empty() {
+    if count == 0 {
         return Err(invalid(
             "skipped layers name at least one render layer; leave the member out for none",
         ));
     }
+    Ok(())
+}
+/// The engine's rule for skipped layers' order: distinct and increasing.
+fn skip_order(layers: &[String]) -> Result<(), ActionError> {
     if !layers.windows(2).all(|pair| pair[0] < pair[1]) {
         return Err(invalid(
             "skipped layers are distinct and in increasing order",
@@ -1376,13 +1383,16 @@ fn skip_shape(layers: &[String]) -> Result<(), ActionError> {
     }
     Ok(())
 }
+/// Skipped layers as written, checked as the reader checks them: the
+/// count, then each string, then the order.
 fn encode_skip_layers(layers: &[String]) -> Result<Value, ActionError> {
-    skip_shape(layers)?;
-    layers
+    skip_count(layers.len())?;
+    let items = layers
         .iter()
         .map(|layer| text(layer).map(Value::from))
-        .collect::<Result<Vec<_>, _>>()
-        .map(Value::Array)
+        .collect::<Result<Vec<_>, _>>()?;
+    skip_order(layers)?;
+    Ok(Value::Array(items))
 }
 fn encode_filter(protos: Option<&[String]>) -> Result<Value, ActionError> {
     let Some(protos) = protos else {

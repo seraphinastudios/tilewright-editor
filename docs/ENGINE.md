@@ -1025,8 +1025,8 @@ prepared, the engine
    stack down (descending stack index among the tile's top-level objects),
    every object whose prototype is granted and in the filter; objects the
    catalog does not grant stay and are counted. So do granted objects the
-   filter holds on a skipped layer, and a note says "1 object on a hidden
-   layer stays: it is not drawn, so it is not removed." Cells of chunks
+   filter holds on a skipped layer, and a note says "1 object on a skipped
+   layer stays: skip_layers names its layer." Cells of chunks
    that do not exist hold nothing;
 5. refuses more than 1,024 objects (`MAXIMUM_REMOVED_OBJECTS`) whole with
    input.budget, naming the count, never cutting the list short; then

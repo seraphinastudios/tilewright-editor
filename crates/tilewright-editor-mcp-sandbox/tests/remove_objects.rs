@@ -216,7 +216,7 @@ fn an_agent_skips_render_layers_and_bad_skip_lists_are_refused() {
     let published = edited.ok();
     assert_eq!(
         published["warnings"][1],
-        "1 object on a hidden layer stays: it is not drawn, so it is not removed."
+        "1 object on a skipped layer stays: skip_layers names its layer."
     );
     assert_eq!(protos_on(&mut client, 1, 4), ["marker", "crate"]);
     client.simple("undo").ok();

@@ -899,3 +899,115 @@ fn the_notes_of_a_mixed_removal_are_pinned() {
         ]
     );
 }
+
+/// The sample with a fourth render layer, `sys`, and the stone on (7, 3)
+/// moved to it.
+fn with_sys(root: &Path) {
+    edit_json(root, "profile/profile.jsonc", |profile| {
+        profile["render_layers"]
+            .as_array_mut()
+            .unwrap()
+            .push("sys".into());
+    });
+    edit_json(root, CHUNK, |chunk| {
+        for object in chunk["objects"].as_array_mut().unwrap() {
+            if object["uid"] == "stone_1" {
+                object["layer"] = "sys".into();
+            }
+        }
+    });
+}
+
+fn skipping(session: &Session, cells: &[[i64; 2]], skip: &[&str]) -> Action {
+    let Action::RemoveObjects {
+        plane,
+        layer,
+        cells,
+        protos,
+        expected,
+        ..
+    } = action(session, cells, None)
+    else {
+        unreachable!()
+    };
+    Action::RemoveObjects {
+        plane,
+        layer,
+        cells,
+        protos,
+        skip_layers: Some(skip.iter().map(|&layer| layer.to_owned()).collect()),
+        expected,
+    }
+}
+
+#[test]
+fn skipped_layers_are_read_strictly_and_their_objects_stay() {
+    let (_dir, mut session) = fixture_with(stacked(), with_sys);
+    let many: Vec<String> = (0..=tilewright_editor_ui::remove_objects::MAXIMUM_SKIP_LAYERS)
+        .map(|index| format!("l{index:03}"))
+        .collect();
+    let many: Vec<&str> = many.iter().map(String::as_str).collect();
+    for (skip, code, words) in [
+        (
+            &[][..],
+            RefusalCode::InputBudget,
+            "skipped layers name 1 to 64",
+        ),
+        (
+            &many[..],
+            RefusalCode::InputBudget,
+            "skipped layers name 1 to 64",
+        ),
+        (
+            &["sys", "item"][..],
+            RefusalCode::InputInvalid,
+            "distinct and ordered",
+        ),
+        (
+            &["item", "item"][..],
+            RefusalCode::InputInvalid,
+            "distinct and ordered",
+        ),
+        (
+            &["item", "zz"][..],
+            RefusalCode::TargetUnknown,
+            "skipped layer 2 is not a render layer of the profile",
+        ),
+    ] {
+        let skipped = skipping(&session, &[[7, 3]], skip);
+        let (found, message) = refusal(&mut session, skipped);
+        assert_eq!(found, code, "{skip:?}");
+        assert!(message.contains(words), "{skip:?}: {message}");
+    }
+    // The stone on sys stays and is counted; the bush on (6, 5) goes.
+    let skipped = skipping(&session, &[[6, 5], [7, 3]], &["sys"]);
+    let (sealed, notes) = dry(&mut session, skipped);
+    assert_eq!(
+        removals_of(&sealed),
+        [removal([6, 5], 0, "bush", Some("bush_1"))]
+    );
+    assert!(
+        notes
+            .iter()
+            .any(|note| note == "1 object on a skipped layer stays: skip_layers names its layer."),
+        "{notes:?}"
+    );
+    let found = session
+        .remove_objects_changes(
+            "main",
+            0,
+            &[[6, 5], [7, 3]],
+            (None, Some(&["sys".to_owned()])),
+            revision(&session),
+        )
+        .unwrap();
+    assert_eq!((found.removals.len(), found.hidden), (1, 1));
+    // A skip that leaves nothing to remove is change.none, saying so.
+    let skipped = skipping(&session, &[[7, 3]], &["sys"]);
+    let (code, message) = refusal(&mut session, skipped);
+    assert_eq!(code, RefusalCode::ChangeNone);
+    assert!(
+        message.ends_with("; 1 object on a skipped layer stays"),
+        "{message}"
+    );
+}

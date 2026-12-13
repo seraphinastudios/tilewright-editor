@@ -115,7 +115,7 @@ pub fn check_skip_layers(world: &World, layers: &[String]) -> Result<(), Session
         return Err(refuse(
             RefusalCode::InputBudget,
             &format!(
-                "skipped layers name 1 to {MAXIMUM_SKIP_LAYERS} render layers, or are null for none"
+                "skipped layers name 1 to {MAXIMUM_SKIP_LAYERS} render layers, or are left out for none"
             ),
         ));
     }
@@ -288,9 +288,9 @@ pub fn operation(plane: &str, layer: i32, removal: &Removal) -> serde_json::Valu
 #[must_use]
 pub fn hidden_words(count: usize) -> String {
     if count == 1 {
-        "1 object on a hidden layer stays".to_owned()
+        "1 object on a skipped layer stays".to_owned()
     } else {
-        format!("{count} objects on hidden layers stay")
+        format!("{count} objects on skipped layers stay")
     }
 }
 
@@ -399,12 +399,12 @@ fn staying(found: &RemovalPlan) -> Vec<String> {
     let mut lines = Vec::new();
     if found.hidden > 0 {
         lines.push(format!(
-            "{}: {pronoun} not drawn, so {pronoun} not removed.",
+            "{}: skip_layers names {}.",
             hidden_words(found.hidden),
-            pronoun = if found.hidden == 1 {
-                "it is"
+            if found.hidden == 1 {
+                "its layer"
             } else {
-                "they are"
+                "their layers"
             },
         ));
     }

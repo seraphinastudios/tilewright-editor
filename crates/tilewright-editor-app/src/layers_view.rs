@@ -227,7 +227,12 @@ impl Application {
         if self.tools.mode() != ToolMode::Terrain {
             return None;
         }
-        let grid = self.view.grid.as_deref()?;
+        // A chosen road style paints its own grid, as `refuse_hidden`
+        // judges a road by it; anything else paints the view's grid.
+        let grid = match self.chosen_road_style() {
+            Some((_, style)) => style.grid.as_str(),
+            None => self.view.grid.as_deref()?,
+        };
         self.view
             .hidden_layers
             .contains(grid)
@@ -246,10 +251,11 @@ impl Application {
 
     /// The refusal of `action` when it would write to a hidden layer: a
     /// placement or stamp whose grant's layer is hidden, terrain painted,
-    /// filled, scattered or drawn as a road on a hidden ground layer. An
-    /// area erase is not refused: it skips the hidden layers, named in its
-    /// `skip_layers` ([`Self::skipping_hidden`]).
-    /// Selecting, heights, zones, anchors, Undo and Redo are not refused.
+    /// filled, scattered or drawn as a road on a hidden ground layer, or an
+    /// area erase whose supplied `skip_layers` leaves out a hidden layer.
+    /// An erase without one is not refused: it skips the hidden layers
+    /// ([`Self::skipping_hidden`]). Selecting, heights, zones, anchors,
+    /// Undo and Redo are not refused.
     pub(super) fn refuse_hidden(&self, action: &Action) -> Result<()> {
         let hidden = &self.view.hidden_layers;
         if hidden.is_empty() {
@@ -279,6 +285,15 @@ impl Application {
                 .road_styles
                 .get(style)
                 .map_or(Ok(()), |style| refuse(&style.grid)),
+            // A supplied skip list must skip every hidden layer, or the
+            // erase would remove objects the view does not draw.
+            Action::RemoveObjects {
+                skip_layers: Some(skipped),
+                ..
+            } => hidden
+                .iter()
+                .find(|layer| !skipped.contains(*layer))
+                .map_or(Ok(()), |layer| Err(hidden_refusal(layer))),
             _ => Ok(()),
         }
     }
