@@ -132,22 +132,26 @@ enum Look<'a> {
     Animated(&'a crate::CatalogAnimation),
 }
 impl Look<'_> {
-    /// The renderer's animation of this look with the cache's textures and
-    /// the phase of the object keyed `key`.
-    fn animation(self, cache: &ReadyResources, key: &[u8]) -> Result<Animation, PreviewError> {
+    /// The renderer's animation of this look with the cache's textures, at
+    /// phase 0.
+    fn frames(self, cache: &ReadyResources) -> Result<Animation, PreviewError> {
         let missing = || failure("missing ready resource");
         match self {
             Look::Still(name) => Ok(Animation::still(
                 cache.textures.get(name).copied().ok_or_else(missing)?,
             )),
             Look::Animated(animation) => {
-                let mut built = animation
-                    .with_textures(&cache.textures)
-                    .ok_or_else(missing)?;
-                built.phase_millis = animation.phase_for(key);
-                Ok(built)
+                animation.with_textures(&cache.textures).ok_or_else(missing)
             }
         }
+    }
+    /// [`Self::frames`] with the phase of the object keyed `key`.
+    fn animation(self, cache: &ReadyResources, key: &[u8]) -> Result<Animation, PreviewError> {
+        let mut built = self.frames(cache)?;
+        if let Look::Animated(animation) = self {
+            built.phase_millis = animation.phase_in(key, built.period_millis());
+        }
+        Ok(built)
     }
 }
 
@@ -806,7 +810,7 @@ impl Adapter<'_> {
                     // frame culls, and its first places, since a pivot needs
                     // frames of one size and the default pivot is each frame's
                     // own bottom centre.
-                    let animation = look.animation(self.cache, b"")?;
+                    let animation = look.frames(self.cache)?;
                     let frames = &animation.frames;
                     if frames
                         .iter()

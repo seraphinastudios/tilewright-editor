@@ -135,10 +135,14 @@ impl CatalogAnimation {
     /// do not move in step. No randomness: the same key always has the
     /// same phase.
     pub fn phase_for(&self, key: &[u8]) -> u32 {
+        self.phase_in(key, self.period_millis())
+    }
+    /// [`Self::phase_for`] with the period already known.
+    pub(crate) fn phase_in(&self, key: &[u8], period: Option<u64>) -> u32 {
         if self.sync || self.mode == AnimationMode::Once {
             return 0;
         }
-        let Some(period) = self.period_millis() else {
+        let Some(period) = period else {
             return 0;
         };
         let digest = crate::hash(key);

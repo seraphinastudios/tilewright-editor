@@ -34,6 +34,12 @@ pub(super) struct Playback {
     since: Option<Instant>,
     /// The clock the World scene was last compiled at.
     pub(super) drawn: u64,
+    /// When the view next needs drawing again, for the prepared scene and
+    /// the clock drawn it was worked out for: `(scene, drawn)`, where
+    /// `scene` counts the scenes prepared. Asked again only when either
+    /// changes, so a playing view whose next change is far off costs one
+    /// comparison per turn of the loop.
+    due: Option<((u64, u64), Option<u64>)>,
 }
 
 impl Default for Playback {
@@ -44,6 +50,7 @@ impl Default for Playback {
             clock: 0,
             since: None,
             drawn: 0,
+            due: None,
         }
     }
 }
@@ -236,17 +243,25 @@ impl Application {
     /// Nothing happens while paused, blocked, or when no animation in the
     /// view changes again.
     pub(super) fn tick_playback(&mut self, at: Instant) -> bool {
-        if !self.playback.playing || self.blocked.is_some() {
+        if !self.playback.playing || self.blocked.is_some() || !self.session.catalog().animates() {
             return false;
         }
         if self.playback.since.is_none() {
             self.playback.since = Some(at);
         }
-        let due = tilewright_editor_preview::next_redraw(
-            self.prepared.next_change(self.playback.drawn),
-            true,
-            self.playback.drawn,
-        );
+        let key = (self.prepared_scenes, self.playback.drawn);
+        let due = match self.playback.due {
+            Some((cached, due)) if cached == key => due,
+            _ => {
+                let due = tilewright_editor_preview::next_redraw(
+                    self.prepared.next_change(self.playback.drawn),
+                    true,
+                    self.playback.drawn,
+                );
+                self.playback.due = Some((key, due));
+                due
+            }
+        };
         let clock = self.playback.at(at);
         match due {
             Some(due) if clock >= due => self.retime(clock).is_ok(),
