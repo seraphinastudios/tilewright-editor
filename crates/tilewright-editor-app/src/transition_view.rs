@@ -47,6 +47,10 @@ struct PlanKey {
     /// The prepared scene the ghosts and marks were made from: a resize
     /// prepares the scene again at the same frame generation.
     prepared: u64,
+    /// The view clock the scene was drawn at (ADR 0023): a timed redraw
+    /// compiles it again, and which quads it keeps depends on each
+    /// animation's frame.
+    clock: u64,
     bounds: [i64; 4],
     plane: String,
     layer: i32,
@@ -134,6 +138,7 @@ impl Application {
             revision: self.session.history().document().revision(),
             frame: self.view.frame_revision,
             prepared: self.prepared_scenes,
+            clock: self.prepared.clock_millis(),
             bounds: self.view.bounds,
             plane,
             layer,

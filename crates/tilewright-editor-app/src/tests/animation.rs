@@ -241,3 +241,41 @@ fn the_scripted_demonstration_starts_paused_at_0() {
     // Until the first turn of the loop, the clock has not started.
     assert_eq!(playing.at(Instant::now() + Duration::from_secs(9)), 0);
 }
+
+/// Starts the clock at `start` and ticks once a second later, when a
+/// frame change is due: the view is retimed.
+fn tick_a_second_later(app: &mut Application, start: Instant) {
+    assert!(!app.tick_playback(start));
+    let prepared = app.prepared_scenes;
+    assert!(app.tick_playback(start + Duration::from_secs(1)));
+    assert_eq!(app.prepared.clock_millis(), 1_000);
+    assert_eq!(app.prepared_scenes, prepared);
+}
+
+#[test]
+fn a_timed_redraw_keeps_a_running_stroke_a_draft_and_a_portal_step() {
+    // A brush stroke in Terrain mode, pressed and not yet released.
+    let (_brush, mut app) = super::brush_application_with(animated);
+    let start = super::cell_pixel(&mut app, 0, 1);
+    acknowledge_ui(&mut app);
+    crate::prototype::native_pointer(&mut app, start, super::BRUSH_WINDOW, super::BRUSH_WINDOW)
+        .unwrap();
+    assert!(app.tools.stroke().is_some());
+    tick_a_second_later(&mut app, Instant::now());
+    assert!(app.tools.stroke().is_some());
+    // A portal step, then a text draft.
+    let (_temporary, mut app) = super::delete_application(animated);
+    app.select_object("gate_west").unwrap();
+    app.control(Control::PortalPick).unwrap();
+    assert!(app.tools.portal_picking());
+    let start = Instant::now();
+    tick_a_second_later(&mut app, start);
+    assert!(app.tools.portal_picking());
+    app.control(Control::CancelDraft).unwrap();
+    app.select_object("marker_1").unwrap();
+    app.control(Control::Field("label".into())).unwrap();
+    assert_eq!(app.tools.draft_text(), Some("Trail marker"));
+    assert!(app.tick_playback(start + Duration::from_secs(2)));
+    assert_eq!(app.prepared.clock_millis(), 2_000);
+    assert_eq!(app.tools.draft_text(), Some("Trail marker"));
+}

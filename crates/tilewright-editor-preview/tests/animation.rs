@@ -69,7 +69,7 @@ struct Art(&'static str, (u32, u32), u32, &'static [[u8; 4]]);
 /// resources: `grass` and two water stills, `still` (grey), the torch
 /// frames `red`, `green` and `blue` (16 × 32), `short` (16 × 16, gold),
 /// `sheet`, 64 × 32 with four 16-pixel columns red, green, blue, gold, and
-/// `wide`, 600 × 4.
+/// `wide`, 600 × 4, and `tower`, 16 × 160 (red).
 struct Fixture {
     prototypes: Vec<Value>,
     objects: Vec<Value>,
@@ -89,6 +89,7 @@ fn arts() -> Vec<Art> {
         Art("short", (16, 16), 16, &[GOLD]),
         Art("sheet", (64, 32), 16, &[RED, GREEN, BLUE, GOLD]),
         Art("wide", (600, 4), 600, &[GOLD]),
+        Art("tower", (16, 160), 16, &[RED]),
     ]
 }
 
@@ -289,6 +290,14 @@ fn color_of(prepared: &PreparedPreview, key: &SelectionKey) -> [u8; 4] {
     let at = (y * WIDTH as usize + x) * 4;
     pixels[at..at + 4].try_into().unwrap()
 }
+/// The identity the loader gives resource `name`: its place in byte
+/// order, from 1.
+fn resource_id(name: &str) -> tilewright_scene::ResourceId {
+    let mut names: Vec<&str> = arts().iter().map(|art| art.0).collect();
+    names.sort_unstable();
+    let at = names.iter().position(|n| *n == name).unwrap();
+    tilewright_scene::ResourceId(u64::try_from(at).unwrap() + 1)
+}
 /// The phase the editor gives `uid` for a period of `period` ms: the
 /// first eight bytes of its SHA-256, little-endian, modulo the period.
 fn phase(uid: &str, period: u64) -> u64 {
@@ -361,8 +370,7 @@ fn the_animation_member_reads_frame_lists_and_sheets() {
     let error = refusal(&Fixture::new(torch(json!({"sheet": {"resource": "sheet",
         "frame_size": [16, 16], "count": 9}, "millis": 10}))));
     assert!(
-        error
-            .contains("prototype torch: animation frames[8]: rect is empty or does not lie inside"),
+        error.contains("prototype torch: animation sheet frame 8 does not lie inside its resource"),
         "{error}"
     );
 }
@@ -445,7 +453,7 @@ fn the_animation_member_refuses_what_it_cannot_draw() {
         ),
         (
             json!({"sheet": {"resource": "sheet", "frame_size": [16, 32], "count": 2, "origin": [0, 1]}, "millis": 5}),
-            "frames[0]: rect is empty or does not lie inside its texture",
+            "sheet frame 0 does not lie inside its resource",
         ),
     ] {
         let Err(error) = load(&Fixture::new(torch(bad.clone()))) else {
@@ -471,7 +479,11 @@ fn the_animation_member_refuses_what_it_cannot_draw() {
     let mut entry = torch(json!({"frames": ["red", "wide"], "millis": 10}));
     entry["scale"] = json!(16);
     let error = refusal(&Fixture::new(entry));
-    assert!(error.contains("over the renderer's limit"), "{error}");
+    assert!(
+        error.contains("prototype torch: animation frames[1]: at scale 16 its art is")
+            && error.contains("over the renderer's limit"),
+        "{error}"
+    );
     // A facing value's animation names the value.
     let error = refusal(&Fixture::new(json!({"proto": "torch", "resource": "still",
         "anchor": "standing", "facing": {"field": "facing",
@@ -912,4 +924,140 @@ fn the_redraw_schedule_wakes_at_the_earliest_change_and_never_when_still() {
     assert_eq!(next_redraw(Some(250), false, 0), None);
     assert_eq!(next_redraw(None, true, 0), None);
     assert_eq!(next_redraw(Some(u64::MAX), true, u64::MAX), Some(u64::MAX));
+}
+
+#[test]
+fn unsynced_terrain_cells_keep_their_phase_in_every_turn() {
+    let mut fixture = Fixture::new(torch(timed("loop", true))).with(json!({"proto": "pond",
+        "resource": "water_a", "anchor": "ground",
+        "animation": {"frames": ["water_a", "water_b"], "millis": 500}}));
+    fixture.floor = "pond";
+    let loaded = load(&fixture).unwrap();
+    let cell = |x: i64, y: i64| SelectionKey::Cell {
+        plane: "main".into(),
+        layer: 0,
+        grid: "floor".into(),
+        x,
+        y,
+    };
+    // Water for 500 ms, then foam, from each cell's phase: SHA-256 of its
+    // plane, layer, grid and plane tile, never of where a turn draws it.
+    let expected = |x: i64, y: i64, clock: u64| {
+        let key = format!("main\0{}\0floor\0{x}\0{y}", 0);
+        if (clock + phase(&key, 1_000)) % 1_000 < 500 {
+            WATER
+        } else {
+            FOAM
+        }
+    };
+    let cells = [[4, 4], [5, 4], [6, 5], [7, 7], [4, 7]];
+    let mut shown = std::collections::BTreeSet::new();
+    for rotation in 0..4 {
+        for clock in [0, 300, 777] {
+            let mut view = loaded.view(clock);
+            view.rotation = rotation;
+            let prepared = prepare(
+                &loaded.world,
+                &loaded.catalog,
+                &loaded.cache,
+                &view,
+                PreviewLimits::default(),
+            )
+            .unwrap();
+            for [x, y] in cells {
+                // Opaque ground overlaps its neighbours on screen, so the
+                // frame is read from the cell's quad, not its pixels.
+                let id = id_of(&prepared, &cell(x, y));
+                let quad = prepared
+                    .scene
+                    .quads()
+                    .iter()
+                    .find(|quad| quad.semantic_id == id);
+                let color = if quad.unwrap().resource_id == resource_id("water_a") {
+                    WATER
+                } else {
+                    FOAM
+                };
+                assert_eq!(
+                    color,
+                    expected(x, y, clock),
+                    "cell {x},{y} turn {rotation} at {clock}"
+                );
+                shown.insert(color);
+            }
+        }
+    }
+    // Unsynced, the cells do not all show one frame.
+    assert_eq!(shown.len(), 2);
+}
+
+#[test]
+fn retiming_works_the_cell_slots_out_again_for_art_at_the_view_s_edge() {
+    // A sign left of the viewport: its short frame is wholly outside the
+    // viewport, so the renderer drops that quad, while its wide frame
+    // reaches in. Which quads a scene keeps then depends on the clock, and
+    // the cell slots a retimed view gives must be a fresh view's. The
+    // renderer draws flat ground before standing art, so here the slots
+    // agree at every clock: this checks the result, not that the cache is
+    // dropped.
+    let entry = torch(json!({"frames": [{"resource": "short", "millis": 100},
+        {"resource": "wide", "millis": 100}], "sync": true}));
+    let found = [[0, 12], [0, 11], [1, 12], [0, 10], [1, 11]]
+        .into_iter()
+        .find_map(|at| {
+            let loaded = load(&Fixture::new(entry.clone()).object("t", "torch", at, None)).ok()?;
+            let drawn = |prepared: &PreparedPreview| {
+                prepared
+                    .picks
+                    .iter()
+                    .find(|(_, key)| **key == object("t"))
+                    .is_some_and(|(id, _)| {
+                        prepared
+                            .scene
+                            .quads()
+                            .iter()
+                            .any(|quad| quad.semantic_id == *id)
+                    })
+            };
+            let (short, wide) = (loaded.at(0), loaded.at(100));
+            (!drawn(&short) && drawn(&wide)).then_some(loaded)
+        });
+    let loaded = found.expect("a tile where only the wide frame reaches into the viewport");
+    let mut retimed = loaded.at(0);
+    for clock in [100, 0, 150, 250] {
+        // Asked for first, so a stale answer would be kept.
+        let _ = retimed.cell_slots();
+        retimed.retime(clock).unwrap();
+        let fresh = loaded.at(clock);
+        assert_eq!(retimed.scene, fresh.scene, "at {clock}");
+        assert!(fresh.cell_slots().is_some());
+        assert_eq!(retimed.cell_slots(), fresh.cell_slots(), "at {clock}");
+    }
+}
+
+#[test]
+fn a_view_past_the_renderer_s_frame_bound_is_refused_in_the_editor_s_words() {
+    let fixture = Fixture::new(torch(
+        json!({"frames": ["red", "green", "blue"], "millis": 5}),
+    ))
+    .object("a", "torch", [5, 5], None)
+    .object("b", "torch", [6, 6], None);
+    let loaded = load(&fixture).unwrap();
+    let mut limits = PreviewLimits::default();
+    // Twice 10 quads: the 16 cells and two torches of three frames are 22.
+    limits.scene.maximum_quads = 10;
+    let error = prepare(
+        &loaded.world,
+        &loaded.catalog,
+        &loaded.cache,
+        &loaded.view(0),
+        limits,
+    )
+    .err()
+    .unwrap()
+    .0;
+    assert_eq!(
+        error,
+        "the view's animations list more than 20 frames, the renderer's bound: animate fewer objects or with fewer frames, give the catalog a smaller view.bounds, or render a smaller --region"
+    );
 }

@@ -404,12 +404,13 @@ impl PreparedPreview {
         };
         let inputs = &self.slot_inputs;
         let offset = inputs
-            .world_objects
+            .world_view
+            .objects
             .iter()
             .map(|object| object.semantic_id.0)
             .max()
             .unwrap_or(0);
-        let (ground, placed) = inputs.world_objects.split_at(inputs.terrain);
+        let (ground, placed) = inputs.world_view.objects.split_at(inputs.terrain);
         let mut objects = ground.to_vec();
         let mut pinned = Vec::new();
         for (index, &(grid, at, proto)) in ghosts.iter().enumerate() {

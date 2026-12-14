@@ -149,11 +149,17 @@ scrubbing back to 0 replays it.
   `WorldView::clock_millis`, which chooses each object's frame. Picking
   uses the frame drawn at that clock: the pick mask is the scene's.
 - **Retiming.** Frame choice moves nothing in the draw order (the renderer
-  orders by tile and by each object's widest frame) and adds or removes no
-  quad, so the prepared view's objects, picks, art and cell slots do not
-  depend on the clock. `PreparedPreview::retime` compiles only the World
-  scene again at a new clock; a test checks that it equals preparing the
-  view at that clock, at every clock tried.
+  orders by tile and by each object's widest frame), so the prepared
+  view's objects, picks, art and cell scene do not depend on the clock.
+  Which quads the renderer keeps does: it drops a quad wholly outside the
+  viewport, and a frame's size decides that. `PreparedPreview::retime`
+  therefore compiles the World scene again at the new clock (setting the
+  clock in place in the kept `WorldView`, with no copy of its objects),
+  sets the clock the ghosts are made at, and drops the cell slots, which
+  are worked out again on next use; the desktop's terrain-edit plan cache
+  keys on the clock drawn. Tests check that a retimed view equals one
+  prepared at that clock, scene and cell slots, at every clock tried,
+  with art at the viewport's edge.
 - **The desktop rows (implementing agent's layout).** While the catalog
   has an animation that changes frame, three rows follow the View row (or
   the Layers rows, in a top-down world), in every mode: "Animation:
@@ -201,10 +207,15 @@ checks the view the desktop opens, at clock 0.
   for 1,024 objects of 256 frames, 7.6 ms for 4,096 of 64 and 10.4 ms for
   16,384 of 16, against 2.4 ms for 16,384 stills; finding the next change
   across all of them took at most 0.42 ms. A retime at the 60 Hz cap is
-  therefore well inside a frame even at the bound. A view past the bound
-  is refused with the editor's own words before the renderer refuses it.
+  therefore well inside a frame even at the bound. Frames are counted as
+  objects are made, so a view past the bound, or past the renderer's
+  4,096 distinct textures across every frame (a sheet counting once), is
+  refused as soon as it passes, in the editor's own words, naming what
+  helps: fewer animated objects or frames, a smaller catalog
+  `view.bounds`, or a smaller `render --region`.
 - **Durations: 1 to 60,000 ms per frame**, so a pass lasts at most 256
-  minutes and the scrub row spans at most that, far inside the renderer's
+  minutes and a ping-pong turn (forward, then back through the 254 inner
+  frames) at most 510; the scrub row spans at most that, far inside the renderer's
   bound of about 49.7 days.
 - **Art.** Frames are catalog resources and count against the existing
   on-demand budget of loaded art, 64 MiB ([ADR 0021](0021-sprite-display.md)):

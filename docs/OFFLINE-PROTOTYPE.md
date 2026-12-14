@@ -3282,8 +3282,10 @@ on. Picking uses the frame drawn at the current clock.
 redraw never waits for art, and all of it counts against the art budget
 ([Large sprite libraries](#large-sprite-libraries)). A frame whose art is
 broken draws the object with broken placeholder art, unanimated. The
-renderer draws at most 262,144 frames in a view; a view past that is
-refused, and says so.
+renderer draws at most 262,144 frames and 4,096 distinct textures in a
+view; a view past either is refused, and says what helps: fewer animated
+objects or frames, a smaller catalog `view.bounds`, or a smaller
+`render --region`.
 
 - **CLI and MCP.** `render --clock MILLIS` ([docs/CLI.md](CLI.md#render))
   and the MCP `render` tool's `clock` draw the view at that clock, 0 by

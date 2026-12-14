@@ -18,10 +18,11 @@ use tilewright_scene::{Digest256, ResourceId, SpriteSheet, TextureRect};
 /// Most frames one catalog animation lists, whether as `frames` or from a
 /// `sheet`: a quarter of the renderer's 1,024 (ADR 0023, budgets).
 pub const MAXIMUM_ANIMATION_FRAMES: usize = 256;
-/// Longest a catalog frame lasts, in milliseconds: one minute. A whole
-/// animation therefore lasts at most 256 minutes, far inside the
-/// renderer's bound of about 49.7 days, and the desktop's scrub row spans
-/// at most that.
+/// Longest a catalog frame lasts, in milliseconds: one minute. One pass
+/// through an animation therefore lasts at most 256 minutes, and one
+/// ping-pong turn (forward, then back through the inner frames) at most
+/// 510; both are far inside the renderer's bound of about 49.7 days, and
+/// the desktop's scrub row spans at most 510 minutes.
 pub const MAXIMUM_FRAME_MILLIS: u32 = 60_000;
 /// The shortest time between two timed redraws of a playing view, in
 /// milliseconds: at most about 60 redraws a second, however short the
@@ -356,7 +357,10 @@ impl Reader<'_> {
                     "sheet count must be an integer from 1 to {MAXIMUM_ANIMATION_FRAMES}"
                 ))
             })?;
-        let width = self.resources.get(&resource).map_or(0, |spec| spec.width);
+        let (width, height) = self
+            .resources
+            .get(&resource)
+            .map_or((0, 0), |spec| (spec.width, spec.height));
         // Columns that fit across: frames and the spacing between them.
         let columns = u64::from(width)
             .checked_sub(u64::from(origin[0]))
@@ -378,11 +382,14 @@ impl Reader<'_> {
         };
         (0..count)
             .map(|index| {
-                let rect = grid.frame(index).ok_or_else(|| {
-                    self.refuse(&format!(
-                        "sheet frame {index} does not lie inside its resource"
-                    ))
-                })?;
+                let rect = grid
+                    .frame(index)
+                    .filter(|rect| rect.fits(width, height))
+                    .ok_or_else(|| {
+                        self.refuse(&format!(
+                            "sheet frame {index} does not lie inside its resource"
+                        ))
+                    })?;
                 Ok(CatalogFrame {
                     resource: resource.clone(),
                     rect: Some([rect.x, rect.y, rect.width, rect.height]),
@@ -399,13 +406,15 @@ impl Reader<'_> {
         animation: &CatalogAnimation,
         limits: PreviewLimits,
     ) -> Result<(), PreviewError> {
-        // The identity is the loader's, which is always valid.
-        let textures: BTreeMap<String, TextureRef> = self
-            .resources
-            .iter()
+        // Only this animation's resources, with an identity that is always
+        // valid, as the loader's is.
+        let textures: BTreeMap<String, TextureRef> = animation
+            .resources()
+            .into_iter()
+            .filter_map(|id| Some((id, self.resources.get(id)?)))
             .map(|(id, spec)| {
                 (
-                    id.clone(),
+                    id.to_owned(),
                     TextureRef {
                         id: ResourceId(1),
                         revision: 1,

@@ -764,6 +764,8 @@ struct Application {
     /// The view clock that chooses each animation's frame (ADR 0023); the
     /// clock drawn is `view.clock_millis`.
     playback: animation_view::Playback,
+    /// The frame generation and size last logged as presented.
+    logged_present: Option<(u64, [u32; 2])>,
 }
 
 /// This command is intentionally a deployment seam, not arbitrary recovery-path
@@ -865,6 +867,7 @@ pub fn run(arguments: &[String]) -> Result<()> {
         } else {
             animation_view::Playback::default()
         },
+        logged_present: None,
     };
     if let Some(root) = palettes_root {
         let personal = favourites_view::Personal::open(SourceRoot::new(&root))?;
@@ -8348,13 +8351,20 @@ fn native_present(
             app.presented_generation = Some(app.view.frame_revision);
             app.presented_text_revision = app.tools.input_revision();
             app.displayed_text = presentation.editable;
-            println!(
-                "native presented {}x{} backend={} adapter={}",
-                proof.width,
-                proof.height,
-                terminal_field(&proof.backend),
-                terminal_field(&proof.adapter_name)
-            );
+            // Once per frame generation and size: a playing view's timed
+            // redraws (ADR 0023) would otherwise print about 60 lines a
+            // second.
+            let shown = (app.view.frame_revision, [proof.width, proof.height]);
+            if app.logged_present != Some(shown) {
+                app.logged_present = Some(shown);
+                println!(
+                    "native presented {}x{} backend={} adapter={}",
+                    proof.width,
+                    proof.height,
+                    terminal_field(&proof.backend),
+                    terminal_field(&proof.adapter_name)
+                );
+            }
             Ok(true)
         }
         Err(error) => {

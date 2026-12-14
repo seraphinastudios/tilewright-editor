@@ -224,12 +224,13 @@ pub(crate) fn cell_slots(
     inputs: &SlotInputs,
 ) -> Option<crate::CellSlots> {
     let SlotInputs {
-        world_objects,
+        world_view,
         terrain,
         cell_view,
         limits,
         turn: _,
     } = inputs;
+    let world_objects = &world_view.objects;
     let offset = world_objects
         .iter()
         .map(|object| object.semantic_id.0)
@@ -306,9 +307,9 @@ fn terrain_prefix(
 /// What [`cell_slots`] needs, kept with a prepared scene until an overlay
 /// first asks for the slots.
 pub(crate) struct SlotInputs {
-    /// The World scene's objects: `terrain` terrain objects, then the placed
-    /// objects.
-    pub(crate) world_objects: Vec<WorldObject>,
+    /// The World scene's view, at the clock it was last compiled at: its
+    /// objects are `terrain` terrain objects, then the placed objects.
+    pub(crate) world_view: WorldView,
     pub(crate) terrain: usize,
     pub(crate) cell_view: WorldView,
     pub(crate) limits: tilewright_scene::SceneLimits,
@@ -440,6 +441,7 @@ pub(crate) fn prepare_with(
         limits,
         broken: &broken,
         turn,
+        frames: std::cell::RefCell::default(),
     };
     let heights = turned_heights(adapter.heights()?, turn)?;
     let mut objects = BTreeMap::new();
@@ -452,21 +454,8 @@ pub(crate) fn prepare_with(
     let placed = adapter.objects(&mut objects, &mut placeholders)?;
     let (objects, picks) = identified(objects)?;
     let terrain = terrain_prefix(&objects, &picks)?;
-    let world_view_objects = objects.clone();
     let mut camera = view.camera;
     camera.center = turn.point(camera.center);
-    // The renderer refuses a view whose animations list more frames than
-    // twice its quad budget; say so in the editor's words first.
-    let frames: usize = objects
-        .iter()
-        .map(|object| object.animation.frames.len())
-        .sum();
-    let most = limits.scene.maximum_quads.saturating_mul(2);
-    if frames > most {
-        return Err(failure(format!(
-            "the view's animations list {frames} frames, over the renderer's {most}; narrow the view or zoom in"
-        )));
-    }
     let world_view = WorldView {
         revision: view.frame_revision,
         clock_millis: view.clock_millis,
@@ -482,9 +471,16 @@ pub(crate) fn prepare_with(
     let (cells, mut memory) = adapter.reference()?;
     placeholders.serve_from(&mut memory);
     let (objects, cell_picks) = identified(cells)?;
+    // The World view's own fields, without its objects.
     let cell_view = WorldView {
+        revision: world_view.revision,
+        clock_millis: world_view.clock_millis,
+        camera: world_view.camera,
+        clear_color: world_view.clear_color,
+        heights: world_view.heights.clone(),
+        stretch: world_view.stretch,
+        ground_layer_ranks: world_view.ground_layer_ranks,
         objects,
-        ..world_view
     };
     let cell_scene = tilewright_render_world::compile(&cell_view, limits.scene)
         .map_err(|e| failure(e.to_string()))?;
@@ -503,7 +499,7 @@ pub(crate) fn prepare_with(
         cell_scene,
         cell_slots: std::sync::OnceLock::new(),
         slot_inputs: SlotInputs {
-            world_objects: world_view_objects,
+            world_view,
             terrain,
             cell_view,
             limits: limits.scene,
@@ -652,8 +648,51 @@ struct Adapter<'a> {
     /// The view's turn (ADR 0022): every tile the renderer is given, the
     /// height field and the camera's centre are turned by it.
     turn: Turn,
+    /// The animation frames and distinct textures of the World objects so
+    /// far (ADR 0023), refused as soon as they pass the renderer's bounds.
+    frames: std::cell::RefCell<Frames>,
 }
+
+/// What [`Adapter::count`] has counted.
+#[derive(Default)]
+struct Frames {
+    frames: usize,
+    textures: std::collections::HashSet<(u64, u64, [u8; 32])>,
+}
+
+/// What helps when a view passes one of the renderer's frame bounds.
+const FEWER_FRAMES: &str = "animate fewer objects or with fewer frames, give the catalog a smaller view.bounds, or render a smaller --region";
+
 impl Adapter<'_> {
+    /// Counts `object`'s animation frames and their textures against the
+    /// renderer's bounds for a view: frames at most twice its quad budget,
+    /// and at most `MAXIMUM_SCENE_TEXTURES` distinct textures across every
+    /// frame, a sheet counting once. Refused as soon as either passes, so
+    /// no more frames are built, in the editor's own words.
+    fn count(&self, object: &WorldObject) -> Result<(), PreviewError> {
+        let mut counted = self.frames.borrow_mut();
+        let frames = &object.animation.frames;
+        let most = self.limits.scene.maximum_quads.saturating_mul(2);
+        counted.frames = counted.frames.saturating_add(frames.len());
+        if counted.frames > most {
+            return Err(failure(format!(
+                "the view's animations list more than {most} frames, the renderer's bound: {FEWER_FRAMES}"
+            )));
+        }
+        for frame in frames {
+            let texture = frame.texture;
+            counted
+                .textures
+                .insert((texture.id.0, texture.revision, texture.digest.0));
+        }
+        let textures = tilewright_scene::MAXIMUM_SCENE_TEXTURES;
+        if counted.textures.len() > textures {
+            return Err(failure(format!(
+                "the view draws more than {textures} distinct textures, the renderer's bound: {FEWER_FRAMES}"
+            )));
+        }
+        Ok(())
+    }
     fn heights(&self) -> Result<HeightField, PreviewError> {
         let view = self.view;
         let profile = self.world.profile();
@@ -1109,6 +1148,7 @@ impl Adapter<'_> {
         if !object.inventory.is_empty() {
             placed.inventory += 1;
         }
+        self.count(&rendered)?;
         Ok((uid, rendered))
     }
     fn objects(
@@ -1302,6 +1342,7 @@ impl Adapter<'_> {
                                         PLACEHOLDER_TEXTURE,
                                     )
                                 };
+                                self.count(&rendered)?;
                                 insert(
                                     objects,
                                     SelectionKey::Cell {

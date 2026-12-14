@@ -309,6 +309,9 @@ pub struct PreviewCatalog {
     pub(crate) resources: BTreeMap<String, ResourceSpec>,
     pub(crate) prototypes: BTreeMap<String, PrototypeEntry>,
     pub(crate) editing: EditingCapabilities,
+    /// The longest period of the catalog's animations (ADR 0023), worked
+    /// out once at load: `None` when none changes frame.
+    pub(crate) longest: Option<u64>,
 }
 
 /// The largest side of a catalog `footprint`, in tiles.
@@ -603,20 +606,13 @@ impl PreviewCatalog {
     }
     /// Whether any entry, or any of its facing values, has an animation
     /// that changes frame: the desktop then offers its playback rows.
-    pub fn animates(&self) -> bool {
-        self.prototypes
-            .values()
-            .flat_map(PrototypeEntry::animations)
-            .any(CatalogAnimation::moves)
+    pub const fn animates(&self) -> bool {
+        self.longest.is_some()
     }
     /// The longest period of the catalog's animations, in milliseconds,
     /// `None` when none changes frame: the span of the desktop's scrub row.
-    pub fn longest_period(&self) -> Option<u64> {
-        self.prototypes
-            .values()
-            .flat_map(PrototypeEntry::animations)
-            .filter_map(CatalogAnimation::period_millis)
-            .max()
+    pub const fn longest_period(&self) -> Option<u64> {
+        self.longest
     }
     /// Each prototype with an animation, its own or a facing value's, in
     /// id order: the prototype, the facing value (`None` for its own) and
@@ -1047,6 +1043,11 @@ pub(crate) fn decode(
     if let Some(area) = member(root, "editing")?.get("area") {
         editing.area = edit_area(area, bounds)?;
     }
+    let longest = prototypes
+        .values()
+        .flat_map(PrototypeEntry::animations)
+        .filter_map(CatalogAnimation::period_millis)
+        .max();
     Ok(PreviewCatalog {
         revision: crate::hash(document.source().as_bytes()),
         format,
@@ -1058,6 +1059,7 @@ pub(crate) fn decode(
         presentation,
         resources,
         prototypes,
+        longest,
         editing,
     })
 }
@@ -1442,8 +1444,20 @@ fn check_frames(
             "{what} frames differ in size, so the entry's pivot cannot place them all; give every frame one size, or leave pivot out"
         )));
     }
-    for size in sizes {
-        check_span(proto, anchor, projection, size, placement, limits)?;
+    // Each size once, named by its first frame.
+    let mut checked = BTreeSet::new();
+    for (index, size) in animation.sizes(resources).enumerate() {
+        if !checked.insert(size) {
+            continue;
+        }
+        check_span(proto, anchor, projection, size, placement, limits).map_err(|error| {
+            let why = error
+                .0
+                .strip_prefix(&format!("prototype {proto}: "))
+                .unwrap_or(&error.0)
+                .to_owned();
+            failure(format!("{what} frames[{index}]: {why}"))
+        })?;
     }
     Ok(())
 }

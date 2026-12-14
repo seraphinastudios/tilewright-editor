@@ -229,10 +229,12 @@ impl PreparedPreview {
     /// This view at view clock `clock_millis` (ADR 0023): the World scene
     /// compiled again from the same objects, so each animation shows its
     /// frame at that clock, exactly as preparing the view with that clock
-    /// would. Nothing else is prepared again: the objects, picks, art,
-    /// cell scene and cell slots do not depend on the clock (frame choice
-    /// moves no object in the draw order and adds or removes no quad). A
-    /// pick or a mask made after this sees the frame now drawn.
+    /// would. The objects, picks, art and cell scene do not depend on the
+    /// clock and are kept. The cell slots and ghosts do (a quad that leaves
+    /// the viewport is dropped, and a frame's size decides that), so the
+    /// slots are worked out again on next use and ghosts are made at the
+    /// new clock. A pick or a mask made after this sees the frame now
+    /// drawn.
     ///
     /// # Errors
     /// When the renderer refuses the scene; the preview is then unchanged.
@@ -240,32 +242,32 @@ impl PreparedPreview {
         if clock_millis == self.scene.clock_millis() {
             return Ok(());
         }
-        let inputs = &self.slot_inputs;
-        let cells = &inputs.cell_view;
-        let view = tilewright_render_world::WorldView {
-            revision: cells.revision,
-            clock_millis,
-            camera: cells.camera,
-            clear_color: cells.clear_color,
-            heights: cells.heights.clone(),
-            stretch: cells.stretch,
-            ground_layer_ranks: cells.ground_layer_ranks,
-            objects: inputs.world_objects.clone(),
+        let inputs = &mut self.slot_inputs;
+        let before = inputs.world_view.clock_millis;
+        inputs.world_view.clock_millis = clock_millis;
+        let scene = match tilewright_render_world::compile(&inputs.world_view, inputs.limits) {
+            Ok(scene) => scene,
+            Err(error) => {
+                inputs.world_view.clock_millis = before;
+                return Err(failure(error.to_string()));
+            }
         };
-        self.scene = tilewright_render_world::compile(&view, inputs.limits)
-            .map_err(|e| failure(e.to_string()))?;
+        inputs.cell_view.clock_millis = clock_millis;
+        self.scene = scene;
+        self.cell_slots = std::sync::OnceLock::new();
         Ok(())
     }
     /// The first clock after `clock_millis` at which this view looks
     /// different ([`next_change`]): `None` when it never will.
     pub fn next_change(&self, clock_millis: u64) -> Option<u64> {
-        next_change(&self.slot_inputs.world_objects, clock_millis)
+        next_change(&self.slot_inputs.world_view.objects, clock_millis)
     }
     /// The longest period among the animations this view draws, in
     /// milliseconds, `None` when none changes frame.
     pub fn longest_period(&self) -> Option<u64> {
         self.slot_inputs
-            .world_objects
+            .world_view
+            .objects
             .iter()
             .filter_map(|object| object.animation.period_millis())
             .max()
