@@ -279,3 +279,93 @@ fn a_timed_redraw_keeps_a_running_stroke_a_draft_and_a_portal_step() {
     assert_eq!(app.prepared.clock_millis(), 2_000);
     assert_eq!(app.tools.draft_text(), Some("Trail marker"));
 }
+
+#[test]
+fn a_timed_redraw_rebuilds_the_terrain_preview_only_when_the_drawn_quads_change() {
+    // Grass and sand every 100 ms; a marker of stone art for a second,
+    // then its own taller art for a second, every marker in step.
+    let (_temporary, mut app) = super::brush_application_with(|root| {
+        edit_json(root, "preview.jsonc", |catalog| {
+            for entry in catalog["prototypes"].as_array_mut().unwrap() {
+                if entry["proto"] == "grass" {
+                    entry["animation"] = serde_json::json!({"frames": ["grass", "sand"],
+                        "millis": 100, "sync": true});
+                }
+                if entry["proto"] == "marker" {
+                    entry["animation"] = serde_json::json!({"frames": ["stone", "marker"],
+                        "millis": 1000, "sync": true});
+                }
+            }
+        });
+    });
+    // Zoomed in, with the camera where the viewport's edge cuts the
+    // marker's taller frame and leaves its shorter one wholly outside: the
+    // marker's frame then decides which quads are drawn.
+    let identities = |prepared: &tilewright_editor_preview::PreparedPreview| -> Vec<_> {
+        prepared
+            .scene
+            .quads()
+            .iter()
+            .map(|quad| (quad.semantic_id, quad.part))
+            .collect()
+    };
+    app.view.camera.zoom = 8.0;
+    let found = (0..240).find_map(|step| {
+        let mut view = app.view.clone();
+        #[allow(clippy::cast_precision_loss)]
+        let centre = [
+            1.0 + f64::from(step % 12) * 0.5,
+            f64::from(step / 12) * 0.25,
+        ];
+        view.camera.center = centre;
+        let at = |clock: u64| {
+            let mut view = view.clone();
+            view.clock_millis = clock;
+            tilewright_editor_preview::prepare(
+                app.session.world(),
+                app.session.catalog(),
+                app.session.resources(),
+                &view,
+                tilewright_editor_preview::PreviewLimits::default(),
+            )
+            .ok()
+        };
+        let (short, tall) = (at(0)?, at(1_000)?);
+        (identities(&short) != identities(&tall)).then_some(centre)
+    });
+    app.view.camera.center =
+        found.expect("a camera where the marker's frame changes the drawn quads");
+    app.rebuild().unwrap();
+    acknowledge_ui(&mut app);
+    // A terrain stroke held on the cell under the middle of the view.
+    let generation = app.view.frame_revision;
+    let Some(tilewright_editor_preview::SelectionKey::Cell { x, y, .. }) =
+        app.prepared.pick(generation, 640, 400, true).unwrap()
+    else {
+        panic!("no cell under the middle of the view");
+    };
+    let pixel = super::cell_pixel(&mut app, x, y);
+    acknowledge_ui(&mut app);
+    crate::prototype::native_pointer(&mut app, pixel, super::BRUSH_WINDOW, super::BRUSH_WINDOW)
+        .unwrap();
+    assert!(app.tools.stroke().is_some());
+    assert!(app.transition_plan().is_some());
+    let counts = |app: &Application| (app.transitions.built.get(), app.transitions.planned.get());
+    let (built, planned) = counts(&app);
+    let start = Instant::now();
+    assert!(!app.tick_playback(start));
+    // The grass changes frame; no quad comes or goes: nothing is rebuilt.
+    let epoch = app.prepared.scene_epoch();
+    assert!(app.tick_playback(start + Duration::from_millis(100)));
+    assert_eq!(app.prepared.scene_epoch(), epoch);
+    assert!(app.transition_plan().is_some());
+    assert_eq!(counts(&app), (built, planned));
+    // The marker grows into the view: the ghosts and marks are made again,
+    // once, from the same planner result.
+    assert!(app.tick_playback(start + Duration::from_secs(1)));
+    assert_eq!(app.prepared.scene_epoch(), epoch + 1);
+    assert!(app.transition_plan().is_some());
+    assert!(app.transition_plan().is_some());
+    assert_eq!(counts(&app), (built + 1, planned));
+    assert!(app.tools.stroke().is_some());
+}

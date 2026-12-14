@@ -995,44 +995,49 @@ fn unsynced_terrain_cells_keep_their_phase_in_every_turn() {
 fn retiming_works_the_cell_slots_out_again_for_art_at_the_view_s_edge() {
     // A sign left of the viewport: its short frame is wholly outside the
     // viewport, so the renderer drops that quad, while its wide frame
-    // reaches in. Which quads a scene keeps then depends on the clock, and
-    // the cell slots a retimed view gives must be a fresh view's. The
-    // renderer draws flat ground before standing art, so here the slots
-    // agree at every clock: this checks the result, not that the cache is
-    // dropped.
+    // reaches in. With the floor layer hidden (the cell grid stays), a
+    // cell after the sign in the draw order takes the sign's quad as its
+    // slot when it is drawn, so the slots depend on the clock.
     let entry = torch(json!({"frames": [{"resource": "short", "millis": 100},
         {"resource": "wide", "millis": 100}], "sync": true}));
-    let found = [[0, 12], [0, 11], [1, 12], [0, 10], [1, 11]]
-        .into_iter()
+    let at_clock = |loaded: &Loaded, clock: u64| {
+        let mut view = loaded.view(clock);
+        view.hidden_layers.insert("floor".into());
+        prepare(
+            &loaded.world,
+            &loaded.catalog,
+            &loaded.cache,
+            &view,
+            PreviewLimits::default(),
+        )
+        .unwrap()
+    };
+    let found = (0..4)
+        .flat_map(|x| (8..16).map(move |y| [x, y]))
         .find_map(|at| {
             let loaded = load(&Fixture::new(entry.clone()).object("t", "torch", at, None)).ok()?;
-            let drawn = |prepared: &PreparedPreview| {
-                prepared
-                    .picks
-                    .iter()
-                    .find(|(_, key)| **key == object("t"))
-                    .is_some_and(|(id, _)| {
-                        prepared
-                            .scene
-                            .quads()
-                            .iter()
-                            .any(|quad| quad.semantic_id == *id)
-                    })
-            };
-            let (short, wide) = (loaded.at(0), loaded.at(100));
-            (!drawn(&short) && drawn(&wide)).then_some(loaded)
+            let (short, wide) = (at_clock(&loaded, 0), at_clock(&loaded, 100));
+            (short.cell_slots().is_some() && short.cell_slots() != wide.cell_slots())
+                .then_some(loaded)
         });
-    let loaded = found.expect("a tile where only the wide frame reaches into the viewport");
-    let mut retimed = loaded.at(0);
-    for clock in [100, 0, 150, 250] {
+    let loaded = found.expect("a tile where the sign's frame changes the cell slots");
+    let mut retimed = at_clock(&loaded, 0);
+    let mut epoch = retimed.scene_epoch();
+    assert_eq!(epoch, 0);
+    for clock in [100, 0, 150, 250, 260] {
         // Asked for first, so a stale answer would be kept.
-        let _ = retimed.cell_slots();
+        let before = retimed.cell_slots().cloned();
         retimed.retime(clock).unwrap();
-        let fresh = loaded.at(clock);
+        let fresh = at_clock(&loaded, clock);
         assert_eq!(retimed.scene, fresh.scene, "at {clock}");
-        assert!(fresh.cell_slots().is_some());
         assert_eq!(retimed.cell_slots(), fresh.cell_slots(), "at {clock}");
+        // The epoch steps exactly when the drawn quads changed.
+        let changed = before.as_ref() != fresh.cell_slots();
+        assert_eq!(retimed.scene_epoch() > epoch, changed, "at {clock}");
+        epoch = retimed.scene_epoch();
     }
+    // 260 is in the same frame as 250: nothing changed.
+    assert_eq!(epoch, 4);
 }
 
 #[test]
@@ -1058,6 +1063,6 @@ fn a_view_past_the_renderer_s_frame_bound_is_refused_in_the_editor_s_words() {
     .0;
     assert_eq!(
         error,
-        "the view's animations list more than 20 frames, the renderer's bound: animate fewer objects or with fewer frames, give the catalog a smaller view.bounds, or render a smaller --region"
+        "the view's animations list more than 20 frames, the renderer's bound: animate fewer objects or with fewer frames, give the catalog a smaller view.bounds, render a smaller region, or hide a render layer"
     );
 }

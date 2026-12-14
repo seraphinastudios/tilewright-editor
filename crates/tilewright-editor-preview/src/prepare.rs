@@ -498,6 +498,7 @@ pub(crate) fn prepare_with(
         scene,
         cell_scene,
         cell_slots: std::sync::OnceLock::new(),
+        scene_epoch: 0,
         slot_inputs: SlotInputs {
             world_view,
             terrain,
@@ -661,7 +662,9 @@ struct Frames {
 }
 
 /// What helps when a view passes one of the renderer's frame bounds.
-const FEWER_FRAMES: &str = "animate fewer objects or with fewer frames, give the catalog a smaller view.bounds, or render a smaller --region";
+const FEWER_FRAMES: &str = "animate fewer objects or with fewer frames, give the catalog a smaller view.bounds, render a smaller region, or hide a render layer";
+/// What helps when a view passes the renderer's distinct-texture bound.
+const FEWER_TEXTURES: &str = "draw fewer different resources: give the catalog a smaller view.bounds, render a smaller region, or hide a render layer";
 
 impl Adapter<'_> {
     /// Counts `object`'s animation frames and their textures against the
@@ -688,7 +691,7 @@ impl Adapter<'_> {
         let textures = tilewright_scene::MAXIMUM_SCENE_TEXTURES;
         if counted.textures.len() > textures {
             return Err(failure(format!(
-                "the view draws more than {textures} distinct textures, the renderer's bound: {FEWER_FRAMES}"
+                "the view draws more than {textures} different textures, the renderer's bound: {FEWER_TEXTURES}"
             )));
         }
         Ok(())

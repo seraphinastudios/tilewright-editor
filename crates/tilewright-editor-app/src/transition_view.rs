@@ -31,6 +31,10 @@ pub(super) struct TransitionCache {
     /// How many plans were built: a pointer move that leaves the plan as it
     /// was reuses the last one, what-if plane and resolution included.
     pub(super) built: std::cell::Cell<u64>,
+    /// How many times the planner (`transition_preview`) ran: a plan built
+    /// again only because the drawn quads changed (ADR 0023) reuses the
+    /// last planner result.
+    pub(super) planned: std::cell::Cell<u64>,
     /// Whether the last composed frame left out the ghosts to stay inside
     /// the scene limits, keeping the marks.
     pub(super) ghosts_omitted: bool,
@@ -47,10 +51,6 @@ struct PlanKey {
     /// The prepared scene the ghosts and marks were made from: a resize
     /// prepares the scene again at the same frame generation.
     prepared: u64,
-    /// The view clock the scene was drawn at (ADR 0023): a timed redraw
-    /// compiles it again, and which quads it keeps depends on each
-    /// animation's frame.
-    clock: u64,
     bounds: [i64; 4],
     plane: String,
     layer: i32,
@@ -62,7 +62,13 @@ struct PlanKey {
 /// One result preview, for one plan.
 pub(super) struct TransitionPlan {
     key: PlanKey,
-    pub(super) preview: TransitionPreview,
+    /// The prepared scene's [`scene_epoch`] the ghosts and marks were made
+    /// at (ADR 0023): a timed redraw that changes which quads are drawn
+    /// makes them again from the same planner result.
+    ///
+    /// [`scene_epoch`]: tilewright_editor_preview::PreparedPreview::scene_epoch
+    epoch: u64,
+    pub(super) preview: Rc<TransitionPreview>,
     /// The ghosts: the derived tiles the edit draws, in their own art, and
     /// copies of those it takes away, tinted; or why they cannot be drawn,
     /// when only the marks show.
@@ -138,7 +144,6 @@ impl Application {
             revision: self.session.history().document().revision(),
             frame: self.view.frame_revision,
             prepared: self.prepared_scenes,
-            clock: self.prepared.clock_millis(),
             bounds: self.view.bounds,
             plane,
             layer,
@@ -152,12 +157,18 @@ impl Application {
     /// built once per plan and kept while nothing it depends on changes.
     pub(super) fn transition_plan(&self) -> Option<Rc<TransitionPlan>> {
         let key = self.transition_key()?;
+        let epoch = self.prepared.scene_epoch();
+        // The planner's result when only the drawn quads changed.
+        let mut planned = None;
         if let Some(plan) = self.transitions.plan.borrow().as_ref()
             && plan.key == key
         {
-            return Some(plan.clone());
+            if plan.epoch == epoch {
+                return Some(plan.clone());
+            }
+            planned = Some(plan.preview.clone());
         }
-        let plan = Rc::new(self.build_transition_plan(key)?);
+        let plan = Rc::new(self.build_transition_plan(key, epoch, planned)?);
         self.transitions
             .built
             .set(self.transitions.built.get().saturating_add(1));
@@ -165,19 +176,30 @@ impl Application {
         Some(plan)
     }
 
-    fn build_transition_plan(&self, key: PlanKey) -> Option<TransitionPlan> {
-        let world = self.committed_world();
-        let preview = transition_preview(
-            world,
-            key.bounds,
-            &TerrainEdit {
-                plane: &key.plane,
-                layer: key.layer,
-                grid: &key.grid,
-                value: key.value.as_deref(),
-                cells: &key.cells,
-            },
-        )?;
+    fn build_transition_plan(
+        &self,
+        key: PlanKey,
+        epoch: u64,
+        planned: Option<Rc<TransitionPreview>>,
+    ) -> Option<TransitionPlan> {
+        let preview = if let Some(preview) = planned {
+            preview
+        } else {
+            self.transitions
+                .planned
+                .set(self.transitions.planned.get().saturating_add(1));
+            Rc::new(transition_preview(
+                self.committed_world(),
+                key.bounds,
+                &TerrainEdit {
+                    plane: &key.plane,
+                    layer: key.layer,
+                    grid: &key.grid,
+                    value: key.value.as_deref(),
+                    cells: &key.cells,
+                },
+            )?)
+        };
         // A hidden layer's derived tiles get no ghost: its art is not drawn.
         let shown = |grid: &str| !self.view.hidden_layers.contains(grid);
         let drawn: Vec<(&str, [i64; 2], &str)> = preview
@@ -215,6 +237,7 @@ impl Application {
         );
         Some(TransitionPlan {
             key,
+            epoch,
             preview,
             ghosts,
             marks,

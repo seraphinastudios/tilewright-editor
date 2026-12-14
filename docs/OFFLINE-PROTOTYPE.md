@@ -3284,8 +3284,8 @@ redraw never waits for art, and all of it counts against the art budget
 broken draws the object with broken placeholder art, unanimated. The
 renderer draws at most 262,144 frames and 4,096 distinct textures in a
 view; a view past either is refused, and says what helps: fewer animated
-objects or frames, a smaller catalog `view.bounds`, or a smaller
-`render --region`.
+objects or frames, or fewer different resources, a smaller catalog
+`view.bounds`, a smaller region, or a hidden render layer.
 
 - **CLI and MCP.** `render --clock MILLIS` ([docs/CLI.md](CLI.md#render))
   and the MCP `render` tool's `clock` draw the view at that clock, 0 by

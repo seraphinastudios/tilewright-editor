@@ -184,6 +184,8 @@ pub struct PreparedPreview {
     pub cell_scene: SceneBundle,
     /// See [`PreparedPreview::cell_slots`]: filled on first use.
     cell_slots: std::sync::OnceLock<Option<CellSlots>>,
+    /// See [`PreparedPreview::scene_epoch`].
+    scene_epoch: u64,
     slot_inputs: prepare::SlotInputs,
     pub resources: Arc<dyn ResourceProvider>,
     pub picks: BTreeMap<SemanticId, SelectionKey>,
@@ -222,6 +224,13 @@ impl PreparedPreview {
             .get_or_init(|| prepare::cell_slots(&self.scene, &self.slot_inputs))
             .as_ref()
     }
+    /// How many times [`Self::retime`] changed which World quads the scene
+    /// draws, or their order: 0 as prepared. Whatever depends on the drawn
+    /// quads alone (the cell slots, ghosts and marks) stays valid while it
+    /// stays the same, whatever the clock.
+    pub const fn scene_epoch(&self) -> u64 {
+        self.scene_epoch
+    }
     /// The view clock this scene was compiled at (ADR 0023).
     pub fn clock_millis(&self) -> u64 {
         self.scene.clock_millis()
@@ -253,8 +262,24 @@ impl PreparedPreview {
             }
         };
         inputs.cell_view.clock_millis = clock_millis;
+        // The renderer drops a quad wholly outside the viewport, and a
+        // frame's size decides that: only then do the cell slots, which
+        // follow the drawn quads, need working out again. Comparing the
+        // quads' identities in draw order is O(quads), far less than the
+        // compile the slots take.
+        let identities = |scene: &SceneBundle| {
+            scene
+                .quads()
+                .iter()
+                .map(|quad| (quad.semantic_id, quad.part))
+                .collect::<Vec<_>>()
+        };
+        let changed = identities(&self.scene) != identities(&scene);
         self.scene = scene;
-        self.cell_slots = std::sync::OnceLock::new();
+        if changed {
+            self.cell_slots = std::sync::OnceLock::new();
+            self.scene_epoch = self.scene_epoch.saturating_add(1);
+        }
         Ok(())
     }
     /// The first clock after `clock_millis` at which this view looks

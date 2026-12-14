@@ -8329,6 +8329,7 @@ fn native_present(
         Err(reason) => {
             app.blocked = Some(Blocked::new(BlockCause::Present, &reason));
             app.presented_generation = None;
+            app.logged_present = None;
             window
                 .set_title(&format!(
                     "Tilewright editing paused: {} | Q quit",
@@ -8370,6 +8371,8 @@ fn native_present(
         Err(error) => {
             let reason = error.to_string();
             app.blocked = Some(Blocked::new(BlockCause::Present, &reason));
+            // A recovered present logs again.
+            app.logged_present = None;
             window
                 .set_title(&format!(
                     "Tilewright editing paused: {} | Q quit",

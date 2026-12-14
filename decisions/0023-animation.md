@@ -154,12 +154,15 @@ scrubbing back to 0 replays it.
   Which quads the renderer keeps does: it drops a quad wholly outside the
   viewport, and a frame's size decides that. `PreparedPreview::retime`
   therefore compiles the World scene again at the new clock (setting the
-  clock in place in the kept `WorldView`, with no copy of its objects),
-  sets the clock the ghosts are made at, and drops the cell slots, which
-  are worked out again on next use; the desktop's terrain-edit plan cache
-  keys on the clock drawn. Tests check that a retimed view equals one
-  prepared at that clock, scene and cell slots, at every clock tried,
-  with art at the viewport's edge.
+  clock in place in the kept `WorldView`, with no copy of its objects)
+  and sets the clock the ghosts are made at. Only when the drawn quads'
+  identities, in draw order, differ from before does it drop the cell
+  slots, worked out again on next use, and step `scene_epoch`. The
+  desktop's terrain-edit preview keys its ghosts and marks on that epoch,
+  and its planner (`transition_preview`) on neither the clock nor the
+  epoch, so a frame change that culls nothing rebuilds nothing. Tests
+  check that a retimed view equals one prepared at that clock, scene and
+  cell slots, at every clock tried, with art at the viewport's edge.
 - **The desktop rows (implementing agent's layout).** While the catalog
   has an animation that changes frame, three rows follow the View row (or
   the Layers rows, in a top-down world), in every mode: "Animation:
@@ -206,17 +209,24 @@ checks the view the desktop opens, at clock 0.
   this host (release build), compiling a view at that bound took 7.4 ms
   for 1,024 objects of 256 frames, 7.6 ms for 4,096 of 64 and 10.4 ms for
   16,384 of 16, against 2.4 ms for 16,384 stills; finding the next change
-  across all of them took at most 0.42 ms. A retime at the 60 Hz cap is
-  therefore well inside a frame even at the bound. Frames are counted as
-  objects are made, so a view past the bound, or past the renderer's
-  4,096 distinct textures across every frame (a sheet counting once), is
-  refused as soon as it passes, in the editor's own words, naming what
-  helps: fewer animated objects or frames, a smaller catalog
-  `view.bounds`, or a smaller `render --region`.
+  across all of them took at most 0.42 ms. A retime is one such compile
+  (7.6 to 11.4 ms, measured again with the comparison below), and
+  comparing the drawn quads' identities took at most 4.3 µs. Only when
+  that comparison finds a change does an overlay that uses the cell
+  slots (zone, height or stroke tints) pay a second compile, of the World
+  and the cells together: 9.5 to 12.7 ms at the bound. A frame change that
+  culls no quad never pays it, so a retime at the 60 Hz cap stays inside
+  a frame even at the bound. Frames are counted as objects are made, so a
+  view past the bound, or past the renderer's 4,096 distinct textures
+  across every frame (a sheet counting once), is refused as soon as it
+  passes, in the editor's own words, naming what helps: fewer animated
+  objects or frames (for frames), fewer different resources (for
+  textures), a smaller catalog `view.bounds`, a smaller region, or a
+  hidden render layer.
 - **Durations: 1 to 60,000 ms per frame**, so a pass lasts at most 256
   minutes and a ping-pong turn (forward, then back through the 254 inner
-  frames) at most 510; the scrub row spans at most that, far inside the renderer's
-  bound of about 49.7 days.
+  frames) at most 510; the scrub row spans at most that, far inside the
+  renderer's bound of about 49.7 days.
 - **Art.** Frames are catalog resources and count against the existing
   on-demand budget of loaded art, 64 MiB ([ADR 0021](0021-sprite-display.md)):
   a view loads every frame of every animation it draws, so a redraw never

@@ -264,7 +264,14 @@ impl Application {
         };
         let clock = self.playback.at(at);
         match due {
-            Some(due) if clock >= due => self.retime(clock).is_ok(),
+            Some(due) if clock >= due => match self.retime(clock) {
+                Ok(()) => true,
+                // Paused where it was, and the status line says why.
+                Err(reason) => {
+                    self.view_note = Some(ViewNote::Playback(reason));
+                    true
+                }
+            },
             _ => false,
         }
     }
