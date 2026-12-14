@@ -69,15 +69,37 @@ pub(super) struct TransitionPlan {
     /// [`scene_epoch`]: tilewright_editor_preview::PreparedPreview::scene_epoch
     epoch: u64,
     pub(super) preview: Rc<TransitionPreview>,
-    /// The ghosts: the derived tiles the edit draws, in their own art, and
-    /// copies of those it takes away, tinted; or why they cannot be drawn,
-    /// when only the marks show.
+    /// The ghosts: the derived tiles the edit draws, in their own art; or
+    /// why they cannot be drawn, when only the marks show. The tinted copies
+    /// of the tiles it takes away are made from the frame drawn on each
+    /// compose ([`Self::ghosts_and_copies`]).
     pub(super) ghosts: Result<Vec<Quad>, String>,
+    /// The derived tiles the edit takes away, `(grid, [x, y])`, on shown
+    /// grids.
+    taken: BTreeSet<(String, [i64; 2])>,
     /// The change and override marks.
     pub(super) marks: Vec<Quad>,
 }
 
 impl TransitionPlan {
+    /// The ghosts, then tinted copies of this frame's quads of the tiles
+    /// the edit takes away, so a copy of an animated tile shows the frame
+    /// now drawn (ADR 0023): an O(quads) filter, with no compile. None when
+    /// the ghosts cannot be drawn.
+    pub(super) fn ghosts_and_copies(
+        &self,
+        prepared: &tilewright_editor_preview::PreparedPreview,
+    ) -> Result<Vec<Quad>, &str> {
+        match &self.ghosts {
+            Ok(ghosts) => {
+                let mut quads = ghosts.clone();
+                quads.extend(prepared.tile_copies(&self.taken, TRANSITION_REMOVED_TINT));
+                Ok(quads)
+            }
+            Err(reason) => Err(reason),
+        }
+    }
+
     /// How many changed derived tiles get a ghost of their new tile, and
     /// how many are taken away.
     #[cfg(all(test, target_os = "linux"))]
@@ -223,10 +245,6 @@ impl Application {
                 &drawn,
                 TRANSITION_GHOST_TINT,
             )
-            .map(|mut quads| {
-                quads.extend(self.prepared.tile_copies(&taken, TRANSITION_REMOVED_TINT));
-                quads
-            })
             .map_err(|error| error.to_string());
         let overrides = preview.overrides.iter().map(|stale| stale.at).collect();
         let marks = marks_overlay(
@@ -240,6 +258,7 @@ impl Application {
             epoch,
             preview,
             ghosts,
+            taken,
             marks,
         })
     }
@@ -251,7 +270,7 @@ impl Application {
         let Some(plan) = self.transition_plan() else {
             return String::new();
         };
-        match &plan.ghosts {
+        match plan.ghosts_and_copies(&self.prepared) {
             Err(reason) => format!(" Derived tiles marked, not ghosted: {reason}."),
             Ok(ghosts) if !ghosts.is_empty() && self.transitions.ghosts_omitted => {
                 GHOSTS_OMITTED.into()
@@ -293,8 +312,8 @@ impl Application {
         let (shown, reason) = if self.preview_omitted {
             ("none", Some("scene limits".to_owned()))
         } else {
-            match &plan.ghosts {
-                Err(reason) => ("marks", Some(reason.clone())),
+            match plan.ghosts_and_copies(&self.prepared) {
+                Err(reason) => ("marks", Some(reason.to_owned())),
                 Ok(ghosts) if !ghosts.is_empty() && self.transitions.ghosts_omitted => {
                     ("marks", Some("scene limits".to_owned()))
                 }
@@ -316,7 +335,7 @@ pub(super) fn transition_overlays(app: &Application) -> (Vec<Quad>, Vec<Quad>) {
     app.transition_plan().map_or_else(Default::default, |plan| {
         (
             plan.marks.clone(),
-            plan.ghosts.as_ref().ok().cloned().unwrap_or_default(),
+            plan.ghosts_and_copies(&app.prepared).unwrap_or_default(),
         )
     })
 }
@@ -333,6 +352,6 @@ pub(super) fn transition_marks(app: &Application) -> Vec<Quad> {
 #[cfg(all(test, target_os = "linux"))]
 pub(super) fn transition_ghosts(app: &Application) -> Vec<Quad> {
     app.transition_plan()
-        .and_then(|plan| plan.ghosts.as_ref().ok().cloned())
+        .and_then(|plan| plan.ghosts_and_copies(&app.prepared).ok())
         .unwrap_or_default()
 }

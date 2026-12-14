@@ -210,19 +210,25 @@ checks the view the desktop opens, at clock 0.
   for 1,024 objects of 256 frames, 7.6 ms for 4,096 of 64 and 10.4 ms for
   16,384 of 16, against 2.4 ms for 16,384 stills; finding the next change
   across all of them took at most 0.42 ms. A retime is one such compile
-  (7.6 to 11.4 ms, measured again with the comparison below), and
-  comparing the drawn quads' identities took at most 4.3 µs. Only when
-  that comparison finds a change does an overlay that uses the cell
-  slots (zone, height or stroke tints) pay a second compile, of the World
-  and the cells together: 9.5 to 12.7 ms at the bound. A frame change that
-  culls no quad never pays it, so a retime at the 60 Hz cap stays inside
-  a frame even at the bound. Frames are counted as objects are made, so a
-  view past the bound, or past the renderer's 4,096 distinct textures
-  across every frame (a sheet counting once), is refused as soon as it
-  passes, in the editor's own words, naming what helps: fewer animated
-  objects or frames (for frames), fewer different resources (for
-  textures), a smaller catalog `view.bounds`, a smaller region, or a
-  hidden render layer.
+  (7.6 to 11.4 ms, measured again), plus comparing the drawn quads'
+  identities, which took 4 to 9 µs for the 4,171 quads the 16,384-object
+  case keeps in its 1,280 × 800 viewport (linear in the quads, so about
+  0.3 ms at the scene's 131,072). A retime that keeps the same quads costs
+  only that, whatever overlay is on. One that changes them steps the
+  epoch, and with an overlay that uses the cell slots (zone, height or
+  stroke tints) also pays the slots' compile of the World and the cells
+  together, 9.5 to 12.7 ms at the bound, and during a terrain stroke or
+  hover the ghosts' compile too, a combined scene of the same size (not
+  measured on its own; taken as the slots'): about 27 to 37 ms at the
+  bound in all. Only that case can miss a 60 Hz frame, and only for views
+  near the bound; the tinted copies of taken-away tiles are filtered from
+  each new scene, with no compile, so they show the frame drawn. Frames
+  are counted as objects are made, so a view past the bound, or past the
+  renderer's 4,096 distinct textures across every frame (a sheet counting
+  once), is refused as soon as it passes, in the editor's own words,
+  naming what helps: fewer animated objects or frames (for frames), fewer
+  different resources (for textures), a smaller catalog `view.bounds`, a
+  smaller region, or a hidden render layer.
 - **Durations: 1 to 60,000 ms per frame**, so a pass lasts at most 256
   minutes and a ping-pong turn (forward, then back through the 254 inner
   frames) at most 510; the scrub row spans at most that, far inside the

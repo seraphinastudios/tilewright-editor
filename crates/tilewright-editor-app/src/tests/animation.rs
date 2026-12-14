@@ -369,3 +369,61 @@ fn a_timed_redraw_rebuilds_the_terrain_preview_only_when_the_drawn_quads_change(
     assert_eq!(counts(&app), (built + 1, planned));
     assert!(app.tools.stroke().is_some());
 }
+
+#[test]
+fn a_taken_away_tile_s_copy_follows_its_animation_between_epochs() {
+    // Stripes of grass and sand, whose derived grass edges each alternate
+    // with sand every 100 ms; a sand stroke takes edges away, and the
+    // preview draws tinted copies of them.
+    let (_temporary, mut app) = super::transition_preview::terrain_application(
+        |root| {
+            super::transition_preview::stripes(root);
+            edit_json(root, "preview.jsonc", |catalog| {
+                for entry in catalog["prototypes"].as_array_mut().unwrap() {
+                    let proto = entry["proto"].as_str().unwrap().to_owned();
+                    if proto.starts_with("grass_edge_") {
+                        entry["animation"] = serde_json::json!({"frames": [proto, "sand"],
+                            "millis": 100, "sync": true});
+                    }
+                }
+            });
+        },
+        "sand",
+    );
+    app.tools.set_brush(tilewright_editor_ui::brush::Brush {
+        shape: tilewright_editor_ui::brush::BrushShape::Square,
+        radius: 8,
+    });
+    acknowledge_ui(&mut app);
+    super::sculpt_mode::drag(&mut app, [8, 8], &[]);
+    let copies = |app: &Application| -> Vec<_> {
+        crate::prototype::transition_view::transition_ghosts(app)
+            .iter()
+            .filter(|quad| quad.color == crate::workspace_render::TRANSITION_REMOVED_TINT)
+            .map(|quad| (quad.semantic_id, quad.resource_id))
+            .collect()
+    };
+    let before = copies(&app);
+    assert!(!before.is_empty());
+    let built = app.transitions.built.get();
+    let epoch = app.prepared.scene_epoch();
+    let start = Instant::now();
+    assert!(!app.tick_playback(start));
+    assert!(app.tick_playback(start + Duration::from_millis(100)));
+    // The same quads are drawn, so the plan is kept, but each copy is of
+    // the frame now drawn: sand.
+    assert_eq!(app.prepared.scene_epoch(), epoch);
+    let after = copies(&app);
+    assert_eq!(app.transitions.built.get(), built);
+    assert_eq!(after.len(), before.len());
+    let sand = app
+        .session
+        .resources()
+        .prototype_texture(app.session.catalog(), "sand")
+        .map(|(texture, _)| texture.id);
+    for ((id, was), (same, now)) in before.iter().zip(&after) {
+        assert_eq!(id, same);
+        assert_ne!(was, now);
+        assert_eq!(Some(*now), sand);
+    }
+}

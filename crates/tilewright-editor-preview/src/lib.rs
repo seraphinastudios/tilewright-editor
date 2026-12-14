@@ -225,9 +225,12 @@ impl PreparedPreview {
             .as_ref()
     }
     /// How many times [`Self::retime`] changed which World quads the scene
-    /// draws, or their order: 0 as prepared. Whatever depends on the drawn
-    /// quads alone (the cell slots, ghosts and marks) stays valid while it
-    /// stays the same, whatever the clock.
+    /// draws, or their order, by `(semantic_id, part)`: 0 as prepared.
+    /// What depends only on which quads are drawn and where (the cell
+    /// slots, and the ghosts and marks made from them) stays valid while it
+    /// stays the same, whatever the clock. What copies the quads themselves
+    /// (such as [`Self::tile_copies`]) shows their frame, so
+    /// it follows the clock and must be made from the current scene.
     pub const fn scene_epoch(&self) -> u64 {
         self.scene_epoch
     }
@@ -239,11 +242,12 @@ impl PreparedPreview {
     /// compiled again from the same objects, so each animation shows its
     /// frame at that clock, exactly as preparing the view with that clock
     /// would. The objects, picks, art and cell scene do not depend on the
-    /// clock and are kept. The cell slots and ghosts do (a quad that leaves
-    /// the viewport is dropped, and a frame's size decides that), so the
-    /// slots are worked out again on next use and ghosts are made at the
-    /// new clock. A pick or a mask made after this sees the frame now
-    /// drawn.
+    /// clock and are kept. Which quads are drawn can (a quad wholly outside
+    /// the viewport is dropped, and a frame's size decides that): only when
+    /// the drawn quads' `(semantic_id, part)` sequence changes are the cell
+    /// slots dropped, to be worked out again on next use, and
+    /// [`Self::scene_epoch`] stepped. Ghosts are made at the new clock. A
+    /// pick or a mask made after this sees the frame now drawn.
     ///
     /// # Errors
     /// When the renderer refuses the scene; the preview is then unchanged.
