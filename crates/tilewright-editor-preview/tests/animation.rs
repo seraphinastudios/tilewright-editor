@@ -592,13 +592,13 @@ fn each_object_is_offset_by_a_hash_of_its_id_unless_synced() {
     };
     for clock in [0, 250, 1_234] {
         let prepared = loaded.at(clock);
-        for uid in uids {
+        for (index, uid) in uids.into_iter().enumerate() {
             let offset = phase(uid, 600);
             assert_eq!(u64::from(lit.phase_for(uid.as_bytes())), offset);
             assert_eq!(
                 color_of(&prepared, &object(uid)),
                 color(clock + offset),
-                "{uid} at {clock}"
+                "object {index} at {clock}"
             );
         }
     }
@@ -613,11 +613,11 @@ fn each_object_is_offset_by_a_hash_of_its_id_unless_synced() {
     let synced = load(&place(Fixture::new(torch(timed("loop", true))))).unwrap();
     for clock in [0, 250, 1_234] {
         let prepared = synced.at(clock);
-        for uid in uids {
+        for (index, uid) in uids.into_iter().enumerate() {
             assert_eq!(
                 color_of(&prepared, &object(uid)),
                 color(clock),
-                "{uid} at {clock}"
+                "object {index} at {clock}"
             );
         }
     }
