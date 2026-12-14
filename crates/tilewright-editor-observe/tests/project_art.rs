@@ -76,6 +76,7 @@ fn draw(root: &Path, scale: u32) -> (ReferenceFrame, Value) {
         scale,
         hidden: Vec::new(),
         rotation: 0,
+        clock: 0,
         json: true,
     };
     let observed = render::open(&request).unwrap_or_else(|outcome| panic!("{outcome:?}"));
@@ -202,6 +203,7 @@ fn the_marked_image_keeps_within_the_image_bounds() {
         scale,
         hidden: Vec::new(),
         rotation: 0,
+        clock: 0,
         json: true,
     };
     // The largest scale whose unmarked image fits; the marked one must fit
@@ -255,6 +257,7 @@ fn framed_size(root: &Path, scale: u32) -> Result<([u32; 2], Option<u32>), &'sta
         scale,
         hidden: Vec::new(),
         rotation: 0,
+        clock: 0,
         json: true,
     };
     let observed = render::open(&request).unwrap_or_else(|outcome| panic!("{outcome:?}"));
@@ -329,6 +332,7 @@ fn a_narrow_render_is_widened_so_the_mark_reads_whole() {
             scale: 1,
             hidden: Vec::new(),
             rotation: 0,
+            clock: 0,
             json: true,
         };
         let observed = render::open(&request).unwrap_or_else(|outcome| panic!("{outcome:?}"));

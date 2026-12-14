@@ -117,17 +117,17 @@ record is needed.
 ## Shared UI field
 
 The shared text field (which edits every text draft) uses `tilewright-ui` and
-`tilewright-ui-render` **0.3.0** from crates.io (MIT, Seraphina Studios),
+`tilewright-ui-render` **0.4.0** from crates.io (MIT, Seraphina Studios),
 archive SHA-256
-`293ce9a468235576a4d6627a56fc7fcb5b6ce2b8795c28ce99c2527b78af8b43` and
-`48a08f3c430611158a7d27c30294b356c42970fae4d0bbdb5f88e88375b4a9ea`, which
+`5b3e31e4b083c135b01bf7203e40cc6c51c316afa85082570665ac69921c0e2b` and
+`e9037790d2de0d97ff07aea364d11401b270a56d813092f8980c48ba318126b5`, which
 match the crates.io index and the `SHA256SUMS` of the
-[v0.15.0 release](https://github.com/seraphinastudios/tilewright-ui/releases/tag/v0.15.0),
-source revision `fe214e930310fbb9e06c862b79158fde668ab3c5`. They are
+[v0.16.0 release](https://github.com/seraphinastudios/tilewright-ui/releases/tag/v0.16.0),
+source revision `791f2c9744a846a4e821de7693c5b1e3d97cf2d6`. They are
 dependencies, not reused source: no file of them is copied into this
 repository. Their text editing was itself adapted from this repository's
 `text_input.rs` `TextInput` (the editor's own text field, since removed; their
-own `PROVENANCE.md` records it). They pin renderer 0.9.0, the editor's own, so
+own `PROVENANCE.md` records it). They pin renderer 0.10.0, the editor's own, so
 the lock holds one renderer.
 
 The editor's own text field, its drawing and its caret stepping have been
@@ -143,14 +143,14 @@ repository.
 ## Shared renderer UI font
 
 The package policy and production Cargo graph pin `tilewright-render-ui`
-**0.9.0** from crates.io, archive SHA-256
-`dc3e33ec427bf9205abec51da61fb90fe1488e3fb920b21dc0e7c47fc07a2ca5`.
-All eight renderer 0.9.0 registry archives match the immutable renderer
-[v1.45.0 release](https://github.com/seraphinastudios/tilewright-renderer/releases/tag/v1.45.0),
-source revision `18194b0800e068edd099f8736db7cc32383c5f59`, release manifest
-SHA-256 `93f95e93c838bb7a4929a0f36793b80331d127d62fbd195031506b1e3a00ce0c`.
+**0.10.0** from crates.io, archive SHA-256
+`6ca5be32ca809d79212c21141f182e3f6aecf8b1d3098ae6ca42d1bb8dd22759`.
+All eight renderer 0.10.0 registry archives match the immutable renderer
+[v1.46.0 release](https://github.com/seraphinastudios/tilewright-renderer/releases/tag/v1.46.0),
+source revision `fa4ba831d969e8ad512573d5ba843c9ee935bebc`, release manifest
+SHA-256 `0d0d0d6ad6fd17d0bfd1f27f9aaba73e2190839fce9c2803885d33afb69c6552`.
 Its bundled font, atlas, metrics and Unicode font-pack metadata are
-byte-identical to 0.8.0, so the font notice policy hashes are unchanged.
+byte-identical to 0.9.0, so the font notice policy hashes are unchanged.
 This attribution and dependency migration do not claim text-coverage acceptance.
 
 The shared renderer implementation is MIT. Its bundled Roboto Mono source,
@@ -188,7 +188,7 @@ producer assets and attribution. The original neutral-sample asset allowlist
 is independent of these dependency assets and remains exact.
 
 The cargo-deny OFL exception uses the exact package specification
-`tilewright-render-ui@0.9.0`, following the pinned
+`tilewright-render-ui@0.10.0`, following the pinned
 [cargo-deny 0.20.2 license exception](https://github.com/EmbarkStudios/cargo-deny/blob/0.20.2/docs/src/checks/licenses/cfg.md#the-exceptions-field-optional)
 and [exact PackageSpecs syntax](https://github.com/EmbarkStudios/cargo-deny/blob/0.20.2/docs/src/checks/cfg.md#exact).
 No global OFL allowance is added.
@@ -199,7 +199,7 @@ The editor packages the unchanged source fonts and original per-family OFL
 notices in `font-pack/`, separately from the shared renderer's public crate.
 The crate supplies only the exact `assets/unicode-font-pack.json` metadata.
 Production preparation/staging obtains this metadata from the immutable
-checksum-verified `tilewright-render-ui` 0.9.0 registry archive; local candidate
+checksum-verified `tilewright-render-ui` 0.10.0 registry archive; local candidate
 metadata is an explicit separate mode and never establishes registry proof.
 
 The 17 faces are Noto Sans, Arabic, Hebrew, Devanagari, Bengali, Gujarati,

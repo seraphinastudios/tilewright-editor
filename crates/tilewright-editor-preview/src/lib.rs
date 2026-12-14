@@ -8,7 +8,7 @@ use tilewright_render_api::{Error as RenderError, FrameOutput, RenderRequest, Re
 use tilewright_render_resources::ResourceProvider;
 use tilewright_scene::{SceneBundle, SceneLimits, Viewport};
 
-pub const RENDERER_COMPATIBILITY: &str = "scene-bundle-v3/0.9.0";
+pub const RENDERER_COMPATIBILITY: &str = "scene-bundle-v3/0.10.0";
 
 /// The resource identity of the cell reference art the cell scene draws
 /// (`PreparedPreview::cell_scene`): the top of the range, above every
@@ -43,6 +43,7 @@ pub fn render_scene<R: Renderer>(
     renderer.render(RenderRequest { scene, resources })
 }
 
+mod animation;
 mod bend;
 mod catalog;
 pub mod loader;
@@ -52,6 +53,10 @@ mod prepare;
 mod reach;
 mod transition;
 mod turn;
+pub use animation::{
+    CatalogAnimation, CatalogFrame, MAXIMUM_ANIMATION_FRAMES, MAXIMUM_FRAME_MILLIS,
+    MINIMUM_REDRAW_MILLIS, next_change, next_redraw,
+};
 pub use bend::{BendLimit, LARGEST_ZOOM, bend_limit};
 pub use catalog::{
     AnchorGrant, EditArea, EditingCapabilities, FORMAT_1, FORMAT_2, Facing, HeightGrant,
@@ -113,6 +118,11 @@ pub struct ViewSpec {
     /// tile coordinates; the preview turns the plane before the renderer
     /// projects it. 0, the default, is the view as before.
     pub rotation: u8,
+    /// The view clock in milliseconds (ADR 0023): view state only, never
+    /// written to the World. It chooses each animation's frame, as the
+    /// shared renderer's `WorldView::clock_millis`. 0, the default, is the
+    /// view as before: every still, and each animation at its phase.
+    pub clock_millis: u64,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -174,6 +184,8 @@ pub struct PreparedPreview {
     pub cell_scene: SceneBundle,
     /// See [`PreparedPreview::cell_slots`]: filled on first use.
     cell_slots: std::sync::OnceLock<Option<CellSlots>>,
+    /// See [`PreparedPreview::scene_epoch`].
+    scene_epoch: u64,
     slot_inputs: prepare::SlotInputs,
     pub resources: Arc<dyn ResourceProvider>,
     pub picks: BTreeMap<SemanticId, SelectionKey>,
@@ -211,6 +223,83 @@ impl PreparedPreview {
         self.cell_slots
             .get_or_init(|| prepare::cell_slots(&self.scene, &self.slot_inputs))
             .as_ref()
+    }
+    /// How many times [`Self::retime`] changed which World quads the scene
+    /// draws, or their order, by `(semantic_id, part)`: 0 as prepared.
+    /// What depends only on which quads are drawn and where (the cell
+    /// slots, and the ghosts and marks made from them) stays valid while it
+    /// stays the same, whatever the clock. What copies the quads themselves
+    /// (such as [`Self::tile_copies`]) shows their frame, so
+    /// it follows the clock and must be made from the current scene.
+    pub const fn scene_epoch(&self) -> u64 {
+        self.scene_epoch
+    }
+    /// The view clock this scene was compiled at (ADR 0023).
+    pub fn clock_millis(&self) -> u64 {
+        self.scene.clock_millis()
+    }
+    /// This view at view clock `clock_millis` (ADR 0023): the World scene
+    /// compiled again from the same objects, so each animation shows its
+    /// frame at that clock, exactly as preparing the view with that clock
+    /// would. The objects, picks, art and cell scene do not depend on the
+    /// clock and are kept. Which quads are drawn can (a quad wholly outside
+    /// the viewport is dropped, and a frame's size decides that): only when
+    /// the drawn quads' `(semantic_id, part)` sequence changes are the cell
+    /// slots dropped, to be worked out again on next use, and
+    /// [`Self::scene_epoch`] stepped. Ghosts are made at the new clock. A
+    /// pick or a mask made after this sees the frame now drawn.
+    ///
+    /// # Errors
+    /// When the renderer refuses the scene; the preview is then unchanged.
+    pub fn retime(&mut self, clock_millis: u64) -> Result<(), PreviewError> {
+        if clock_millis == self.scene.clock_millis() {
+            return Ok(());
+        }
+        let inputs = &mut self.slot_inputs;
+        let before = inputs.world_view.clock_millis;
+        inputs.world_view.clock_millis = clock_millis;
+        let scene = match tilewright_render_world::compile(&inputs.world_view, inputs.limits) {
+            Ok(scene) => scene,
+            Err(error) => {
+                inputs.world_view.clock_millis = before;
+                return Err(failure(error.to_string()));
+            }
+        };
+        inputs.cell_view.clock_millis = clock_millis;
+        // The renderer drops a quad wholly outside the viewport, and a
+        // frame's size decides that: only then do the cell slots, which
+        // follow the drawn quads, need working out again. Comparing the
+        // quads' identities in draw order is O(quads), far less than the
+        // compile the slots take.
+        let identities = |scene: &SceneBundle| {
+            scene
+                .quads()
+                .iter()
+                .map(|quad| (quad.semantic_id, quad.part))
+                .collect::<Vec<_>>()
+        };
+        let changed = identities(&self.scene) != identities(&scene);
+        self.scene = scene;
+        if changed {
+            self.cell_slots = std::sync::OnceLock::new();
+            self.scene_epoch = self.scene_epoch.saturating_add(1);
+        }
+        Ok(())
+    }
+    /// The first clock after `clock_millis` at which this view looks
+    /// different ([`next_change`]): `None` when it never will.
+    pub fn next_change(&self, clock_millis: u64) -> Option<u64> {
+        next_change(&self.slot_inputs.world_view.objects, clock_millis)
+    }
+    /// The longest period among the animations this view draws, in
+    /// milliseconds, `None` when none changes frame.
+    pub fn longest_period(&self) -> Option<u64> {
+        self.slot_inputs
+            .world_view
+            .objects
+            .iter()
+            .filter_map(|object| object.animation.period_millis())
+            .max()
     }
     /// Make this prepared scene's cell slots unavailable, exactly as a
     /// failed ordering compile does, unless they were already computed.

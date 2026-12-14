@@ -482,6 +482,7 @@ fn render_arguments_are_checked() {
             scale: 8,
             hidden: Vec::new(),
             rotation: 0,
+            clock: 0,
             json: true,
         }
     );

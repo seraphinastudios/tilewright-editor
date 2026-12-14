@@ -31,6 +31,10 @@ pub(super) struct TransitionCache {
     /// How many plans were built: a pointer move that leaves the plan as it
     /// was reuses the last one, what-if plane and resolution included.
     pub(super) built: std::cell::Cell<u64>,
+    /// How many times the planner (`transition_preview`) ran: a plan built
+    /// again only because the drawn quads changed (ADR 0023) reuses the
+    /// last planner result.
+    pub(super) planned: std::cell::Cell<u64>,
     /// Whether the last composed frame left out the ghosts to stay inside
     /// the scene limits, keeping the marks.
     pub(super) ghosts_omitted: bool,
@@ -58,16 +62,44 @@ struct PlanKey {
 /// One result preview, for one plan.
 pub(super) struct TransitionPlan {
     key: PlanKey,
-    pub(super) preview: TransitionPreview,
-    /// The ghosts: the derived tiles the edit draws, in their own art, and
-    /// copies of those it takes away, tinted; or why they cannot be drawn,
-    /// when only the marks show.
+    /// The prepared scene's [`scene_epoch`] the ghosts and marks were made
+    /// at (ADR 0023): a timed redraw that changes which quads are drawn
+    /// makes them again from the same planner result.
+    ///
+    /// [`scene_epoch`]: tilewright_editor_preview::PreparedPreview::scene_epoch
+    epoch: u64,
+    pub(super) preview: Rc<TransitionPreview>,
+    /// The ghosts: the derived tiles the edit draws, in their own art; or
+    /// why they cannot be drawn, when only the marks show. The tinted copies
+    /// of the tiles it takes away are made from the frame drawn on each
+    /// compose ([`Self::ghosts_and_copies`]).
     pub(super) ghosts: Result<Vec<Quad>, String>,
+    /// The derived tiles the edit takes away, `(grid, [x, y])`, on shown
+    /// grids.
+    taken: BTreeSet<(String, [i64; 2])>,
     /// The change and override marks.
     pub(super) marks: Vec<Quad>,
 }
 
 impl TransitionPlan {
+    /// The ghosts, then tinted copies of this frame's quads of the tiles
+    /// the edit takes away, so a copy of an animated tile shows the frame
+    /// now drawn (ADR 0023): an O(quads) filter, with no compile. None when
+    /// the ghosts cannot be drawn.
+    pub(super) fn ghosts_and_copies(
+        &self,
+        prepared: &tilewright_editor_preview::PreparedPreview,
+    ) -> Result<Vec<Quad>, &str> {
+        match &self.ghosts {
+            Ok(ghosts) => {
+                let mut quads = ghosts.clone();
+                quads.extend(prepared.tile_copies(&self.taken, TRANSITION_REMOVED_TINT));
+                Ok(quads)
+            }
+            Err(reason) => Err(reason),
+        }
+    }
+
     /// How many changed derived tiles get a ghost of their new tile, and
     /// how many are taken away.
     #[cfg(all(test, target_os = "linux"))]
@@ -147,12 +179,18 @@ impl Application {
     /// built once per plan and kept while nothing it depends on changes.
     pub(super) fn transition_plan(&self) -> Option<Rc<TransitionPlan>> {
         let key = self.transition_key()?;
+        let epoch = self.prepared.scene_epoch();
+        // The planner's result when only the drawn quads changed.
+        let mut planned = None;
         if let Some(plan) = self.transitions.plan.borrow().as_ref()
             && plan.key == key
         {
-            return Some(plan.clone());
+            if plan.epoch == epoch {
+                return Some(plan.clone());
+            }
+            planned = Some(plan.preview.clone());
         }
-        let plan = Rc::new(self.build_transition_plan(key)?);
+        let plan = Rc::new(self.build_transition_plan(key, epoch, planned)?);
         self.transitions
             .built
             .set(self.transitions.built.get().saturating_add(1));
@@ -160,19 +198,30 @@ impl Application {
         Some(plan)
     }
 
-    fn build_transition_plan(&self, key: PlanKey) -> Option<TransitionPlan> {
-        let world = self.committed_world();
-        let preview = transition_preview(
-            world,
-            key.bounds,
-            &TerrainEdit {
-                plane: &key.plane,
-                layer: key.layer,
-                grid: &key.grid,
-                value: key.value.as_deref(),
-                cells: &key.cells,
-            },
-        )?;
+    fn build_transition_plan(
+        &self,
+        key: PlanKey,
+        epoch: u64,
+        planned: Option<Rc<TransitionPreview>>,
+    ) -> Option<TransitionPlan> {
+        let preview = if let Some(preview) = planned {
+            preview
+        } else {
+            self.transitions
+                .planned
+                .set(self.transitions.planned.get().saturating_add(1));
+            Rc::new(transition_preview(
+                self.committed_world(),
+                key.bounds,
+                &TerrainEdit {
+                    plane: &key.plane,
+                    layer: key.layer,
+                    grid: &key.grid,
+                    value: key.value.as_deref(),
+                    cells: &key.cells,
+                },
+            )?)
+        };
         // A hidden layer's derived tiles get no ghost: its art is not drawn.
         let shown = |grid: &str| !self.view.hidden_layers.contains(grid);
         let drawn: Vec<(&str, [i64; 2], &str)> = preview
@@ -196,10 +245,6 @@ impl Application {
                 &drawn,
                 TRANSITION_GHOST_TINT,
             )
-            .map(|mut quads| {
-                quads.extend(self.prepared.tile_copies(&taken, TRANSITION_REMOVED_TINT));
-                quads
-            })
             .map_err(|error| error.to_string());
         let overrides = preview.overrides.iter().map(|stale| stale.at).collect();
         let marks = marks_overlay(
@@ -210,8 +255,10 @@ impl Application {
         );
         Some(TransitionPlan {
             key,
+            epoch,
             preview,
             ghosts,
+            taken,
             marks,
         })
     }
@@ -223,7 +270,7 @@ impl Application {
         let Some(plan) = self.transition_plan() else {
             return String::new();
         };
-        match &plan.ghosts {
+        match plan.ghosts_and_copies(&self.prepared) {
             Err(reason) => format!(" Derived tiles marked, not ghosted: {reason}."),
             Ok(ghosts) if !ghosts.is_empty() && self.transitions.ghosts_omitted => {
                 GHOSTS_OMITTED.into()
@@ -265,8 +312,8 @@ impl Application {
         let (shown, reason) = if self.preview_omitted {
             ("none", Some("scene limits".to_owned()))
         } else {
-            match &plan.ghosts {
-                Err(reason) => ("marks", Some(reason.clone())),
+            match plan.ghosts_and_copies(&self.prepared) {
+                Err(reason) => ("marks", Some(reason.to_owned())),
                 Ok(ghosts) if !ghosts.is_empty() && self.transitions.ghosts_omitted => {
                     ("marks", Some("scene limits".to_owned()))
                 }
@@ -288,7 +335,7 @@ pub(super) fn transition_overlays(app: &Application) -> (Vec<Quad>, Vec<Quad>) {
     app.transition_plan().map_or_else(Default::default, |plan| {
         (
             plan.marks.clone(),
-            plan.ghosts.as_ref().ok().cloned().unwrap_or_default(),
+            plan.ghosts_and_copies(&app.prepared).unwrap_or_default(),
         )
     })
 }
@@ -305,6 +352,6 @@ pub(super) fn transition_marks(app: &Application) -> Vec<Quad> {
 #[cfg(all(test, target_os = "linux"))]
 pub(super) fn transition_ghosts(app: &Application) -> Vec<Quad> {
     app.transition_plan()
-        .and_then(|plan| plan.ghosts.as_ref().ok().cloned())
+        .and_then(|plan| plan.ghosts_and_copies(&app.prepared).ok())
         .unwrap_or_default()
 }

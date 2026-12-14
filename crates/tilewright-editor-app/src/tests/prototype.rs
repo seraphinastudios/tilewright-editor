@@ -107,6 +107,8 @@ fn application_with_source(prepare: impl FnOnce(&Path)) -> (tempfile::TempDir, A
         undone: false,
         transitions: super::transition_view::TransitionCache::default(),
         layers: super::layers_view::LayersState::default(),
+        playback: super::animation_view::Playback::default(),
+        logged_present: None,
     };
     (temporary, app)
 }
@@ -627,7 +629,7 @@ fn cpu_evidence_png_contains_shared_workspace_ui_and_preserves_world_revision_pr
     .unwrap();
     assert_eq!(proof["format"], "tilewright.prototype-frame/1");
     assert_eq!(proof["path"], "cpu-reference");
-    assert_eq!(proof["renderer"], "0.9.0");
+    assert_eq!(proof["renderer"], "0.10.0");
     let actual_keys: std::collections::BTreeSet<_> = proof
         .as_object()
         .unwrap()
@@ -2345,6 +2347,9 @@ mod layers;
 
 #[path = "rotation.rs"]
 mod rotation;
+
+#[path = "animation.rs"]
+mod animation;
 
 fn decoded_png(path: &Path) -> (u32, u32, Vec<u8>) {
     let mut reader = png::Decoder::new(std::io::Cursor::new(fs::read(path).unwrap()))

@@ -22,6 +22,10 @@
 /// characters, so they are never clipped.
 pub const MAXIMUM_TEXT_CHARACTERS: usize = 256;
 
+/// The largest `render --clock` and MCP `render` `clock`, in milliseconds:
+/// 2^53 - 1, the largest integer every JSON reader holds exactly.
+pub const MAXIMUM_RENDER_CLOCK: u64 = 9_007_199_254_740_991;
+
 /// Most bytes of one printed report. A report past it is refused with
 /// `output.budget` rather than cut; the bounds below keep every report
 /// under it.

@@ -1,7 +1,7 @@
 // Copyright 2026 Seraphina Studios
 // SPDX-License-Identifier: MIT
 
-use crate::{PreviewError, PreviewLimits, ViewSpec, failure};
+use crate::{PreviewError, PreviewLimits, ViewSpec, animation::CatalogAnimation, failure};
 use std::collections::{BTreeMap, BTreeSet};
 use tilewright_jsonc::{Document, Value};
 use tilewright_render_world::{Anchor, Camera, Projection};
@@ -309,6 +309,9 @@ pub struct PreviewCatalog {
     pub(crate) resources: BTreeMap<String, ResourceSpec>,
     pub(crate) prototypes: BTreeMap<String, PrototypeEntry>,
     pub(crate) editing: EditingCapabilities,
+    /// The longest period of the catalog's animations (ADR 0023), worked
+    /// out once at load: `None` when none changes frame.
+    pub(crate) longest: Option<u64>,
 }
 
 /// The largest side of a catalog `footprint`, in tiles.
@@ -332,6 +335,21 @@ pub(crate) struct PrototypeEntry {
     pub placement: Placement,
     /// The optional `facing` member (ADR 0022).
     pub facing: Option<Facing>,
+    /// The optional `animation` member (ADR 0023): objects of the
+    /// prototype draw it in place of `resource`, which stays the still the
+    /// palette and the terrain ghosts show.
+    pub animation: Option<CatalogAnimation>,
+}
+
+impl PrototypeEntry {
+    /// The entry's animation and its facing values' (ADR 0023).
+    pub(crate) fn animations(&self) -> impl Iterator<Item = &CatalogAnimation> {
+        self.animation.iter().chain(
+            self.facing
+                .iter()
+                .flat_map(|facing| facing.animations.values()),
+        )
+    }
 }
 
 /// Most values a `facing` member maps or orders.
@@ -346,8 +364,12 @@ pub const MAXIMUM_FACINGS: usize = 64;
 pub struct Facing {
     /// A profile object field of type `string` with `values`.
     pub field: String,
-    /// Each mapped value with the resource id it draws with, in byte order.
+    /// Each value mapped to one resource, with the resource id it draws
+    /// with, in byte order.
     pub resources: BTreeMap<String, String>,
+    /// Each value mapped to an animation (ADR 0023), in byte order; no
+    /// value is in both maps.
+    pub animations: BTreeMap<String, CatalogAnimation>,
     /// The values in clockwise order: 4 or 8 values evenly spaced around a
     /// full turn, or 2 values forming an axis pair (90° apart); other counts
     /// never turn with the view. Empty when the entry leaves `order` out.
@@ -386,7 +408,7 @@ impl Facing {
     /// entry gives one, else the mapped values in byte order.
     pub fn cycle(&self) -> Vec<&str> {
         if self.order.is_empty() {
-            self.resources.keys().map(String::as_str).collect()
+            self.mapped()
         } else {
             self.order.iter().map(String::as_str).collect()
         }
@@ -403,7 +425,22 @@ impl Facing {
     /// member names (in `order` or mapped); other field values need a field
     /// edit.
     pub fn offers(&self, value: &str) -> bool {
-        self.resources.contains_key(value) || self.order.iter().any(|v| v == value)
+        self.has_art(value) || self.order.iter().any(|v| v == value)
+    }
+    /// Whether `value` is mapped to art: a resource or an animation.
+    pub fn has_art(&self, value: &str) -> bool {
+        self.resources.contains_key(value) || self.animations.contains_key(value)
+    }
+    /// The mapped values in byte order, still or animated.
+    pub fn mapped(&self) -> Vec<&str> {
+        let mut values: Vec<&str> = self
+            .resources
+            .keys()
+            .chain(self.animations.keys())
+            .map(String::as_str)
+            .collect();
+        values.sort_unstable();
+        values
     }
     /// The values of a view-turning `order` without art: an object turned
     /// onto one draws the default art (lint's `catalog.facing_unmapped`).
@@ -413,7 +450,7 @@ impl Facing {
         }
         self.order
             .iter()
-            .filter(|value| !self.resources.contains_key(*value))
+            .filter(|value| !self.has_art(value))
             .map(String::as_str)
             .collect()
     }
@@ -541,15 +578,57 @@ impl PreviewCatalog {
     /// Each standing prototype with the largest side its art is drawn at,
     /// in screen pixels at zoom 1: the resource's larger side times the
     /// entry's scale.
+    /// An animated entry counts its largest frame, still or animated
+    /// facings included (ADR 0023).
     pub fn standing_sides(&self) -> impl Iterator<Item = (&str, f64)> {
         self.prototypes.iter().filter_map(|(proto, entry)| {
             let spec = self.resources.get(&entry.resource)?;
+            let frames = entry
+                .animations()
+                .flat_map(|animation| animation.sizes(&self.resources));
+            let side = std::iter::once((spec.width, spec.height))
+                .chain(frames)
+                .map(|(width, height)| width.max(height))
+                .max()
+                .unwrap_or(1);
             (entry.anchor == Anchor::Standing).then(|| {
                 (
                     proto.as_str(),
-                    f64::from(spec.width.max(spec.height)) * entry.placement.scale.unwrap_or(1.0),
+                    f64::from(side) * entry.placement.scale.unwrap_or(1.0),
                 )
             })
+        })
+    }
+    /// The `animation` member `proto`'s entry gives (ADR 0023), `None`
+    /// when it has none or the catalog does not map `proto`.
+    pub fn animation(&self, proto: &str) -> Option<&CatalogAnimation> {
+        self.prototypes.get(proto)?.animation.as_ref()
+    }
+    /// Whether any entry, or any of its facing values, has an animation
+    /// that changes frame: the desktop then offers its playback rows.
+    pub const fn animates(&self) -> bool {
+        self.longest.is_some()
+    }
+    /// The longest period of the catalog's animations, in milliseconds,
+    /// `None` when none changes frame: the span of the desktop's scrub row.
+    pub const fn longest_period(&self) -> Option<u64> {
+        self.longest
+    }
+    /// Each prototype with an animation, its own or a facing value's, in
+    /// id order: the prototype, the facing value (`None` for its own) and
+    /// the animation.
+    pub fn animations(&self) -> impl Iterator<Item = (&str, Option<&str>, &CatalogAnimation)> {
+        self.prototypes.iter().flat_map(|(proto, entry)| {
+            let own = entry
+                .animation
+                .iter()
+                .map(move |animation| (proto.as_str(), None, animation));
+            let faced = entry.facing.iter().flat_map(move |facing| {
+                facing.animations.iter().map(move |(value, animation)| {
+                    (proto.as_str(), Some(value.as_str()), animation)
+                })
+            });
+            own.chain(faced)
         })
     }
     /// The renderer's largest quad span under `limits`, in screen pixels.
@@ -561,6 +640,10 @@ impl PreviewCatalog {
         self.prototypes
             .values()
             .any(|entry| entry.placement.footprint.is_some())
+    }
+    /// The catalog path of resource `id`, `None` when it declares none.
+    pub fn resource_path(&self, id: &str) -> Option<&str> {
+        self.resources.get(id).map(|spec| spec.path.as_str())
     }
     /// How many resources the catalog declares.
     pub fn resource_count(&self) -> usize {
@@ -684,6 +767,7 @@ impl PreviewCatalog {
                 .or_else(|| world.profile().ground_layers.first().cloned()),
             hidden_layers: std::collections::BTreeSet::new(),
             rotation: 0,
+            clock_millis: 0,
         }
     }
 }
@@ -959,6 +1043,11 @@ pub(crate) fn decode(
     if let Some(area) = member(root, "editing")?.get("area") {
         editing.area = edit_area(area, bounds)?;
     }
+    let longest = prototypes
+        .values()
+        .flat_map(PrototypeEntry::animations)
+        .filter_map(CatalogAnimation::period_millis)
+        .max();
     Ok(PreviewCatalog {
         revision: crate::hash(document.source().as_bytes()),
         format,
@@ -970,6 +1059,7 @@ pub(crate) fn decode(
         presentation,
         resources,
         prototypes,
+        longest,
         editing,
     })
 }
@@ -1031,7 +1121,7 @@ fn prototype_specs(
         closed_optional(
             p,
             &["proto", "resource", "anchor"],
-            &["pivot", "scale", "footprint", "facing"],
+            &["pivot", "scale", "footprint", "facing", "animation"],
         )?;
         let proto = identifier(member(p, "proto")?)?;
         let resource = identifier(member(p, "resource")?)?;
@@ -1054,14 +1144,29 @@ fn prototype_specs(
         let facing = match p.get("facing") {
             None => None,
             Some(value) => {
-                let facing = facing(value, &proto, world, resources)?;
+                let facing = facing(value, &proto, world, resources, limits)?;
                 for resource in facing.resources.values() {
                     let size = resources
                         .get(resource)
                         .map_or((1, 1), |spec| (spec.width, spec.height));
                     check_span(&proto, anchor, projection, size, placement, limits)?;
                 }
+                for (value, animation) in &facing.animations {
+                    let what = format!("prototype {proto}: facing {value} animation");
+                    let art = (anchor, projection, placement);
+                    check_frames(&what, &proto, animation, art, resources, limits)?;
+                }
                 Some(facing)
+            }
+        };
+        let animation = match p.get("animation") {
+            None => None,
+            Some(value) => {
+                let what = format!("prototype {proto}: animation");
+                let animation = crate::animation::read(value, &what, resources, limits)?;
+                let art = (anchor, projection, placement);
+                check_frames(&what, &proto, &animation, art, resources, limits)?;
+                Some(animation)
             }
         };
         let entry = PrototypeEntry {
@@ -1069,6 +1174,7 @@ fn prototype_specs(
             anchor,
             placement,
             facing,
+            animation,
         };
         if prototypes.insert(proto, entry).is_some() {
             return Err(failure("duplicate prototype"));
@@ -1087,6 +1193,7 @@ fn facing(
     proto: &str,
     world: &World,
     resources: &BTreeMap<String, ResourceSpec>,
+    limits: PreviewLimits,
 ) -> Result<Facing, PreviewError> {
     let refuse = |what: &str| failure(format!("prototype {proto}: facing {what}"));
     if value.as_object().is_none() {
@@ -1128,23 +1235,29 @@ fn facing(
             ))
         })?;
     let mut mapped = BTreeMap::new();
+    let mut animations = BTreeMap::new();
     for item in members {
         if !values.contains(&item.key) {
             return Err(refuse(&format!(
                 "resources keys must be values of field {field}"
             )));
         }
+        if mapped.contains_key(&item.key) || animations.contains_key(&item.key) {
+            return Err(refuse("resources maps a value twice"));
+        }
+        // A value maps to one resource, or to an animation (ADR 0023).
+        if item.value.as_object().is_some() {
+            let what = format!("prototype {proto}: facing {} animation", item.key);
+            let animation = crate::animation::read(&item.value, &what, resources, limits)?;
+            animations.insert(item.key.clone(), animation);
+            continue;
+        }
         let resource = item
             .value
             .as_str()
             .filter(|id| resources.contains_key(*id))
-            .ok_or_else(|| refuse("resources must name catalog resources"))?;
-        if mapped
-            .insert(item.key.clone(), resource.to_owned())
-            .is_some()
-        {
-            return Err(refuse("resources maps a value twice"));
-        }
+            .ok_or_else(|| refuse("resources must name catalog resources or be animations"))?;
+        mapped.insert(item.key.clone(), resource.to_owned());
     }
     let order = match value.get("order") {
         None => Vec::new(),
@@ -1171,6 +1284,7 @@ fn facing(
     Ok(Facing {
         field,
         resources: mapped,
+        animations,
         order,
     })
 }
@@ -1307,6 +1421,43 @@ fn check_span(
         return Err(failure(format!(
             "prototype {proto}: {what} {drawn} pixels a side, over the renderer's limit of {limit} pixels"
         )));
+    }
+    Ok(())
+}
+
+/// Refuses an animation the entry's placement cannot draw (ADR 0023):
+/// every frame shares the entry's pivot and scale, so a `pivot` needs
+/// frames of one size (per-frame pivots are not offered yet), and each
+/// frame size must pass [`check_span`]. The catalog gives no glow, so the
+/// renderer's glow radius bound never applies to catalog art.
+fn check_frames(
+    what: &str,
+    proto: &str,
+    animation: &CatalogAnimation,
+    (anchor, projection, placement): (Anchor, Projection, Placement),
+    resources: &BTreeMap<String, ResourceSpec>,
+    limits: PreviewLimits,
+) -> Result<(), PreviewError> {
+    let sizes: BTreeSet<(u32, u32)> = animation.sizes(resources).collect();
+    if placement.pivot.is_some() && sizes.len() > 1 {
+        return Err(failure(format!(
+            "{what} frames differ in size, so the entry's pivot cannot place them all; give every frame one size, or leave pivot out"
+        )));
+    }
+    // Each size once, named by its first frame.
+    let mut checked = BTreeSet::new();
+    for (index, size) in animation.sizes(resources).enumerate() {
+        if !checked.insert(size) {
+            continue;
+        }
+        check_span(proto, anchor, projection, size, placement, limits).map_err(|error| {
+            let why = error
+                .0
+                .strip_prefix(&format!("prototype {proto}: "))
+                .unwrap_or(&error.0)
+                .to_owned();
+            failure(format!("{what} frames[{index}]: {why}"))
+        })?;
     }
     Ok(())
 }

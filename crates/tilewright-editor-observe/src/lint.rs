@@ -201,6 +201,68 @@ fn unmapped_facings(catalog: &tilewright_editor_preview::PreviewCatalog) -> Opti
     })
 }
 
+/// Where an animation is in the catalog, for a finding's location: the
+/// prototype, and the facing value when the animation is one's.
+fn animation_location(proto: &str, facing: Option<&str>) -> Map {
+    Map::new()
+        .text("path", "preview.jsonc")
+        .text("prototype", proto)
+        .optional_text("facing", facing)
+}
+
+/// The findings for animations with a broken frame (ADR 0023): one per
+/// animation, naming its entry and its first frame whose art cannot be
+/// used. A view draws the object as broken placeholder art, still.
+/// `catalog.broken_art` lists the files themselves.
+fn broken_frames<'a>(
+    catalog: &'a tilewright_editor_preview::PreviewCatalog,
+    broken: &'a [tilewright_editor_preview::loader::BrokenArt],
+) -> impl Iterator<Item = Finding> + 'a {
+    let broken: BTreeSet<&str> = broken.iter().map(|art| art.path.as_str()).collect();
+    catalog
+        .animations()
+        .filter_map(move |(proto, facing, animation)| {
+            let (index, frame) = animation.frames.iter().enumerate().find(|(_, frame)| {
+                catalog
+                    .resource_path(&frame.resource)
+                    .is_some_and(|path| broken.contains(path))
+            })?;
+            Some(Finding {
+                code: "catalog.animation_frame_broken",
+                severity: Severity::Warning,
+                location: animation_location(proto, facing)
+                    .count("frame", index)
+                    .text("resource", &frame.resource),
+                message: format!(
+                    "Frame {index} of this animation of {} frame(s) has art that cannot be used, so objects that draw it are drawn with placeholder art, unanimated; catalog.broken_art lists the file.",
+                    animation.frames.len()
+                ),
+                detail: None,
+            })
+        })
+}
+
+/// The findings for animations of several frames that none gives a
+/// duration (ADR 0023): only their first frame ever shows. Probably a
+/// missing `millis`; a one-frame animation is a still by design.
+fn still_animations(
+    catalog: &tilewright_editor_preview::PreviewCatalog,
+) -> impl Iterator<Item = Finding> + '_ {
+    catalog
+        .animations()
+        .filter(|(_, _, animation)| animation.frames.len() > 1 && !animation.moves())
+        .map(|(proto, facing, animation)| Finding {
+            code: "catalog.animation_still",
+            severity: Severity::Warning,
+            location: animation_location(proto, facing).count("frame", 1),
+            message: format!(
+                "This animation lists {} frames but none has a duration (millis), so only frame 0 ever shows; frames from 1 on never do.",
+                animation.frames.len()
+            ),
+            detail: None,
+        })
+}
+
 /// The finding for a catalog whose height grant lets neighbouring heights
 /// lie further apart than its ground art can be bent over at the largest
 /// zoom ([`tilewright_editor_preview::bend_limit`]), if it does. Its text
@@ -424,6 +486,8 @@ pub fn findings(observed: &Observed) -> Vec<Finding> {
             found.extend(unplaceable_stamps(catalog));
             found.extend(oversized_art(catalog));
             found.extend(unmapped_facings(catalog));
+            found.extend(broken_frames(catalog, observed.broken_art()));
+            found.extend(still_animations(catalog));
             found.extend(view_findings(observed, catalog, resources));
         }
     }

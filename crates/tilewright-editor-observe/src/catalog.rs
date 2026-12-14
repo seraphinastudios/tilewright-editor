@@ -56,7 +56,7 @@ pub fn report_paged(observed: &Observed, filter: Option<&str>, pager: &dyn Pager
             .filter(|(_, values)| values.contains(proto))
             .map(|(grid, _)| grid.as_str());
         let placement = catalog.placement(proto).unwrap_or_default();
-        faced(
+        let entry = faced(
             placed(
                 Map::new()
                     .text("proto", proto)
@@ -65,7 +65,12 @@ pub fn report_paged(observed: &Observed, filter: Option<&str>, pager: &dyn Pager
                 placement,
             ),
             catalog.facing(proto),
-        )
+        );
+        // Only on an entry that sets it, so every other report is unchanged.
+        match catalog.animation(proto) {
+            Some(animation) => entry.with("animation", animated(animation)),
+            None => entry,
+        }
         .with("placeable", grant.is_some())
         .optional_text("layer", grant.map(|grant| grant.layer.as_str()))
         .bounded(
@@ -166,14 +171,19 @@ fn faced(entry: Map, facing: Option<&tilewright_editor_preview::Facing>) -> Map 
     let Some(facing) = facing else {
         return entry;
     };
+    // In byte order; a value mapped to an animation (ADR 0023) has
+    // `animation` in place of `resource`.
     let resources = facing
-        .resources
-        .iter()
-        .map(|(value, resource)| {
-            Map::new()
-                .text("value", value)
-                .text("resource", resource)
-                .into()
+        .mapped()
+        .into_iter()
+        .map(|value| {
+            let item = Map::new().text("value", value);
+            match (facing.resources.get(value), facing.animations.get(value)) {
+                (Some(resource), _) => item.text("resource", resource),
+                (None, Some(animation)) => item.with("animation", animated(animation)),
+                (None, None) => item,
+            }
+            .into()
         })
         .collect();
     let member = Map::new()
@@ -185,6 +195,23 @@ fn faced(entry: Map, facing: Option<&tilewright_editor_preview::Facing>) -> Map 
         member.ids("order", facing.order.iter().map(String::as_str))
     };
     entry.with("facing", Node::Map(member))
+}
+
+/// An `animation` member (ADR 0023), summed up in a few bounded numbers:
+/// its mode, whether it is synced, how many frames it lists, and its
+/// period in milliseconds (`null` when it never changes frame).
+fn animated(animation: &tilewright_editor_preview::CatalogAnimation) -> Node {
+    Map::new()
+        .with("mode", Node::Text(animation.mode_name().into()))
+        .with("sync", animation.sync)
+        .count("frames", animation.frames.len())
+        .with(
+            "period_millis",
+            animation.period_millis().map_or(Node::Null, |period| {
+                Node::Integer(i64::try_from(period).unwrap_or(i64::MAX))
+            }),
+        )
+        .into()
 }
 
 /// A catalog number as written: whole numbers as integers (`12`, not

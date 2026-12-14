@@ -12,10 +12,20 @@ use crate::{
 };
 use std::{collections::BTreeMap, sync::Arc};
 use tilewright_render_world::{
-    Anchor, HeightField, Projection, TextureRef, WorldObject, WorldView,
+    Anchor, Animation, HeightField, Projection, TextureRef, WorldObject, WorldView,
 };
 use tilewright_scene::{Digest256, SemanticId};
 use tilewright_source::{CHUNK_SIZE, World};
+
+/// The texture `WorldObject::new` is given before its animation is set:
+/// never drawn.
+const PLACEHOLDER_TEXTURE: TextureRef = TextureRef {
+    id: tilewright_scene::ResourceId(1),
+    revision: 1,
+    digest: Digest256([1; 32]),
+    width: 1,
+    height: 1,
+};
 
 // Preserve source insertion order independently of sorted semantic-ID allocation.
 type SceneObjects = BTreeMap<SelectionKey, (usize, WorldObject)>;
@@ -90,7 +100,8 @@ pub(crate) fn texture(
     };
     Ok((texture, anchor, art))
 }
-/// The ready art of `proto` under `catalog`, with its anchor and
+/// The ready still art of `proto` under `catalog`, its entry's own
+/// `resource` (an animated entry's still, ADR 0023), with its anchor and
 /// placement, `None` when the catalog does not map it.
 fn mapped(
     catalog: &PreviewCatalog,
@@ -98,21 +109,66 @@ fn mapped(
     proto: &str,
     ground: bool,
 ) -> Result<Option<(TextureRef, Anchor, Placement)>, PreviewError> {
-    Ok(mapped_as(catalog, cache, proto, ground, None)?
-        .map(|(texture, anchor, placement, _)| (texture, anchor, placement)))
+    let Some(entry) = catalog.prototypes.get(proto) else {
+        return Ok(None);
+    };
+    if ground && entry.anchor != Anchor::Ground {
+        return Err(failure(format!(
+            "terrain prototype {proto} requires ground anchor"
+        )));
+    }
+    let texture = cache
+        .textures
+        .get(&entry.resource)
+        .copied()
+        .ok_or_else(|| failure("missing ready resource"))?;
+    Ok(Some((texture, entry.anchor, entry.placement)))
 }
-/// [`mapped`] for placed `object` (with the view's turn) when given: a
-/// prototype with a `facing` member draws with the art of the object's
-/// facing as the view shows it (ADR 0022). The flag says whether such a
-/// prototype fell back to its entry's own `resource`: the object has no
-/// string value in the facing field, or the value shown has no art.
-fn mapped_as(
-    catalog: &PreviewCatalog,
-    cache: &ReadyResources,
+
+/// What an object draws: one resource, or an animation (ADR 0023).
+#[derive(Clone, Copy)]
+enum Look<'a> {
+    Still(&'a str),
+    Animated(&'a crate::CatalogAnimation),
+}
+impl Look<'_> {
+    /// The renderer's animation of this look with the cache's textures, at
+    /// phase 0.
+    fn frames(self, cache: &ReadyResources) -> Result<Animation, PreviewError> {
+        let missing = || failure("missing ready resource");
+        match self {
+            Look::Still(name) => Ok(Animation::still(
+                cache.textures.get(name).copied().ok_or_else(missing)?,
+            )),
+            Look::Animated(animation) => {
+                animation.with_textures(&cache.textures).ok_or_else(missing)
+            }
+        }
+    }
+    /// [`Self::frames`] with the phase of the object keyed `key`.
+    fn animation(self, cache: &ReadyResources, key: &[u8]) -> Result<Animation, PreviewError> {
+        let mut built = self.frames(cache)?;
+        if let Look::Animated(animation) = self {
+            built.phase_millis = animation.phase_in(key, built.period_millis());
+        }
+        Ok(built)
+    }
+}
+
+/// The look of `proto` under `catalog`: for placed `object` (with the
+/// view's turn) when given, a prototype with a `facing` member draws with
+/// the art of the object's facing as the view shows it (ADR 0022), a
+/// resource or an animation; otherwise the entry's `animation` when it has
+/// one (ADR 0023), else its own `resource`. The flag says whether a
+/// prototype with a `facing` member fell back to its entry's own art: the
+/// object has no string value in the facing field, or the value shown has
+/// no art.
+fn mapped_as<'a>(
+    catalog: &'a PreviewCatalog,
     proto: &str,
     ground: bool,
     object: Option<(&tilewright_source::Object, Turn)>,
-) -> Result<Option<(TextureRef, Anchor, Placement, bool)>, PreviewError> {
+) -> Result<Option<(Look<'a>, Anchor, Placement, bool)>, PreviewError> {
     let Some(entry) = catalog.prototypes.get(proto) else {
         return Ok(None);
     };
@@ -122,7 +178,11 @@ fn mapped_as(
             "terrain prototype {proto} requires ground anchor"
         )));
     }
-    let (name, defaulted) = match (object, &entry.facing) {
+    let own = entry
+        .animation
+        .as_ref()
+        .map_or(Look::Still(&entry.resource), Look::Animated);
+    let (look, defaulted) = match (object, &entry.facing) {
         (Some((object, turn)), Some(facing)) => {
             let value = object
                 .fields
@@ -132,22 +192,19 @@ fn mapped_as(
                     tilewright_source::FieldValue::String(value) => Some(value.as_str()),
                     _ => None,
                 });
-            match value
-                .map(|value| facing.shown(value, turn.quarter_turns()))
-                .and_then(|shown| facing.resources.get(shown))
-            {
-                Some(resource) => (resource, false),
-                None => (&entry.resource, true),
+            let shown = value.map(|value| facing.shown(value, turn.quarter_turns()));
+            match (
+                shown.and_then(|shown| facing.resources.get(shown)),
+                shown.and_then(|shown| facing.animations.get(shown)),
+            ) {
+                (Some(resource), _) => (Look::Still(resource), false),
+                (None, Some(animation)) => (Look::Animated(animation), false),
+                (None, None) => (own, true),
             }
         }
-        _ => (&entry.resource, false),
+        _ => (own, false),
     };
-    let texture = cache
-        .textures
-        .get(name)
-        .copied()
-        .ok_or_else(|| failure("missing ready resource"))?;
-    Ok(Some((texture, *anchor, entry.placement, defaulted)))
+    Ok(Some((look, *anchor, entry.placement, defaulted)))
 }
 /// Where each cell of the cell scene falls in the World scene's draw order,
 /// as the shared renderer orders it. The World's terrain objects, then the
@@ -167,12 +224,13 @@ pub(crate) fn cell_slots(
     inputs: &SlotInputs,
 ) -> Option<crate::CellSlots> {
     let SlotInputs {
-        world_objects,
+        world_view,
         terrain,
         cell_view,
         limits,
         turn: _,
     } = inputs;
+    let world_objects = &world_view.objects;
     let offset = world_objects
         .iter()
         .map(|object| object.semantic_id.0)
@@ -249,9 +307,9 @@ fn terrain_prefix(
 /// What [`cell_slots`] needs, kept with a prepared scene until an overlay
 /// first asks for the slots.
 pub(crate) struct SlotInputs {
-    /// The World scene's objects: `terrain` terrain objects, then the placed
-    /// objects.
-    pub(crate) world_objects: Vec<WorldObject>,
+    /// The World scene's view, at the clock it was last compiled at: its
+    /// objects are `terrain` terrain objects, then the placed objects.
+    pub(crate) world_view: WorldView,
     pub(crate) terrain: usize,
     pub(crate) cell_view: WorldView,
     pub(crate) limits: tilewright_scene::SceneLimits,
@@ -383,6 +441,7 @@ pub(crate) fn prepare_with(
         limits,
         broken: &broken,
         turn,
+        frames: std::cell::RefCell::default(),
     };
     let heights = turned_heights(adapter.heights()?, turn)?;
     let mut objects = BTreeMap::new();
@@ -395,12 +454,11 @@ pub(crate) fn prepare_with(
     let placed = adapter.objects(&mut objects, &mut placeholders)?;
     let (objects, picks) = identified(objects)?;
     let terrain = terrain_prefix(&objects, &picks)?;
-    let world_view_objects = objects.clone();
     let mut camera = view.camera;
     camera.center = turn.point(camera.center);
     let world_view = WorldView {
         revision: view.frame_revision,
-        clock_millis: 0,
+        clock_millis: view.clock_millis,
         camera,
         clear_color: [0.04, 0.05, 0.07, 1.0],
         heights,
@@ -413,9 +471,16 @@ pub(crate) fn prepare_with(
     let (cells, mut memory) = adapter.reference()?;
     placeholders.serve_from(&mut memory);
     let (objects, cell_picks) = identified(cells)?;
+    // The World view's own fields, without its objects.
     let cell_view = WorldView {
+        revision: world_view.revision,
+        clock_millis: world_view.clock_millis,
+        camera: world_view.camera,
+        clear_color: world_view.clear_color,
+        heights: world_view.heights.clone(),
+        stretch: world_view.stretch,
+        ground_layer_ranks: world_view.ground_layer_ranks,
         objects,
-        ..world_view
     };
     let cell_scene = tilewright_render_world::compile(&cell_view, limits.scene)
         .map_err(|e| failure(e.to_string()))?;
@@ -433,8 +498,9 @@ pub(crate) fn prepare_with(
         scene,
         cell_scene,
         cell_slots: std::sync::OnceLock::new(),
+        scene_epoch: 0,
         slot_inputs: SlotInputs {
-            world_objects: world_view_objects,
+            world_view,
             terrain,
             cell_view,
             limits: limits.scene,
@@ -583,8 +649,53 @@ struct Adapter<'a> {
     /// The view's turn (ADR 0022): every tile the renderer is given, the
     /// height field and the camera's centre are turned by it.
     turn: Turn,
+    /// The animation frames and distinct textures of the World objects so
+    /// far (ADR 0023), refused as soon as they pass the renderer's bounds.
+    frames: std::cell::RefCell<Frames>,
 }
+
+/// What [`Adapter::count`] has counted.
+#[derive(Default)]
+struct Frames {
+    frames: usize,
+    textures: std::collections::HashSet<(u64, u64, [u8; 32])>,
+}
+
+/// What helps when a view passes one of the renderer's frame bounds.
+const FEWER_FRAMES: &str = "animate fewer objects or with fewer frames, give the catalog a smaller view.bounds, render a smaller region, or hide a render layer";
+/// What helps when a view passes the renderer's distinct-texture bound.
+const FEWER_TEXTURES: &str = "draw fewer different resources: give the catalog a smaller view.bounds, render a smaller region, or hide a render layer";
+
 impl Adapter<'_> {
+    /// Counts `object`'s animation frames and their textures against the
+    /// renderer's bounds for a view: frames at most twice its quad budget,
+    /// and at most `MAXIMUM_SCENE_TEXTURES` distinct textures across every
+    /// frame, a sheet counting once. Refused as soon as either passes, so
+    /// no more frames are built, in the editor's own words.
+    fn count(&self, object: &WorldObject) -> Result<(), PreviewError> {
+        let mut counted = self.frames.borrow_mut();
+        let frames = &object.animation.frames;
+        let most = self.limits.scene.maximum_quads.saturating_mul(2);
+        counted.frames = counted.frames.saturating_add(frames.len());
+        if counted.frames > most {
+            return Err(failure(format!(
+                "the view's animations list more than {most} frames, the renderer's bound: {FEWER_FRAMES}"
+            )));
+        }
+        for frame in frames {
+            let texture = frame.texture;
+            counted
+                .textures
+                .insert((texture.id.0, texture.revision, texture.digest.0));
+        }
+        let textures = tilewright_scene::MAXIMUM_SCENE_TEXTURES;
+        if counted.textures.len() > textures {
+            return Err(failure(format!(
+                "the view draws more than {textures} different textures, the renderer's bound: {FEWER_TEXTURES}"
+            )));
+        }
+        Ok(())
+    }
     fn heights(&self) -> Result<HeightField, PreviewError> {
         let view = self.view;
         let profile = self.world.profile();
@@ -674,42 +785,53 @@ impl Adapter<'_> {
             Projection::Isometric { .. } => [0, 0],
         }
     }
-    /// The art of `proto`, or placeholder art when the catalog does not
-    /// map it.
+    /// The art of `proto` for the object keyed `key` (ADR 0023: its
+    /// phase), or placeholder art when the catalog does not map it.
     fn art(
         &self,
         proto: &str,
         ground: bool,
+        key: &[u8],
         placeholders: &mut Placeholders,
-    ) -> Result<(TextureRef, Anchor), PreviewError> {
-        self.art_as(proto, ground, None, placeholders)
-            .map(|(texture, anchor, _)| (texture, anchor))
+    ) -> Result<(Animation, Anchor), PreviewError> {
+        self.art_as(proto, ground, None, key, placeholders)
+            .map(|(animation, anchor, _)| (animation, anchor))
     }
     /// [`Self::art`] for placed `object` when given, with its facing's art
-    /// ([`mapped_as`]) and whether that fell back to the entry's own.
+    /// ([`mapped_as`]) and whether that fell back to the entry's own. Art
+    /// with a broken frame draws as broken placeholder art; every frame of
+    /// the rest is used, so the view loads it all.
     fn art_as(
         &self,
         proto: &str,
         ground: bool,
         object: Option<&tilewright_source::Object>,
+        key: &[u8],
         placeholders: &mut Placeholders,
-    ) -> Result<(TextureRef, Anchor, bool), PreviewError> {
+    ) -> Result<(Animation, Anchor, bool), PreviewError> {
         let object = object.map(|object| (object, self.turn));
-        match mapped_as(self.catalog, self.cache, proto, ground, object)? {
-            Some((texture, anchor, _, defaulted)) => {
-                if let Some(why) = self.broken.get(&texture.id.0) {
-                    let path = &self.cache.entries[&texture.id.0].path;
+        match mapped_as(self.catalog, proto, ground, object)? {
+            Some((look, anchor, _, defaulted)) => {
+                let animation = look.animation(self.cache, key)?;
+                let broken = animation
+                    .frames
+                    .iter()
+                    .find_map(|frame| self.broken.get_key_value(&frame.texture.id.0));
+                if let Some((id, why)) = broken {
+                    let path = &self.cache.entries[id].path;
                     placeholders
                         .stand_in_broken(path, why, anchor, ground)
-                        .map(|(texture, anchor)| (texture, anchor, defaulted))
+                        .map(|(texture, anchor)| (Animation::still(texture), anchor, defaulted))
                 } else {
-                    placeholders.used.insert(texture.id.0);
-                    Ok((texture, anchor, defaulted))
+                    placeholders
+                        .used
+                        .extend(animation.frames.iter().map(|frame| frame.texture.id.0));
+                    Ok((animation, anchor, defaulted))
                 }
             }
             None => placeholders
                 .stand_in(proto, ground)
-                .map(|(texture, anchor)| (texture, anchor, false)),
+                .map(|(texture, anchor)| (Animation::still(texture), anchor, false)),
         }
     }
     /// How a placed object of `proto` is drawn, without drawing it: its
@@ -723,38 +845,46 @@ impl Adapter<'_> {
         let proto = object.proto.as_str();
         let projection = self.view.camera.projection;
         let neutral = ([0.0, 0.0], [1.0, 1.0]);
-        let (anchor, size, placement, (offset, scale)) = match mapped_as(
-            self.catalog,
-            self.cache,
-            proto,
-            false,
-            Some((object, self.turn)),
-        )? {
-            Some((texture, anchor, placement, _)) => {
-                if self.broken.contains_key(&texture.id.0) {
-                    let only = Placement {
-                        footprint: placement.footprint,
-                        ..Placement::default()
-                    };
-                    (
-                        anchor,
-                        crate::placeholder::size(projection, anchor),
-                        only,
-                        neutral,
-                    )
-                } else {
-                    let size = (texture.width, texture.height);
-                    let drawn = placement.offset_and_scale(texture.width, texture.height);
-                    (anchor, size, placement, drawn)
+        let (anchor, size, placement, (offset, scale)) =
+            match mapped_as(self.catalog, proto, false, Some((object, self.turn)))? {
+                Some((look, anchor, placement, _)) => {
+                    // Every frame of an animation (ADR 0023): its largest
+                    // frame culls, and its first places, since a pivot needs
+                    // frames of one size and the default pivot is each frame's
+                    // own bottom centre.
+                    let animation = look.frames(self.cache)?;
+                    let frames = &animation.frames;
+                    if frames
+                        .iter()
+                        .any(|frame| self.broken.contains_key(&frame.texture.id.0))
+                    {
+                        let only = Placement {
+                            footprint: placement.footprint,
+                            ..Placement::default()
+                        };
+                        (
+                            anchor,
+                            crate::placeholder::size(projection, anchor),
+                            only,
+                            neutral,
+                        )
+                    } else {
+                        let size = frames
+                            .iter()
+                            .map(tilewright_render_world::AnimationFrame::size)
+                            .fold((1, 1), |a, b| (a.0.max(b.0), a.1.max(b.1)));
+                        let (width, height) = frames[0].size();
+                        let drawn = placement.offset_and_scale(width, height);
+                        (anchor, size, placement, drawn)
+                    }
                 }
-            }
-            None => (
-                Anchor::Standing,
-                crate::placeholder::size(projection, Anchor::Standing),
-                Placement::default(),
-                neutral,
-            ),
-        };
+                None => (
+                    Anchor::Standing,
+                    crate::placeholder::size(projection, Anchor::Standing),
+                    Placement::default(),
+                    neutral,
+                ),
+            };
         let footprint = placement.tiles();
         let art = match anchor {
             Anchor::Ground => Art::ground(projection, footprint, size),
@@ -791,18 +921,20 @@ impl Adapter<'_> {
                 .facing
                 .iter()
                 .flat_map(|facing| facing.resources.values());
-            for resource in std::iter::once(&entry.resource).chain(facings) {
-                let Some(spec) = self.catalog.resources.get(resource) else {
-                    continue;
-                };
-                let (offset, scale) = entry.placement.offset_and_scale(spec.width, spec.height);
-                arts.push(Art::new(
-                    Anchor::Standing,
-                    footprint,
-                    (spec.width, spec.height),
-                    offset,
-                    scale,
-                ));
+            let stills = std::iter::once(&entry.resource)
+                .chain(facings)
+                .filter_map(|resource| self.catalog.resources.get(resource))
+                .map(|spec| ((spec.width, spec.height), (spec.width, spec.height)));
+            // And every animation's frames (ADR 0023), placed by its first.
+            let animated = entry.animations().filter_map(|animation| {
+                let mut sizes = animation.sizes(&self.catalog.resources);
+                let first = sizes.next()?;
+                let largest = sizes.fold(first, |a, b| (a.0.max(b.0), a.1.max(b.1)));
+                Some((largest, first))
+            });
+            for (size, (width, height)) in stills.chain(animated) {
+                let (offset, scale) = entry.placement.offset_and_scale(width, height);
+                arts.push(Art::new(Anchor::Standing, footprint, size, offset, scale));
             }
             // Broken art draws as placeholder art with the entry's footprint.
             arts.push(Art::new(
@@ -966,20 +1098,28 @@ impl Adapter<'_> {
             .layer
             .as_deref()
             .ok_or_else(|| failure(format!("object {uid} missing render-layer assignment")))?;
-        let (texture, anchor, defaulted) =
-            self.art_as(&object.proto, false, Some(object), placeholders)?;
+        let (animation, anchor, defaulted) = self.art_as(
+            &object.proto,
+            false,
+            Some(object),
+            uid.as_bytes(),
+            placeholders,
+        )?;
         if defaulted {
             placed.facing_default += 1;
         }
         // The renderer is given the turned head tile and footprint.
         let (head, footprint) = self.turn.footprint([x, y], art.footprint)?;
-        let mut rendered = WorldObject::new(
-            SemanticId(1),
-            head,
-            rank(self.world, layer)?,
-            anchor,
-            texture,
-        );
+        let mut rendered = WorldObject {
+            animation,
+            ..WorldObject::new(
+                SemanticId(1),
+                head,
+                rank(self.world, layer)?,
+                anchor,
+                PLACEHOLDER_TEXTURE,
+            )
+        };
         rendered.sub_layer = object.sub_layer;
         rendered.footprint = footprint;
         if anchor == Anchor::Ground {
@@ -1011,6 +1151,7 @@ impl Adapter<'_> {
         if !object.inventory.is_empty() {
             placed.inventory += 1;
         }
+        self.count(&rendered)?;
         Ok((uid, rendered))
     }
     fn objects(
@@ -1188,14 +1329,23 @@ impl Adapter<'_> {
                                     .and_then(|g| g.value(index)),
                             };
                             if let Some(proto) = proto {
-                                let (texture, anchor) = self.art(proto, true, placeholders)?;
-                                let rendered = WorldObject::new(
-                                    SemanticId(1),
-                                    self.turn.tile([x, y])?,
-                                    layer_rank,
-                                    anchor,
-                                    texture,
-                                );
+                                // A cell has no id: its phase is keyed by
+                                // where it is (ADR 0023).
+                                let key =
+                                    format!("{}\0{}\0{grid}\0{x}\0{y}", view.plane, view.layer);
+                                let (animation, anchor) =
+                                    self.art(proto, true, key.as_bytes(), placeholders)?;
+                                let rendered = WorldObject {
+                                    animation,
+                                    ..WorldObject::new(
+                                        SemanticId(1),
+                                        self.turn.tile([x, y])?,
+                                        layer_rank,
+                                        anchor,
+                                        PLACEHOLDER_TEXTURE,
+                                    )
+                                };
+                                self.count(&rendered)?;
                                 insert(
                                     objects,
                                     SelectionKey::Cell {

@@ -46,6 +46,9 @@ pub struct Request {
     /// Quarter turns clockwise the view is turned (`--rotation`), 0 to 3;
     /// only an isometric view turns, which [`frame_region`] checks.
     pub rotation: u8,
+    /// The view clock in milliseconds (`--clock`, ADR 0023), 0 to
+    /// `MAXIMUM_RENDER_CLOCK`: each animation is drawn at its frame then.
+    pub clock: u64,
     pub json: bool,
 }
 
@@ -163,6 +166,7 @@ pub fn draw(
         view: (plane, layer, region, tiles),
         hidden,
         rotation,
+        clock,
     } = framed;
     let failed = || {
         refusal(
@@ -180,7 +184,7 @@ pub fn draw(
         observed,
         scale,
         (plane, layer, region, tiles),
-        (&frame, &hidden, rotation),
+        (&frame, &hidden, rotation, clock),
         added,
         &prepared.diagnostics,
     );
@@ -197,6 +201,8 @@ pub struct Framed<'a> {
     pub hidden: Vec<String>,
     /// Quarter turns clockwise the view is turned (ADR 0022).
     pub rotation: u8,
+    /// The view clock in milliseconds (ADR 0023).
+    pub clock: u64,
 }
 
 impl Framed<'_> {
@@ -230,7 +236,7 @@ pub fn frame_region<'a>(observed: &'a Observed, request: &Request) -> Result<Fra
         observed,
         request.region,
         request.scale,
-        (&request.hidden, request.rotation),
+        (&request.hidden, request.rotation, request.clock),
     )
     .map_err(|refusal| refused(refusal.code, &refusal.text(), request.json))
 }
@@ -260,11 +266,12 @@ pub fn frame_view_hiding<'a>(
     scale: u32,
     hidden: &[String],
 ) -> Result<Framed<'a>, Refusal> {
-    frame_view_shown(observed, region, scale, (hidden, 0))
+    frame_view_shown(observed, region, scale, (hidden, 0, 0))
 }
 
 /// [`frame_view_hiding`] with the view turned `rotation` quarter turns
-/// clockwise (ADR 0022). Only an isometric view turns.
+/// clockwise (ADR 0022), only an isometric view turning, and at view clock
+/// `clock` milliseconds (ADR 0023), which chooses each animation's frame.
 ///
 /// # Errors
 /// Why the region cannot be framed: also `target.unknown` for a turn of
@@ -273,7 +280,7 @@ pub fn frame_view_shown<'a>(
     observed: &'a Observed,
     region: Option<[i64; 4]>,
     scale: u32,
-    (hidden, rotation): (&[String], u8),
+    (hidden, rotation, clock): (&[String], u8, u64),
 ) -> Result<Framed<'a>, Refusal> {
     let (catalog, resources) = match &observed.catalog {
         Catalog::Absent => {
@@ -352,7 +359,7 @@ pub fn frame_view_shown<'a>(
         &view(
             catalog,
             world,
-            (region, &hidden, rotation),
+            (region, &hidden, rotation, clock),
             scale,
             [MEASURE, MEASURE],
         ),
@@ -379,7 +386,7 @@ pub fn frame_view_shown<'a>(
         &view(
             catalog,
             world,
-            (region, &hidden, rotation),
+            (region, &hidden, rotation, clock),
             scale,
             [width, height],
         ),
@@ -391,6 +398,7 @@ pub fn frame_view_shown<'a>(
         view: (plane, layer, region, tiles),
         hidden,
         rotation,
+        clock,
     })
 }
 
@@ -532,7 +540,7 @@ fn report(
     observed: &Observed,
     scale: u32,
     (plane, layer, region, tiles): (&str, i32, [i64; 4], usize),
-    (frame, hidden, rotation): (&ReferenceFrame, &[String], u8),
+    (frame, hidden, rotation, clock): (&ReferenceFrame, &[String], u8, u64),
     mark: Option<(u32, u32)>,
     diagnostics: &[tilewright_editor_preview::PreviewDiagnostic],
 ) -> Map {
@@ -564,6 +572,16 @@ fn report(
         image
     } else {
         image.with("rotation", u32::from(rotation) * 90)
+    };
+    // Only at a nonzero clock, so other reports are unchanged: the view
+    // clock in milliseconds (ADR 0023).
+    let image = if clock == 0 {
+        image
+    } else {
+        image.with(
+            "clock",
+            Node::Integer(i64::try_from(clock).unwrap_or(i64::MAX)),
+        )
     };
     observed
         .header(FORMAT)
@@ -602,12 +620,13 @@ fn inside(region: [i64; 4], bounds: [i64; 4]) -> bool {
 }
 
 /// The desktop's default view of the catalog, narrowed to `region`,
-/// without the `hidden` render layers and turned `rotation` quarter
-/// turns: the camera centred on it at zoom `scale`, with a `size` viewport.
+/// without the `hidden` render layers, turned `rotation` quarter turns and
+/// at view clock `clock`: the camera centred on it at zoom `scale`, with a
+/// `size` viewport.
 fn view(
     catalog: &tilewright_editor_preview::PreviewCatalog,
     world: &tilewright_source::World,
-    (region, hidden, rotation): ([i64; 4], &[String], u8),
+    (region, hidden, rotation, clock): ([i64; 4], &[String], u8, u64),
     scale: u32,
     size: [u32; 2],
 ) -> ViewSpec {
@@ -615,6 +634,7 @@ fn view(
     view.bounds = region;
     view.hidden_layers = hidden.iter().cloned().collect();
     view.rotation = rotation;
+    view.clock_millis = clock;
     #[allow(clippy::cast_precision_loss)]
     let center = [
         region[0] as f64 + region[2] as f64 / 2.0,

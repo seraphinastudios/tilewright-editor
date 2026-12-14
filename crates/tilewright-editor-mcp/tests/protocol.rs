@@ -193,7 +193,8 @@ fn discover_and_tools_list_match_their_goldens() {
                     "region",
                     "scale",
                     "hidden_layers",
-                    "rotation"
+                    "rotation",
+                    "clock"
                 ]
                 .contains(&property.as_str()),
                 "{name}: {property}"
@@ -591,6 +592,7 @@ fn an_oversized_message_is_refused_and_reading_goes_on() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn tool_arguments_are_checked() {
     let mut server = server(&neutral());
     for (tool, arguments) in [
@@ -635,6 +637,11 @@ fn tool_arguments_are_checked() {
         ("render", json!({"rotation": 360})),
         ("render", json!({"rotation": "90"})),
         ("render", json!({"rotation": null})),
+        ("render", json!({"clock": -1})),
+        ("render", json!({"clock": 1.5})),
+        ("render", json!({"clock": "100"})),
+        ("render", json!({"clock": null})),
+        ("render", json!({"clock": 9.007_199_254_740_992e15})),
         ("refresh", json!({"revision": "a".repeat(64)})),
     ] {
         let called = call(&mut server, tool, &arguments);
@@ -676,6 +683,13 @@ fn tool_arguments_are_checked() {
     );
     let still = call(&mut server, "render", &json!({"rotation": 0}));
     assert!(still.structured()["image"].get("rotation").is_none());
+    // The sample has no animation: a clock draws the same image, and the
+    // report names a nonzero clock only (ADR 0023).
+    let at_zero = call(&mut server, "render", &json!({"clock": 0}));
+    assert!(at_zero.structured()["image"].get("clock").is_none());
+    let later = call(&mut server, "render", &json!({"clock": 1_500}));
+    assert_eq!(later.structured()["image"]["clock"], 1_500);
+    assert_eq!(later.structured()["png"], at_zero.structured()["png"]);
     for (region, code) in [
         (json!([0, 0, 65, 64]), "output.budget"),
         (json!([-1000, 0, 1, 1]), "target.unknown"),

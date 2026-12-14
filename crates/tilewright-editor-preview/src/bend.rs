@@ -93,7 +93,8 @@ pub struct BendLimit {
 /// with its height but never bends.
 ///
 /// The art is every resource a prototype of the catalog draws with the
-/// `ground` anchor, used in the World or not, and the diamond-sized
+/// `ground` anchor, used in the World or not, each animation frame at its
+/// own size (ADR 0023), and the diamond-sized
 /// reference art of the preview's tile picking. Only the tightest size is
 /// reported; other art may also fall short of `difference`.
 pub fn bend_limit(
@@ -113,12 +114,28 @@ pub fn bend_limit(
             .facing
             .iter()
             .flat_map(|facing| facing.resources.values());
-        for resource in std::iter::once(&entry.resource).chain(facings) {
-            if let Some(texture) = resources.textures.get(resource) {
-                let names = art.entry((texture.width, texture.height)).or_default();
-                if !names.contains(resource) {
-                    names.push(resource.clone());
-                }
+        let stills = std::iter::once(&entry.resource)
+            .chain(facings)
+            .filter_map(|resource| {
+                let texture = resources.textures.get(resource)?;
+                Some(((texture.width, texture.height), resource))
+            });
+        // And each animation frame at its own size (ADR 0023).
+        let frames = entry.animations().flat_map(|animation| {
+            animation.frames.iter().filter_map(|frame| {
+                let size = if let Some([_, _, width, height]) = frame.rect {
+                    (width, height)
+                } else {
+                    let texture = resources.textures.get(&frame.resource)?;
+                    (texture.width, texture.height)
+                };
+                Some((size, &frame.resource))
+            })
+        });
+        for (size, resource) in stills.chain(frames) {
+            let names = art.entry(size).or_default();
+            if !names.contains(resource) {
+                names.push(resource.clone());
             }
         }
     }
