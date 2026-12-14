@@ -105,14 +105,20 @@ pub fn bend_limit(
 ) -> Option<BendLimit> {
     let mut art: BTreeMap<(u32, u32), Vec<String>> = BTreeMap::new();
     for entry in catalog.prototypes.values() {
-        let resource = &entry.resource;
         if entry.anchor != Anchor::Ground {
             continue;
         }
-        if let Some(texture) = resources.textures.get(resource) {
-            let names = art.entry((texture.width, texture.height)).or_default();
-            if !names.contains(resource) {
-                names.push(resource.clone());
+        // The entry's own art and each facing's (ADR 0022).
+        let facings = entry
+            .facing
+            .iter()
+            .flat_map(|facing| facing.resources.values());
+        for resource in std::iter::once(&entry.resource).chain(facings) {
+            if let Some(texture) = resources.textures.get(resource) {
+                let names = art.entry((texture.width, texture.height)).or_default();
+                if !names.contains(resource) {
+                    names.push(resource.clone());
+                }
             }
         }
     }

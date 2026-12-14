@@ -1302,6 +1302,7 @@ fn edit(kind: usize, expected: [u8; 32]) -> Action {
             x: 2,
             y: 2,
             proto: "marker".into(),
+            facing: None,
             expected,
         },
         7 => Action::RenameZone {
@@ -1587,6 +1588,7 @@ fn an_erase_is_a_null_proto_on_the_three_ground_kinds() {
         x: 1,
         y: 1,
         proto: "marker".into(),
+        facing: None,
         expected,
     })
     .unwrap();
@@ -2179,5 +2181,43 @@ fn an_area_removal_skips_layers_only_as_a_sorted_list_of_names() {
     // Only an area removal takes it.
     let mut other = encode_action(&edit(0, [7; 32])).unwrap();
     other["skip_layers"] = json!(["sys"]);
+    assert_eq!(read(&other.to_string()), Err(RefusalCode::ActionInvalid));
+}
+
+/// A placement's `facing` (ADR 0022) is written only when given, as a
+/// string; whether the prototype's catalog member offers it is the
+/// engine's check.
+#[test]
+fn a_placement_holds_a_facing_only_as_a_string_when_given() {
+    let place = |facing: Option<&str>| Action::Place {
+        plane: "main".into(),
+        layer: 0,
+        x: 3,
+        y: -2,
+        proto: "chair".into(),
+        facing: facing.map(str::to_owned),
+        expected: [7; 32],
+    };
+    let plain = encode_action(&place(None)).unwrap();
+    assert!(plain.get("facing").is_none());
+    round_trip(&place(None));
+    let faced = encode_action(&place(Some("e"))).unwrap();
+    assert_eq!(faced["facing"], json!("e"));
+    round_trip(&place(Some("e")));
+    for value in [Value::Null, json!(3), json!(["e"]), json!(true)] {
+        let mut changed = faced.clone();
+        changed["facing"] = value.clone();
+        assert_eq!(
+            read(&changed.to_string()),
+            Err(RefusalCode::ActionInvalid),
+            "{value}"
+        );
+    }
+    let mut long = faced.clone();
+    long["facing"] = json!("x".repeat(limits::TEXT_BYTES + 1));
+    assert!(read(&long.to_string()).is_err());
+    // Only a placement takes it.
+    let mut other = encode_action(&edit(0, [7; 32])).unwrap();
+    other["facing"] = json!("e");
     assert_eq!(read(&other.to_string()), Err(RefusalCode::ActionInvalid));
 }

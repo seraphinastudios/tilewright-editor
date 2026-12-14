@@ -210,7 +210,7 @@ its terrain, so filling a terrain's region with its own first prototype
 is refused with change.none, while `null` erases the whole terrain
 region. It is refused with
 input.invalid when the profile has no transitions or `grid` is not their
-terrain layer. A `place`'s `proto` is never `null`; `seed` (of `scatter_terrain`) is an integer from 0 to
+terrain layer. A `place`'s `proto` is never `null`, and its optional `facing` is a value the prototype's catalog `facing` member offers (the `catalog` tool lists each member under the prototype's `facing`), written to the member's field in the same insert in place of any default; a prototype without a member, or a value it does not offer, is input.invalid ([ADR 0022](../decisions/0022-facings.md)); `seed` (of `scatter_terrain`) is an integer from 0 to
 4,294,967,295 and `palette` names one of the catalog's palettes (the
 neutral sample's is `speckle`), which the
 `catalog` tool lists under `palettes`, a paged list like the others (page it

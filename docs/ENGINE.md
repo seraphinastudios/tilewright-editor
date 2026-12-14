@@ -99,7 +99,18 @@ and `SetPortal` by uid; `Paint`, `PaintStroke`, `FillTerrain`,
 `CliffHeights` (their two points), `PaintZones`, `RemoveObjects`, `Place` and
 `PlaceObjects` (its anchor tile and each object's offset) by plane tile; zone and anchor actions by plane and id. `Select` and
 `ClearSelection` only change what the desktop app highlights; a published
-placement selects the new object.
+placement selects the new object. A turned desktop view
+([ADR 0022](../decisions/0022-facings.md)) changes none of this: the
+preview turns the plane only to draw it, and every action keeps plane
+tiles.
+
+`Place { plane, layer, x, y, proto, facing, expected }` places one object.
+With `facing`, the prototype's catalog `facing` member must offer the value
+(a value in its `order` or mapped to art; input.invalid otherwise), and the
+member's field is written with it in the same `object.insert`, in place of
+any grant default for the field, so the placement stays one change and one
+undo step ([ADR 0022](../decisions/0022-facings.md)). `None` writes the
+grant's defaults only, as before.
 
 Per-prototype object grants (`editing.objects`: moving, fields, deletion,
 placement and portals of objects), terrain and zone painting, height

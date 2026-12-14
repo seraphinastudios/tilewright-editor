@@ -2347,7 +2347,9 @@ stack. The new object carries a new uid, the entry's render `layer` and the
 field values of the entry's optional `defaults`; World validates it against
 the profile schema before it is saved, and refuses it, writing
 nothing, when the defaults do not satisfy the schema. Nothing can be placed
-while editing is paused or the session is blocked.
+while editing is paused or the session is blocked. A prototype with a
+catalog `facing` also gets the facing chosen for it, which R turns
+([Facings and view rotation](#facings-and-view-rotation)).
 
 A filter field sits at the top of the sidebar in Place mode, above the
 scrolled rows. Click it, or press `/` (or keypad divide) in Place mode, to
@@ -2845,7 +2847,9 @@ rule holds throughout: what is shown is what is edited.
   3 hidden". A click lists one row per render layer below it, in the
   profile's order, "floor: shown" or "floor: hidden", lit while the layer
   is shown, and a second click folds them. A click on a layer's row hides
-  or shows it. There is no key: every free letter is taken. The rows
+  or shows it. There is no key: every free letter is taken. In an
+  isometric world the View row follows the Layers rows
+  ([Facings and view rotation](#facings-and-view-rotation)). The rows
   scroll with the toggles above them. While a road is drawn they still
   work and keep the road, and a toggle keeps an open text draft and a
   portal step too: the view is drawn again as after a resize.
@@ -3096,6 +3100,92 @@ before everything else), and every other render layer after them, each in
 the profile's order. A standing object on a `sys` layer stands over its
 floor and is picked as any other. Before this, the preview refused any
 view of a profile whose ground layers were not the first render layers.
+
+## Facings and view rotation
+
+A prototype may have art for several directions. The World stores an
+object's direction in a profile object field, and a catalog prototype
+entry may name that field and map its values to art with an optional
+`facing` member, in either catalog format
+([ADR 0022](../decisions/0022-facings.md)). Nothing changes in the World
+format; the field is ordinary data that the inspector, `SetField` and MCP
+already edit.
+
+```jsonc
+{"proto": "chair", "resource": "chair_s", "anchor": "standing",
+ "facing": {"field": "facing",
+            "resources": {"n": "chair_n", "e": "chair_e", "s": "chair_s", "w": "chair_w"},
+            "order": ["n", "e", "s", "w"]}}
+```
+
+- **`field`**: a profile object field of type `string` with `values`.
+- **`resources`**: 1 to 64 of the field's values, each mapped to a
+  catalog resource. Every facing's art shares the entry's anchor, pivot,
+  scale and footprint, and is checked as the entry's own art is.
+- **`order`**, optional: 2 to 64 distinct values of the field, listed
+  clockwise: 4 or 8 values evenly spaced around a full turn, or 2 values forming an axis pair (90° apart); other counts never turn with the view. Its values need not all have art. Place writes only
+  values the member names (in `order` or mapped); other field values need
+  a field edit.
+- Anything else, a field that is not a string with values, a value that is
+  not one of the field's, or a resource the catalog does not declare,
+  refuses the catalog when it loads, with a message naming the prototype.
+
+**What an object draws.** An object of such a prototype draws the art of
+its field's value. With no value, a value that is not a string, or a value
+without art, it draws the entry's own `resource`, and the view gives one
+`preview.facing-default` warning with the count: "2 placed objects have no
+art for their facing as shown; the preview draws their prototype's
+default art." `lint` reports it for the view the desktop opens.
+
+**Placing with a facing.** With such a prototype chosen in Place mode, a
+"Facing: n  R" row sits under the placing row, and the status line says
+"Ready. Click a tile to place chair facing n (R turns it)." R, or a click
+on the row, turns the facing one step clockwise: the next value of
+`order`, or without `order` the next mapped value in byte order. The
+facing starts at the grant's default for the field when the member offers
+it, else at the first value, and choosing the same prototype again keeps
+it. A tile click writes the facing into the new object with the insert:
+one change, one Undo. R keeps meaning Reopen everywhere else, with a
+stamp chosen it turns the stamp, and in a blocked session it is Reopen.
+To turn an object already placed, edit its field in the inspector where
+the grant lists the field. Stamps and copies place their objects with the
+grant's defaults and never turn facings
+([ADR 0010](../decisions/0010-catalog-stamps.md)).
+
+**Turning the view.** In an isometric world the sidebar's View row,
+"View: turned 0°", right after the Layers rows, turns the view a quarter
+turn clockwise per click, and the fourth click turns it back; there is no
+key. The status line says the new turn: "View turned 90° clockwise.
+Nothing is written; the View row turns it on." It is view state only:
+nothing is written, and each session starts at 0°. The preview turns the
+plane before the shared renderer projects it, so draw order, height
+bending, culling, footprints and picking all follow, with no renderer
+change; ground art and each object's own art are drawn as they are.
+
+- **Facings turn with the view** when `order` lists 4 or 8 values evenly
+  spaced around a full turn: an object facing `n` in a view turned 90°
+  shows its `e` art, so you see the side that now faces you. An `order` of
+  2 values forming an axis pair (90° apart), such as `["ns", "ew"]`, swaps
+  on every quarter turn. Any
+  other count, or no `order`, draws each object with its stored value's
+  art in every view. While the view is turned the Facing row says how it
+  shows the next placement: "Facing: n (seen as e)  R". `lint` warns
+  (`catalog.facing_unmapped`) about an `order` that turns with the view
+  but has values without art.
+- **Multi-tile objects** stand at their own head tile's height in every
+  turn, and are drawn whenever their footprint meets the view. The height
+  tint's slope and fall strips stay on the side toward the neighbour they
+  judge; anchor and portal badges keep their screen corners.
+- **Every tool keeps plane tiles.** Clicks, brushes, the cell grid,
+  selection, stamps, copies, roads and the edit area pick and record plane
+  tiles, as unturned. WASD pans and Move mode's nudges move by screen
+  direction, as they do unturned. M still flips the shown stamp left to
+  right on screen, and R still turns it clockwise on screen.
+- **CLI and MCP.** `render --rotation DEGREES`
+  ([docs/CLI.md](CLI.md#render)) and the MCP `render` tool's `rotation`
+  draw a turned view; the report gives `image.rotation`.
+- **Evidence.** The scripted demonstration's world is top-down and has no
+  facing members, so its frames are unchanged.
 
 ## Project art
 

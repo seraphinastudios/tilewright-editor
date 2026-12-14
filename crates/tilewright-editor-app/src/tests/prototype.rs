@@ -2343,6 +2343,9 @@ mod transition_preview;
 #[path = "layers.rs"]
 mod layers;
 
+#[path = "rotation.rs"]
+mod rotation;
+
 fn decoded_png(path: &Path) -> (u32, u32, Vec<u8>) {
     let mut reader = png::Decoder::new(std::io::Cursor::new(fs::read(path).unwrap()))
         .read_info()

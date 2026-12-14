@@ -172,6 +172,35 @@ fn oversized_art(catalog: &tilewright_editor_preview::PreviewCatalog) -> Option<
     })
 }
 
+/// The finding for prototypes whose `facing` turns with the view while
+/// some value of its `order` has no art (ADR 0022): an object turned onto
+/// that value draws the prototype's default art in a turned view.
+/// Prototype ids are in its location; the message has counts only.
+fn unmapped_facings(catalog: &tilewright_editor_preview::PreviewCatalog) -> Option<Finding> {
+    let found: Vec<&str> = catalog
+        .prototypes()
+        .map(|(proto, _, _)| proto)
+        .filter(|proto| {
+            catalog
+                .facing(proto)
+                .is_some_and(|member| !member.unmapped_in_order().is_empty())
+        })
+        .collect();
+    (!found.is_empty()).then(|| Finding {
+        code: "catalog.facing_unmapped",
+        severity: Severity::Warning,
+        location: Map::new()
+            .text("path", "preview.jsonc")
+            .ids("prototypes", found.iter().copied().take(LISTED_OVERSIZED)),
+        message: format!(
+            "{} prototype(s) have a facing order that turns with the view but values in it without art, so a turned view draws their default art there; the first {} are listed.",
+            found.len(),
+            found.len().min(LISTED_OVERSIZED)
+        ),
+        detail: None,
+    })
+}
+
 /// The finding for a catalog whose height grant lets neighbouring heights
 /// lie further apart than its ground art can be bent over at the largest
 /// zoom ([`tilewright_editor_preview::bend_limit`]), if it does. Its text
@@ -304,10 +333,14 @@ fn undrawable_message(grant: HeightGrant, difference: u32, limit: &BendLimit) ->
 }
 
 /// A preview diagnostic's lint severity: placeholder art draws, but the
-/// catalog is probably missing entries, and ground objects with a `z` draw
-/// without it (ADR 0021); the others are notes.
+/// catalog is probably missing entries, ground objects with a `z` draw
+/// without it (ADR 0021), and objects whose facing has no art draw their
+/// prototype's default art (ADR 0022); the others are notes.
 fn preview_severity(code: &str) -> Severity {
-    if code == "preview.placeholder-art" || code == "preview.ground-z-ignored" {
+    if code == "preview.placeholder-art"
+        || code == "preview.ground-z-ignored"
+        || code == "preview.facing-default"
+    {
         Severity::Warning
     } else {
         Severity::Info
@@ -390,6 +423,7 @@ pub fn findings(observed: &Observed) -> Vec<Finding> {
             found.extend(undrawable_heights(observed));
             found.extend(unplaceable_stamps(catalog));
             found.extend(oversized_art(catalog));
+            found.extend(unmapped_facings(catalog));
             found.extend(view_findings(observed, catalog, resources));
         }
     }

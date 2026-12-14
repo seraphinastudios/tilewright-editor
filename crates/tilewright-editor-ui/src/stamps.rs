@@ -52,6 +52,11 @@ pub enum StampView {
     /// Diamond tiles: M flips across the screen's vertical through the
     /// anchor, `[dy, dx]`.
     Isometric,
+    /// Diamond tiles in a view turned an odd number of quarter turns (ADR
+    /// 0022): the screen's vertical through the anchor is the plane's other
+    /// diagonal, so M is `[dx, dy] → [-dy, -dx]`, the column mirror then
+    /// one quarter turn. A half turn keeps [`Self::Isometric`]'s rule.
+    IsometricTurned,
 }
 
 impl StampView {
@@ -60,6 +65,17 @@ impl StampView {
         match projection {
             tilewright_source::Projection::TopDown { .. } => Self::TopDown,
             tilewright_source::Projection::Isometric { .. } => Self::Isometric,
+        }
+    }
+    /// This view turned `rotation` quarter turns clockwise (ADR 0022). Only
+    /// the parity matters: a half turn maps the screen flip to itself.
+    #[must_use]
+    pub const fn turned(self, rotation: u8) -> Self {
+        match self {
+            Self::Isometric | Self::IsometricTurned if rotation.is_multiple_of(2) => self,
+            Self::Isometric => Self::IsometricTurned,
+            Self::IsometricTurned => Self::Isometric,
+            Self::TopDown => Self::TopDown,
         }
     }
 }
@@ -121,6 +137,12 @@ impl StampTurn {
                 quarter_turns: (7 - self.quarter_turns) % 4,
                 mirrored: !self.mirrored,
             },
+            // The flip is the column mirror then one turn, so applied to
+            // the shown layout it sets `1 - t` turns.
+            StampView::IsometricTurned => Self {
+                quarter_turns: (5 - self.quarter_turns) % 4,
+                mirrored: !self.mirrored,
+            },
         }
     }
     /// The state as `view` shows it on the Turn and Mirror buttons: the
@@ -132,6 +154,9 @@ impl StampTurn {
     pub const fn shown(self, view: StampView) -> (u16, bool) {
         let turns = match view {
             StampView::Isometric if self.mirrored => (self.quarter_turns + 1) % 4,
+            // The column mirror is the turned view's screen mirror less
+            // one quarter turn.
+            StampView::IsometricTurned if self.mirrored => (self.quarter_turns + 3) % 4,
             _ => self.quarter_turns,
         };
         (turns as u16 * 90, self.mirrored)
@@ -375,6 +400,52 @@ mod tests {
         let readings: std::collections::BTreeSet<_> =
             all.iter().map(|turn| turn.shown(iso)).collect();
         assert_eq!(readings.len(), 8);
+    }
+
+    #[test]
+    fn in_a_turned_isometric_view_m_flips_left_to_right_on_screen_what_is_shown() {
+        let iso = StampView::Isometric;
+        assert_eq!(iso.turned(0), iso);
+        assert_eq!(iso.turned(2), iso);
+        assert_eq!(iso.turned(1), StampView::IsometricTurned);
+        assert_eq!(iso.turned(3), StampView::IsometricTurned);
+        assert_eq!(StampView::TopDown.turned(1), StampView::TopDown);
+        let offsets = [[2, 1], [1, 0], [0, 1], [3, -1], [-4095, 7], [1, 4095]];
+        for rotation in [1u8, 3] {
+            let view = iso.turned(rotation);
+            // Where the view draws plane offset `[dx, dy]`: turned with the
+            // view (ADR 0022), then projected.
+            let drawn = |offset: [i64; 2]| {
+                let mut turned = offset;
+                for _ in 0..rotation {
+                    turned = [-turned[1], turned[0]];
+                }
+                isometric_screen(turned)
+            };
+            assert_eq!(
+                StampTurn::NONE.flipped_on_screen(view).shown(view),
+                (0, true)
+            );
+            for start in reachable_in(view) {
+                let flipped = start.flipped_on_screen(view);
+                for offset in offsets {
+                    let [across, down] = drawn(start.apply(offset));
+                    assert_eq!(drawn(flipped.apply(offset)), [-across, down]);
+                }
+                assert_eq!(flipped.flipped_on_screen(view), start);
+                // The buttons' reading: the view's screen mirror, then
+                // that many turns.
+                let (degrees, mirrored) = start.shown(view);
+                for [dx, dy] in offsets {
+                    let mut expected = if mirrored { [-dy, -dx] } else { [dx, dy] };
+                    for _ in 0..degrees / 90 {
+                        expected = [-expected[1], expected[0]];
+                    }
+                    assert_eq!(start.apply([dx, dy]), expected);
+                }
+            }
+            assert_eq!(reachable_in(view).len(), 8);
+        }
     }
 
     #[test]

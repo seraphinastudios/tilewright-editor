@@ -319,12 +319,16 @@ pub enum Action {
     /// Place one new object of a granted prototype on plane tile `x, y` of
     /// the active view, as one `object.insert` on top of the tile's
     /// stack, with a new uid and the grant's render layer and defaults.
+    /// With `facing`, the prototype's catalog `facing` member (ADR 0022)
+    /// must offer that value, and the new object's facing field is written
+    /// with it, in the same insert, in place of any default.
     Place {
         plane: String,
         layer: i32,
         x: i64,
         y: i64,
         proto: String,
+        facing: Option<String>,
         expected: [u8; 32],
     },
     /// Place a stamp: one new object per member of `objects`, each of a
@@ -2396,8 +2400,9 @@ impl Session {
                 x,
                 y,
                 proto,
+                facing,
                 expected,
-            } => self.place(&plane, layer, [x, y], &proto, expected),
+            } => self.place(&plane, layer, [x, y], (&proto, facing.as_deref()), expected),
             Action::PlaceObjects {
                 plane,
                 layer,
@@ -2543,13 +2548,14 @@ impl Session {
     }
     /// One `object.insert` of a granted prototype on a tile of the active
     /// view, appended on top of the tile's stack, with a new unused uid,
-    /// the grant's render layer and its defaults.
+    /// the grant's render layer and its defaults, and the facing when
+    /// given.
     fn place(
         &mut self,
         plane: &str,
         layer: i32,
         [x, y]: [i64; 2],
-        proto: &str,
+        (proto, facing): (&str, Option<&str>),
         expected: [u8; 32],
     ) -> Result<(), SessionError> {
         let grant = self.catalog.editing().objects.get(proto).ok_or_else(|| {
@@ -2558,6 +2564,22 @@ impl Session {
                 "placement capability refused: the catalog does not grant this prototype",
             )
         })?;
+        let facing = match facing {
+            None => None,
+            Some(value) => {
+                let member = self
+                    .catalog
+                    .facing(proto)
+                    .filter(|member| member.offers(value))
+                    .ok_or_else(|| {
+                        refuse(
+                            RefusalCode::InputInvalid,
+                            "placement refused: the prototype's catalog facing does not offer this value",
+                        )
+                    })?;
+                Some((member.field.clone(), value.to_owned()))
+            }
+        };
         if !self.catalog.tile_in_active_view(plane, layer, x, y) {
             return Err(refuse(
                 RefusalCode::ScopeOutsideView,
@@ -2570,7 +2592,17 @@ impl Session {
             world.object_location(uid).is_some()
         })
         .map_err(|error| SessionError::new(RefusalCode::UidUnavailable, error.to_string()))?;
-        let operation = insert_operation(plane, layer, [x, y], proto, grant, &uid);
+        let operation = insert_operation_with(
+            plane,
+            layer,
+            [x, y],
+            proto,
+            grant,
+            &uid,
+            facing
+                .as_ref()
+                .map(|(field, value)| (field.as_str(), value.as_str())),
+        );
         self.prepare_inserts(expected, &[operation])?;
         self.placing = Some(uid);
         self.invalidate_frame()
@@ -2809,10 +2841,24 @@ fn is_edit(action: &Action) -> bool {
 fn insert_operation(
     plane: &str,
     layer: i32,
+    at: [i64; 2],
+    proto: &str,
+    grant: &tilewright_editor_preview::ObjectGrant,
+    uid: &str,
+) -> String {
+    insert_operation_with(plane, layer, at, proto, grant, uid, None)
+}
+/// [`insert_operation`] with `facing`, `(field, value)`: the field is
+/// written with the value, where the grant's defaults give it or else
+/// after them (ADR 0022).
+fn insert_operation_with(
+    plane: &str,
+    layer: i32,
     [x, y]: [i64; 2],
     proto: &str,
     grant: &tilewright_editor_preview::ObjectGrant,
     uid: &str,
+    facing: Option<(&str, &str)>,
 ) -> String {
     let encode = |text: &str| Value::String(text.into()).to_string();
     let mut object = format!(
@@ -2821,9 +2867,20 @@ fn insert_operation(
         encode(proto),
         encode(&grant.layer)
     );
-    if !grant.defaults.is_empty() {
+    let mut fields: Vec<(&str, String)> = grant
+        .defaults
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.clone()))
+        .collect();
+    if let Some((field, value)) = facing {
+        match fields.iter_mut().find(|(name, _)| *name == field) {
+            Some(entry) => entry.1 = encode(value),
+            None => fields.push((field, encode(value))),
+        }
+    }
+    if !fields.is_empty() {
         object.push_str(",\"fields\":{");
-        for (index, (name, value)) in grant.defaults.iter().enumerate() {
+        for (index, (name, value)) in fields.iter().enumerate() {
             if index > 0 {
                 object.push(',');
             }

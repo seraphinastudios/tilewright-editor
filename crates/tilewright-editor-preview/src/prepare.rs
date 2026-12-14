@@ -7,6 +7,7 @@ use crate::{
     loader::{MemoryResources, PreparedResources},
     placeholder::Placeholders,
     reach::{self, Art},
+    turn::Turn,
     validate_bounds,
 };
 use std::{collections::BTreeMap, sync::Arc};
@@ -97,21 +98,56 @@ fn mapped(
     proto: &str,
     ground: bool,
 ) -> Result<Option<(TextureRef, Anchor, Placement)>, PreviewError> {
+    Ok(mapped_as(catalog, cache, proto, ground, None)?
+        .map(|(texture, anchor, placement, _)| (texture, anchor, placement)))
+}
+/// [`mapped`] for placed `object` (with the view's turn) when given: a
+/// prototype with a `facing` member draws with the art of the object's
+/// facing as the view shows it (ADR 0022). The flag says whether such a
+/// prototype fell back to its entry's own `resource`: the object has no
+/// string value in the facing field, or the value shown has no art.
+fn mapped_as(
+    catalog: &PreviewCatalog,
+    cache: &ReadyResources,
+    proto: &str,
+    ground: bool,
+    object: Option<(&tilewright_source::Object, Turn)>,
+) -> Result<Option<(TextureRef, Anchor, Placement, bool)>, PreviewError> {
     let Some(entry) = catalog.prototypes.get(proto) else {
         return Ok(None);
     };
-    let (name, anchor) = (&entry.resource, &entry.anchor);
+    let anchor = &entry.anchor;
     if ground && *anchor != Anchor::Ground {
         return Err(failure(format!(
             "terrain prototype {proto} requires ground anchor"
         )));
     }
+    let (name, defaulted) = match (object, &entry.facing) {
+        (Some((object, turn)), Some(facing)) => {
+            let value = object
+                .fields
+                .iter()
+                .find(|(name, _)| *name == facing.field)
+                .and_then(|(_, value)| match value {
+                    tilewright_source::FieldValue::String(value) => Some(value.as_str()),
+                    _ => None,
+                });
+            match value
+                .map(|value| facing.shown(value, turn.quarter_turns()))
+                .and_then(|shown| facing.resources.get(shown))
+            {
+                Some(resource) => (resource, false),
+                None => (&entry.resource, true),
+            }
+        }
+        _ => (&entry.resource, false),
+    };
     let texture = cache
         .textures
         .get(name)
         .copied()
         .ok_or_else(|| failure("missing ready resource"))?;
-    Ok(Some((texture, *anchor, entry.placement)))
+    Ok(Some((texture, *anchor, entry.placement, defaulted)))
 }
 /// Where each cell of the cell scene falls in the World scene's draw order,
 /// as the shared renderer orders it. The World's terrain objects, then the
@@ -135,6 +171,7 @@ pub(crate) fn cell_slots(
         terrain,
         cell_view,
         limits,
+        turn: _,
     } = inputs;
     let offset = world_objects
         .iter()
@@ -218,6 +255,8 @@ pub(crate) struct SlotInputs {
     pub(crate) terrain: usize,
     pub(crate) cell_view: WorldView,
     pub(crate) limits: tilewright_scene::SceneLimits,
+    /// The view's turn: ghosts' tiles are turned with it.
+    pub(crate) turn: Turn,
 }
 
 fn identified(
@@ -299,6 +338,10 @@ fn checked_view(
     if view.plane != catalog.plane || view.layer != catalog.layer {
         return Err(failure("view plane/layer outside catalog scope"));
     }
+    Turn::new(view.rotation)?;
+    if view.rotation != 0 && !matches!(view.camera.projection, Projection::Isometric { .. }) {
+        return Err(failure("only an isometric view can be turned"));
+    }
     let profile = world.profile();
     if view
         .hidden_layers
@@ -331,6 +374,7 @@ pub(crate) fn prepare_with(
     let ground_ranks = checked_view(world, catalog, cache, view, limits)?;
     // The art known broken now; the art drawn is taken below, by Arc.
     let broken = cache.broken();
+    let turn = Turn::new(view.rotation)?;
     let adapter = Adapter {
         world,
         catalog,
@@ -338,8 +382,9 @@ pub(crate) fn prepare_with(
         view,
         limits,
         broken: &broken,
+        turn,
     };
-    let heights = adapter.heights()?;
+    let heights = turned_heights(adapter.heights()?, turn)?;
     let mut objects = BTreeMap::new();
     let mut placeholders = Placeholders::new(
         view.camera.projection,
@@ -351,10 +396,12 @@ pub(crate) fn prepare_with(
     let (objects, picks) = identified(objects)?;
     let terrain = terrain_prefix(&objects, &picks)?;
     let world_view_objects = objects.clone();
+    let mut camera = view.camera;
+    camera.center = turn.point(camera.center);
     let world_view = WorldView {
         revision: view.frame_revision,
         clock_millis: 0,
-        camera: view.camera,
+        camera,
         clear_color: [0.04, 0.05, 0.07, 1.0],
         heights,
         stretch: crate::bend::preview_stretch(),
@@ -391,6 +438,7 @@ pub(crate) fn prepare_with(
             terrain,
             cell_view,
             limits: limits.scene,
+            turn,
         },
         unloaded,
         used,
@@ -406,13 +454,52 @@ pub(crate) fn prepare_with(
     })
 }
 
+/// `field` turned with the view: the turned rectangle, each tile holding
+/// the height of the plane tile it was.
+fn turned_heights(field: HeightField, turn: Turn) -> Result<HeightField, PreviewError> {
+    if turn == Turn::NONE || field.width == 0 || field.height == 0 {
+        return Ok(field);
+    }
+    let rect = turn.rect([
+        field.origin[0],
+        field.origin[1],
+        i64::from(field.width),
+        i64::from(field.height),
+    ])?;
+    let back = turn.inverse();
+    let width = u32::try_from(rect[2]).map_err(|_| failure("height width overflow"))?;
+    let height = u32::try_from(rect[3]).map_err(|_| failure("height height overflow"))?;
+    let mut heights = Vec::with_capacity(field.heights.len());
+    for row in 0..rect[3] {
+        for column in 0..rect[2] {
+            let [x, y] = back.tile([rect[0] + column, rect[1] + row])?;
+            let index = usize::try_from(
+                (y - field.origin[1]) * i64::from(field.width) + (x - field.origin[0]),
+            )
+            .map_err(|_| failure("height index overflow"))?;
+            heights.push(field.heights[index]);
+        }
+    }
+    Ok(HeightField {
+        origin: [rect[0], rect[1]],
+        width,
+        height,
+        heights,
+    })
+}
+
 /// A placed object's tile height, the layer's stacking base, and whether
 /// its tile is in the view's height field.
 #[derive(Clone, Copy, Debug)]
 struct Lifted {
     height: i32,
     base: i32,
-    in_field: bool,
+    /// The height of the plane tile under the head tile the renderer is
+    /// given, when that tile is in the view's height field: the renderer
+    /// lifts standing art by that tile's height. In a turned view it is
+    /// another corner of the footprint than the object's own head tile
+    /// (ADR 0022); unturned it is the head tile itself.
+    under: Option<i32>,
 }
 
 /// What preparing the placed objects found for the notes.
@@ -422,6 +509,9 @@ struct Placed {
     inventory: usize,
     /// Placed ground objects whose nonzero `z` was not drawn.
     ground_z: usize,
+    /// Placed objects of a prototype with a `facing` member drawn with its
+    /// entry's own art: no facing value, or none with art (ADR 0022).
+    facing_default: usize,
 }
 
 /// The preview's notes, and its findings about placeholder art. The note
@@ -456,6 +546,20 @@ fn diagnostics(
             message,
         });
     }
+    if placed.facing_default > 0 {
+        let message = if placed.facing_default == 1 {
+            "1 placed object has no art for its facing as shown; the preview draws its prototype's default art.".to_owned()
+        } else {
+            format!(
+                "{} placed objects have no art for their facing as shown; the preview draws their prototype's default art.",
+                placed.facing_default
+            )
+        };
+        diagnostics.push(PreviewDiagnostic {
+            code: "preview.facing-default",
+            message,
+        });
+    }
     if placed.inventory > 0 {
         diagnostics.push(PreviewDiagnostic {
             code: "preview.inventory-retained",
@@ -476,6 +580,9 @@ struct Adapter<'a> {
     limits: PreviewLimits,
     /// Broken catalog art, by resource identity: why.
     broken: &'a BTreeMap<u64, String>,
+    /// The view's turn (ADR 0022): every tile the renderer is given, the
+    /// height field and the camera's centre are turned by it.
+    turn: Turn,
 }
 impl Adapter<'_> {
     fn heights(&self) -> Result<HeightField, PreviewError> {
@@ -575,53 +682,79 @@ impl Adapter<'_> {
         ground: bool,
         placeholders: &mut Placeholders,
     ) -> Result<(TextureRef, Anchor), PreviewError> {
-        match mapped(self.catalog, self.cache, proto, ground)? {
-            Some((texture, anchor, _)) => {
+        self.art_as(proto, ground, None, placeholders)
+            .map(|(texture, anchor, _)| (texture, anchor))
+    }
+    /// [`Self::art`] for placed `object` when given, with its facing's art
+    /// ([`mapped_as`]) and whether that fell back to the entry's own.
+    fn art_as(
+        &self,
+        proto: &str,
+        ground: bool,
+        object: Option<&tilewright_source::Object>,
+        placeholders: &mut Placeholders,
+    ) -> Result<(TextureRef, Anchor, bool), PreviewError> {
+        let object = object.map(|object| (object, self.turn));
+        match mapped_as(self.catalog, self.cache, proto, ground, object)? {
+            Some((texture, anchor, _, defaulted)) => {
                 if let Some(why) = self.broken.get(&texture.id.0) {
                     let path = &self.cache.entries[&texture.id.0].path;
-                    placeholders.stand_in_broken(path, why, anchor, ground)
+                    placeholders
+                        .stand_in_broken(path, why, anchor, ground)
+                        .map(|(texture, anchor)| (texture, anchor, defaulted))
                 } else {
                     placeholders.used.insert(texture.id.0);
-                    Ok((texture, anchor))
+                    Ok((texture, anchor, defaulted))
                 }
             }
-            None => placeholders.stand_in(proto, ground),
+            None => placeholders
+                .stand_in(proto, ground)
+                .map(|(texture, anchor)| (texture, anchor, false)),
         }
     }
     /// How a placed object of `proto` is drawn, without drawing it: its
     /// anchor, its footprint and its art's rectangle, and the renderer's
     /// offset and scale. Placeholder art (unmapped or broken) keeps the
     /// neutral offset and scale; broken art keeps its entry's footprint.
-    fn placed_art(&self, proto: &str) -> Result<(Art, [f32; 2], [f32; 2]), PreviewError> {
+    fn placed_art(
+        &self,
+        object: &tilewright_source::Object,
+    ) -> Result<(Art, [f32; 2], [f32; 2]), PreviewError> {
+        let proto = object.proto.as_str();
         let projection = self.view.camera.projection;
         let neutral = ([0.0, 0.0], [1.0, 1.0]);
-        let (anchor, size, placement, (offset, scale)) =
-            match mapped(self.catalog, self.cache, proto, false)? {
-                Some((texture, anchor, placement)) => {
-                    if self.broken.contains_key(&texture.id.0) {
-                        let only = Placement {
-                            footprint: placement.footprint,
-                            ..Placement::default()
-                        };
-                        (
-                            anchor,
-                            crate::placeholder::size(projection, anchor),
-                            only,
-                            neutral,
-                        )
-                    } else {
-                        let size = (texture.width, texture.height);
-                        let drawn = placement.offset_and_scale(texture.width, texture.height);
-                        (anchor, size, placement, drawn)
-                    }
+        let (anchor, size, placement, (offset, scale)) = match mapped_as(
+            self.catalog,
+            self.cache,
+            proto,
+            false,
+            Some((object, self.turn)),
+        )? {
+            Some((texture, anchor, placement, _)) => {
+                if self.broken.contains_key(&texture.id.0) {
+                    let only = Placement {
+                        footprint: placement.footprint,
+                        ..Placement::default()
+                    };
+                    (
+                        anchor,
+                        crate::placeholder::size(projection, anchor),
+                        only,
+                        neutral,
+                    )
+                } else {
+                    let size = (texture.width, texture.height);
+                    let drawn = placement.offset_and_scale(texture.width, texture.height);
+                    (anchor, size, placement, drawn)
                 }
-                None => (
-                    Anchor::Standing,
-                    crate::placeholder::size(projection, Anchor::Standing),
-                    Placement::default(),
-                    neutral,
-                ),
-            };
+            }
+            None => (
+                Anchor::Standing,
+                crate::placeholder::size(projection, Anchor::Standing),
+                Placement::default(),
+                neutral,
+            ),
+        };
         let footprint = placement.tiles();
         let art = match anchor {
             Anchor::Ground => Art::ground(projection, footprint, size),
@@ -644,22 +777,33 @@ impl Adapter<'_> {
             [1.0, 1.0],
         )];
         for entry in self.catalog.prototypes.values() {
-            let Some(spec) = self.catalog.resources.get(&entry.resource) else {
-                continue;
-            };
             // Ground objects are drawn only on the height field's tiles.
             if entry.anchor == Anchor::Ground {
                 continue;
             }
-            let footprint = entry.placement.tiles();
-            let (offset, scale) = entry.placement.offset_and_scale(spec.width, spec.height);
-            arts.push(Art::new(
-                Anchor::Standing,
-                footprint,
-                (spec.width, spec.height),
-                offset,
-                scale,
-            ));
+            // In a turned view the footprint's sides swap on odd turns.
+            let footprint = self
+                .turn
+                .footprint([0, 0], entry.placement.tiles())
+                .map_or(entry.placement.tiles(), |(_, sides)| sides);
+            // The entry's own art and each facing's (ADR 0022).
+            let facings = entry
+                .facing
+                .iter()
+                .flat_map(|facing| facing.resources.values());
+            for resource in std::iter::once(&entry.resource).chain(facings) {
+                let Some(spec) = self.catalog.resources.get(resource) else {
+                    continue;
+                };
+                let (offset, scale) = entry.placement.offset_and_scale(spec.width, spec.height);
+                arts.push(Art::new(
+                    Anchor::Standing,
+                    footprint,
+                    (spec.width, spec.height),
+                    offset,
+                    scale,
+                ));
+            }
             // Broken art draws as placeholder art with the entry's footprint.
             arts.push(Art::new(
                 Anchor::Standing,
@@ -681,14 +825,23 @@ impl Adapter<'_> {
     }
     /// The largest `|height|` and the largest `|z|` of placed objects of
     /// the view's plane and spatial layer within [`reach::MAXIMUM_REACH_TILES`]
-    /// of the view (the chunks the widest scan could visit), in height
+    /// of the view, and in a turned view that plus the largest footprint
+    /// side less one tile (the chunks the widest scan could visit, the
+    /// turned view's widened chunk lookup included), in height
     /// units, for the scan margin: twice the height (an object at one sign
     /// against view tiles at the other) plus the z. Kept with the loaded art
     /// for the World revision, plane, layer and chunk window it was read
     /// for, so it is read again only when one of them changes.
     fn layer_lift(&self) -> i64 {
         let view = self.view;
-        let window = reach::grown(view.bounds, [reach::MAXIMUM_REACH_TILES; 4]);
+        // A turned view looks up chunks further by the largest footprint
+        // side less one tile ([`Self::scans`]).
+        let corner = if self.turn == Turn::NONE {
+            0
+        } else {
+            self.largest_footprint_side() - 1
+        };
+        let window = reach::grown(view.bounds, [reach::MAXIMUM_REACH_TILES + corner; 4]);
         let (first, last) = chunk_span(window);
         let key = (
             self.world.source_digest(),
@@ -721,6 +874,53 @@ impl Adapter<'_> {
         let lift = height.saturating_mul(2).saturating_add(z);
         self.cache.lock().lift = Some((key, lift));
         lift
+    }
+    /// The turned scan around the turned view bounds `turned_bounds`, and
+    /// the plane rectangle whose chunks are looked up for it. An object is
+    /// kept when its turned head lies in the turned scan. Its plane head is
+    /// another corner of its footprint in a turned view, at most the
+    /// largest footprint side less one tile away, so the chunks looked up
+    /// reach that much further (ADR 0022).
+    fn scans(
+        &self,
+        turned_bounds: [i64; 4],
+        lift: f64,
+    ) -> Result<([i64; 4], [i64; 4]), PreviewError> {
+        let turned_scan = reach::grown(turned_bounds, self.scan_margin(lift));
+        let corner = if self.turn == Turn::NONE {
+            0
+        } else {
+            self.largest_footprint_side() - 1
+        };
+        let scan = reach::grown(self.turn.inverse().rect(turned_scan)?, [corner; 4]);
+        Ok((turned_scan, scan))
+    }
+    /// The largest footprint side of the catalog's entries, at least 1.
+    fn largest_footprint_side(&self) -> i64 {
+        self.catalog
+            .prototypes
+            .values()
+            .map(|entry| {
+                let [w, h] = entry.placement.tiles();
+                i64::from(w.max(h))
+            })
+            .max()
+            .unwrap_or(1)
+            .max(1)
+    }
+    /// The height of plane tile `tile` relative to the layer (0 where no
+    /// chunk holds it).
+    fn plane_height(&self, [x, y]: [i64; 2]) -> Result<i32, PreviewError> {
+        let view = self.view;
+        let plane = &self.world.planes()[&view.plane];
+        let index = usize::try_from(y.rem_euclid(32) * 32 + x.rem_euclid(32))
+            .map_err(|_| failure("height index overflow"))?;
+        Ok(plane
+            .chunks
+            .get(&(view.layer, x.div_euclid(32), y.div_euclid(32)))
+            .and_then(|chunk| chunk.heights.get(index))
+            .copied()
+            .unwrap_or(0))
     }
     /// The lowest and highest height of the view's tiles, in height units
     /// relative to the layer (the stacking base is common to everything).
@@ -766,16 +966,22 @@ impl Adapter<'_> {
             .layer
             .as_deref()
             .ok_or_else(|| failure(format!("object {uid} missing render-layer assignment")))?;
-        let (texture, anchor) = self.art(&object.proto, false, placeholders)?;
+        let (texture, anchor, defaulted) =
+            self.art_as(&object.proto, false, Some(object), placeholders)?;
+        if defaulted {
+            placed.facing_default += 1;
+        }
+        // The renderer is given the turned head tile and footprint.
+        let (head, footprint) = self.turn.footprint([x, y], art.footprint)?;
         let mut rendered = WorldObject::new(
             SemanticId(1),
-            [x, y],
+            head,
             rank(self.world, layer)?,
             anchor,
             texture,
         );
         rendered.sub_layer = object.sub_layer;
-        rendered.footprint = art.footprint;
+        rendered.footprint = footprint;
         if anchor == Anchor::Ground {
             // The renderer draws ground on its tile: it refuses a
             // ground object with an offset, a scale or a `z`.
@@ -785,16 +991,22 @@ impl Adapter<'_> {
         } else {
             rendered.offset_px = offset;
             rendered.scale = scale;
-            rendered.z = object.z;
-            // Outside the height field the renderer counts the
-            // tile as height 0, so its height goes into `z`.
-            if !lifted.in_field {
-                rendered.z = lifted
+            // The renderer lifts the art by the height of the tile under
+            // the head it is given; the object stands at its own head
+            // tile's height, so the difference goes into `z`. Outside the
+            // height field the renderer counts the tile as height 0, so
+            // the whole height goes into `z`.
+            rendered.z = match lifted.under {
+                Some(under) => object
+                    .z
+                    .checked_add(lifted.height)
+                    .and_then(|z| z.checked_sub(under)),
+                None => lifted
                     .base
                     .checked_add(lifted.height)
-                    .and_then(|h| h.checked_add(object.z))
-                    .ok_or_else(|| failure("stacked object height overflow"))?;
+                    .and_then(|h| h.checked_add(object.z)),
             }
+            .ok_or_else(|| failure("stacked object height overflow"))?;
         }
         if !object.inventory.is_empty() {
             placed.inventory += 1;
@@ -829,10 +1041,15 @@ impl Adapter<'_> {
         // objects are inserted in the order a scan gave.
         #[allow(clippy::cast_precision_loss)]
         let lift = self.layer_lift() as f64 * ppu;
-        let scan = reach::grown(view.bounds, self.scan_margin(lift));
+        // Culling works in the turned plane the renderer is given, where
+        // the art's screen rectangle and the scan's sides are; the scan is
+        // then turned back to find the chunks (ADR 0022).
+        let turn = self.turn;
+        let turned_bounds = turn.rect(view.bounds)?;
+        let (turned_scan, scan) = self.scans(turned_bounds, lift)?;
         let [low, high] = self.view_heights();
         let culled = reach::View {
-            bounds: view.bounds,
+            bounds: turned_bounds,
             rise: [f64::from(low) * ppu, f64::from(high) * ppu],
         };
         let (first, last) = chunk_span(scan);
@@ -868,7 +1085,7 @@ impl Adapter<'_> {
                 {
                     continue;
                 }
-                let (art, offset, scale) = self.placed_art(&object.proto)?;
+                let (art, offset, scale) = self.placed_art(object)?;
                 // The renderer bends ground against the height field and
                 // counts tiles outside it as height 0, so ground objects
                 // are drawn only on its tiles (ADR 0021).
@@ -884,9 +1101,20 @@ impl Adapter<'_> {
                     object.z
                 };
                 let raise = (f64::from(height) + f64::from(z)) * ppu;
-                if !reach::reaches(projection, [x, y], &art, raise, culled) {
+                let (head, footprint) = turn.footprint([x, y], art.footprint)?;
+                if !inside(turned_scan, head[0], head[1]) {
                     continue;
                 }
+                let turned_art = Art { footprint, ..art };
+                if !reach::reaches(projection, head, &turned_art, raise, culled) {
+                    continue;
+                }
+                // The plane tile under the turned head, whose height the
+                // renderer lifts the art by.
+                let below = turn.inverse().tile(head)?;
+                let under = inside(field, below[0], below[1])
+                    .then(|| self.plane_height(below))
+                    .transpose()?;
                 drawn = drawn
                     .checked_add(1)
                     .filter(|n| *n <= limits.maximum_objects)
@@ -897,7 +1125,7 @@ impl Adapter<'_> {
                     Lifted {
                         height,
                         base,
-                        in_field: inside(field, x, y),
+                        under,
                     },
                     (art, offset, scale),
                     placeholders,
@@ -963,7 +1191,7 @@ impl Adapter<'_> {
                                 let (texture, anchor) = self.art(proto, true, placeholders)?;
                                 let rendered = WorldObject::new(
                                     SemanticId(1),
-                                    [x, y],
+                                    self.turn.tile([x, y])?,
                                     layer_rank,
                                     anchor,
                                     texture,
@@ -1060,7 +1288,7 @@ impl Adapter<'_> {
                         },
                         WorldObject::new(
                             SemanticId(1),
-                            [x, y],
+                            self.turn.tile([x, y])?,
                             rank(world, grid)?,
                             Anchor::Ground,
                             reference,

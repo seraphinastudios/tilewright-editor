@@ -35,7 +35,7 @@ use tilewright_render_wgpu::WgpuRenderer;
 use tilewright_scene::SemanticId;
 use tilewright_source::SourceRoot;
 
-const HELP: &str = "Select / Move / Terrain / Place (P) / Zone (N) / Anchor (K) / Sculpt (U) | / filters the palette | click a tile places | Stamp in Place: R turns, M mirrors | C copies an area in Place, Esc drops the copy | Erase objects in Place: drag erases | Delete removes selection | drag paints | [ ] brush size | B brush shape | F brush, fill, replace or road | Road: click points, Enter builds it, Backspace removes a point, Esc drops it | L flattens, E smooths the last road | O shows zones and badges | H shows heights | Sculpt: F raise, lower, flatten or smooth, 1 or 8 step (raise and lower) | Zone list: name, parent, new, delete | Anchors: new, move, delete | Object portal: anchor, tile, typed, clear | every edit saves at once | Z undo | Y redo | R reopen (not while stamping) | WASD pan | +/- zoom | Q quit";
+const HELP: &str = "Select / Move / Terrain / Place (P) / Zone (N) / Anchor (K) / Sculpt (U) | / filters the palette | click a tile places | Stamp in Place: R turns, M mirrors | Facing in Place: R turns it | View row turns an isometric view | C copies an area in Place, Esc drops the copy | Erase objects in Place: drag erases | Delete removes selection | drag paints | [ ] brush size | B brush shape | F brush, fill, replace or road | Road: click points, Enter builds it, Backspace removes a point, Esc drops it | L flattens, E smooths the last road | O shows zones and badges | H shows heights | Sculpt: F raise, lower, flatten or smooth, 1 or 8 step (raise and lower) | Zone list: name, parent, new, delete | Anchors: new, move, delete | Object portal: anchor, tile, typed, clear | every edit saves at once | Z undo | Y redo | R reopen (not while stamping or facing) | WASD pan | +/- zoom | Q quit";
 /// Status when an overlay is wanted but the cells' places in the World's
 /// draw order could not be computed for this view.
 const OVERLAY_UNAVAILABLE: &str = "Zone overlay and stroke preview unavailable for this view.";
@@ -93,6 +93,8 @@ mod favourites_view;
 mod layers_view;
 #[path = "road_style_view.rs"]
 mod road_style_view;
+#[path = "rotation_view.rs"]
+mod rotation_view;
 #[path = "transition_view.rs"]
 mod transition_view;
 type UiRows = Vec<(String, Option<Control>, bool, bool)>;
@@ -595,6 +597,9 @@ enum ViewNote {
     /// A Layers row showed or hid a render layer; the status line says
     /// which.
     Layer(String),
+    /// The View row turned the view (ADR 0022); the status line says how
+    /// far it is turned now.
+    Turned(String),
 }
 
 /// The status line after a rebuild ended a rendering block.
@@ -1366,6 +1371,12 @@ impl Application {
     }
 
     fn nudge(&mut self, delta: [i64; 2]) -> Result<()> {
+        // As for a pan, the step is the one the view shows: turned back to
+        // the plane in a turned view (ADR 0022).
+        let mut delta = delta;
+        for _ in 0..self.view.rotation % 4 {
+            delta = [delta[1], -delta[0]];
+        }
         self.refuse_while_paused()?;
         self.refuse_view_only()?;
         if self.edit_paused()? {
@@ -1841,6 +1852,7 @@ impl Application {
     /// flip on screen) and how the Turn and Mirror buttons read the state.
     fn stamp_view(&self) -> tilewright_editor_ui::stamps::StampView {
         tilewright_editor_ui::stamps::StampView::of(&self.session.world().profile().projection)
+            .turned(self.view.rotation)
     }
 
     /// How many objects the chosen stamp or copy puts down.
@@ -2715,6 +2727,7 @@ impl Application {
         self.height_rows(&mut rows);
         // With the other view toggles, in every mode.
         self.layer_rows(&mut rows);
+        self.turn_view_row(&mut rows);
         self.sculpt_rows(&mut rows);
         if mode == ToolMode::Terrain {
             self.brush_rows(&mut rows);
@@ -4981,6 +4994,9 @@ impl Application {
     /// World, so they stay enabled while editing is paused. Returns the
     /// next free row.
     fn stamp_turn_row(&self, ui: &mut WorkspaceUi, y: u32) -> u32 {
+        if let Some(facing) = self.tools.facing_choice(self.session.catalog()) {
+            return self.facing_row(ui, y, facing);
+        }
         if !self.tools.stamp_chosen() {
             return y;
         }
@@ -5019,6 +5035,42 @@ impl Application {
             mirrored,
         );
         y + TEXT_ROW_HEIGHT + ROW_GAP
+    }
+
+    /// With a prototype with a catalog `facing` chosen (ADR 0022), under
+    /// the placing row: the facing the next placement gets, a button that
+    /// turns it as R does. Like R it never touches the World, so it stays
+    /// enabled while editing is paused; inert in a blocked session, where
+    /// R is Reopen. Returns the next free row.
+    fn facing_row(&self, ui: &mut WorkspaceUi, y: u32, facing: &str) -> u32 {
+        let enabled = self.session.status().phase != SessionPhase::Blocked;
+        ui.widget(
+            Rect {
+                x: ui.sidebar_x(),
+                y,
+                width: ui.sidebar_width(),
+                height: TEXT_ROW_HEIGHT,
+            },
+            match self.seen_facing(facing) {
+                Some(seen) => format!("Facing: {facing} (seen as {seen})  R"),
+                None => format!("Facing: {facing}  R"),
+            },
+            Some(Control::FacingTurn),
+            enabled,
+            false,
+        );
+        y + TEXT_ROW_HEIGHT + ROW_GAP
+    }
+
+    /// How the turned view shows a placement facing `facing`, when that
+    /// differs from `facing` (ADR 0022).
+    fn seen_facing(&self, facing: &str) -> Option<String> {
+        let member = self
+            .tools
+            .placement_choice()
+            .and_then(|proto| self.session.catalog().facing(proto))?;
+        let seen = member.shown(facing, self.view.rotation);
+        (seen != facing).then(|| seen.to_owned())
     }
 
     /// The status panel under the World view: the status line, then the
@@ -5201,7 +5253,7 @@ impl Application {
                     .unwrap_or_else(|| (*status).into());
             }
             Some(ViewNote::Resumed) => return VIEW_RESUMED.into(),
-            Some(ViewNote::Layer(status)) => return status.clone(),
+            Some(ViewNote::Layer(status) | ViewNote::Turned(status)) => return status.clone(),
             None => {}
         }
         if !self.session.catalog().editable() {
@@ -5306,14 +5358,23 @@ impl Application {
                             format!(
                                 "Layer {layer} is hidden: show it in the Layers list to place {proto}."
                             )
-                        } else if self
-                            .tools
-                            .filtered_palette(self.session.catalog())
-                            .contains(&proto)
-                        {
-                            format!("Ready. Click a tile to place {proto}.")
                         } else {
-                            format!("Ready. Click a tile to place {proto} (hidden by the filter).")
+                            let facing = self
+                                .tools
+                                .facing_choice(self.session.catalog())
+                                .map_or_else(String::new, |value| {
+                                    format!(" facing {value} (R turns it)")
+                                });
+                            let filtered = if self
+                                .tools
+                                .filtered_palette(self.session.catalog())
+                                .contains(&proto)
+                            {
+                                ""
+                            } else {
+                                " (hidden by the filter)"
+                            };
+                            format!("Ready. Click a tile to place {proto}{facing}{filtered}.")
                         }
                     },
                 );
@@ -5515,6 +5576,8 @@ impl Application {
                 Ok(())
             }
             Control::LayerVisibility(name) => self.toggle_layer(&name),
+            Control::TurnView => self.turn_view(),
+            Control::FacingTurn => self.turn_facing(),
             Control::KeepWalkable => self.toggle_keep_walkable(),
             Control::CliffSide => {
                 if !self.cliff_chosen() {
@@ -7941,6 +8004,7 @@ fn native_key(app: &mut Application, key: Keycode) -> Result<()> {
         Keycode::Escape if app.copy_droppable() => app.control(Control::DropCopy),
         Keycode::Z => app.action(Action::Undo),
         Keycode::Y => app.action(Action::Redo),
+        Keycode::R if facing_key(app) => app.control(Control::FacingTurn),
         Keycode::R if !stamp_keys(app) => app.action(Action::Reopen),
         Keycode::Delete => app.control(Control::Delete),
         Keycode::Left if app.tools.mode() == ToolMode::Move => app.nudge([-1, 0]),
@@ -8045,6 +8109,15 @@ fn stamp_keys(app: &Application) -> bool {
         && app.session.status().phase != SessionPhase::Blocked
 }
 
+/// Whether R turns the next placement's facing (ADR 0022): in Place mode
+/// with a prototype with a catalog `facing` chosen, and no stamp, copy or
+/// Erase objects. As for stamps, R stays Reopen in a blocked session.
+fn facing_key(app: &Application) -> bool {
+    app.tools.mode() == ToolMode::Place
+        && app.tools.facing_choice(app.session.catalog()).is_some()
+        && app.session.status().phase != SessionPhase::Blocked
+}
+
 /// Grade road's keys in Terrain mode: L levels (flattens), E evens out
 /// (smooths) the last road built. Every other key does nothing.
 fn grade_key(app: &mut Application, key: Keycode) -> Result<()> {
@@ -8088,6 +8161,7 @@ fn road_allows(control: &Control) -> bool {
             | Control::HeightOverlay
             | Control::LayerList
             | Control::LayerVisibility(_)
+            | Control::TurnView
             | Control::BrushSize(_)
             | Control::BrushShape
             | Control::TerrainRule(_)
@@ -8158,6 +8232,9 @@ fn view_key(app: &mut Application, key: Keycode) -> Result<()> {
         Keycode::D => Some([1.0, 0.0]),
         _ => None,
     } {
+        // Screen directions: in a turned view the step is turned back to
+        // the plane (ADR 0022).
+        let change = tilewright_editor_preview::turned_pan(app.view.rotation, change);
         return app.change_view(
             |camera| {
                 camera.center[0] += change[0];
@@ -8620,6 +8697,7 @@ fn movement_marks(app: &Application) -> Vec<tilewright_scene::Quad> {
         &app.prepared,
         &movement::marks(&sides),
         cell_shape(app),
+        app.view.rotation,
     )
 }
 

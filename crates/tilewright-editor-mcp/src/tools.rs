@@ -167,7 +167,7 @@ impl Tool {
             ),
             Self::Render => object(
                 format!(
-                    r#""region":{{"type":"array","items":{{"type":"integer","minimum":-{MAXIMUM_COORDINATE},"maximum":{MAXIMUM_COORDINATE}}},"minItems":4,"maxItems":4,"description":"Tiles [x, y, width, height] inside the catalog's view; width and height must be at least 1, which the server checks; the whole view by default."}},"scale":{{"type":"integer","minimum":1,"maximum":{MAXIMUM_SCALE},"default":1,"description":"Screen pixels per art pixel."}},"hidden_layers":{{"type":"array","items":{{"type":"string","minLength":1,"maxLength":{MAXIMUM_LAYER_NAME_BYTES}}},"minItems":1,"maxItems":{MAXIMUM_HIDDEN_LAYERS},"uniqueItems":true,"description":"Render layers of the world's profile not to draw: their terrain and objects are left out of the image, which is framed to the region and what is still drawn; each must be a render layer, which the server checks. Every layer is drawn by default."}},{REVISION}"#
+                    r#""region":{{"type":"array","items":{{"type":"integer","minimum":-{MAXIMUM_COORDINATE},"maximum":{MAXIMUM_COORDINATE}}},"minItems":4,"maxItems":4,"description":"Tiles [x, y, width, height] inside the catalog's view; width and height must be at least 1, which the server checks; the whole view by default."}},"scale":{{"type":"integer","minimum":1,"maximum":{MAXIMUM_SCALE},"default":1,"description":"Screen pixels per art pixel."}},"hidden_layers":{{"type":"array","items":{{"type":"string","minLength":1,"maxLength":{MAXIMUM_LAYER_NAME_BYTES}}},"minItems":1,"maxItems":{MAXIMUM_HIDDEN_LAYERS},"uniqueItems":true,"description":"Render layers of the world's profile not to draw: their terrain and objects are left out of the image, which is framed to the region and what is still drawn; each must be a render layer, which the server checks. Every layer is drawn by default."}},"rotation":{{"type":"integer","enum":[0,90,180,270],"default":0,"description":"Turn the view clockwise by this many degrees, isometric views only (the server refuses a turned top-down view with target.unknown): the plane turns about the vertical, so walls and tall objects are seen from another side, and objects with a catalog facing draw the art of their facing as seen from there. The region stays in plane tiles."}},{REVISION}"#
                 ),
                 "",
             ),
@@ -782,6 +782,8 @@ fn render_schema() -> Schema {
                 .integer("height")
                 // Only while render layers are hidden.
                 .maybe("hidden_layers", Schema::World.list())
+                // Only on a turned view: degrees clockwise.
+                .maybe("rotation", Schema::Integer)
                 // Only on an image with the project-art mark.
                 .maybe("mark_rows", Schema::Integer)
                 // Only on an image widened for the mark.
@@ -957,6 +959,8 @@ struct Arguments<'a> {
     region: Option<[i64; 4]>,
     scale: Option<u32>,
     hidden: Option<Vec<String>>,
+    /// `render`'s `rotation`, in quarter turns.
+    rotation: Option<u8>,
 }
 
 /// The arguments each tool takes.
@@ -967,7 +971,7 @@ const fn allowed(tool: Tool) -> &'static [&'static str] {
             "plane", "layer", "x", "y", "section", "limit", "cursor", "revision",
         ],
         Tool::Catalog => &["match", "section", "limit", "cursor", "revision"],
-        Tool::Render => &["region", "scale", "hidden_layers", "revision"],
+        Tool::Render => &["region", "scale", "hidden_layers", "rotation", "revision"],
         Tool::Refresh => &[],
     }
 }
@@ -1109,6 +1113,18 @@ fn read_arguments<'a>(
                 arguments.hidden = Some(hidden_layers(value).ok_or(arguments_error(
                     "hidden_layers must be 1 to 64 distinct strings of 1 to 128 characters",
                 ))?);
+            }
+            "rotation" => {
+                arguments.rotation = Some(
+                    match integer(value) {
+                        Some(0) => Some(0),
+                        Some(90) => Some(1),
+                        Some(180) => Some(2),
+                        Some(270) => Some(3),
+                        _ => None,
+                    }
+                    .ok_or(arguments_error("rotation must be 0, 90, 180 or 270"))?,
+                );
             }
             _ => unreachable!("every allowed argument is read"),
         }
@@ -1305,11 +1321,14 @@ fn render_call(
     let valid = valid(snapshot)?;
     let observed = &valid.observed;
     let scale = arguments.scale.unwrap_or(1);
-    let framed = render::frame_view_hiding(
+    let framed = render::frame_view_shown(
         observed,
         arguments.region,
         scale,
-        arguments.hidden.as_deref().unwrap_or_default(),
+        (
+            arguments.hidden.as_deref().unwrap_or_default(),
+            arguments.rotation.unwrap_or(0),
+        ),
     )?;
     let [width, height] = framed.size();
     if width > MAXIMUM_IMAGE_SIDE

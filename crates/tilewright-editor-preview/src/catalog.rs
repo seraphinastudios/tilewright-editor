@@ -330,6 +330,93 @@ pub(crate) struct PrototypeEntry {
     pub resource: String,
     pub anchor: Anchor,
     pub placement: Placement,
+    /// The optional `facing` member (ADR 0022).
+    pub facing: Option<Facing>,
+}
+
+/// Most values a `facing` member maps or orders.
+pub const MAXIMUM_FACINGS: usize = 64;
+
+/// A prototype's optional `facing` member (ADR 0022): which profile object
+/// field holds an object's facing, the art each value draws with, and
+/// optionally the values in clockwise order. The art shares the entry's
+/// anchor, pivot, scale and footprint; a value without art, or an object
+/// without the field, draws with the entry's own `resource`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Facing {
+    /// A profile object field of type `string` with `values`.
+    pub field: String,
+    /// Each mapped value with the resource id it draws with, in byte order.
+    pub resources: BTreeMap<String, String>,
+    /// The values in clockwise order: 4 or 8 values evenly spaced around a
+    /// full turn, or 2 values forming an axis pair (90° apart); other counts
+    /// never turn with the view. Empty when the entry leaves `order` out.
+    pub order: Vec<String>,
+}
+
+impl Facing {
+    /// Whether facings turn with the view: `order` lists 2, 4 or 8 values.
+    /// With 4 or 8 a quarter turn of the view is a whole number of steps;
+    /// 2 values are an axis pair (such as `ns` and `ew`, 90° apart) that
+    /// swaps on every quarter turn (owner decision, 2026-12-14).
+    pub fn turns_with_view(&self) -> bool {
+        matches!(self.order.len(), 2 | 4 | 8)
+    }
+    /// The value whose art an object facing `value` draws with in a view
+    /// turned `rotation` quarter turns clockwise: `value` itself unless
+    /// facings turn with the view and `value` is in `order`, else the value
+    /// `rotation × order.len() / 4` steps clockwise of it (4 or 8 values),
+    /// or `rotation` steps (2 values: an axis pair swaps on every quarter
+    /// turn). The view turns
+    /// the World clockwise on screen, so an object seen from the new side
+    /// shows the art of the facing that much further clockwise.
+    pub fn shown<'a>(&'a self, value: &'a str, rotation: u8) -> &'a str {
+        if !self.turns_with_view() {
+            return value;
+        }
+        let Some(index) = self.order.iter().position(|v| v == value) else {
+            return value;
+        };
+        let count = self.order.len();
+        let turns = usize::from(rotation % 4);
+        let steps = if count == 2 { turns } else { turns * count / 4 };
+        &self.order[(index + steps) % count]
+    }
+    /// The values Place mode steps through, clockwise: `order` when the
+    /// entry gives one, else the mapped values in byte order.
+    pub fn cycle(&self) -> Vec<&str> {
+        if self.order.is_empty() {
+            self.resources.keys().map(String::as_str).collect()
+        } else {
+            self.order.iter().map(String::as_str).collect()
+        }
+    }
+    /// The value after `value` in [`Self::cycle`], wrapping; the first
+    /// value when `value` is not in it.
+    pub fn next(&self, value: Option<&str>) -> String {
+        let cycle = self.cycle();
+        let at = value.and_then(|value| cycle.iter().position(|v| *v == value));
+        let index = at.map_or(0, |at| (at + 1) % cycle.len());
+        cycle[index].to_owned()
+    }
+    /// Whether a placement may write `value`. Place writes only values the
+    /// member names (in `order` or mapped); other field values need a field
+    /// edit.
+    pub fn offers(&self, value: &str) -> bool {
+        self.resources.contains_key(value) || self.order.iter().any(|v| v == value)
+    }
+    /// The values of a view-turning `order` without art: an object turned
+    /// onto one draws the default art (lint's `catalog.facing_unmapped`).
+    pub fn unmapped_in_order(&self) -> Vec<&str> {
+        if !self.turns_with_view() {
+            return Vec::new();
+        }
+        self.order
+            .iter()
+            .filter(|value| !self.resources.contains_key(*value))
+            .map(String::as_str)
+            .collect()
+    }
 }
 
 /// A prototype's optional placement members (ADR 0021). Each is `None`
@@ -441,6 +528,15 @@ impl PreviewCatalog {
     /// catalog does not map it.
     pub fn placement(&self, proto: &str) -> Option<Placement> {
         self.prototypes.get(proto).map(|entry| entry.placement)
+    }
+    /// The `facing` member `proto`'s entry gives (ADR 0022), `None` when
+    /// it has none or the catalog does not map `proto`.
+    pub fn facing(&self, proto: &str) -> Option<&Facing> {
+        self.prototypes.get(proto)?.facing.as_ref()
+    }
+    /// Whether any prototype entry sets a `facing`.
+    pub fn sets_facings(&self) -> bool {
+        self.prototypes.values().any(|entry| entry.facing.is_some())
     }
     /// Each standing prototype with the largest side its art is drawn at,
     /// in screen pixels at zoom 1: the resource's larger side times the
@@ -587,6 +683,7 @@ impl PreviewCatalog {
                 .cloned()
                 .or_else(|| world.profile().ground_layers.first().cloned()),
             hidden_layers: std::collections::BTreeSet::new(),
+            rotation: 0,
         }
     }
 }
@@ -934,7 +1031,7 @@ fn prototype_specs(
         closed_optional(
             p,
             &["proto", "resource", "anchor"],
-            &["pivot", "scale", "footprint"],
+            &["pivot", "scale", "footprint", "facing"],
         )?;
         let proto = identifier(member(p, "proto")?)?;
         let resource = identifier(member(p, "resource")?)?;
@@ -954,16 +1051,128 @@ fn prototype_specs(
             .get(&resource)
             .map_or((1, 1), |spec| (spec.width, spec.height));
         let placement = placement(p, &proto, anchor, projection, size, limits)?;
+        let facing = match p.get("facing") {
+            None => None,
+            Some(value) => {
+                let facing = facing(value, &proto, world, resources)?;
+                for resource in facing.resources.values() {
+                    let size = resources
+                        .get(resource)
+                        .map_or((1, 1), |spec| (spec.width, spec.height));
+                    check_span(&proto, anchor, projection, size, placement, limits)?;
+                }
+                Some(facing)
+            }
+        };
         let entry = PrototypeEntry {
             resource,
             anchor,
             placement,
+            facing,
         };
         if prototypes.insert(proto, entry).is_some() {
             return Err(failure("duplicate prototype"));
         }
     }
     Ok(prototypes)
+}
+
+/// A prototype entry's optional `facing` member, read strictly (ADR 0022):
+/// `field`, a profile object field of type `string` with `values`;
+/// `resources`, 1 to [`MAXIMUM_FACINGS`] values of that field, each mapped
+/// to a catalog resource; and optionally `order`, 2 to
+/// [`MAXIMUM_FACINGS`] distinct values of the field, clockwise.
+fn facing(
+    value: &Value,
+    proto: &str,
+    world: &World,
+    resources: &BTreeMap<String, ResourceSpec>,
+) -> Result<Facing, PreviewError> {
+    let refuse = |what: &str| failure(format!("prototype {proto}: facing {what}"));
+    if value.as_object().is_none() {
+        return Err(refuse(
+            "must be an object with field, resources and optionally order",
+        ));
+    }
+    closed_optional(value, &["field", "resources"], &["order"])
+        .map_err(|_| refuse("must be an object with field, resources and optionally order"))?;
+    let field = member(value, "field")?
+        .as_str()
+        .ok_or_else(|| refuse("field must be a string"))?
+        .to_owned();
+    let values = match world
+        .profile()
+        .object_fields
+        .field(&field)
+        .map(|spec| &spec.field_type)
+    {
+        Some(tilewright_source::FieldType::String { values, .. }) if !values.is_empty() => values,
+        _ => {
+            return Err(refuse(
+                "field must name a profile object field of type string with values",
+            ));
+        }
+    };
+    let value_of = |item: &Value, what: &str| -> Result<String, PreviewError> {
+        item.as_str()
+            .filter(|v| values.contains(*v))
+            .map(str::to_owned)
+            .ok_or_else(|| refuse(&format!("{what} must be values of field {field}")))
+    };
+    let members = member(value, "resources")?
+        .as_object()
+        .filter(|members| (1..=MAXIMUM_FACINGS).contains(&members.len()))
+        .ok_or_else(|| {
+            refuse(&format!(
+                "resources must map 1 to {MAXIMUM_FACINGS} values to resources"
+            ))
+        })?;
+    let mut mapped = BTreeMap::new();
+    for item in members {
+        if !values.contains(&item.key) {
+            return Err(refuse(&format!(
+                "resources keys must be values of field {field}"
+            )));
+        }
+        let resource = item
+            .value
+            .as_str()
+            .filter(|id| resources.contains_key(*id))
+            .ok_or_else(|| refuse("resources must name catalog resources"))?;
+        if mapped
+            .insert(item.key.clone(), resource.to_owned())
+            .is_some()
+        {
+            return Err(refuse("resources maps a value twice"));
+        }
+    }
+    let order = match value.get("order") {
+        None => Vec::new(),
+        Some(list) => {
+            let items = list
+                .as_array()
+                .filter(|items| (2..=MAXIMUM_FACINGS).contains(&items.len()))
+                .ok_or_else(|| {
+                    refuse(&format!(
+                        "order must list 2 to {MAXIMUM_FACINGS} values clockwise"
+                    ))
+                })?;
+            let mut order: Vec<String> = Vec::with_capacity(items.len());
+            for item in items {
+                let value = value_of(item, "order")?;
+                if order.contains(&value) {
+                    return Err(refuse("order lists a value twice"));
+                }
+                order.push(value);
+            }
+            order
+        }
+    };
+    Ok(Facing {
+        field,
+        resources: mapped,
+        order,
+    })
 }
 
 /// A prototype entry's optional `pivot`, `scale` and `footprint`, read

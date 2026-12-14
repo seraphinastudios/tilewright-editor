@@ -192,7 +192,8 @@ fn discover_and_tools_list_match_their_goldens() {
                     "match",
                     "region",
                     "scale",
-                    "hidden_layers"
+                    "hidden_layers",
+                    "rotation"
                 ]
                 .contains(&property.as_str()),
                 "{name}: {property}"
@@ -629,6 +630,11 @@ fn tool_arguments_are_checked() {
         ("render", json!({"hidden_layers": [""]})),
         ("render", json!({"hidden_layers": [3]})),
         ("render", json!({"hidden_layers": null})),
+        ("render", json!({"rotation": 45})),
+        ("render", json!({"rotation": 1})),
+        ("render", json!({"rotation": 360})),
+        ("render", json!({"rotation": "90"})),
+        ("render", json!({"rotation": null})),
         ("refresh", json!({"revision": "a".repeat(64)})),
     ] {
         let called = call(&mut server, tool, &arguments);
@@ -661,6 +667,15 @@ fn tool_arguments_are_checked() {
         unknown.error_text(),
         "render failed: target.unknown: A hidden layer must be a render layer of the world's profile. Name 2 of 2 is not one."
     );
+    // The sample is top-down: only an isometric view turns; a turn of 0
+    // is the render as before.
+    let turned = call(&mut server, "render", &json!({"rotation": 90}));
+    assert_eq!(
+        turned.error_text(),
+        "render failed: target.unknown: Only an isometric view can be turned, by 0, 90, 180 or 270 degrees."
+    );
+    let still = call(&mut server, "render", &json!({"rotation": 0}));
+    assert!(still.structured()["image"].get("rotation").is_none());
     for (region, code) in [
         (json!([0, 0, 65, 64]), "output.budget"),
         (json!([-1000, 0, 1, 1]), "target.unknown"),

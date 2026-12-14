@@ -43,6 +43,9 @@ pub struct Request {
     /// Render layers not drawn (`--hide-layers`), distinct; each must be a
     /// render layer of the World profile, which [`frame_region`] checks.
     pub hidden: Vec<String>,
+    /// Quarter turns clockwise the view is turned (`--rotation`), 0 to 3;
+    /// only an isometric view turns, which [`frame_region`] checks.
+    pub rotation: u8,
     pub json: bool,
 }
 
@@ -159,6 +162,7 @@ pub fn draw(
         prepared,
         view: (plane, layer, region, tiles),
         hidden,
+        rotation,
     } = framed;
     let failed = || {
         refusal(
@@ -176,7 +180,7 @@ pub fn draw(
         observed,
         scale,
         (plane, layer, region, tiles),
-        (&frame, &hidden),
+        (&frame, &hidden, rotation),
         added,
         &prepared.diagnostics,
     );
@@ -191,6 +195,8 @@ pub struct Framed<'a> {
     pub view: (&'a str, i32, [i64; 4], usize),
     /// The render layers not drawn, in the profile's render-layer order.
     pub hidden: Vec<String>,
+    /// Quarter turns clockwise the view is turned (ADR 0022).
+    pub rotation: u8,
 }
 
 impl Framed<'_> {
@@ -220,8 +226,13 @@ impl Framed<'_> {
 /// # Errors
 /// The refusal to print (exit 4).
 pub fn frame_region<'a>(observed: &'a Observed, request: &Request) -> Result<Framed<'a>, Outcome> {
-    frame_view_hiding(observed, request.region, request.scale, &request.hidden)
-        .map_err(|refusal| refused(refusal.code, &refusal.text(), request.json))
+    frame_view_shown(
+        observed,
+        request.region,
+        request.scale,
+        (&request.hidden, request.rotation),
+    )
+    .map_err(|refusal| refused(refusal.code, &refusal.text(), request.json))
 }
 
 /// [`frame_region`] for `region` (`None`: the whole view) at `scale`.
@@ -248,6 +259,21 @@ pub fn frame_view_hiding<'a>(
     region: Option<[i64; 4]>,
     scale: u32,
     hidden: &[String],
+) -> Result<Framed<'a>, Refusal> {
+    frame_view_shown(observed, region, scale, (hidden, 0))
+}
+
+/// [`frame_view_hiding`] with the view turned `rotation` quarter turns
+/// clockwise (ADR 0022). Only an isometric view turns.
+///
+/// # Errors
+/// Why the region cannot be framed: also `target.unknown` for a turn of
+/// a top-down view, or one past 3.
+pub fn frame_view_shown<'a>(
+    observed: &'a Observed,
+    region: Option<[i64; 4]>,
+    scale: u32,
+    (hidden, rotation): (&[String], u8),
 ) -> Result<Framed<'a>, Refusal> {
     let (catalog, resources) = match &observed.catalog {
         Catalog::Absent => {
@@ -276,6 +302,7 @@ pub fn frame_view_hiding<'a>(
     }
     let world = observed.world();
     let hidden = hidden_layers(world, hidden)?;
+    turnable(world, rotation)?;
     // A region that cannot be prepared is the world's fault when the
     // desktop's own default view cannot be prepared either; otherwise it is
     // this render's work (the region at this scale) that is too much.
@@ -322,7 +349,13 @@ pub fn frame_view_hiding<'a>(
         world,
         catalog,
         resources,
-        &view(catalog, world, (region, &hidden), scale, [MEASURE, MEASURE]),
+        &view(
+            catalog,
+            world,
+            (region, &hidden, rotation),
+            scale,
+            [MEASURE, MEASURE],
+        ),
         measuring,
     )
     .map_err(|_| unprepared())?;
@@ -343,7 +376,13 @@ pub fn frame_view_hiding<'a>(
         world,
         catalog,
         resources,
-        &view(catalog, world, (region, &hidden), scale, [width, height]),
+        &view(
+            catalog,
+            world,
+            (region, &hidden, rotation),
+            scale,
+            [width, height],
+        ),
         PreviewLimits::default(),
     )
     .map_err(|_| unprepared())?;
@@ -351,7 +390,27 @@ pub fn frame_view_hiding<'a>(
         prepared,
         view: (plane, layer, region, tiles),
         hidden,
+        rotation,
     })
+}
+
+/// Whether `world`'s view can be turned `rotation` quarter turns: 0
+/// always, 1 to 3 in an isometric view only (ADR 0022).
+///
+/// # Errors
+/// `target.unknown` otherwise.
+fn turnable(world: &tilewright_source::World, rotation: u8) -> Result<(), Refusal> {
+    let isometric = matches!(
+        world.profile().projection,
+        tilewright_source::Projection::Isometric { .. }
+    );
+    if rotation > 3 || (rotation != 0 && !isometric) {
+        return Err(refusal(
+            "target.unknown",
+            "Only an isometric view can be turned, by 0, 90, 180 or 270 degrees.",
+        ));
+    }
+    Ok(())
 }
 
 /// The render layers `hidden` names, in the profile's render-layer order.
@@ -473,7 +532,7 @@ fn report(
     observed: &Observed,
     scale: u32,
     (plane, layer, region, tiles): (&str, i32, [i64; 4], usize),
-    (frame, hidden): (&ReferenceFrame, &[String]),
+    (frame, hidden, rotation): (&ReferenceFrame, &[String], u8),
     mark: Option<(u32, u32)>,
     diagnostics: &[tilewright_editor_preview::PreviewDiagnostic],
 ) -> Map {
@@ -498,6 +557,13 @@ fn report(
         image
     } else {
         image.ids("hidden_layers", hidden.iter().map(String::as_str))
+    };
+    // Only on a turned view, so other reports are unchanged: the clockwise
+    // turn in degrees.
+    let image = if rotation == 0 {
+        image
+    } else {
+        image.with("rotation", u32::from(rotation) * 90)
     };
     observed
         .header(FORMAT)
@@ -535,19 +601,20 @@ fn inside(region: [i64; 4], bounds: [i64; 4]) -> bool {
     })
 }
 
-/// The desktop's default view of the catalog, narrowed to `region` and
-/// without the `hidden` render layers: the camera centred on it at zoom
-/// `scale`, with a `size` viewport.
+/// The desktop's default view of the catalog, narrowed to `region`,
+/// without the `hidden` render layers and turned `rotation` quarter
+/// turns: the camera centred on it at zoom `scale`, with a `size` viewport.
 fn view(
     catalog: &tilewright_editor_preview::PreviewCatalog,
     world: &tilewright_source::World,
-    (region, hidden): ([i64; 4], &[String]),
+    (region, hidden, rotation): ([i64; 4], &[String], u8),
     scale: u32,
     size: [u32; 2],
 ) -> ViewSpec {
     let mut view = catalog.default_view(world, size[0], size[1], 1);
     view.bounds = region;
     view.hidden_layers = hidden.iter().cloned().collect();
+    view.rotation = rotation;
     #[allow(clippy::cast_precision_loss)]
     let center = [
         region[0] as f64 + region[2] as f64 / 2.0,

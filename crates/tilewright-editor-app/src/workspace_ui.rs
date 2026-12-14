@@ -36,6 +36,9 @@ pub enum Control {
     /// of the World profile in the view, for this session only (ADR 0021,
     /// E3). View state: nothing is written to the World.
     LayerVisibility(String),
+    /// The sidebar's View row: turn the isometric view a quarter turn
+    /// clockwise (ADR 0022). View state: nothing is written to the World.
+    TurnView,
     /// Sculpt mode: raise and lower heights with the brush; offered only
     /// when the catalog grants `editing.heights`.
     Sculpt,
@@ -137,6 +140,9 @@ pub enum Control {
     StampTurn,
     /// Flip the chosen stamp left to right on screen (M).
     StampMirror,
+    /// Turn the next placement's facing one step clockwise (R), while a
+    /// prototype with a catalog `facing` is chosen (ADR 0022).
+    FacingTurn,
     /// Copy area (C): arm it, so a drag over the map copies the objects in
     /// a rectangle, or disarm it.
     CopyArea,

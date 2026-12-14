@@ -1000,6 +1000,85 @@ fn the_catalog_lists_placement_members_and_lint_warns_of_ground_z() {
     );
 }
 
+#[test]
+fn the_catalog_lists_a_facing_member_and_lint_warns_of_facings_without_art() {
+    let (_directory, root) = neutral_copy();
+    edit(&root, "profile/schema/object.jsonc", |schema| {
+        schema["fields"]["facing"] = json!({"type": "string", "values": ["n", "e", "s", "w"]});
+    });
+    edit(&root, "preview.jsonc", |catalog| {
+        for entry in catalog["prototypes"].as_array_mut().unwrap() {
+            if entry["proto"] == "marker" {
+                entry["facing"] = json!({"field": "facing",
+                    "resources": {"s": "bush", "n": "marker"}, "order": ["n", "e", "s", "w"]});
+            }
+            if entry["proto"] == "stone" {
+                entry["facing"] = json!({"field": "facing", "resources": {"e": "crate"}});
+            }
+            // An axis pair with only `n` mapped.
+            if entry["proto"] == "lamp" {
+                entry["facing"] = json!({"field": "facing", "resources": {"n": "lamp"},
+                    "order": ["n", "w"]});
+            }
+        }
+    });
+    let (catalog, _) = json_of("catalog", &root, &[], 0);
+    let entry = |proto: &str| {
+        catalog["prototypes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["proto"] == proto)
+            .unwrap()
+            .clone()
+    };
+    // Values in byte order, then the order as written.
+    assert_eq!(
+        entry("marker")["facing"],
+        json!({"field": "facing", "resources": [{"value": "n", "resource": "marker"},
+            {"value": "s", "resource": "bush"}], "order": ["n", "e", "s", "w"]})
+    );
+    assert_eq!(
+        entry("stone")["facing"],
+        json!({"field": "facing", "resources": [{"value": "e", "resource": "crate"}]})
+    );
+    assert!(entry("bush").get("facing").is_none());
+    // The sample's markers and stone have no facing yet: each draws its
+    // prototype's default art, and lint warns once with the count.
+    let (lint, _) = json_of("lint", &root, &[], 0);
+    let findings: Vec<&Value> = lint["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|finding| finding["code"] == "preview.facing-default")
+        .collect();
+    assert_eq!(findings.len(), 1, "{lint}");
+    assert_eq!(findings[0]["severity"], "warning");
+    assert!(
+        findings[0]["message"]
+            .as_str()
+            .unwrap()
+            .ends_with("placed objects have no art for their facing as shown; the preview draws their prototype's default art."),
+        "{}",
+        findings[0]["message"]
+    );
+    // The marker's order turns with the view and `e` and `w` have no art.
+    let unmapped = lint["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|finding| finding["code"] == "catalog.facing_unmapped")
+        .expect("an unmapped facing finding");
+    assert_eq!(unmapped["severity"], "warning");
+    assert_eq!(
+        unmapped["location"]["prototypes"],
+        json!(["lamp", "marker"])
+    );
+    // A catalog without facing members has no such finding.
+    let (plain, _) = json_of("lint", &fixture_world("prototype-neutral"), &[], 0);
+    assert!(!plain.to_string().contains("preview.facing-default"));
+}
+
 /// Adds `pole`, 32 x 511 standing art at scale 16 (8,176 pixels tall), to
 /// the neutral copy at `root`, with one object on (0, 250).
 fn with_pole(root: &Path) {

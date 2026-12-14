@@ -17,14 +17,14 @@ tilewright-editor tile [--json] ROOT PLANE LAYER X Y
 tilewright-editor catalog [--json] [--match TEXT] ROOT
 tilewright-editor lint [--json] ROOT
 tilewright-editor render [--json] --out FILE [--region X Y W H] [--scale N]
-                         [--hide-layers NAME[,NAME...]] ROOT
+                         [--hide-layers NAME[,NAME...]] [--rotation DEGREES] ROOT
 ```
 
 `ROOT` is a world source root, the directory holding `world.jsonc`, given as
 a path the way `open ROOT` takes it (it need not be UTF-8). This and every
 later command spell it the same way: a positional `ROOT` right after the
 command. Options (`--json`, `--match TEXT`, `--out FILE`, `--region X Y W H`,
-`--scale N`, `--hide-layers NAME[,NAME...]`) may come anywhere after the command, each at most once; an
+`--scale N`, `--hide-layers NAME[,NAME...]`, `--rotation DEGREES`) may come anywhere after the command, each at most once; an
 argument starting with `--` is always an option, so a root cannot start with
 `--`, and `--match`, `--out` and `--hide-layers` refuse a value that starts with `--` (a usage
 error, so `catalog --match --json ROOT` is not a search for `--json`). `LAYER` is
@@ -162,7 +162,10 @@ other worlds are unchanged. Every report with a `catalog` member has it:
   the tile, by location or through an anchor on it.
 - `tilewright.editor-catalog/1`: `match`, `prototypes` (resource, anchor,
   `pivot`, `scale` and `footprint` each only when the entry sets it
-  ([Sprite placement](OFFLINE-PROTOTYPE.md#sprite-placement)), whether
+  ([Sprite placement](OFFLINE-PROTOTYPE.md#sprite-placement)), `facing`
+  only when it sets one (`field`, `resources` as `{value, resource}` in
+  byte order, and `order` when given;
+  [Facings](OFFLINE-PROTOTYPE.md#facings-and-view-rotation)), whether
   placeable, and for placeable ones their layer, fields, default
   field names and portal flag, plus the terrain grids that offer them),
   `terrain_palette` (grid and value, and, for a value in one of the
@@ -202,7 +205,8 @@ other worlds are unchanged. Every report with a `catalog` member has it:
   mark, and `height` counts them; on an image widened for the mark also
   `mark_columns`, its last columns, which `width` counts; and
   `hidden_layers`, the render layers `--hide-layers` left out, in the
-  profile's render-layer order, only when it is given), `diagnostics` (the notes the preview adds
+  profile's render-layer order, only when it is given; and `rotation`, the
+  view's clockwise turn in degrees, only when it is not 0), `diagnostics` (the notes the preview adds
   when it prepares the region, each a `code` and a `message`) and `png`
   (`bytes`, and `sha256` of the file written). The report never names the
   output path.
@@ -252,6 +256,8 @@ wrong.
 | `preview.placeholder-art` | warning | Objects or terrain tiles of the view use prototypes the catalog does not map, so they are drawn with placeholder art ([OFFLINE-PROTOTYPE.md](OFFLINE-PROTOTYPE.md#placeholder-art)). The message gives the counts and the first 8 prototypes in byte order. |
 | `catalog.broken_art` | warning | Art files of the catalog are missing, unreadable or do not match their entries, so the editor draws placeholder art wherever they appear ([OFFLINE-PROTOTYPE.md](OFFLINE-PROTOTYPE.md#placeholder-art)). Lint reads and checks every resource the catalog lists, whatever any view draws, and keeps none loaded. The message gives the counts; `location.files` lists the first 8 paths in byte order, each with its `reason`, in fixed words. It replaces `render`'s per-view `preview.broken-art` note in lint. |
 | `catalog.oversized_art` | warning | Standing prototypes whose art's larger side times its `scale` passes the renderer's 8,191-pixel quad span at the largest zoom, 8, so views that draw them cannot be shown at that zoom ([OFFLINE-PROTOTYPE.md](OFFLINE-PROTOTYPE.md#sprite-placement)). `location.prototypes` lists the first 8. |
+| `catalog.facing_unmapped` | warning | Prototypes whose catalog `facing` has an `order` that turns with the view (2, 4 or 8 values) while some value in it has no art, so a turned view draws their default art there ([OFFLINE-PROTOTYPE.md](OFFLINE-PROTOTYPE.md#facings-and-view-rotation)). `location.prototypes` lists the first 8. |
+| `preview.facing-default` | warning | Placed objects of the view whose prototype has a catalog `facing` have no value in its field, or a value without art, so they are drawn with the prototype's default art ([OFFLINE-PROTOTYPE.md](OFFLINE-PROTOTYPE.md#facings-and-view-rotation)). The message gives the count. |
 | `preview.ground-z-ignored` | warning | Placed objects of the view whose art is anchored `ground` have a nonzero `z`. The renderer draws ground on its tile, so the preview ignores their `z` ([OFFLINE-PROTOTYPE.md](OFFLINE-PROTOTYPE.md#sprite-placement)). The message gives the count. |
 | `preview.*` (others) | info | A note the preview adds when it prepares the view, such as `preview.effects-neutral`. |
 | `portal.target_own_tile` | warning | A portal leads to the tile its object stands on. |
@@ -340,6 +346,16 @@ from, and writes it as an RGBA PNG.
   region's tiles in the clear colour. The report lists the hidden layers
   in `image.hidden_layers`. Nothing is written to the world, and `lint` is
   unaffected.
+- **Rotation.** `--rotation DEGREES`, 0, 90, 180 or 270 (a usage error,
+  exit 2, otherwise), turns the view clockwise as the desktop's View row
+  does ([OFFLINE-PROTOTYPE.md](OFFLINE-PROTOTYPE.md#facings-and-view-rotation),
+  [ADR 0022](../decisions/0022-facings.md)): the plane turns about the
+  vertical, so the region is seen from another side, and objects whose
+  catalog `facing` turns with the view draw the art of their facing as
+  seen from there. Only an isometric view turns: a turn of a top-down view
+  is refused (`target.unknown`, exit 4). The region stays in plane tiles,
+  and the image is framed as below to what the turned region draws. The
+  report gives `image.rotation`; 0, the default, is the render as before.
 - **How it is framed.** The camera is the desktop's default view camera
   narrowed to the region: centred on it, each art pixel `--scale` screen
   pixels (an integer from 1 to 8, default 1). The image is that camera's
@@ -520,7 +536,7 @@ list cut here ([docs/MCP.md](MCP.md#paging)).
 | 1 | `lint` only: at least one finding is an error. |
 | 2 | Usage error: nothing is printed on stdout and the usage goes to stderr. |
 | 3 | The world does not load: the load failure is the output. |
-| 4 | Refused, with a stable code: `target.unknown` (the tile's plane does not exist, the region is not inside the view, or `--hide-layers` names a layer that is not a render layer of the profile), `output.budget` (a report, region, image or scene past its bound), and for `render` `catalog.absent`, `catalog.invalid`, `preview.unprepared` (no view to draw; lint says why), `render.failed` (the reference renderer failed), `output.directory`, `output.name`, `output.inside-world` or `output.exists`. |
+| 4 | Refused, with a stable code: `target.unknown` (the tile's plane does not exist, the region is not inside the view, `--hide-layers` names a layer that is not a render layer of the profile, or `--rotation` turns a top-down view), `output.budget` (a report, region, image or scene past its bound), and for `render` `catalog.absent`, `catalog.invalid`, `preview.unprepared` (no view to draw; lint says why), `render.failed` (the reference renderer failed), `output.directory`, `output.name`, `output.inside-world` or `output.exists`. |
 | 5 | `render` only: the image could not be written (`output.write`); nothing that was at the name is touched, and this command leaves no file of its own unless the message says its partly written file may be left (on Windows, or on Unix where World could not confirm the entry is its file and remove it; see [What it writes](#what-it-writes)). A name taken between the check and the write is `output.exists` (exit 4) instead. |
 
 `lint` follows the world CLI's `diff` convention (0 clean, 1 findings, 2
