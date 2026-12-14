@@ -83,6 +83,8 @@ const ROAD_OFF_VIEW: &str =
 
 type Result<T> = std::result::Result<T, String>;
 
+#[path = "animation_view.rs"]
+mod animation_view;
 #[path = "area_erase_view.rs"]
 mod area_erase_view;
 #[path = "capture_view.rs"]
@@ -600,6 +602,9 @@ enum ViewNote {
     /// The View row turned the view (ADR 0022); the status line says how
     /// far it is turned now.
     Turned(String),
+    /// A playback row paused, played, stepped or scrubbed the view's
+    /// animations (ADR 0023); the status line says the clock.
+    Playback(String),
 }
 
 /// The status line after a rebuild ended a rendering block.
@@ -756,6 +761,9 @@ struct Application {
     /// The Layers row's own state (the hidden layers themselves are
     /// `view.hidden_layers`).
     layers: layers_view::LayersState,
+    /// The view clock that chooses each animation's frame (ADR 0023); the
+    /// clock drawn is `view.clock_millis`.
+    playback: animation_view::Playback,
 }
 
 /// This command is intentionally a deployment seam, not arbitrary recovery-path
@@ -850,6 +858,13 @@ pub fn run(arguments: &[String]) -> Result<()> {
         undone: false,
         transitions: transition_view::TransitionCache::default(),
         layers: layers_view::LayersState::default(),
+        // The scripted demonstration's evidence is reproducible: it starts
+        // paused at clock 0. The desktop plays by default (ADR 0023).
+        playback: if demo {
+            animation_view::Playback::paused()
+        } else {
+            animation_view::Playback::default()
+        },
     };
     if let Some(root) = palettes_root {
         let personal = favourites_view::Personal::open(SourceRoot::new(&root))?;
@@ -2728,6 +2743,7 @@ impl Application {
         // With the other view toggles, in every mode.
         self.layer_rows(&mut rows);
         self.turn_view_row(&mut rows);
+        self.playback_rows(&mut rows);
         self.sculpt_rows(&mut rows);
         if mode == ToolMode::Terrain {
             self.brush_rows(&mut rows);
@@ -5253,7 +5269,9 @@ impl Application {
                     .unwrap_or_else(|| (*status).into());
             }
             Some(ViewNote::Resumed) => return VIEW_RESUMED.into(),
-            Some(ViewNote::Layer(status) | ViewNote::Turned(status)) => return status.clone(),
+            Some(
+                ViewNote::Layer(status) | ViewNote::Turned(status) | ViewNote::Playback(status),
+            ) => return status.clone(),
             None => {}
         }
         if !self.session.catalog().editable() {
@@ -5556,6 +5574,7 @@ impl Application {
         result
     }
 
+    #[allow(clippy::too_many_lines)] // One arm per control.
     fn apply_control(&mut self, control: Control) -> Result<()> {
         match control {
             Control::Select
@@ -5576,7 +5595,10 @@ impl Application {
                 Ok(())
             }
             Control::LayerVisibility(name) => self.toggle_layer(&name),
-            Control::TurnView => self.turn_view(),
+            Control::TurnView
+            | Control::AnimationPlay
+            | Control::AnimationStep
+            | Control::AnimationScrub => self.playback_control(&control, Instant::now()),
             Control::FacingTurn => self.turn_facing(),
             Control::KeepWalkable => self.toggle_keep_walkable(),
             Control::CliffSide => {
@@ -7174,6 +7196,11 @@ fn native(mut app: Application, demo: bool) -> Result<()> {
             next_demo = Instant::now() + Duration::from_millis(2500);
             dirty = true;
         }
+        // A playing view is drawn again when its next frame is due, at most
+        // about 60 times a second; a paused or still one never (ADR 0023).
+        if !minimized && app.tick_playback(Instant::now()) {
+            dirty = true;
+        }
         if dirty && !minimized {
             if native_present(&mut app, &mut renderer, &mut window)?
                 && let Some(name) = phase.take()
@@ -7833,6 +7860,11 @@ fn native_pointer_selection(
                 .set_selection(selection, geometry.revision)
                 .map_err(|error| error.to_string())
         }
+        // A click along the scrub row sets the clock there (ADR 0023).
+        Hit::Control(Control::AnimationScrub) => {
+            app.control(Control::AnimationScrub)?;
+            app.scrub_playback(px)
+        }
         Hit::Control(control) => app.control(control),
         Hit::World(x, y) if app.capturing() => app.begin_capture(x, y),
         Hit::World(x, y) if app.tools.portal_picking() => app.pick_portal_target(x, y),
@@ -8162,6 +8194,9 @@ fn road_allows(control: &Control) -> bool {
             | Control::LayerList
             | Control::LayerVisibility(_)
             | Control::TurnView
+            | Control::AnimationPlay
+            | Control::AnimationStep
+            | Control::AnimationScrub
             | Control::BrushSize(_)
             | Control::BrushShape
             | Control::TerrainRule(_)

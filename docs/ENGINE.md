@@ -102,7 +102,9 @@ and `SetPortal` by uid; `Paint`, `PaintStroke`, `FillTerrain`,
 placement selects the new object. A turned desktop view
 ([ADR 0022](../decisions/0022-facings.md)) changes none of this: the
 preview turns the plane only to draw it, and every action keeps plane
-tiles.
+tiles. Nor does animation playback
+([ADR 0023](../decisions/0023-animation.md)): the view clock is view state
+only, and no action reads or writes it.
 
 `Place { plane, layer, x, y, proto, facing, expected }` places one object.
 With `facing`, the prototype's catalog `facing` member must offer the value

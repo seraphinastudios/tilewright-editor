@@ -199,6 +199,6 @@ without art) counts the same way in that view.
 ## Not decided here
 
 Mirrored art, stamps turning facings, a facing arrow over selected
-objects, a drag-to-face gizmo, footprints that follow facings, animation
-per facing, rule-based auto-facing, top-down view rotation, and a key for
-turning the view.
+objects, a drag-to-face gizmo, footprints that follow facings,
+rule-based auto-facing, top-down view rotation, and a key for turning the
+view. Animation per facing is [ADR 0023](0023-animation.md).

@@ -107,6 +107,7 @@ fn application_with_source(prepare: impl FnOnce(&Path)) -> (tempfile::TempDir, A
         undone: false,
         transitions: super::transition_view::TransitionCache::default(),
         layers: super::layers_view::LayersState::default(),
+        playback: super::animation_view::Playback::default(),
     };
     (temporary, app)
 }
@@ -2345,6 +2346,9 @@ mod layers;
 
 #[path = "rotation.rs"]
 mod rotation;
+
+#[path = "animation.rs"]
+mod animation;
 
 fn decoded_png(path: &Path) -> (u32, u32, Vec<u8>) {
     let mut reader = png::Decoder::new(std::io::Cursor::new(fs::read(path).unwrap()))

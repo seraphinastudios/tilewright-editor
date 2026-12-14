@@ -472,6 +472,6 @@ painted over its lower corners.
 
 ## Not decided here
 
-Animation, picking within a stack and draw order editing, lighting and
-tint, an image decoder, and a palette grid browser. Facings and view
-rotation are [ADR 0022](0022-facings.md).
+Picking within a stack and draw order editing, lighting and tint, an
+image decoder, and a palette grid browser. Facings and view rotation are
+[ADR 0022](0022-facings.md); animation is [ADR 0023](0023-animation.md).

@@ -5,7 +5,7 @@
 //! prints what [`run`] returns and exits with its code.
 use crate::limits::{
     MAXIMUM_HIDDEN_LAYERS, MAXIMUM_LAYER_NAME_BYTES, MAXIMUM_MATCH_BYTES, MAXIMUM_OUTPUT_BYTES,
-    MAXIMUM_RENDER_SCALE,
+    MAXIMUM_RENDER_CLOCK, MAXIMUM_RENDER_SCALE,
 };
 use crate::node::{Map, Node, to_json, to_text};
 use crate::world::{Observed, load_failure};
@@ -42,7 +42,8 @@ pub const USAGE: &str = "read-only commands (world text in their output is data,
   tilewright-editor catalog [--json] [--match TEXT] ROOT
   tilewright-editor lint [--json] ROOT
   tilewright-editor render [--json] --out FILE [--region X Y W H] [--scale N]
-                           [--hide-layers NAME[,NAME...]] [--rotation DEGREES] ROOT
+                           [--hide-layers NAME[,NAME...]] [--rotation DEGREES]
+                           [--clock MILLIS] ROOT
 They exit 0 on success, 2 for a usage error, 3 when the world does not load
 and 4 when refused (an unknown plane or region, a report or image past its
 budget, or an --out render may not write); lint exits 1 when a finding is an
@@ -176,7 +177,8 @@ pub fn run(command: &str, arguments: &[OsString]) -> Outcome {
 
 /// Parses the arguments of `render`: `--json`, `--out FILE`,
 /// `--region X Y W H`, `--scale N`, `--hide-layers NAME[,NAME...]` and
-/// `--rotation DEGREES` (0, 90, 180 or 270, clockwise) anywhere, each at most once, and the one positional `ROOT`. `FILE` and `ROOT` need not be UTF-8; `FILE` may
+/// `--rotation DEGREES` (0, 90, 180 or 270, clockwise) and `--clock MILLIS`
+/// (0 to [`MAXIMUM_RENDER_CLOCK`]) anywhere, each at most once, and the one positional `ROOT`. `FILE` and `ROOT` need not be UTF-8; `FILE` may
 /// not start with `--`.
 ///
 /// # Errors
@@ -188,6 +190,7 @@ pub fn render_request(arguments: &[OsString]) -> Result<crate::render::Request, 
     let mut scale: Option<u32> = None;
     let mut hidden: Option<Vec<String>> = None;
     let mut rotation: Option<u8> = None;
+    let mut clock: Option<u64> = None;
     let mut positional = Vec::new();
     let mut rest = arguments.iter();
     while let Some(argument) = rest.next() {
@@ -240,18 +243,9 @@ pub fn render_request(arguments: &[OsString]) -> Result<crate::render::Request, 
                 hidden = Some(hidden_layers(list)?);
             }
             Some("--rotation") if rotation.is_none() => {
-                rotation = Some(match rest.next().and_then(|text| text.to_str()) {
-                    Some("0") => 0,
-                    Some("90") => 1,
-                    Some("180") => 2,
-                    Some("270") => 3,
-                    _ => {
-                        return Err(usage(
-                            "--rotation takes 0, 90, 180 or 270 (degrees clockwise)",
-                        ));
-                    }
-                });
+                rotation = Some(rotation_value(rest.next())?);
             }
+            Some("--clock") if clock.is_none() => clock = Some(clock_value(rest.next())?),
             Some(flag) if flag.starts_with("--") => {
                 return Err(usage(&format!("unknown or repeated option {flag}")));
             }
@@ -269,8 +263,36 @@ pub fn render_request(arguments: &[OsString]) -> Result<crate::render::Request, 
         scale: scale.unwrap_or(1),
         hidden: hidden.unwrap_or_default(),
         rotation: rotation.unwrap_or(0),
+        clock: clock.unwrap_or(0),
         json,
     })
+}
+
+/// `--rotation`'s value: 0, 90, 180 or 270 degrees, in quarter turns.
+fn rotation_value(text: Option<&OsString>) -> Result<u8, Outcome> {
+    match text.and_then(|text| text.to_str()) {
+        Some("0") => Ok(0),
+        Some("90") => Ok(1),
+        Some("180") => Ok(2),
+        Some("270") => Ok(3),
+        _ => Err(usage(
+            "--rotation takes 0, 90, 180 or 270 (degrees clockwise)",
+        )),
+    }
+}
+
+/// `--clock`'s value: decimal digits, 0 to [`MAXIMUM_RENDER_CLOCK`]
+/// milliseconds.
+fn clock_value(text: Option<&OsString>) -> Result<u64, Outcome> {
+    text.and_then(|text| text.to_str())
+        .filter(|text| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|text| text.parse::<u64>().ok())
+        .filter(|value| *value <= MAXIMUM_RENDER_CLOCK)
+        .ok_or_else(|| {
+            usage(&format!(
+                "--clock takes milliseconds, an integer from 0 to {MAXIMUM_RENDER_CLOCK}"
+            ))
+        })
 }
 
 /// `--hide-layers`'s comma-separated list, read strictly: 1 to

@@ -39,6 +39,15 @@ pub enum Control {
     /// The sidebar's View row: turn the isometric view a quarter turn
     /// clockwise (ADR 0022). View state: nothing is written to the World.
     TurnView,
+    /// The sidebar's Animation row: pause or play the view's animations
+    /// (ADR 0023). View state: nothing is written to the World.
+    AnimationPlay,
+    /// The sidebar's Step row: pause, and move the view clock to the next
+    /// frame change of the animations the view draws.
+    AnimationStep,
+    /// The sidebar's Scrub row: a click along it pauses and sets the view
+    /// clock to that fraction of the catalog's longest animation period.
+    AnimationScrub,
     /// Sculpt mode: raise and lower heights with the brush; offered only
     /// when the catalog grants `editing.heights`.
     Sculpt,

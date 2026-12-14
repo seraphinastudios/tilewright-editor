@@ -43,6 +43,7 @@ pub fn render_scene<R: Renderer>(
     renderer.render(RenderRequest { scene, resources })
 }
 
+mod animation;
 mod bend;
 mod catalog;
 pub mod loader;
@@ -52,6 +53,10 @@ mod prepare;
 mod reach;
 mod transition;
 mod turn;
+pub use animation::{
+    CatalogAnimation, CatalogFrame, MAXIMUM_ANIMATION_FRAMES, MAXIMUM_FRAME_MILLIS,
+    MINIMUM_REDRAW_MILLIS, next_change, next_redraw,
+};
 pub use bend::{BendLimit, LARGEST_ZOOM, bend_limit};
 pub use catalog::{
     AnchorGrant, EditArea, EditingCapabilities, FORMAT_1, FORMAT_2, Facing, HeightGrant,
@@ -113,6 +118,11 @@ pub struct ViewSpec {
     /// tile coordinates; the preview turns the plane before the renderer
     /// projects it. 0, the default, is the view as before.
     pub rotation: u8,
+    /// The view clock in milliseconds (ADR 0023): view state only, never
+    /// written to the World. It chooses each animation's frame, as the
+    /// shared renderer's `WorldView::clock_millis`. 0, the default, is the
+    /// view as before: every still, and each animation at its phase.
+    pub clock_millis: u64,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -211,6 +221,54 @@ impl PreparedPreview {
         self.cell_slots
             .get_or_init(|| prepare::cell_slots(&self.scene, &self.slot_inputs))
             .as_ref()
+    }
+    /// The view clock this scene was compiled at (ADR 0023).
+    pub fn clock_millis(&self) -> u64 {
+        self.scene.clock_millis()
+    }
+    /// This view at view clock `clock_millis` (ADR 0023): the World scene
+    /// compiled again from the same objects, so each animation shows its
+    /// frame at that clock, exactly as preparing the view with that clock
+    /// would. Nothing else is prepared again: the objects, picks, art,
+    /// cell scene and cell slots do not depend on the clock (frame choice
+    /// moves no object in the draw order and adds or removes no quad). A
+    /// pick or a mask made after this sees the frame now drawn.
+    ///
+    /// # Errors
+    /// When the renderer refuses the scene; the preview is then unchanged.
+    pub fn retime(&mut self, clock_millis: u64) -> Result<(), PreviewError> {
+        if clock_millis == self.scene.clock_millis() {
+            return Ok(());
+        }
+        let inputs = &self.slot_inputs;
+        let cells = &inputs.cell_view;
+        let view = tilewright_render_world::WorldView {
+            revision: cells.revision,
+            clock_millis,
+            camera: cells.camera,
+            clear_color: cells.clear_color,
+            heights: cells.heights.clone(),
+            stretch: cells.stretch,
+            ground_layer_ranks: cells.ground_layer_ranks,
+            objects: inputs.world_objects.clone(),
+        };
+        self.scene = tilewright_render_world::compile(&view, inputs.limits)
+            .map_err(|e| failure(e.to_string()))?;
+        Ok(())
+    }
+    /// The first clock after `clock_millis` at which this view looks
+    /// different ([`next_change`]): `None` when it never will.
+    pub fn next_change(&self, clock_millis: u64) -> Option<u64> {
+        next_change(&self.slot_inputs.world_objects, clock_millis)
+    }
+    /// The longest period among the animations this view draws, in
+    /// milliseconds, `None` when none changes frame.
+    pub fn longest_period(&self) -> Option<u64> {
+        self.slot_inputs
+            .world_objects
+            .iter()
+            .filter_map(|object| object.animation.period_millis())
+            .max()
     }
     /// Make this prepared scene's cell slots unavailable, exactly as a
     /// failed ordering compile does, unless they were already computed.

@@ -2849,6 +2849,42 @@
                           "type": "string",
                           "x-world-text": true
                         }
+                      },
+                      "animation": {
+                        "type": "object",
+                        "properties": {
+                          "mode": {
+                            "type": "string",
+                            "enum": [
+                              "loop",
+                              "ping_pong",
+                              "once"
+                            ]
+                          },
+                          "sync": {
+                            "type": "boolean"
+                          },
+                          "frames": {
+                            "type": "integer"
+                          },
+                          "period_millis": {
+                            "anyOf": [
+                              {
+                                "type": "integer"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          }
+                        },
+                        "required": [
+                          "mode",
+                          "sync",
+                          "frames",
+                          "period_millis"
+                        ],
+                        "additionalProperties": false
                       }
                     },
                     "required": [
@@ -3467,6 +3503,42 @@
                           "type": "string",
                           "x-world-text": true
                         }
+                      },
+                      "animation": {
+                        "type": "object",
+                        "properties": {
+                          "mode": {
+                            "type": "string",
+                            "enum": [
+                              "loop",
+                              "ping_pong",
+                              "once"
+                            ]
+                          },
+                          "sync": {
+                            "type": "boolean"
+                          },
+                          "frames": {
+                            "type": "integer"
+                          },
+                          "period_millis": {
+                            "anyOf": [
+                              {
+                                "type": "integer"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          }
+                        },
+                        "required": [
+                          "mode",
+                          "sync",
+                          "frames",
+                          "period_millis"
+                        ],
+                        "additionalProperties": false
                       }
                     },
                     "required": [
@@ -4388,6 +4460,13 @@
               "default": 0,
               "description": "Turn the view clockwise by this many degrees, isometric views only (the server refuses a turned top-down view with target.unknown): the plane turns about the vertical, so walls and tall objects are seen from another side, and objects with a catalog facing draw the art of their facing as seen from there. The region stays in plane tiles."
             },
+            "clock": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991,
+              "default": 0,
+              "description": "The view clock in milliseconds: each catalog animation is drawn at its frame at this clock, as the desktop shows it then. 0 by default, so an image is reproducible; the report's image.clock gives it when it is not 0."
+            },
             "revision": {
               "type": "string",
               "pattern": "^[0-9a-f]{64}$",
@@ -4543,6 +4622,9 @@
                   }
                 },
                 "rotation": {
+                  "type": "integer"
+                },
+                "clock": {
                   "type": "integer"
                 },
                 "mark_rows": {

@@ -2849,7 +2849,9 @@ rule holds throughout: what is shown is what is edited.
   is shown, and a second click folds them. A click on a layer's row hides
   or shows it. There is no key: every free letter is taken. In an
   isometric world the View row follows the Layers rows
-  ([Facings and view rotation](#facings-and-view-rotation)). The rows
+  ([Facings and view rotation](#facings-and-view-rotation)), and then,
+  while the catalog animates, the playback rows ([Animation](#animation)).
+  The rows
   scroll with the toggles above them. While a road is drawn they still
   work and keep the road, and a toggle keeps an open text draft and a
   portal step too: the view is drawn again as after a resize.
@@ -3186,6 +3188,113 @@ change; ground art and each object's own art are drawn as they are.
   draw a turned view; the report gives `image.rotation`.
 - **Evidence.** The scripted demonstration's world is top-down and has no
   facing members, so its frames are unchanged.
+
+## Animation
+
+A prototype's art may be an animation: frames of separate resources, or
+frames cut from a sheet or atlas, each shown for its own time. A catalog
+prototype entry may give an optional `animation` member, in either catalog
+format, and a facing value may map to one
+([ADR 0023](../decisions/0023-animation.md)). Nothing changes in the
+World format: the animation is how the preview draws the prototype.
+
+```jsonc
+// Frames of separate resources, or of a resource's rectangles.
+{"proto": "torch", "resource": "torch_1", "anchor": "standing",
+ "animation": {"frames": ["torch_1", "torch_2",
+                          {"resource": "torch_3", "millis": 200},
+                          {"resource": "fx_sheet", "rect": [32, 0, 16, 32]}],
+               "millis": 120}}
+// A sheet: frames row by row across one resource.
+{"proto": "lantern", "resource": "lantern_still", "anchor": "standing",
+ "animation": {"sheet": {"resource": "lantern_sheet", "frame_size": [16, 32],
+                         "count": 4, "origin": [0, 0], "spacing": [0, 0]},
+               "millis": 100, "mode": "ping_pong", "sync": true}}
+```
+
+- **`frames`**: 1 to 256 frames in order. A frame is a resource id (the
+  whole resource), or `{"resource": id, "rect": [x, y, w, h],
+  "millis": n}`, with `rect` (a rectangle of the resource in texels,
+  inside it, at least 1 × 1) and `millis` optional.
+- **`sheet`**, in place of `frames`: `count` frames (1 to 256) of
+  `frame_size` texels, laid row by row across `resource` from `origin`,
+  `spacing` texels apart (both `[0, 0]` by default); as many columns as
+  fit across the resource. Exactly one of `frames` and `sheet`.
+- **`millis`**, optional: how long each frame without its own lasts.
+  Every duration is 1 to 60,000 ms. Frames with no duration at all show
+  the first frame only (a one-frame animation cut from an atlas is a
+  still); some timed and some not is refused.
+- **`mode`**, optional: `loop` (the default), `ping_pong` (forward, then
+  back through the inner frames, so neither end shows twice in a row) or
+  `once` (forward once from clock 0, then the last frame for good).
+  `once` needs every frame to have a duration.
+- **`sync`**, optional, false by default: see the phase below.
+- **Placement.** Every frame shares the entry's anchor, pivot, scale and
+  footprint. The default pivot is each frame's own bottom centre; an
+  entry with a `pivot` needs frames of one size. Every frame size is
+  checked as the entry's own art is (the renderer's largest quad).
+- **What `resource` is for.** The entry's own `resource` stays its still:
+  the palette and the Placing row show it, terrain edits' result ghosts
+  draw it, and `lint` and the bend limit judge it with the frames.
+- The renderer's own animation check (`Animation::validate`) runs on
+  every animation at load, and one animation's art must fit the art
+  budget (64 MiB) on its own. Every refusal names the prototype and, where
+  there is one, the frame: "prototype torch: animation frames[2]: rect is
+  empty or does not lie inside its texture".
+
+**A facing with an animation.** A value of a `facing` member's
+`resources` may be an animation in the same form in place of a resource
+id: `"resources": {"n": "chair_n", "e": {"frames": [...], "millis": 80}}`.
+An object facing that value as the view shows it draws the animation.
+
+**Phase.** Objects of one prototype do not move in step: each is offset by
+a stable hash of its id (an object's uid; a terrain cell's plane, layer,
+grid and tile), modulo the animation's period. There is no randomness, so
+the same object always shows the same frame at the same clock. With
+`sync: true` every object of it shows the same frame. `once` ignores the
+phase and runs from clock 0, so every such object starts together.
+
+**Playback in the desktop.** While the catalog has an animation that
+changes frame, three rows follow the View row (in a top-down world, the
+Layers rows), in every mode:
+
+- "Animation: playing, 1.25 s" pauses, and "Animation: paused at 1.25 s"
+  plays from there. The view plays by default; the scripted
+  demonstration starts paused at 0, so its evidence is reproducible.
+- "Step to the next frame" pauses, and moves the clock to the next time
+  any animation the view draws changes frame.
+- "Scrub: 0.40 s of 1.20 s (click along)" pauses, and sets the clock to
+  where the row was clicked, across the longest period of the catalog's
+  animations.
+
+There is no key: every free letter is taken. The status line says the
+clock: "Paused at 0.40 s. Nothing is written; the Animation row plays."
+Playback is view state only: nothing is written to the World, and each
+session starts at 0. While playing, the view is drawn again at the
+earliest frame change of the animations it draws, at most about 60 times a
+second; while paused, or when nothing in the view changes (stills, or
+`once` animations held on their last frame), it is never drawn on a
+timer, so a still view costs nothing. A redraw compiles the prepared view
+again at the new clock, so a stroke, a text draft or a portal step goes
+on. Picking uses the frame drawn at the current clock.
+
+**Loading.** A view loads every frame of every animation it draws, so a
+redraw never waits for art, and all of it counts against the art budget
+([Large sprite libraries](#large-sprite-libraries)). A frame whose art is
+broken draws the object with broken placeholder art, unanimated. The
+renderer draws at most 262,144 frames in a view; a view past that is
+refused, and says so.
+
+- **CLI and MCP.** `render --clock MILLIS` ([docs/CLI.md](CLI.md#render))
+  and the MCP `render` tool's `clock` draw the view at that clock, 0 by
+  default, so an image is reproducible; the report gives `image.clock`
+  when it is not 0. `catalog` sums each animation up as `animation:
+  {mode, sync, frames, period_millis}`, and `lint` warns of animations
+  with a broken frame (`catalog.animation_frame_broken`) or several frames
+  and no duration (`catalog.animation_still`), naming the prototype, the
+  facing value and the frame.
+- **Evidence.** The scripted demonstration's world has no animation, so
+  its frames are unchanged.
 
 ## Project art
 

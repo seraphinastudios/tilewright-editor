@@ -20,7 +20,9 @@ use crate::budget::{
 use crate::schema::{Schema, Shape};
 use crate::snapshot::{Snapshot, State, Valid};
 use std::path::{Path, PathBuf};
-use tilewright_editor_observe::limits::{MAXIMUM_HIDDEN_LAYERS, MAXIMUM_LAYER_NAME_BYTES};
+use tilewright_editor_observe::limits::{
+    MAXIMUM_HIDDEN_LAYERS, MAXIMUM_LAYER_NAME_BYTES, MAXIMUM_RENDER_CLOCK,
+};
 use tilewright_editor_observe::node::{Map, Node, json_string, to_compact_json};
 use tilewright_editor_observe::world::load_failure_paged;
 use tilewright_editor_observe::{catalog, lint, overview, render, tile};
@@ -167,7 +169,7 @@ impl Tool {
             ),
             Self::Render => object(
                 format!(
-                    r#""region":{{"type":"array","items":{{"type":"integer","minimum":-{MAXIMUM_COORDINATE},"maximum":{MAXIMUM_COORDINATE}}},"minItems":4,"maxItems":4,"description":"Tiles [x, y, width, height] inside the catalog's view; width and height must be at least 1, which the server checks; the whole view by default."}},"scale":{{"type":"integer","minimum":1,"maximum":{MAXIMUM_SCALE},"default":1,"description":"Screen pixels per art pixel."}},"hidden_layers":{{"type":"array","items":{{"type":"string","minLength":1,"maxLength":{MAXIMUM_LAYER_NAME_BYTES}}},"minItems":1,"maxItems":{MAXIMUM_HIDDEN_LAYERS},"uniqueItems":true,"description":"Render layers of the world's profile not to draw: their terrain and objects are left out of the image, which is framed to the region and what is still drawn; each must be a render layer, which the server checks. Every layer is drawn by default."}},"rotation":{{"type":"integer","enum":[0,90,180,270],"default":0,"description":"Turn the view clockwise by this many degrees, isometric views only (the server refuses a turned top-down view with target.unknown): the plane turns about the vertical, so walls and tall objects are seen from another side, and objects with a catalog facing draw the art of their facing as seen from there. The region stays in plane tiles."}},{REVISION}"#
+                    r#""region":{{"type":"array","items":{{"type":"integer","minimum":-{MAXIMUM_COORDINATE},"maximum":{MAXIMUM_COORDINATE}}},"minItems":4,"maxItems":4,"description":"Tiles [x, y, width, height] inside the catalog's view; width and height must be at least 1, which the server checks; the whole view by default."}},"scale":{{"type":"integer","minimum":1,"maximum":{MAXIMUM_SCALE},"default":1,"description":"Screen pixels per art pixel."}},"hidden_layers":{{"type":"array","items":{{"type":"string","minLength":1,"maxLength":{MAXIMUM_LAYER_NAME_BYTES}}},"minItems":1,"maxItems":{MAXIMUM_HIDDEN_LAYERS},"uniqueItems":true,"description":"Render layers of the world's profile not to draw: their terrain and objects are left out of the image, which is framed to the region and what is still drawn; each must be a render layer, which the server checks. Every layer is drawn by default."}},"rotation":{{"type":"integer","enum":[0,90,180,270],"default":0,"description":"Turn the view clockwise by this many degrees, isometric views only (the server refuses a turned top-down view with target.unknown): the plane turns about the vertical, so walls and tall objects are seen from another side, and objects with a catalog facing draw the art of their facing as seen from there. The region stays in plane tiles."}},"clock":{{"type":"integer","minimum":0,"maximum":{MAXIMUM_RENDER_CLOCK},"default":0,"description":"The view clock in milliseconds: each catalog animation is drawn at its frame at this clock, as the desktop shows it then. 0 by default, so an image is reproducible; the report's image.clock gives it when it is not 0."}},{REVISION}"#
                 ),
                 "",
             ),
@@ -623,6 +625,16 @@ fn catalog_items() -> Vec<Schema> {
             .list("defaults", Schema::World)
             .with("portal", Schema::Boolean)
             .with("terrain", Schema::World.list())
+            // Only on an entry with an animation (ADR 0023).
+            .maybe(
+                "animation",
+                Shape::new()
+                    .with("mode", Schema::Enum(&["loop", "ping_pong", "once"]))
+                    .with("sync", Schema::Boolean)
+                    .integer("frames")
+                    .with("period_millis", Schema::Integer.nullable())
+                    .build(),
+            )
             .build(),
         // `terrain` only for a value in a terrain, `variant` only when it is
         // not the terrain's first prototype.
@@ -784,6 +796,8 @@ fn render_schema() -> Schema {
                 .maybe("hidden_layers", Schema::World.list())
                 // Only on a turned view: degrees clockwise.
                 .maybe("rotation", Schema::Integer)
+                // Only at a nonzero view clock: milliseconds.
+                .maybe("clock", Schema::Integer)
                 // Only on an image with the project-art mark.
                 .maybe("mark_rows", Schema::Integer)
                 // Only on an image widened for the mark.
@@ -961,6 +975,8 @@ struct Arguments<'a> {
     hidden: Option<Vec<String>>,
     /// `render`'s `rotation`, in quarter turns.
     rotation: Option<u8>,
+    /// `render`'s `clock`, in milliseconds.
+    clock: Option<u64>,
 }
 
 /// The arguments each tool takes.
@@ -971,7 +987,14 @@ const fn allowed(tool: Tool) -> &'static [&'static str] {
             "plane", "layer", "x", "y", "section", "limit", "cursor", "revision",
         ],
         Tool::Catalog => &["match", "section", "limit", "cursor", "revision"],
-        Tool::Render => &["region", "scale", "hidden_layers", "rotation", "revision"],
+        Tool::Render => &[
+            "region",
+            "scale",
+            "hidden_layers",
+            "rotation",
+            "clock",
+            "revision",
+        ],
         Tool::Refresh => &[],
     }
 }
@@ -1124,6 +1147,16 @@ fn read_arguments<'a>(
                         _ => None,
                     }
                     .ok_or(arguments_error("rotation must be 0, 90, 180 or 270"))?,
+                );
+            }
+            "clock" => {
+                arguments.clock = Some(
+                    integer(value)
+                        .and_then(|clock| u64::try_from(clock).ok())
+                        .filter(|clock| *clock <= MAXIMUM_RENDER_CLOCK)
+                        .ok_or(arguments_error(
+                            "clock must be an integer from 0 to 9007199254740991 milliseconds",
+                        ))?,
                 );
             }
             _ => unreachable!("every allowed argument is read"),
@@ -1328,6 +1361,7 @@ fn render_call(
         (
             arguments.hidden.as_deref().unwrap_or_default(),
             arguments.rotation.unwrap_or(0),
+            arguments.clock.unwrap_or(0),
         ),
     )?;
     let [width, height] = framed.size();

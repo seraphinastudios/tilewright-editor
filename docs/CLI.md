@@ -17,14 +17,15 @@ tilewright-editor tile [--json] ROOT PLANE LAYER X Y
 tilewright-editor catalog [--json] [--match TEXT] ROOT
 tilewright-editor lint [--json] ROOT
 tilewright-editor render [--json] --out FILE [--region X Y W H] [--scale N]
-                         [--hide-layers NAME[,NAME...]] [--rotation DEGREES] ROOT
+                         [--hide-layers NAME[,NAME...]] [--rotation DEGREES]
+                         [--clock MILLIS] ROOT
 ```
 
 `ROOT` is a world source root, the directory holding `world.jsonc`, given as
 a path the way `open ROOT` takes it (it need not be UTF-8). This and every
 later command spell it the same way: a positional `ROOT` right after the
 command. Options (`--json`, `--match TEXT`, `--out FILE`, `--region X Y W H`,
-`--scale N`, `--hide-layers NAME[,NAME...]`, `--rotation DEGREES`) may come anywhere after the command, each at most once; an
+`--scale N`, `--hide-layers NAME[,NAME...]`, `--rotation DEGREES`, `--clock MILLIS`) may come anywhere after the command, each at most once; an
 argument starting with `--` is always an option, so a root cannot start with
 `--`, and `--match`, `--out` and `--hide-layers` refuse a value that starts with `--` (a usage
 error, so `catalog --match --json ROOT` is not a search for `--json`). `LAYER` is
@@ -164,8 +165,12 @@ other worlds are unchanged. Every report with a `catalog` member has it:
   `pivot`, `scale` and `footprint` each only when the entry sets it
   ([Sprite placement](OFFLINE-PROTOTYPE.md#sprite-placement)), `facing`
   only when it sets one (`field`, `resources` as `{value, resource}` in
-  byte order, and `order` when given;
-  [Facings](OFFLINE-PROTOTYPE.md#facings-and-view-rotation)), whether
+  byte order, a value mapped to an animation with `animation` in place of
+  `resource`, and `order` when given;
+  [Facings](OFFLINE-PROTOTYPE.md#facings-and-view-rotation)), `animation`
+  only when it sets one (`mode`, `sync`, `frames`, the frame count, and
+  `period_millis`, or `null` when it never changes frame;
+  [Animation](OFFLINE-PROTOTYPE.md#animation)), whether
   placeable, and for placeable ones their layer, fields, default
   field names and portal flag, plus the terrain grids that offer them),
   `terrain_palette` (grid and value, and, for a value in one of the
@@ -194,7 +199,7 @@ other worlds are unchanged. Every report with a `catalog` member has it:
 - `tilewright.editor-lint/1`: `counts` by severity and `findings`, each with a
   stable `code`, a `severity`, a `location` (some of `path`, `plane`,
   `layer`, `tile`, `uid`, `carried`, `anchor`, `zone`, `grid`, `codes`,
-  `resources`), a `message`
+  `resources`, `prototype`, `facing`, `frame`, `resource`), a `message`
   this editor wrote and a `detail` quoting the loader when there is one.
 - `tilewright.editor-load-failure/1`: `problems` and `diagnostics` (path,
   line, column, byte span, code and message), when the world does not load.
@@ -206,7 +211,8 @@ other worlds are unchanged. Every report with a `catalog` member has it:
   `mark_columns`, its last columns, which `width` counts; and
   `hidden_layers`, the render layers `--hide-layers` left out, in the
   profile's render-layer order, only when it is given; and `rotation`, the
-  view's clockwise turn in degrees, only when it is not 0), `diagnostics` (the notes the preview adds
+  view's clockwise turn in degrees, only when it is not 0; and `clock`, the
+  view clock in milliseconds, only when it is not 0), `diagnostics` (the notes the preview adds
   when it prepares the region, each a `code` and a `message`) and `png`
   (`bytes`, and `sha256` of the file written). The report never names the
   output path.
@@ -257,6 +263,8 @@ wrong.
 | `catalog.broken_art` | warning | Art files of the catalog are missing, unreadable or do not match their entries, so the editor draws placeholder art wherever they appear ([OFFLINE-PROTOTYPE.md](OFFLINE-PROTOTYPE.md#placeholder-art)). Lint reads and checks every resource the catalog lists, whatever any view draws, and keeps none loaded. The message gives the counts; `location.files` lists the first 8 paths in byte order, each with its `reason`, in fixed words. It replaces `render`'s per-view `preview.broken-art` note in lint. |
 | `catalog.oversized_art` | warning | Standing prototypes whose art's larger side times its `scale` passes the renderer's 8,191-pixel quad span at the largest zoom, 8, so views that draw them cannot be shown at that zoom ([OFFLINE-PROTOTYPE.md](OFFLINE-PROTOTYPE.md#sprite-placement)). `location.prototypes` lists the first 8. |
 | `catalog.facing_unmapped` | warning | Prototypes whose catalog `facing` has an `order` that turns with the view (2, 4 or 8 values) while some value in it has no art, so a turned view draws their default art there ([OFFLINE-PROTOTYPE.md](OFFLINE-PROTOTYPE.md#facings-and-view-rotation)). `location.prototypes` lists the first 8. |
+| `catalog.animation_frame_broken` | warning | A catalog animation (a prototype's own, or a facing value's) has a frame whose art cannot be used, so objects that draw it are drawn with placeholder art, unanimated ([OFFLINE-PROTOTYPE.md](OFFLINE-PROTOTYPE.md#animation)). One finding per animation: `location.prototype`, `location.facing` (the facing value, or `null`), `location.frame`, the first such frame from 0, and `location.resource`; `catalog.broken_art` lists the file. |
+| `catalog.animation_still` | warning | A catalog animation lists several frames but none has a duration (`millis`), so only frame 0 ever shows ([OFFLINE-PROTOTYPE.md](OFFLINE-PROTOTYPE.md#animation)). `location.prototype`, `location.facing` and `location.frame` (1, the first frame never shown). A one-frame animation is a still by design and is not reported. |
 | `preview.facing-default` | warning | Placed objects of the view whose prototype has a catalog `facing` have no value in its field, or a value without art, so they are drawn with the prototype's default art ([OFFLINE-PROTOTYPE.md](OFFLINE-PROTOTYPE.md#facings-and-view-rotation)). The message gives the count. |
 | `preview.ground-z-ignored` | warning | Placed objects of the view whose art is anchored `ground` have a nonzero `z`. The renderer draws ground on its tile, so the preview ignores their `z` ([OFFLINE-PROTOTYPE.md](OFFLINE-PROTOTYPE.md#sprite-placement)). The message gives the count. |
 | `preview.*` (others) | info | A note the preview adds when it prepares the view, such as `preview.effects-neutral`. |
@@ -356,6 +364,15 @@ from, and writes it as an RGBA PNG.
   is refused (`target.unknown`, exit 4). The region stays in plane tiles,
   and the image is framed as below to what the turned region draws. The
   report gives `image.rotation`; 0, the default, is the render as before.
+- **Clock.** `--clock MILLIS`, decimal digits from 0 to
+  9,007,199,254,740,991 (2^53 − 1; a usage error, exit 2, otherwise), is
+  the view clock that chooses each catalog animation's frame, as the
+  desktop shows it at that clock
+  ([OFFLINE-PROTOTYPE.md](OFFLINE-PROTOTYPE.md#animation),
+  [ADR 0023](../decisions/0023-animation.md)). The image is framed as
+  below to what the view draws then. The report gives `image.clock`; 0,
+  the default, is the render as before, so an image is reproducible. A
+  world without animation draws the same image at every clock.
 - **How it is framed.** The camera is the desktop's default view camera
   narrowed to the region: centred on it, each art pixel `--scale` screen
   pixels (an integer from 1 to 8, default 1). The image is that camera's
