@@ -873,6 +873,165 @@ pub fn badge_overlay(
     badges
 }
 
+/// The selection outline's generated textures take the resource identities
+/// from here, one per band ([`outline_bands`]): above every identity the
+/// editor derives, and below the shared text field's reserved ones.
+pub const OUTLINE_RESOURCE: u64 = 0xffff_ffff_ffff_fe00;
+/// All of them. The renderer's largest viewport, 8,192 pixels a side and
+/// 16,777,216 in all, needs at most 64 bands.
+pub const OUTLINE_RESOURCES: std::ops::Range<u64> = OUTLINE_RESOURCE..OUTLINE_RESOURCE + 256;
+/// The outline's two rings around the selection's art: a light one against
+/// it and a dark one around that, so it shows over any art. Their widths
+/// are in outline units (one logical pixel).
+pub const OUTLINE_LIGHT: [u8; 4] = [255, 214, 92, 255];
+pub const OUTLINE_DARK: [u8; 4] = [20, 22, 34, 255];
+const OUTLINE_LIGHT_WIDTH: u32 = 2;
+const OUTLINE_DARK_WIDTH: u32 = 1;
+/// The most pixels of one band: far under the renderer's texture bound.
+const OUTLINE_BAND_PIXELS: u32 = 1 << 20;
+
+/// One horizontal band of a selection's outline, as an `ATX1` texture to
+/// draw pixel for pixel at `left, top`.
+pub struct OutlineBand {
+    pub left: u32,
+    pub top: u32,
+    pub width: u32,
+    pub height: u32,
+    pub bytes: Vec<u8>,
+    pub digest: Digest256,
+}
+
+/// The rings around the pixels of `silhouette`, clipped to a viewport of
+/// `size`: only pixels its art does not cover are coloured, so the art
+/// itself is unchanged. `unit` is the outline unit in scene pixels. Bands
+/// without a ring pixel are left out.
+pub fn outline_bands(
+    silhouette: &tilewright_editor_preview::Silhouette,
+    size: (u32, u32),
+    unit: u32,
+) -> Vec<OutlineBand> {
+    let light = OUTLINE_LIGHT_WIDTH * unit;
+    let reach = light + OUTLINE_DARK_WIDTH * unit;
+    let left = silhouette.left.saturating_sub(reach);
+    let top = silhouette.top.saturating_sub(reach);
+    let right = (silhouette.left + silhouette.width + reach).min(size.0);
+    let bottom = (silhouette.top + silhouette.height + reach).min(size.1);
+    let (width, height) = (right - left, bottom - top);
+    let columns = width as usize;
+    // How far each pixel is from the art, in steps to any of its eight
+    // neighbours: two passes, each from the neighbours already known.
+    let far = reach + 1;
+    let mut steps = vec![far; columns * height as usize];
+    for y in 0..silhouette.height {
+        for x in 0..silhouette.width {
+            if silhouette.covered[y as usize * silhouette.width as usize + x as usize] {
+                let row = (silhouette.top + y - top) as usize;
+                steps[row * columns + (silhouette.left + x - left) as usize] = 0;
+            }
+        }
+    }
+    let count = steps.len();
+    for forward in [true, false] {
+        for order in 0..count {
+            let index = if forward { order } else { count - 1 - order };
+            let (x, y) = (index % columns, index / columns);
+            let (first, last) = (x == 0, x + 1 == columns);
+            let mut nearest = far;
+            let mut look = |known: Option<usize>| {
+                if let Some(at) = known {
+                    nearest = nearest.min(steps[at]);
+                }
+            };
+            if forward {
+                look((!first).then(|| index - 1));
+                if y > 0 {
+                    look(Some(index - columns));
+                    look((!first).then(|| index - columns - 1));
+                    look((!last).then(|| index - columns + 1));
+                }
+            } else {
+                look((!last).then(|| index + 1));
+                if y + 1 < height as usize {
+                    look(Some(index + columns));
+                    look((!last).then(|| index + columns + 1));
+                    look((!first).then(|| index + columns - 1));
+                }
+            }
+            steps[index] = steps[index].min(nearest + 1).min(far);
+        }
+    }
+    let rows = (OUTLINE_BAND_PIXELS / width.max(1)).max(1);
+    (0_u32..)
+        .zip(steps.chunks(rows as usize * columns.max(1)))
+        .filter(|(_, band)| band.iter().any(|step| (1..=reach).contains(step)))
+        .map(|(index, band)| {
+            let height = u32::try_from(band.len() / columns).unwrap_or(rows);
+            let pixels: Vec<[u8; 4]> = band
+                .iter()
+                .map(|step| match *step {
+                    0 => [0; 4],
+                    step if step <= light => OUTLINE_LIGHT,
+                    step if step <= reach => OUTLINE_DARK,
+                    _ => [0; 4],
+                })
+                .collect();
+            let (bytes, digest) =
+                tilewright_render_testkit::texture_envelope(width, height, &pixels);
+            OutlineBand {
+                left,
+                top: top + index * rows,
+                width,
+                height,
+                bytes,
+                digest,
+            }
+        })
+        .collect()
+}
+
+/// The unpickable quad that draws an outline band's `texture` pixel for
+/// pixel with its corner at `left, top`, above the World
+/// ([`raise_outline`]).
+#[allow(clippy::cast_precision_loss)] // Pixels of a viewport.
+pub fn outline_quad(texture: &tilewright_render_world::TextureRef, left: u32, top: u32) -> Quad {
+    let (right, bottom) = (left + texture.width, top + texture.height);
+    Quad {
+        semantic_id: SemanticId(1),
+        part: 0,
+        resource_id: texture.id,
+        resource_revision: texture.revision,
+        resource_digest: texture.digest,
+        frame: None,
+        positions: [
+            [left as f32, top as f32],
+            [right as f32, top as f32],
+            [right as f32, bottom as f32],
+            [left as f32, bottom as f32],
+        ],
+        uvs: [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+        depth: 0,
+        painter_order: 0,
+        color: [1.0; 4],
+        grayscale: 0.0,
+        glow: None,
+        pickable: false,
+        sampling: Sampling::Nearest,
+        layer: Layer::World,
+    }
+}
+
+/// Puts an outline's quads above every tile and object of `prepared`, in
+/// the slot the badges and sculpt marks share.
+pub fn raise_outline(prepared: &PreparedPreview, quads: &mut [Quad]) {
+    if quads.is_empty() {
+        return;
+    }
+    let (depth, painter_order) = above_world(prepared);
+    for quad in quads {
+        (quad.depth, quad.painter_order) = (depth, painter_order);
+    }
+}
+
 /// What a cell shows: its reference art fills the whole cell in a top-down
 /// view, and is the diamond inscribed in the cell's bounds (corners at the
 /// midpoints of their sides) in an isometric one.
@@ -1019,15 +1178,32 @@ pub fn fit_id(
         }
     }
     let prefix = variants.last().map_or("", |(prefix, _)| prefix.as_str());
-    middle_elided(system, prefix, id, width, height)
+    middle_elided(system, prefix, id, "", width, height)
 }
 
-/// `prefix` and the longest middle elision of `id` that fits, keeping as
-/// many characters of the tail as of the head, or one more.
+/// `name` and `suffix`, fitted to the row: a long name is elided in the
+/// middle and the suffix kept whole.
+pub fn fit_name(
+    system: &mut TextSystem,
+    name: &str,
+    suffix: &str,
+    width: u32,
+    height: u32,
+) -> String {
+    let text = format!("{name}{suffix}");
+    if fits(system, &text, width, height) {
+        return text;
+    }
+    middle_elided(system, "", name, suffix, width, height)
+}
+
+/// `prefix`, the longest middle elision of `id` that fits and `suffix`,
+/// keeping as many characters of the tail as of the head, or one more.
 fn middle_elided(
     system: &mut TextSystem,
     prefix: &str,
     id: &str,
+    suffix: &str,
     width: u32,
     height: u32,
 ) -> String {
@@ -1036,7 +1212,7 @@ fn middle_elided(
         let head = kept / 2;
         let tail = kept - head;
         format!(
-            "{prefix}{}...{}",
+            "{prefix}{}...{}{suffix}",
             chars[..head].iter().collect::<String>(),
             chars[chars.len() - tail..].iter().collect::<String>()
         )
@@ -1044,7 +1220,7 @@ fn middle_elided(
     // Largest kept count that fits, by bisection over 0..len.
     let (mut low, mut high) = (0, chars.len());
     if !fits(system, &elide(0), width, height) {
-        return fit_text(system, &format!("{prefix}{id}"), width, height);
+        return fit_text(system, &format!("{prefix}{id}{suffix}"), width, height);
     }
     while low + 1 < high {
         let middle = usize::midpoint(low, high);
@@ -1077,7 +1253,7 @@ pub fn fit_path(system: &mut TextSystem, path: &[String], width: u32, height: u3
     } else {
         "Path: "
     };
-    middle_elided(system, prefix, &path[path.len() - 1], width, height)
+    middle_elided(system, prefix, &path[path.len() - 1], "", width, height)
 }
 
 pub fn text_size(height: u32) -> f32 {
@@ -1366,17 +1542,17 @@ pub fn compose(
 /// terrain edit's derived tiles in `overlay`, reuse ready World textures
 /// that need not be in the World scene, so they count. Overlay copies of
 /// the cell scene sample the cell reference art at the top of the range,
-/// which the World resources serve; it is left out.
+/// which the World resources serve, and the selection's outline its own
+/// reserved identities; both are left out.
 fn highest_resource(world: &SceneBundle, thumbnails: &[Quad], overlay: &[Quad]) -> u64 {
     world
         .quads()
         .iter()
         .chain(thumbnails)
-        .chain(
-            overlay.iter().filter(|quad| {
-                quad.resource_id != tilewright_editor_preview::CELL_REFERENCE_RESOURCE
-            }),
-        )
+        .chain(overlay.iter().filter(|quad| {
+            quad.resource_id != tilewright_editor_preview::CELL_REFERENCE_RESOURCE
+                && !OUTLINE_RESOURCES.contains(&quad.resource_id.0)
+        }))
         .map(|quad| quad.resource_id.0)
         .max()
         .unwrap_or(0)

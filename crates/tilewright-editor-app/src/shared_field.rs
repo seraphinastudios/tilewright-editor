@@ -35,8 +35,9 @@ type Result<T> = std::result::Result<T, String>;
 /// uses one anyway is refused by `CompiledFrame::compose`.
 pub const SHARED_SOLID_RESOURCE: u64 = 0xffff_ffff_ffff_ff00;
 pub const SHARED_ATLAS_RESOURCE: u64 = 0xffff_ffff_ffff_ff01;
-/// The lowest ID the editor's own textures must stay below.
-pub const RESERVED_RESOURCES: u64 = SHARED_SOLID_RESOURCE;
+/// The lowest ID the editor's own textures must stay below: the selection
+/// outline's, which lie below the shared field's.
+pub const RESERVED_RESOURCES: u64 = workspace_render::OUTLINE_RESOURCE;
 /// The shared field's quads' semantic IDs start here, above the World's
 /// and the editor interface's.
 pub const SHARED_FIRST_SEMANTIC: u32 = 0xf000_0000;

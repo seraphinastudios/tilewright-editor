@@ -79,7 +79,10 @@ fn the_shared_field_draws_with_its_reserved_resources_and_frames_do_not_name_it(
     for quad in presentation.scene.quads() {
         let own = quad.semantic_id.0 >= SHARED_FIRST_SEMANTIC;
         assert_eq!(reserved.contains(&quad.resource_id.0), own, "{quad:?}");
-        assert!(own || quad.resource_id.0 < RESERVED_RESOURCES || quad.resource_id.0 == u64::MAX);
+        // The selection's outline has reserved IDs of its own, below them.
+        assert!(
+            own || quad.resource_id.0 < SHARED_SOLID_RESOURCE || quad.resource_id.0 == u64::MAX
+        );
     }
     let geometry = app.displayed_text.as_ref().unwrap();
     assert_eq!(geometry.snapshot.committed, "Trail marker");
