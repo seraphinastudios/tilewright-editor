@@ -276,6 +276,50 @@ input before world picking. The world remains full-window behind the panels;
 the editor does not translate or rasterize world geometry. Resize/camera/session changes
 invalidate earlier masks.
 
+### Picking within a stack
+
+A click in Select or Move mode selects what is in front at the pixel, as it
+always did. When more than one thing is drawn there, the top of the sidebar
+lists all of it, front to back
+([ADR 0024](../decisions/0024-stack-picking.md)): "Under the click: 1 of
+4", then a row for each object and ground cell with its picture, its
+prototype or terrain, and its tile, render layer and sub-layer. Art that
+reaches the pixel from other tiles is listed; an object whose art is
+transparent there is not, nor is anything on a hidden layer. Bare ground
+alone shows no list.
+
+- **Choose a row.** A click on it selects that object or cell. The
+  selected row is marked.
+- **Click again.** In Select mode, another click on the same spot selects
+  the next one down, and after the last the front one again. "The same
+  spot" is within 4 logical pixels, across and down, of the first of these
+  clicks, where the same things are drawn. After choosing a row, a click on
+  the spot goes on from that row. Move mode lists but never steps, since
+  its next click may start a move.
+- **It starts at the front again** when the pointer has moved away, or when
+  a pan, zoom, turn, edit, undo, layer toggle or animation frame has
+  changed what is drawn there.
+- **Long lists.** Two to six rows show, by the window's height; the mouse
+  wheel over them scrolls the rest. At most 64 entries are listed, and the
+  line below the rows says how many more there are.
+- **Never stale.** A saved change, Undo, Redo and a layer toggle work the
+  list out again; a view change, or a click in another mode, closes it.
+  While an animation plays, the list stays as clicked until the next click.
+
+**The outline.** The selected object has an amber outline with a dark edge
+around the shape of its art, drawn over whatever covers it, so a covered
+selection can be seen and followed. The art itself is unchanged and nothing
+fades. It shows in every mode, for a selected ground cell in Select mode
+only.
+
+The CLI and MCP `stack` ([docs/CLI.md](CLI.md#stack),
+[docs/MCP.md](MCP.md#tools)) answer the same question about a pixel of a
+`render` image.
+
+What only a person can check, in a real window: click a pile, step through
+it by clicking without moving the mouse, choose a row, and see that the
+outline reads on light and dark ground and over the cover.
+
 ### Shared text field
 
 Every text draft uses the shared text field of `tilewright-ui` 0.4.0, drawn

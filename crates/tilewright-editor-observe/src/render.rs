@@ -17,12 +17,12 @@
 //! the image also carries the project-art mark in rows added below it, and
 //! on an image too narrow for the mark's text in columns added right of it
 //! (`tilewright_editor_preview::mark`), and its report says so.
-use crate::cli::{EXIT_NOT_LOADED, Outcome, printed, refused};
+use crate::cli::{Outcome, not_loaded, printed, refused};
 use crate::limits::{
     MAXIMUM_RENDER_DIAGNOSTICS, MAXIMUM_RENDER_PIXELS, MAXIMUM_RENDER_SIDE, MAXIMUM_RENDER_TILES,
 };
 use crate::node::{Map, Node};
-use crate::world::{Catalog, Observed, load_failure};
+use crate::world::{Catalog, Observed};
 use std::ffi::OsString;
 use std::path::Path;
 use tilewright_editor_document::revision_hex;
@@ -98,7 +98,7 @@ impl Refusal {
     }
 }
 
-const fn refusal(code: &'static str, message: &'static str) -> Refusal {
+pub(crate) const fn refusal(code: &'static str, message: &'static str) -> Refusal {
     Refusal {
         code,
         message,
@@ -111,14 +111,8 @@ const fn refusal(code: &'static str, message: &'static str) -> Refusal {
 /// # Errors
 /// The outcome to print when the world does not load.
 pub fn open(request: &Request) -> Result<Observed, Outcome> {
-    Observed::open(Path::new(&request.root)).map_err(|diagnostics| {
-        let mut outcome = printed(&load_failure(&diagnostics), request.json, EXIT_NOT_LOADED);
-        outcome.stderr = format!(
-            "tilewright-editor: the world does not load: {} problem(s)\n",
-            diagnostics.len()
-        );
-        outcome
-    })
+    Observed::open(Path::new(&request.root))
+        .map_err(|diagnostics| not_loaded(&diagnostics, request.json))
 }
 
 /// Side of the square viewport a region is first compiled in, to find what
@@ -534,15 +528,13 @@ fn outside_art(
     ))
 }
 
-/// The success report without the PNG's facts, which
-/// [`Rendered::finish`] adds.
-fn report(
-    observed: &Observed,
+/// The `image` member of a report: the view drawn, how, and the `width`
+/// and `height` of its image, `mark`'s rows and columns included.
+pub(crate) fn image(
     scale: u32,
     (plane, layer, region, tiles): (&str, i32, [i64; 4], usize),
-    (frame, hidden, rotation, clock): (&ReferenceFrame, &[String], u8, u64),
+    ([width, height], hidden, rotation, clock): ([u32; 2], &[String], u8, u64),
     mark: Option<(u32, u32)>,
-    diagnostics: &[tilewright_editor_preview::PreviewDiagnostic],
 ) -> Map {
     let image = Map::new()
         .text("plane", plane)
@@ -550,8 +542,8 @@ fn report(
         .with("region", Node::List(region.map(Node::Integer).to_vec()))
         .count("tiles", tiles)
         .with("scale", scale)
-        .with("width", frame.width)
-        .with("height", frame.height);
+        .with("width", width)
+        .with("height", height);
     // Only on a marked image, so other reports are unchanged: the last
     // `mark_rows` rows of the image are the project-art mark, and on a
     // narrow image so are its last `mark_columns` columns.
@@ -575,14 +567,32 @@ fn report(
     };
     // Only at a nonzero clock, so other reports are unchanged: the view
     // clock in milliseconds (ADR 0023).
-    let image = if clock == 0 {
+    if clock == 0 {
         image
     } else {
         image.with(
             "clock",
             Node::Integer(i64::try_from(clock).unwrap_or(i64::MAX)),
         )
-    };
+    }
+}
+
+/// The success report without the PNG's facts, which
+/// [`Rendered::finish`] adds.
+fn report(
+    observed: &Observed,
+    scale: u32,
+    view: (&str, i32, [i64; 4], usize),
+    (frame, hidden, rotation, clock): (&ReferenceFrame, &[String], u8, u64),
+    mark: Option<(u32, u32)>,
+    diagnostics: &[tilewright_editor_preview::PreviewDiagnostic],
+) -> Map {
+    let image = image(
+        scale,
+        view,
+        ([frame.width, frame.height], hidden, rotation, clock),
+        mark,
+    );
     observed
         .header(FORMAT)
         .with("catalog", observed.catalog_status(true))

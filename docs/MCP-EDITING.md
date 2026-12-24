@@ -104,7 +104,7 @@ coordinates.
 
 ## Tools
 
-`tools/list` gives the four editing tools, then the five observe tools,
+`tools/list` gives the four editing tools, then the six observe tools,
 on one page, in this order. Every tool has an input and an output schema
 (JSON Schema 2020-12). No tool takes a path, a descriptor, an actor, a
 label or a receipt.
@@ -115,7 +115,7 @@ label or a receipt.
 | `edit` | `action` (required) | `edit` | `applied`, `warnings`, `warnings_omitted` |
 | `undo` | none | `undo` | `applied` (`null`), `warnings`, `warnings_omitted` |
 | `redo` | none | `redo` | `applied`, `warnings`, `warnings_omitted` |
-| `overview`, `tile`, `catalog`, `lint`, `render` | as in [docs/MCP.md](MCP.md#tools) | none | the read-only server's reports, on the sandbox world |
+| `overview`, `tile`, `catalog`, `lint`, `render`, `stack` | as in [docs/MCP.md](MCP.md#tools) | none | the read-only server's reports, on the sandbox world |
 
 The members are the runner's, described in
 [docs/SANDBOX.md](SANDBOX.md#the-line-protocol). An editing tool's
@@ -389,6 +389,7 @@ Clients must treat annotations as untrusted hints, as the revision says.
 | `catalog` | true | false | true | false |
 | `lint` | true | false | true | false |
 | `render` | true | false | true | false |
+| `stack` | true | false | true | false |
 
 Everything an editing tool changes is inside one disposable sandbox copy
 that the person's world never sees, so no tool is marked destructive.

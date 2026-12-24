@@ -16,6 +16,9 @@ fn the_binary_runs_the_read_only_commands() {
         ("tile", &["main", "0", "7", "0"][..]),
         ("catalog", &["--match", "gate"][..]),
         ("lint", &["--json"][..]),
+        ("stack", &["--json", "--pixel", "112", "80"][..]),
+        ("stack", &["--pixel", "9999", "0"][..]),
+        ("stack", &[][..]),
         ("tile", &["nowhere", "0", "0", "0"][..]),
         ("tile", &["main", "zero", "0", "0"][..]),
     ] {

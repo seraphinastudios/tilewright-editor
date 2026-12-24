@@ -105,7 +105,8 @@ an editing session (tested on Linux and Windows), as text or, with `--json`, as 
 bounded JSON document. World text in their output is data, escaped in both
 forms. `render` draws a region of the catalog's view (at most 4,096 tiles)
 with the CPU reference renderer and writes it as a PNG: the one new file
-`--out` names, refusing any path it can see is inside the world. See
+`--out` names, refusing any path it can see is inside the world. `stack`
+lists everything drawn at one pixel of that image, front to back. See
 [the read-only commands](docs/CLI.md) for the output shapes, limits and exit
 codes. `mcp ROOT` serves the same reports, paged, and `render`'s image to an
 MCP client over stdio, revision 2026-07-28 only; it never writes (see

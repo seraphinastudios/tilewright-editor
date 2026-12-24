@@ -1,8 +1,8 @@
 # Read-only commands
 
-The `tilewright-editor` binary answers five read-only questions about a world
+The `tilewright-editor` binary answers six read-only questions about a world
 without opening a window or an editing session: `overview`, `tile`,
-`catalog`, `lint` and `render` (issue #57). The MCP server's observe tools
+`catalog`, `lint`, `render` (issue #57) and `stack`. The MCP server's observe tools
 ([docs/MCP.md](MCP.md)) return the same reports, with their long lists
 paged, and `render`'s image in the reply. `render` is the only one that writes,
 and it writes one new file, and refuses any output path it can see is
@@ -19,12 +19,15 @@ tilewright-editor lint [--json] ROOT
 tilewright-editor render [--json] --out FILE [--region X Y W H] [--scale N]
                          [--hide-layers NAME[,NAME...]] [--rotation DEGREES]
                          [--clock MILLIS] ROOT
+tilewright-editor stack [--json] --pixel X Y [--region X Y W H] [--scale N]
+                        [--hide-layers NAME[,NAME...]] [--rotation DEGREES]
+                        [--clock MILLIS] ROOT
 ```
 
 `ROOT` is a world source root, the directory holding `world.jsonc`, given as
 a path the way `open ROOT` takes it (it need not be UTF-8). This and every
 later command spell it the same way: a positional `ROOT` right after the
-command. Options (`--json`, `--match TEXT`, `--out FILE`, `--region X Y W H`,
+command. Options (`--json`, `--match TEXT`, `--out FILE`, `--pixel X Y`, `--region X Y W H`,
 `--scale N`, `--hide-layers NAME[,NAME...]`, `--rotation DEGREES`, `--clock MILLIS`) may come anywhere after the command, each at most once; an
 argument starting with `--` is always an option, so a root cannot start with
 `--`, and `--match`, `--out` and `--hide-layers` refuse a value that starts with `--` (a usage
@@ -122,7 +125,7 @@ the license `project`; see [Project art](OFFLINE-PROTOTYPE.md#project-art))
 also has `project_art`: `{"resources": N}`, the number of such resources,
 drawn in the view or not. The member is absent otherwise, so reports of
 other worlds are unchanged. Every report with a `catalog` member has it:
-`overview`, `tile`, `catalog`, `lint` and `render`.
+`overview`, `tile`, `catalog`, `lint`, `render` and `stack`.
 
 - `tilewright.editor-overview/1`: `profile` (id, version, projection, render
   and ground layers, terrain layer, terrains, layer height, and `movement`
@@ -216,6 +219,13 @@ other worlds are unchanged. Every report with a `catalog` member has it:
   when it prepares the region, each a `code` and a `message`) and `png`
   (`bytes`, and `sha256` of the file written). The report never names the
   output path.
+- `tilewright.editor-stack/1`: `catalog` and `image` as in
+  `tilewright.editor-render/1`, for the image `render` would draw; `pixel`
+  (`[x, y]`); and `stack`, what is drawn there, front to back, at most 64,
+  with `stack_more`. An entry's `kind` is `object` (`uid`, `proto`, `tile`
+  (the head tile, `[x, y]`), `render_layer`, `sub_layer`, `z`) or `ground`
+  (`grid`, `tile` and `value`, the stored value, null where none is stored
+  and a terrain transition drew it).
 - `tilewright.editor-refusal/1` (with `--json` only): `code` and `message`.
   A refusal's message is this editor's text, never world text. `render`'s
   write failure (exit 5) prints one too, with code `output.write`.
@@ -505,6 +515,32 @@ the output directory are left exactly as they were on every refusal (for
 the one new file on success, which the tests check for each refusal code
 except `render.failed`, which no test world can trigger.
 
+## stack
+
+`stack --pixel X Y` lists everything drawn at one pixel of the image
+`render` draws with the same options, front to back: what a click there in
+the desktop's Select mode lists and steps through
+([OFFLINE-PROTOTYPE.md](OFFLINE-PROTOTYPE.md#picking-within-a-stack),
+[ADR 0024](../decisions/0024-stack-picking.md)). It draws no image and
+writes nothing.
+
+- **The pixel.** Two decimal integers from 0 (a usage error, exit 2,
+  otherwise), right and down from the image's top left corner. `--region`,
+  `--scale`, `--hide-layers`, `--rotation` and `--clock` mean what they
+  mean for [`render`](#render), and the view is framed by the same code, so
+  a pixel of an image `render` wrote is asked about by repeating its
+  options. A pixel outside the drawn view, one of the project-art mark's
+  rows or columns included, is refused (`target.unknown`, exit 4), and so
+  is a view `render` would refuse, with the same code.
+- **What is listed.** Placed objects whose art covers the pixel, from
+  whatever tile it reaches there, and ground cells. A pixel where an
+  object's art is transparent is not on that object. The first entry is
+  what a click there selects in the desktop editor. Objects and terrain of
+  hidden layers are not listed. An empty list means the clear colour.
+- **Order.** The scene's own draw order, front first. Among objects of one
+  tile, `render_layer`, `sub_layer` and `z` decide it; the entries give
+  them.
+
 ## Limits
 
 Every list is bounded; a bounded list `name` is followed by `name_more`, the
@@ -533,6 +569,7 @@ followed by `name_clipped: true`. The numbers live in
 | `render`: PNG bytes | 68,165,632 |
 | `render`: diagnostics listed | 16 |
 | `render`: `--hide-layers` names; bytes of one name | 64; 128 |
+| `stack`: entries; region, image, `--scale` and `--hide-layers` | 64; as `render` |
 
 Beyond loading the world, each command does work proportional to the world's
 size at most. The bounds are computed so that every report fits the output
@@ -553,7 +590,7 @@ list cut here ([docs/MCP.md](MCP.md#paging)).
 | 1 | `lint` only: at least one finding is an error. |
 | 2 | Usage error: nothing is printed on stdout and the usage goes to stderr. |
 | 3 | The world does not load: the load failure is the output. |
-| 4 | Refused, with a stable code: `target.unknown` (the tile's plane does not exist, the region is not inside the view, `--hide-layers` names a layer that is not a render layer of the profile, or `--rotation` turns a top-down view), `output.budget` (a report, region, image or scene past its bound), and for `render` `catalog.absent`, `catalog.invalid`, `preview.unprepared` (no view to draw; lint says why), `render.failed` (the reference renderer failed), `output.directory`, `output.name`, `output.inside-world` or `output.exists`. |
+| 4 | Refused, with a stable code: `target.unknown` (the tile's plane does not exist, the region or `stack`'s pixel is not inside the view, `--hide-layers` names a layer that is not a render layer of the profile, or `--rotation` turns a top-down view), `output.budget` (a report, region, image or scene past its bound), for `render` and `stack` `catalog.absent`, `catalog.invalid`, `preview.unprepared` (no view to draw; lint says why) and `render.failed` (the reference renderer failed), and for `render` `output.directory`, `output.name`, `output.inside-world` or `output.exists`. |
 | 5 | `render` only: the image could not be written (`output.write`); nothing that was at the name is touched, and this command leaves no file of its own unless the message says its partly written file may be left (on Windows, or on Unix where World could not confirm the entry is its file and remove it; see [What it writes](#what-it-writes)). A name taken between the check and the write is `output.exists` (exit 4) instead. |
 
 `lint` follows the world CLI's `diff` convention (0 clean, 1 findings, 2

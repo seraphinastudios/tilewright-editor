@@ -107,3 +107,6 @@ pub const MAXIMUM_LAYER_NAME_BYTES: usize = 128;
 
 /// `render`: preview diagnostics listed in the report.
 pub const MAXIMUM_RENDER_DIAGNOSTICS: usize = 16;
+
+/// `stack` (and the MCP `stack` tool): entries listed, front to back.
+pub const MAXIMUM_STACK_ENTRIES: usize = 64;

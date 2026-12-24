@@ -551,6 +551,7 @@ fn no_tool_writes_to_the_process_standard_output() {
             "tile",
             &json!({"plane": "main", "layer": 0, "x": 4, "y": 2}),
         ));
+        lines.push(call_line(31, "stack", &json!({"pixel": [0, 0]})));
         let replies = client.session(&lines);
         // Exactly one reply line per request, each with its own ID.
         assert_eq!(replies.len(), lines.len());
