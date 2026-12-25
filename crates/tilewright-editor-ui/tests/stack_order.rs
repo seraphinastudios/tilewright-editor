@@ -175,7 +175,7 @@ const START: [&str; 7] = ["low", "far", "edge", "bush", "high", "top", "zero"];
 #[test]
 fn each_move_is_one_edit_and_its_undo_gives_the_bytes_back() {
     use StackMove::{Bottom, Down, Top, Up};
-    for (uid, to, expected) in [
+    for (name, to, expected) in [
         (
             "far",
             Up,
@@ -222,9 +222,9 @@ fn each_move_is_one_edit_and_its_undo_gives_the_bytes_back() {
         let before = read();
         assert_eq!(tile(&session, [2, 3]), START);
         let mut records = Records::default();
-        let action = reorder(&session, uid, to);
+        let action = reorder(&session, name, to);
         session.dispatch(action, &mut records).unwrap();
-        assert_eq!(tile(&session, [2, 3]), expected, "{uid} {to:?}");
+        assert_eq!(tile(&session, [2, 3]), expected, "{name} {to:?}");
         // One record, one step; every other tile as it was.
         assert_eq!(records.0.len(), 1);
         assert_eq!(session.history().depths(), (1, 0));
@@ -243,11 +243,11 @@ fn each_move_is_one_edit_and_its_undo_gives_the_bytes_back() {
             lines.sort();
             lines
         };
-        assert_eq!(sorted(&after), sorted(&before), "{uid} {to:?}\n{after}");
+        assert_eq!(sorted(&after), sorted(&before), "{name} {to:?}\n{after}");
         session.dispatch(Action::Undo, &mut records).unwrap();
-        assert_eq!(read(), before, "{uid} {to:?}");
+        assert_eq!(read(), before, "{name} {to:?}");
         session.dispatch(Action::Redo, &mut records).unwrap();
-        assert_eq!(read(), after, "{uid} {to:?}");
+        assert_eq!(read(), after, "{name} {to:?}");
     }
 }
 
@@ -255,7 +255,7 @@ fn each_move_is_one_edit_and_its_undo_gives_the_bytes_back() {
 fn a_place_says_its_group_and_what_lies_beyond() {
     let (_dir, session) = fixture(|_| {});
     let world = session.history().document().world();
-    let place = |uid: &str| stack_order::place(world, uid).unwrap();
+    let place = |name: &str| stack_order::place(world, name).unwrap();
     let far = place("far");
     assert_eq!((far.layer, far.sub_layer), (Some("item"), 0));
     assert_eq!((far.in_front, far.count), (3, 5));
@@ -272,18 +272,18 @@ fn a_place_says_its_group_and_what_lies_beyond() {
     );
     assert_eq!(place("high").below, Beyond::SubLayer(0));
     // Whether a move does something is whether it has a destination.
-    for uid in ["low", "far", "edge", "high", "top", "zero", "chest"] {
+    for name in ["low", "far", "edge", "high", "top", "zero", "chest"] {
         for to in StackMove::ALL {
             assert_eq!(
-                place(uid).can(to),
-                stack_order::destination(world, uid, to).is_some(),
-                "{uid} {to:?}"
+                place(name).can(to),
+                stack_order::destination(world, name, to).is_some(),
+                "{name} {to:?}"
             );
         }
     }
-    for uid in ["held", "nobody"] {
-        assert_eq!(stack_order::place(world, uid), None);
-        assert_eq!(stack_order::destination(world, uid, StackMove::Up), None);
+    for name in ["held", "nobody"] {
+        assert_eq!(stack_order::place(world, name), None);
+        assert_eq!(stack_order::destination(world, name, StackMove::Up), None);
     }
 }
 
@@ -292,7 +292,7 @@ fn an_object_at_the_edge_of_its_group_stays_and_the_refusal_says_why() {
     let (dir, mut session) = fixture(|_| {});
     let before = fs::read(dir.path().join(CHUNK)).unwrap();
     let mut records = Records::default();
-    for (uid, to, words) in [
+    for (name, to, words) in [
         (
             "zero",
             StackMove::Up,
@@ -314,10 +314,10 @@ fn an_object_at_the_edge_of_its_group_stays_and_the_refusal_says_why() {
             "Below it: no object on this tile",
         ),
     ] {
-        let action = reorder(&session, uid, to);
+        let action = reorder(&session, name, to);
         let error = session.dispatch(action, &mut records).unwrap_err();
-        assert_eq!(error.code(), RefusalCode::ChangeNone, "{uid} {to:?}");
-        assert!(error.message().ends_with(words), "{uid} {to:?}: {error}");
+        assert_eq!(error.code(), RefusalCode::ChangeNone, "{name} {to:?}");
+        assert!(error.message().ends_with(words), "{name} {to:?}: {error}");
     }
     assert!(records.0.is_empty());
     assert_eq!(fs::read(dir.path().join(CHUNK)).unwrap(), before);
@@ -330,29 +330,29 @@ fn a_sub_layer_is_one_edit_within_the_formats_range() {
     let before = read();
     let mut records = Records::default();
     // Absent, spelled 0, spelled -0, and another value.
-    for (uid, value) in [
+    for (name, value) in [
         ("low", i16::MAX),
         ("far", i16::MIN),
         ("zero", 5),
         ("high", 0),
         ("high", -1),
     ] {
-        let action = sub_layer(&session, uid, value);
+        let action = sub_layer(&session, name, value);
         session.dispatch(action, &mut records).unwrap();
         let world = session.history().document().world();
-        assert_eq!(world.object(uid).unwrap().sub_layer, value);
+        assert_eq!(world.object(name).unwrap().sub_layer, value);
         // Its place in the list stays.
         assert_eq!(tile(&session, [2, 3]), START);
         assert_ne!(read(), before);
         session.dispatch(Action::Undo, &mut records).unwrap();
-        assert_eq!(read(), before, "{uid} {value}");
+        assert_eq!(read(), before, "{name} {value}");
     }
     // The value it has, however the source spells it, is no change.
     let count = records.0.len();
-    for (uid, value) in [("low", 0), ("far", 0), ("zero", 0), ("high", 4)] {
-        let action = sub_layer(&session, uid, value);
+    for (name, value) in [("low", 0), ("far", 0), ("zero", 0), ("high", 4)] {
+        let action = sub_layer(&session, name, value);
         let error = session.dispatch(action, &mut records).unwrap_err();
-        assert_eq!(error.code(), RefusalCode::ChangeNone, "{uid}");
+        assert_eq!(error.code(), RefusalCode::ChangeNone, "{name}");
     }
     assert_eq!(records.0.len(), count);
     // An object lifted over its group joins the other one, by list order.
@@ -366,13 +366,13 @@ fn a_sub_layer_is_one_edit_within_the_formats_range() {
 #[test]
 fn a_refused_edit_says_why_and_writes_nothing() {
     let mut records = Records::default();
-    let mut refused = |session: &mut Session, uid: &str, code: RefusalCode| {
+    let mut refused = |session: &mut Session, name: &str, code: RefusalCode| {
         for action in [
-            reorder(session, uid, StackMove::Up),
-            sub_layer(session, uid, 7),
+            reorder(session, name, StackMove::Up),
+            sub_layer(session, name, 7),
         ] {
             let error = session.dispatch(action, &mut records).unwrap_err();
-            assert_eq!(error.code(), code, "{uid}: {error}");
+            assert_eq!(error.code(), code, "{name}: {error}");
         }
         assert!(records.0.is_empty());
     };
