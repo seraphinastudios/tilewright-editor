@@ -200,9 +200,12 @@ their meaning, and these tools report the numbers without judging edges).
   corner. The report lists what is drawn there, front to back
   ([docs/CLI.md](CLI.md#stack),
   [ADR 0024](../decisions/0024-stack-picking.md)), at most 64 entries, and
-  `stack_more` counts the rest; it is not a paged list. No image is drawn
-  or sent, and `render`'s image caps bound the view, so the two accept the
-  same views.
+  `stack_more` counts the rest; it is not a paged list. The order is
+  `render_layer`, then `sub_layer`, then the place in the chunk's object
+  list, the later in front; `z` takes no part in it. No image is drawn or
+  sent. `render`'s caps on the region and the image's pixels bound the view
+  here too; its cap on the PNG's bytes does not, so `stack` also answers
+  about a view whose picture `render` refuses as over 196,608 bytes.
 
 Every report names `revision`, the World revision (the lowercase hex
 SHA-256 of the files World's load read) it was computed at. Every tool

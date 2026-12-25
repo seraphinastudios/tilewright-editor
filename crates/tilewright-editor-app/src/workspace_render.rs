@@ -901,10 +901,44 @@ pub struct OutlineBand {
     pub digest: Digest256,
 }
 
+/// Lowers each of `steps`, `columns` wide, to its distance from the nearest
+/// 0, in steps to any of a pixel's eight neighbours, at most `far`: two
+/// passes, each from the neighbours already known. Every pixel outside
+/// counts as `outside`.
+fn spread(steps: &mut [u32], columns: usize, far: u32, outside: u32) {
+    let count = steps.len();
+    for forward in [true, false] {
+        for order in 0..count {
+            let index = if forward { order } else { count - 1 - order };
+            let column = index % columns;
+            let (first, last) = (column == 0, column + 1 == columns);
+            let mut nearest = far;
+            let mut look = |inside: bool, at: usize| {
+                nearest = nearest.min(if inside { steps[at] } else { outside });
+            };
+            if forward {
+                let above = index >= columns;
+                look(!first, index.wrapping_sub(1));
+                look(above, index.wrapping_sub(columns));
+                look(above && !first, index.wrapping_sub(columns + 1));
+                look(above && !last, index.wrapping_sub(columns - 1));
+            } else {
+                let below = index + columns < count;
+                look(!last, index + 1);
+                look(below, index + columns);
+                look(below && !last, index + columns + 1);
+                look(below && !first, index + columns - 1);
+            }
+            steps[index] = steps[index].min(nearest + 1).min(far);
+        }
+    }
+}
+
 /// The rings around the pixels of `silhouette`, clipped to a viewport of
 /// `size`: only pixels its art does not cover are coloured, so the art
-/// itself is unchanged. `unit` is the outline unit in scene pixels. Bands
-/// without a ring pixel are left out.
+/// itself is unchanged, and gaps in it narrower than the rings stay clear.
+/// `unit` is the outline unit in scene pixels. Bands without a ring pixel
+/// are left out, and so is art outside the viewport.
 pub fn outline_bands(
     silhouette: &tilewright_editor_preview::Silhouette,
     size: (u32, u32),
@@ -914,50 +948,41 @@ pub fn outline_bands(
     let reach = light + OUTLINE_DARK_WIDTH * unit;
     let left = silhouette.left.saturating_sub(reach);
     let top = silhouette.top.saturating_sub(reach);
-    let right = (silhouette.left + silhouette.width + reach).min(size.0);
-    let bottom = (silhouette.top + silhouette.height + reach).min(size.1);
+    let end = |start: u32, length: u32, bound: u32| {
+        start
+            .saturating_add(length)
+            .saturating_add(reach)
+            .min(bound)
+    };
+    let right = end(silhouette.left, silhouette.width, size.0);
+    let bottom = end(silhouette.top, silhouette.height, size.1);
+    if right <= left || bottom <= top {
+        return Vec::new();
+    }
     let (width, height) = (right - left, bottom - top);
     let columns = width as usize;
-    // How far each pixel is from the art, in steps to any of its eight
-    // neighbours: two passes, each from the neighbours already known.
     let far = reach + 1;
     let mut steps = vec![far; columns * height as usize];
-    for y in 0..silhouette.height {
-        for x in 0..silhouette.width {
-            if silhouette.covered[y as usize * silhouette.width as usize + x as usize] {
-                let row = (silhouette.top + y - top) as usize;
-                steps[row * columns + (silhouette.left + x - left) as usize] = 0;
-            }
+    let art = silhouette.covered.chunks(silhouette.width.max(1) as usize);
+    for (y, row) in (silhouette.top..bottom).zip(art) {
+        for (x, _) in (silhouette.left..right)
+            .zip(row)
+            .filter(|(_, covered)| **covered)
+        {
+            steps[(y - top) as usize * columns + (x - left) as usize] = 0;
         }
     }
-    let count = steps.len();
-    for forward in [true, false] {
-        for order in 0..count {
-            let index = if forward { order } else { count - 1 - order };
-            let (x, y) = (index % columns, index / columns);
-            let (first, last) = (x == 0, x + 1 == columns);
-            let mut nearest = far;
-            let mut look = |known: Option<usize>| {
-                if let Some(at) = known {
-                    nearest = nearest.min(steps[at]);
-                }
-            };
-            if forward {
-                look((!first).then(|| index - 1));
-                if y > 0 {
-                    look(Some(index - columns));
-                    look((!first).then(|| index - columns - 1));
-                    look((!last).then(|| index - columns + 1));
-                }
-            } else {
-                look((!last).then(|| index + 1));
-                if y + 1 < height as usize {
-                    look(Some(index + columns));
-                    look((!last).then(|| index + columns + 1));
-                    look((!first).then(|| index + columns - 1));
-                }
-            }
-            steps[index] = steps[index].min(nearest + 1).min(far);
+    spread(&mut steps, columns, far, far);
+    // The art grown by the rings, then shrunk by as much: what is still
+    // inside is art or a gap too narrow for them.
+    let mut inside: Vec<u32> = steps
+        .iter()
+        .map(|step| if *step > reach { 0 } else { far })
+        .collect();
+    spread(&mut inside, columns, far, 0);
+    for (step, inside) in steps.iter_mut().zip(inside) {
+        if inside > reach {
+            *step = 0;
         }
     }
     let rows = (OUTLINE_BAND_PIXELS / width.max(1)).max(1);

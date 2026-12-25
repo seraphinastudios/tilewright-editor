@@ -8842,6 +8842,26 @@ fn ghosted_candidates<'a>(
     candidates
 }
 
+/// `candidates` with the selection's outline: first `outlined`, the first
+/// candidate's overlay with the outline in it, then `candidates`, so a frame
+/// too full for everything leaves out the outline before anything else, and
+/// alone. Without an outline (`outlined` empty), exactly `candidates`.
+fn outlined_candidates<'a>(
+    outlined: &'a [tilewright_scene::Quad],
+    candidates: Vec<ComposeCandidate<'a>>,
+) -> Vec<ComposeCandidate<'a>> {
+    let whole = ComposeCandidate {
+        overlay: outlined,
+        preview_omitted: false,
+        ghosts_omitted: false,
+    };
+    (!outlined.is_empty())
+        .then_some(whole)
+        .into_iter()
+        .chain(candidates)
+        .collect()
+}
+
 /// Compose a frame with the first of `candidates` that fits, composing each
 /// at most once. `candidates` must end with the bare frame, as
 /// [`compose_candidates`] builds it. A candidate before the last whose
@@ -8942,10 +8962,10 @@ fn workspace_presentation(app: &mut Application) -> Result<crate::workspace_rend
     // Its wall marks, smaller, over the points.
     person.extend(road_style_view::styled_wall_marks(app));
     person.extend(marks);
-    // The selection's outline, over whatever covers it and under the
-    // badges.
+    // The selection's outline goes here, over whatever covers it and under
+    // the badges, while the frame has room for it.
     let (outline, outline_art) = app.selection_outline()?;
-    person.extend(outline);
+    let under_badges = person.len();
     person.extend(badge_overlay(app));
     person.extend(stroke);
     // The edit's ghosts take their tiles' slots in the World's draw order,
@@ -8956,17 +8976,25 @@ fn workspace_presentation(app: &mut Application) -> Result<crate::workspace_rend
     } else {
         person.iter().copied().chain(ghosts).collect()
     };
+    let mut outlined = Vec::new();
+    if !outline.is_empty() {
+        outlined.clone_from(if whole.is_empty() { &person } else { &whole });
+        outlined.splice(under_badges..under_badges, outline);
+    }
     // The shared text field is compiled first, so the editor's frame is
     // fitted with room for its quads and its raster samples: near the
     // budget the preview gives way, as without it, instead of the frame
     // failing. The field is then composed under the editor's
     // whole limits as a backstop (`PreparedField::attach`).
     let field = prepare_shared_field(app)?;
-    let candidates = if whole.is_empty() {
-        compose_candidates(&person)
-    } else {
-        ghosted_candidates(&whole, &person)
-    };
+    let candidates = outlined_candidates(
+        &outlined,
+        if whole.is_empty() {
+            compose_candidates(&person)
+        } else {
+            ghosted_candidates(&whole, &person)
+        },
+    );
     // Composes the first fitting candidate from `start` on, and gives its
     // index in `candidates`.
     let compose = |app: &mut Application, (quads, samples): (usize, u64), start: usize| {

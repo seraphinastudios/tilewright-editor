@@ -538,8 +538,10 @@ writes nothing.
   what a click there selects in the desktop editor. Objects and terrain of
   hidden layers are not listed. An empty list means the clear colour.
 - **Order.** The scene's own draw order, front first. Among objects of one
-  tile, `render_layer`, `sub_layer` and `z` decide it; the entries give
-  them.
+  tile, `render_layer` decides it, then `sub_layer`; with both equal, the
+  one later in the chunk's object list is in front. `z` takes no part: it
+  lifts the art on the screen and never brings it forward. The entries give
+  all three.
 
 ## Limits
 

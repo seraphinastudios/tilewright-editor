@@ -1133,6 +1133,7 @@ fn nothing_in_or_beside_the_world_changes() {
         call_line(4, "render", &json!({"out": "image.png"})),
         call_line(5, "render", &json!({"region": [0, 0, 2, 2]})),
         call_line(6, "edit", &json!({})),
+        call_line(7, "stack", &json!({"pixel": [20, 20]})),
     ];
     for (index, (tool, arguments, section)) in sections().into_iter().enumerate() {
         let id = i64::try_from(index).unwrap() + 10;

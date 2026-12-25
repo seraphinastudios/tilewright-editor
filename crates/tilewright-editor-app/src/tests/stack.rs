@@ -257,7 +257,7 @@ fn a_click_elsewhere_never_steps() {
 }
 
 #[test]
-fn a_view_that_moves_turns_or_resizes_drops_the_list() {
+fn a_view_that_zooms_or_resizes_drops_the_list() {
     let (_temporary, mut app) = delete_application(pile);
     let point = pile_pixel(&mut app);
     let step = |app: &mut Application| {
@@ -277,6 +277,213 @@ fn a_view_that_moves_turns_or_resizes_drops_the_list() {
     app.view.camera.width -= 10;
     app.reflow().unwrap();
     assert!(listed(&app).is_empty());
+}
+
+#[test]
+fn a_view_that_turns_drops_the_list() {
+    let (_temporary, mut app) = delete_application(|root| {
+        pile(root);
+        edit_json(root, "profile/profile.jsonc", |profile| {
+            profile["projection"] =
+                json!({"kind": "isometric", "tile_width": 64, "tile_height": 32});
+        });
+    });
+    let quads = app.prepared.quads_of(&object("crate_b"));
+    let [left, top] = quads[0].positions[0];
+    let point = [left + 12.0, top + 12.0];
+    press(&mut app, point).unwrap();
+    assert!(!listed(&app).is_empty());
+    // Only the turn differs: the camera and the bounds stay.
+    for turn in [1, 0] {
+        app.view.rotation = turn;
+        app.rebuild().unwrap();
+        assert!(listed(&app).is_empty(), "turn {turn}");
+        press(&mut app, point).ok();
+    }
+}
+
+/// `app` in a window of [`BRUSH_WINDOW`]'s logical size whose pixels are
+/// `scale` times as fine, with the art drawn `zoom` times.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn scaled(app: &mut Application, scale: f32, zoom: f32) -> (u32, u32) {
+    let physical = (
+        (1280.0 * scale).round() as u32,
+        (800.0 * scale).round() as u32,
+    );
+    app.ui = WorkspaceUi::new(BRUSH_WINDOW, physical);
+    app.view.camera.width = physical.0;
+    app.view.camera.height = physical.1;
+    app.view.camera.zoom = zoom;
+    app.rebuild().unwrap();
+    app.refresh_ui();
+    physical
+}
+
+#[test]
+fn the_same_spot_is_measured_in_logical_pixels() {
+    let (_temporary, mut app) = delete_application(pile);
+    let physical = scaled(&mut app, 2.0, 2.0);
+    let corner = cell_pixel(&mut app, 5, 3);
+    // In logical pixels, where the pile and the lamp overlap.
+    let point = [corner[0] / 2.0 + 16.0, corner[1] / 2.0 + 28.0];
+    let click = |app: &mut Application, aside: f32| {
+        acknowledge_ui(app);
+        crate::prototype::native_pointer(app, [point[0] - aside, point[1]], BRUSH_WINDOW, physical)
+            .unwrap();
+        app.refresh_ui();
+    };
+    click(&mut app, 0.0);
+    assert_eq!(selected(&app), "lamp_1");
+    let stack = listed(&app);
+    // Three logical pixels are six physical ones.
+    click(&mut app, 3.0);
+    assert_eq!(listed(&app), stack);
+    assert_eq!(selected(&app), "bush_1");
+    click(&mut app, 5.0);
+    assert_eq!(listed(&app), stack);
+    assert_eq!(selected(&app), "lamp_1");
+}
+
+#[test]
+fn the_outline_is_a_whole_number_of_pixels_nearest_the_display_scale() {
+    let (_temporary, mut app) = delete_application(pile);
+    app.action(Action::Select {
+        generation: app.view.frame_revision,
+        key: object("crate_a"),
+    })
+    .unwrap();
+    for (scale, unit) in [
+        (0.5, 1),
+        (1.0, 1),
+        (1.25, 1),
+        (1.5, 2),
+        (1.75, 2),
+        (2.0, 2),
+        (3.0, 3),
+    ] {
+        scaled(&mut app, scale, 1.0);
+        let quads = app.prepared.quads_of(&object("crate_a"));
+        let art = app.prepared.silhouette(&quads).unwrap().unwrap();
+        let (_, textures) = app.selection_outline().unwrap();
+        let [(texture, _)] = textures.values().collect::<Vec<_>>()[..] else {
+            panic!("one band");
+        };
+        assert_eq!(texture.width, art.width + 6 * unit, "scale {scale}");
+        assert_eq!(texture.height, art.height + 6 * unit, "scale {scale}");
+    }
+}
+
+#[test]
+fn a_run_begins_in_select_mode() {
+    let (_temporary, mut app) = delete_application(pile);
+    let point = pile_pixel(&mut app);
+    app.control(Control::Move).unwrap();
+    press(&mut app, point).unwrap();
+    assert_eq!(selected(&app), "lamp_1");
+    // The first click in Select mode is the run's first, not its second.
+    app.control(Control::Select).unwrap();
+    press(&mut app, point).unwrap();
+    assert_eq!(selected(&app), "lamp_1");
+    press(&mut app, point).unwrap();
+    assert_eq!(selected(&app), "bush_1");
+    // Nor does a row chosen in Move mode begin one.
+    app.control(Control::Move).unwrap();
+    app.control(Control::StackEntry(object("crate_b"))).unwrap();
+    app.control(Control::Select).unwrap();
+    press(&mut app, point).unwrap();
+    assert_eq!(selected(&app), "lamp_1");
+}
+
+#[test]
+fn a_refused_resize_pauses_editing_with_an_object_selected() {
+    // 460 crates drawn 96 pixels wide on one tile fill a narrow window's
+    // raster budget; a wider one exceeds it. One more stands low down.
+    let (_temporary, mut app) = delete_application(|root| {
+        edit_json(root, "preview.jsonc", |catalog| {
+            for entry in catalog["prototypes"].as_array_mut().unwrap() {
+                if entry["proto"] == "crate" {
+                    entry["scale"] = 4.into();
+                }
+            }
+        });
+        add(
+            root,
+            (0..460)
+                .map(|n| placed(&format!("crate_{n:03}"), "crate", [4, 3], 0))
+                .chain([placed("stone_low", "stone", [4, 4], 0)])
+                .collect(),
+        );
+    });
+    let resize = |app: &mut Application, size: (u32, u32)| {
+        app.ui = WorkspaceUi::new(size, size);
+        app.view.camera.width = size.0;
+        app.view.camera.height = size.1;
+        app.reflow()
+    };
+    app.view.camera.zoom = 8.0;
+    app.view.camera.center = [4.5, 2.5];
+    resize(&mut app, (720, 1400)).unwrap();
+    app.action(Action::Select {
+        generation: app.view.frame_revision,
+        key: object("stone_low"),
+    })
+    .unwrap();
+    app.refresh_ui();
+    app.workspace_frame().unwrap();
+    let quads = app.prepared.quads_of(&object("stone_low"));
+    let art = app.prepared.silhouette(&quads).unwrap().unwrap();
+    assert!(art.top > 810, "below the smaller window: {}", art.top);
+    // The scene shown stays the old one, so the frame is refused by name.
+    resize(&mut app, (1200, 800)).unwrap_err();
+    app.refresh_ui();
+    let error = crate::prototype::workspace_presentation(&mut app)
+        .err()
+        .unwrap();
+    assert!(error.contains("TargetMismatch"), "{error}");
+    // A window it can draw again shows the outline again.
+    resize(&mut app, (720, 1400)).unwrap();
+    app.refresh_ui();
+    app.workspace_frame().unwrap();
+}
+
+#[test]
+fn a_full_frame_leaves_out_the_outline_first_and_alone() {
+    let (_temporary, mut app) = delete_application(pile);
+    app.control(Control::Anchor).unwrap();
+    app.refresh_ui();
+    app.action(Action::Select {
+        generation: app.view.frame_revision,
+        key: object("crate_a"),
+    })
+    .unwrap();
+    app.refresh_ui();
+    let quads = |app: &mut Application| -> Vec<tilewright_scene::Quad> {
+        crate::prototype::workspace_presentation(app)
+            .unwrap()
+            .scene
+            .quads()
+            .to_vec()
+    };
+    let outlines = |quads: &[tilewright_scene::Quad]| {
+        quads
+            .iter()
+            .filter(|quad| OUTLINE_RESOURCES.contains(&quad.resource_id.0))
+            .count()
+    };
+    let whole = quads(&mut app);
+    assert_eq!(outlines(&whole), 1);
+    assert!(!crate::prototype::badge_overlay(&app).is_empty());
+    let status = app.status_label();
+    app.frame_limits.maximum_quads = whole.len() - 1;
+    let without = quads(&mut app);
+    assert_eq!(outlines(&without), 0);
+    assert_eq!(without.len(), whole.len() - 1, "everything else is kept");
+    assert!(!app.preview_omitted);
+    assert_eq!(app.status_label(), status);
+    // One less, and the badges go too, which the status line says.
+    app.frame_limits.maximum_quads = whole.len() - 2;
+    assert!(quads(&mut app).len() < without.len());
+    assert!(app.preview_omitted);
 }
 
 #[test]
@@ -588,4 +795,114 @@ fn outline_rings_hug_the_art_stay_in_the_viewport_and_split_into_bands() {
     assert_eq!(bands[0].top, 0);
     assert_eq!(bands[1].top + bands[1].height, height);
     assert!(bands.iter().all(|band| band.bytes.len() < 5 << 20));
+}
+
+/// A picture of an outline around `art` (`x` is covered): `+` light, `#`
+/// dark, `x` the art, `.` clear.
+fn drawn_outline(art: &[&str], unit: u32) -> Vec<String> {
+    let (width, height) = (art[0].len(), art.len());
+    let covered = art.iter().flat_map(|row| row.bytes().map(|b| b == b'x'));
+    let silhouette = Silhouette {
+        left: 0,
+        top: 0,
+        width: u32::try_from(width).unwrap(),
+        height: u32::try_from(height).unwrap(),
+        covered: covered.collect(),
+    };
+    let size = (silhouette.width, silhouette.height);
+    let mut rows: Vec<Vec<u8>> = art.iter().map(|row| row.as_bytes().to_vec()).collect();
+    for band in outline_bands(&silhouette, size, unit) {
+        for (index, pixel) in band.bytes[12..].chunks(4).enumerate() {
+            let x = band.left as usize + index % band.width as usize;
+            let y = band.top as usize + index / band.width as usize;
+            let mark = match <[u8; 4]>::try_from(pixel).unwrap() {
+                OUTLINE_LIGHT => b'+',
+                OUTLINE_DARK => b'#',
+                _ => continue,
+            };
+            assert_ne!(rows[y][x], b'x', "the art is never drawn on");
+            rows[y][x] = mark;
+        }
+    }
+    rows.into_iter()
+        .map(|row| String::from_utf8(row).unwrap())
+        .collect()
+}
+
+#[test]
+fn gaps_narrower_than_the_rings_stay_clear() {
+    // Two pickets four apart, then a gap the rings fit into on both sides.
+    let art = [
+        "..............................",
+        "..............................",
+        "..............................",
+        "..............................",
+        "....x....x........x...........",
+        "....x....x........x...........",
+        "....x....x........x...........",
+        "..............................",
+        "..............................",
+        "..............................",
+        "..............................",
+    ];
+    assert_eq!(
+        drawn_outline(&art, 1),
+        [
+            "..............................",
+            ".############..#######........",
+            ".#++++++++++#..#+++++#........",
+            ".#++++++++++#..#+++++#........",
+            ".#++x....x++#..#++x++#........",
+            ".#++x....x++#..#++x++#........",
+            ".#++x....x++#..#++x++#........",
+            ".#++++++++++#..#+++++#........",
+            ".#++++++++++#..#+++++#........",
+            ".############..#######........",
+            "..............................",
+        ]
+    );
+}
+
+#[test]
+fn a_viewport_smaller_than_the_art_never_wraps() {
+    let low = Silhouette {
+        left: 100,
+        top: 900,
+        width: 4,
+        height: 4,
+        covered: vec![true; 16],
+    };
+    for size in [(1200, 800), (50, 1400), (0, 0), (102, 902)] {
+        for band in outline_bands(&low, size, 1) {
+            assert!(band.left + band.width <= size.0 && band.top + band.height <= size.1);
+        }
+    }
+}
+
+/// Times the rings around art of several sizes on the screen and prints one
+/// line per size. ADR 0024 records its numbers.
+#[test]
+#[ignore = "a benchmark: run it in release with --ignored (ADR 0024)"]
+fn outline_benchmark() {
+    for (width, height) in [(300, 300), (1200, 700), (2500, 1400), (3800, 2100)] {
+        let art = Silhouette {
+            left: 10,
+            top: 10,
+            width,
+            height,
+            covered: vec![true; (width * height) as usize],
+        };
+        let mut samples: Vec<f64> = (0..15)
+            .map(|_| {
+                let start = std::time::Instant::now();
+                assert!(!outline_bands(&art, (width + 20, height + 20), 1).is_empty());
+                start.elapsed().as_secs_f64() * 1000.0
+            })
+            .collect();
+        samples.sort_by(f64::total_cmp);
+        println!(
+            "{width}x{height}: rings_ms={:.1} (worst {:.1})",
+            samples[7], samples[14]
+        );
+    }
 }

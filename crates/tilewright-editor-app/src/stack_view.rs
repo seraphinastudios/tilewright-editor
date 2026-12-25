@@ -51,7 +51,8 @@ struct Spot {
     world: [u8; 32],
     hidden: BTreeSet<String>,
     stack: PixelStack,
-    /// Whether a click here steps down from the selection. An edit that
+    /// Whether a click here steps down from the selection: a run begins
+    /// with a click or a chosen row in Select mode, and an edit that
     /// changed the stack ends it, so the next click starts at the top.
     stepping: bool,
 }
@@ -141,7 +142,7 @@ impl Application {
             world: self.session.world().source_digest(),
             hidden: self.view.hidden_layers.clone(),
             stack,
-            stepping: true,
+            stepping: self.tools.mode() == ToolMode::Select,
         });
         self.stack.reveal = true;
         self.action(Action::Select {
@@ -243,8 +244,9 @@ impl Application {
             generation: self.view.frame_revision,
             key,
         })?;
+        let stepping = self.tools.mode() == ToolMode::Select;
         if let Some(spot) = &mut self.stack.spot {
-            spot.stepping = true;
+            spot.stepping = stepping;
         }
         Ok(())
     }
@@ -442,9 +444,13 @@ impl Application {
             return Ok(Default::default());
         };
         let of = self.prepared.quads_of(key);
-        let size = self.ui.size;
-        // One logical pixel, at least one physical.
-        let width = (size.0 / self.ui.logical_size().0.max(1)).max(1);
+        // The scene that is shown, which a refused resize leaves at another
+        // size than the window.
+        let viewport = self.prepared.scene.viewport();
+        let size = (viewport.width, viewport.height);
+        // One logical pixel, to the nearest whole physical one.
+        let logical = self.ui.logical_size().0.max(1);
+        let width = (self.ui.size.0.saturating_add(logical / 2) / logical).max(1);
         let kept = &self.stack.outline;
         if kept.of != of || kept.size != size || kept.width != width {
             let silhouette = self

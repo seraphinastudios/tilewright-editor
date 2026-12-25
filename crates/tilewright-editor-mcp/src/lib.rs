@@ -5,7 +5,8 @@
 
 //! The editor's read-only Model Context Protocol server over one world,
 //! run by `tilewright-editor mcp ROOT` (`docs/MCP.md`): the observe tools
-//! `overview`, `tile`, `catalog`, `lint` and `render`, and `refresh`.
+//! `overview`, `tile`, `catalog`, `lint`, `render` and `stack`, and
+//! `refresh`.
 //!
 //! It implements MCP revision 2026-07-28, and only that revision, over the
 //! stdio transport: newline-delimited JSON-RPC 2.0 messages on standard

@@ -61,6 +61,11 @@ struct Loaded {
 /// frame in turn, and `unlisted` is not in the catalog, so it draws as
 /// placeholder art.
 fn load(isometric: bool, objects: &[Value], size: [i64; 2]) -> Loaded {
+    load_on(isometric, objects, size, &json!({"fill": 0}))
+}
+
+/// [`load`] on ground of the stored `height`.
+fn load_on(isometric: bool, objects: &[Value], size: [i64; 2], height: &Value) -> Loaded {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
     let text = |path: &str, value: &Value| put(root, path, value.to_string().as_bytes());
@@ -95,7 +100,7 @@ fn load(isometric: bool, objects: &[Value], size: [i64; 2]) -> Loaded {
         "planes/main/layers/0/0_0.jsonc",
         &json!({"format": "tilewright.chunk/1", "plane": "main", "layer": 0, "chunk": [0, 0],
             "terrain": {"floor": {"palette": {"g": "grass"}, "fill": "g"},
-                "height": {"fill": 0}},
+                "height": height},
             "objects": objects}),
     );
     let ground = if isometric { (32, 16) } else { (32, 32) };
@@ -299,6 +304,62 @@ fn a_zoomed_view_off_the_pixel_grid_agrees_too() {
     view.camera.zoom = 3.0;
     view.camera.center = [3.37, 2.81];
     check(loaded.prepared(&view), "zoomed");
+}
+
+/// Ground whose corner heights differ, so its tiles are drawn as meshes of
+/// slanted quads, whose two triangles meet on a diagonal inside the art.
+fn bent() -> Value {
+    let rows: Vec<Vec<i64>> = (0..32)
+        .map(|y| (0..32).map(|x| (x * 7 + y * 13) % 5 * 6).collect())
+        .collect();
+    json!({ "rows": rows })
+}
+
+#[test]
+fn bent_ground_agrees_too() {
+    let loaded = load_on(true, &scene_objects(), [6, 6], &bent());
+    for (rotation, zoom) in [(0, 1.0), (1, 1.0), (2, 3.0), (3, 3.0)] {
+        let mut view = loaded.view();
+        view.rotation = rotation;
+        view.camera.zoom = zoom;
+        let prepared = loaded.prepared(&view);
+        let slanted = prepared
+            .scene
+            .quads()
+            .iter()
+            .filter(|quad| {
+                let [a, b, _, _] = quad.positions;
+                (a[1] - b[1]).abs() > 0.01
+            })
+            .count();
+        assert!(slanted > 100, "turn {rotation}: {slanted} slanted quads");
+        check(prepared, &format!("bent, turn {rotation}, zoom {zoom}"));
+    }
+}
+
+#[test]
+fn z_lifts_art_and_never_brings_it_forward() {
+    let mut low = placed("low", "house", [2, 2], "item", 0);
+    let mut high = placed("high", "house", [2, 2], "item", 0);
+    high["z"] = json!(8);
+    // The later in the file is in front, whichever stands higher.
+    for (objects, front) in [
+        ([high.clone(), low.clone()], ["low", "high"]),
+        ([low.clone(), high.clone()], ["high", "low"]),
+    ] {
+        let loaded = load(false, &objects, [6, 6]);
+        let prepared = loaded.prepared(&loaded.view());
+        let (x, y) = middle(&prepared, "low");
+        let stack = prepared.stack(1, x, y + 8, 64).unwrap();
+        assert_eq!(uids(&stack)[..2], front);
+    }
+    // The sub-layer decides before the place in the file does.
+    low["sub_layer"] = json!(1);
+    let loaded = load(false, &[low, high], [6, 6]);
+    let prepared = loaded.prepared(&loaded.view());
+    let (x, y) = middle(&prepared, "low");
+    let stack = prepared.stack(1, x, y + 8, 64).unwrap();
+    assert_eq!(uids(&stack)[..2], ["low", "high"]);
 }
 
 /// The middle of `uid`'s drawn quad.

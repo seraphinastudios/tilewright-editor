@@ -295,9 +295,11 @@ alone shows no list.
   spot" is within 4 logical pixels, across and down, of the first of these
   clicks, where the same things are drawn. After choosing a row, a click on
   the spot goes on from that row. Move mode lists but never steps, since
-  its next click may start a move.
-- **It starts at the front again** when the pointer has moved away, or when
-  a pan, zoom, turn, edit, undo, layer toggle or animation frame has
+  its next click may start a move, and a run begins with a click or a
+  chosen row in Select mode. Moving the pointer away and back without a
+  click changes nothing: the next click there still steps.
+- **It starts at the front again** after a click on another spot, or when a
+  pan, zoom, turn, edit, undo, layer toggle or animation frame has
   changed what is drawn there.
 - **Long lists.** Two to six rows show, by the window's height; the mouse
   wheel over them scrolls the rest. At most 64 entries are listed, and the
@@ -309,8 +311,10 @@ alone shows no list.
 **The outline.** The selected object has an amber outline with a dark edge
 around the shape of its art, drawn over whatever covers it, so a covered
 selection can be seen and followed. The art itself is unchanged and nothing
-fades. It shows in every mode, for a selected ground cell in Select mode
-only.
+fades. Gaps in the art narrower than the outline, as between the bars of a
+fence, stay clear. It shows in every mode, for a selected ground cell in
+Select mode only. When a frame is too full to hold everything, the outline
+is the first thing left out.
 
 The CLI and MCP `stack` ([docs/CLI.md](CLI.md#stack),
 [docs/MCP.md](MCP.md#tools)) answer the same question about a pixel of a

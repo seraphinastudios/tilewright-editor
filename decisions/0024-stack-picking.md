@@ -44,7 +44,10 @@ rest cover it.
   therefore not on that sprite. The first entry is always what a click
   selects (`pick`).
 - **Order** is the scene's own draw order. The editor sorts nothing, so the
-  list cannot disagree with the picture.
+  list cannot disagree with the picture. Among objects of one tile that is
+  the render layer, then the sub-layer, then the place in the chunk's
+  object list, the later in front. `z` takes no part: it lifts the art on
+  the screen and never brings it forward.
 - **Each selection appears once**, where its front quad is.
 - **Ground cells are entries** like any other, normally the last. A click
   on bare ground so selects the cell it always selected, and stepping past
@@ -110,14 +113,17 @@ off the edge of a thin sprite, starts again at the front rather than step
 through a list that is not that pixel's.
 
 Move mode lists, since its click selects too, but never steps: a second
-click there is the start of a move. In stacks deeper than 64 stepping
-wraps after the 64th.
+click there is the start of a move. A run also begins in Select mode only,
+with a click or a chosen row, so the first Select click after one in Move
+mode selects the front. In stacks deeper than 64 stepping wraps after the
+64th.
 
 ## The outline (implementing agent's drawing)
 
 The outline is drawn over the whole World, under the badges and the
 interface: two logical pixels of amber with one dark one outside it, around
-the pixels the selection's own art covers. It has the coverage rule above,
+the pixels the selection's own art covers. A logical pixel is the nearest
+whole number of physical ones, at least one. It has the coverage rule above,
 so it follows the art's shape, not its rectangle. It is drawn for every
 selected object, covered or not and in every mode, because "covered" is a
 matter of degree and an outline that comes and goes as things move reads as
@@ -127,10 +133,36 @@ their own marks there.
 
 It is a picture the editor makes from the shared renderer's coverage and
 hands to the shared renderer as an ordinary overlay quad: no World pixel is
-changed and no projection or painter is added. It is worked out again only
-when what is drawn of the selection changes (0.02 to 0.04 ms for the
-silhouette in the views above). In a frame at the scene limits, overlays
-give way as before, the outline with them.
+changed and no projection or painter is added. Gaps in the art narrower
+than the rings, as between the bars of a fence, stay clear rather than fill
+with amber: the rings are drawn only outside the art grown by their width
+and shrunk again.
+
+It is worked out for the viewport of the scene that is shown, which a
+refused resize leaves smaller or larger than the window. In a frame at the
+scene limits it is the first thing left out, alone: the zones, badges and
+marks stay, and the status line says nothing. Only a frame still too full
+then gives up overlays as before.
+
+**Cost.** It is worked out again only when what is drawn of the selection
+changes, which is also each step of the selection's animation, each pan and
+each zoom. The silhouette takes 0.02 to 0.04 ms in the views above; the
+rings cost more, by the size of the art on the screen:
+
+| Art on the screen | Rings, gaps filled | Rings, gaps clear (as built) |
+|---|---|---|
+| 300 x 300 | 0.8 ms | 1.6 ms |
+| 1200 x 700 | 7 to 8 ms | 15 ms |
+| 2500 x 1400 | 32 to 37 ms | 57 ms |
+| 3800 x 2100 | 82 to 85 ms | 120 ms |
+
+The first column of times is from the review of this change, before the
+second pass that keeps gaps clear; the second is the median of 15 runs of
+`outline_benchmark` on solid art, in a release build. Read them
+as sizes, not as an exact comparison: they are separate runs.
+
+A selection that fills a large screen is therefore felt while it animates
+or the view moves. Nothing is optimised for it here.
 
 ## The CLI and MCP query
 
@@ -145,9 +177,10 @@ and `tile` already lists what stands on a tile. "Everything drawn at tile
 X, Y" would need a rule for which of the tile's pixels count, and would
 either leave out art from other tiles or list neighbours that touch a
 corner. An agent that works from a `render` image has a pixel, and reuses
-the arguments that made the image; the frame, its bounds and its refusals
-are the same code. Pixels of the project-art mark are not part of the view
-and are refused.
+the arguments that made the image; the frame, its pixel bounds and its
+refusals are the same code (only the MCP `render`'s cap on the PNG's bytes
+has no meaning here). Pixels of the project-art mark are not part of the
+view and are refused.
 
 A report lists at most 64 entries and counts the rest (`stack_more`). It is
 one bounded list of short entries, so the MCP tool does not page it.
@@ -162,5 +195,6 @@ multiple selection; stamps; lighting; a renderer or World change.
 The owner has also chosen that the order and the sub-layer of objects on
 one tile become editable; between tiles, the nearer one stays in front. It
 follows in its own pull request, which fills in this section. The list
-above is where it is meant to live, and its entries already carry what
-decides the order: render layer, sub-layer and z.
+above is where it is meant to live. Its entries carry the render layer and
+the sub-layer; the last of what decides the order, the place in the chunk's
+object list, is the list's own order among entries equal in both.
