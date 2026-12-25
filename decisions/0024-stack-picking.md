@@ -273,17 +273,21 @@ Rows still move under a still pointer when a text draft opens or closes, when
 such a list closes, or when the view changes. So one rule holds for every
 press on a panel: **a press at the same place as the last one that meets
 another row does nothing, and the status line says so**, when it would save an
-edit of the World, open a text draft, or close the open one. That holds for a
-slow second press as for a double click. The open draft's field, Apply and
-Discard always answer. The same place is within 4 logical pixels; it is
-forgotten once the pointer has moved away or the wheel has turned, not by a
+edit of the World, open a text draft, or close the open one. "Target a tile in
+view" is under the rule too, since the next click on the map then saves. The
+open draft's field, Apply and Discard always answer, and the focused palette
+filter is no open draft: it keeps its text. The rule holds for a slow second
+press as for a double click. The same place is within 4 logical pixels, so a
+double click whose presses are further apart counts as two places. It is
+forgotten once the pointer has moved away or the wheel has scrolled, not by a
 key.
 
-The refused press counts as the last one, so the next press there works, but
-only as a press of its own: the rest of a quick run (SDL counts presses within
-its double-click time, 500 ms unless the system says otherwise) stays refused.
-Otherwise the third of three quick presses on "Order up" could delete the
-object.
+A refused press changes nothing about the row pressed before it: once that row
+is back under the pointer, it answers. The next press on the refused row works
+as well, but only as a press of its own: the rest of a quick run (SDL counts
+presses within its double-click time, 500 ms unless the system says otherwise)
+stays refused. Otherwise the third of three quick presses on "Order up" could
+delete the object.
 
 Page Up, Page Down, Home and End do the four moves, in every mode, where
 they were free; an open text draft keeps them, and they are refused while a
