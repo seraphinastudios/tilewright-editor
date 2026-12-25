@@ -342,7 +342,7 @@ prototype, as for Delete; otherwise the place and the sub-layer are shown
 only. Moves an object alone could never make are left out. The keys work in every mode, except while text is typed or a road is
 drawn. An object of several tiles is ordered on its head tile. Two objects
 whose footprints differ, or of which one lies flat on the ground, may change
-places in the list without the picture changing
+places or sub-layer without the picture changing
 ([ADR 0024](../decisions/0024-stack-picking.md#known-limit)).
 
 What only a person can check, in a real window: click a pile, step through
