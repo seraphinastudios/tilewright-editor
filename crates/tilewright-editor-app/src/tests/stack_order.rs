@@ -8,11 +8,14 @@
 use super::fixtures::edit_json;
 use super::stack::{listed, object, pile, pile_pixel, press, selected};
 use super::{acknowledge_ui, delete_application, widget_point};
-use crate::prototype::{Application, native_key};
-use crate::workspace_ui::{Control, WorkspaceUi};
+use crate::prototype::{Application, native_key, native_pointer_event};
+use crate::workspace_ui::{Control, Hit, WorkspaceUi};
+use sdl3::event::Event;
 use sdl3::keyboard::Keycode;
+use sdl3::mouse::MouseButton;
 use serde_json::json;
 use std::{fs, path::Path};
+use tilewright_editor_ui::Action;
 use tilewright_editor_ui::stack_order::StackMove;
 
 const CHUNK: &str = "world/planes/main/layers/0/0_0.jsonc";
@@ -278,15 +281,205 @@ fn an_object_alone_has_no_moves_it_cannot_make() {
         row("Edit sub-layer: 1", true),
     ];
     assert_eq!(rows(&app), alone);
-    // The rows show where the list does; the keys work in every mode.
+    // In Move mode the rows are the same wherever the object is.
     app.control(Control::Move).unwrap();
     app.refresh_ui();
-    assert_eq!(rows(&app), alone);
+    let [order, up, down, sub_layer] = alone;
+    let top = row("At the top of its sub-layer", false);
+    let bottom = row("At the bottom of its sub-layer", false);
+    assert_eq!(rows(&app), [order, up, down, top, bottom, sub_layer]);
+    // The rows show where the list does; the keys work in every mode.
     app.control(Control::Place).unwrap();
     app.refresh_ui();
     assert_eq!(rows(&app), []);
     let error = key(&mut app, Keycode::PageDown).unwrap_err();
     assert!(error.ends_with("Below it: sub-layer 0"), "{error}");
+}
+
+/// One press of the left button, the `clicks`-th at that place, in `window`.
+fn click(app: &mut Application, at: [f32; 2], clicks: u8, window: (u32, u32)) {
+    acknowledge_ui(app);
+    let event = Event::MouseButtonDown {
+        timestamp: 0,
+        window_id: 0,
+        which: 0,
+        mouse_btn: MouseButton::Left,
+        clicks,
+        x: at[0],
+        y: at[1],
+    };
+    native_pointer_event(app, &event, window, window, false).unwrap();
+    app.refresh_ui();
+}
+
+#[test]
+fn a_still_pointer_on_a_move_row_only_ever_moves() {
+    // Over the two crates on (5, 3), from the tiles around it and from it.
+    // The small window has its sidebar scrolled to the end, and the object
+    // is selected with and without a click that lists what is under it.
+    for (window, scroll) in [((1280, 800), 0), ((1280, 560), 99)] {
+        for (start, delta) in [
+            ([5, 1], [0, 1]),
+            ([5, 2], [0, 1]),
+            ([5, 3], [0, 1]),
+            ([5, 5], [0, -1]),
+            ([5, 4], [0, -1]),
+            ([5, 3], [0, -1]),
+            ([3, 3], [1, 0]),
+            ([4, 3], [1, 0]),
+            ([5, 3], [1, 0]),
+            ([7, 3], [-1, 0]),
+            ([6, 3], [-1, 0]),
+            ([5, 3], [-1, 0]),
+        ] {
+            for listed in [false, true] {
+                let (_temporary, mut app) = delete_application(|root: &Path| {
+                    edit_json(root, "planes/main/layers/0/0_0.jsonc", |chunk| {
+                        let objects = chunk["objects"].as_array_mut().unwrap();
+                        for (uid, at) in
+                            [("crate_a", [5, 3]), ("crate_b", [5, 3]), ("crate_c", start)]
+                        {
+                            objects.push(json!({
+                                "uid": uid, "at": at, "proto": "crate", "layer": "item"
+                            }));
+                        }
+                    });
+                });
+                app.ui = WorkspaceUi::new(window, window);
+                app.view.camera.height = window.1;
+                app.rebuild().unwrap();
+                if listed {
+                    let art = app.prepared.quads_of(&object("crate_c"));
+                    let art = app.prepared.silhouette(&art).unwrap().unwrap();
+                    #[allow(clippy::cast_precision_loss)]
+                    let middle = [
+                        (art.left + art.width / 2) as f32,
+                        (art.top + art.height / 2) as f32,
+                    ];
+                    click(&mut app, middle, 1, window);
+                    assert!(app.listed_stack().is_some());
+                } else {
+                    let generation = app.view.frame_revision;
+                    let key = object("crate_c");
+                    app.action(Action::Select { generation, key }).unwrap();
+                }
+                assert_eq!(selected(&app), "crate_c");
+                app.control(Control::Move).unwrap();
+                app.sidebar_scroll = scroll;
+                app.refresh_ui();
+                let nudge = Control::Nudge(delta);
+                // As near the end as still shows the row.
+                let shown = |app: &Application| {
+                    let mut widgets = app.ui.widgets.iter();
+                    widgets.any(|widget| widget.control.as_ref() == Some(&nudge))
+                };
+                while !shown(&app) {
+                    app.sidebar_scroll -= 1;
+                    app.refresh_ui();
+                }
+                let pointer = widget_point(&mut app, &nudge);
+                let mut at = start;
+                for clicks in 1..=3 {
+                    let label = format!("{window:?} {start:?} {delta:?} {listed} press {clicks}");
+                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                    let hit = app.ui.hit(pointer[0] as u32, pointer[1] as u32);
+                    assert_eq!(hit, Hit::Control(nudge.clone()), "{label}");
+                    let next = [at[0] + delta[0], at[1] + delta[1]];
+                    // The map is 8 by 6 tiles.
+                    if !(0..8).contains(&next[0]) || !(0..6).contains(&next[1]) {
+                        break;
+                    }
+                    click(&mut app, pointer, clicks, window);
+                    at = next;
+                    let object = app.session.world().object("crate_c").unwrap();
+                    assert_eq!(object.at.map(|at| at.map(i64::from)), Some(at), "{label}");
+                    assert_eq!(app.session.history().depths(), (clicks.into(), 0));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_double_click_on_a_row_that_opens_a_draft_only_opens_it() {
+    let window = (1280, 800);
+    let mut opened = 0;
+    for mode in [Control::Select, Control::Move] {
+        for name in ["crate_a", "crate_b", "marker_1"] {
+            let start = || {
+                let (temporary, mut app) = delete_application(pile);
+                if name == "marker_1" {
+                    let generation = app.view.frame_revision;
+                    let key = object(name);
+                    app.action(Action::Select { generation, key }).unwrap();
+                } else {
+                    let point = pile_pixel(&mut app);
+                    press(&mut app, point).unwrap();
+                    select(&mut app, name);
+                }
+                app.control(mode.clone()).unwrap();
+                app.refresh_ui();
+                (temporary, app)
+            };
+            let (_temporary, app) = start();
+            let drafts = app.ui.widgets.iter().filter(|widget| {
+                widget.enabled
+                    && matches!(
+                        widget.control,
+                        Some(Control::Coordinates | Control::SubLayer | Control::Field(_))
+                    )
+            });
+            for widget in drafts {
+                for part in [4, widget.bounds.height / 2, widget.bounds.height - 4] {
+                    let (_temporary, mut app) = start();
+                    #[allow(clippy::cast_precision_loss)]
+                    let at = [
+                        (widget.bounds.x + widget.bounds.width / 2) as f32,
+                        (widget.bounds.y + part) as f32,
+                    ];
+                    let label = format!("{mode:?} {name} {:?} {part}", widget.control);
+                    click(&mut app, at, 1, window);
+                    let Some(text) = app.tools.draft_text().map(str::to_owned) else {
+                        // A field of choices or a check needs no text.
+                        continue;
+                    };
+                    click(&mut app, at, 2, window);
+                    assert_eq!(app.tools.draft_text(), Some(text.as_str()), "{label}");
+                    assert_eq!(app.session.history().depths(), (0, 0), "{label}");
+                    opened += 1;
+                }
+            }
+        }
+    }
+    assert!(opened >= 30, "{opened}");
+}
+
+#[test]
+fn an_object_moved_in_a_long_list_stays_in_sight() {
+    let (_temporary, mut app) = delete_application(|root: &Path| {
+        pile(root);
+        edit_json(root, "planes/main/layers/0/0_0.jsonc", |chunk| {
+            let objects = chunk["objects"].as_array_mut().unwrap();
+            for index in 0..8 {
+                objects.push(json!({
+                    "uid": format!("more_{index}"), "at": [5, 3], "proto": "crate", "layer": "item"
+                }));
+            }
+        });
+    });
+    let point = pile_pixel(&mut app);
+    press(&mut app, point).unwrap();
+    select(&mut app, "more_7");
+    key(&mut app, Keycode::End).unwrap();
+    let names = listed(&app);
+    assert!(names.iter().position(|name| name == "more_7") > Some(9));
+    let shown = |app: &Application| {
+        let mut widgets = app.ui.widgets.iter();
+        widgets.any(|widget| widget.control == Some(Control::StackEntry(object("more_7"))))
+    };
+    assert!(shown(&app));
+    key(&mut app, Keycode::Home).unwrap();
+    assert!(shown(&app));
 }
 
 #[test]

@@ -245,21 +245,38 @@ head tile, where the World lists it.
 
 ### In the desktop (implementing agent's layout)
 
-The inspector of a selected object has, right after its position, "Order: 2
-of 3 from the top", a row for each move, and "Edit sub-layer: 0". At an edge
+The inspector of a selected object has "Order: 2 of 3 from the top", a row
+for each move, and "Edit sub-layer: 0": in Select mode right after its
+position, in Move mode after the four Move rows. At an edge
 a move's row is disabled and says why instead. A move changes none of the
 rows' places, so a second press lands on the same row. All six fit under a
 full list at 1280 x 800.
 
-Rows that could do nothing are left out: an object alone in its group has no
-to-top and to-bottom rows, one alone on its tile only its sub-layer, and a
-type the catalog does not grant no moves. The rows show in Select and Move
-mode, as the list does; in the other modes they would push the palettes
-down.
+In Select mode rows that could do nothing are left out: an object alone in
+its group has no to-top and to-bottom rows, and one alone on its tile only
+its sub-layer. All six there would push the field rows out of sight. A type
+the catalog does not grant has no moves in either mode. The rows show in
+Select and Move mode, as the list does; in the other modes they would push
+the palettes down.
+
+**A still pointer.** Pressing "Move down" again and again carries an object
+over piles and lone tiles. In Move mode the order rows are therefore the same
+on every tile, disabled with their reason, and stand under the Move rows; and
+the list of what is under the click, which the object leaves, keeps the room
+it had until the next click on the map. Without either, a later press would
+land on Delete or on an order row, saved at once.
+
+**A double click** on a row that opens a text draft only opens it. The draft
+pushes the rows below it down, so the second press would land on another
+row. While the draft is not edited, a press that SDL counts as the second or
+later of a run, and that is not on the draft's field, Apply or Discard, does
+nothing. A press of its own still closes the draft and goes on (ADR 0013).
+The palette filter is left out of this rule: its field opens where its row
+was, so the second press lands in it.
 
 Page Up, Page Down, Home and End do the four moves, in every mode, where
-they were free; an open text draft keeps them, and they are refused while a road is
-drawn, as Delete is. The sub-layer is typed, as a position is.
+they were free; an open text draft keeps them, and they are refused while a
+road is drawn, as Delete is. The sub-layer is typed, as a position is.
 
 After an edit the list shows the new order, the object stays selected, and
 its row is scrolled into sight. The stack has changed, so the next click on

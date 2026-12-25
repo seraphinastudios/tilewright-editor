@@ -4406,7 +4406,9 @@ impl Application {
             false,
         ));
         rows.push((position_label(*at), None, true, false));
-        self.order_rows(rows, uid, *deletable, ready);
+        if mode == ToolMode::Select {
+            self.order_rows(rows, uid, *deletable, ready);
+        }
         self.portal_rows(rows, fits, uid, plane);
         rows.push((
             if *deletable {
@@ -4438,6 +4440,9 @@ impl Application {
                     false,
                 ));
             }
+            // Under the rows a still pointer presses again and again: what
+            // stands here changes with the tile the object comes to.
+            self.order_rows(rows, uid, *deletable, ready);
         }
         for row in &inspected.rows {
             let value = row.current.map_or_else(
@@ -7774,11 +7779,27 @@ fn native_pointer_event(
         mouse_btn: MouseButton::Left,
         x,
         y,
+        clicks,
         ..
     } = event
     else {
         return Ok(());
     };
+    // The second press of a double click on a row that opened a draft: the
+    // rows moved under the pointer, so it means none of them.
+    if *clicks > 1
+        && app.displayed_input_ready()
+        && app.tools.draft_text().is_some()
+        && !app.tools.draft_edited()
+        && !app.tools.filter_focused()
+        && let Some((x, y)) = crate::viewport::physical_pixel([*x, *y], logical, physical)
+        && !matches!(
+            app.ui.hit(x, y),
+            Hit::Control(Control::EditDraft | Control::ApplyDraft | Control::CancelDraft)
+        )
+    {
+        return Ok(());
+    }
     native_pointer_selection(app, [*x, *y], logical, physical, extend)
 }
 

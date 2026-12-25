@@ -339,7 +339,11 @@ floor layer": a move never changes a layer or a sub-layer. Objects of a
 higher sub-layer are drawn in front, and the render layer comes before
 both; it is not edited here. The catalog's `editing.objects` must grant the
 prototype, as for Delete; otherwise the place and the sub-layer are shown
-only. Moves an object alone could never make are left out. The keys work in every mode, except while text is typed or a road is
+only. In Select mode, moves an object alone could never make are left out. In
+Move mode the rows stand under Move left, right, up and down and are the same
+on every tile, so those four stay under a pointer that presses them again and
+again; the list of what is under the click keeps its room there for the same
+reason. The keys work in every mode, except while text is typed or a road is
 drawn. An object of several tiles is ordered on its head tile. Two objects
 whose footprints differ, or of which one lies flat on the ground, may change
 places or sub-layer without the picture changing

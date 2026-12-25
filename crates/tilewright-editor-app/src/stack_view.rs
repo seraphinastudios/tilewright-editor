@@ -57,6 +57,9 @@ struct Spot {
     /// with a click or a chosen row in Select mode, and an edit that
     /// changed the stack ends it, so the next click starts at the top.
     stepping: bool,
+    /// In Move mode, the lowest the sidebar's next row has been under this
+    /// spot's list, in logical pixels.
+    floor: u32,
 }
 
 /// Art a frame draws besides the World's, by resource identity.
@@ -145,6 +148,7 @@ impl Application {
             hidden: self.view.hidden_layers.clone(),
             stack,
             stepping: self.tools.mode() == ToolMode::Select,
+            floor: 0,
         });
         self.stack.reveal = true;
         self.action(Action::Select {
@@ -259,18 +263,16 @@ impl Application {
     /// in the modes that list the stack: its place in its render layer and
     /// sub-layer on its tile, the moves, and its sub-layer. A move that has
     /// nowhere to go says what holds the object there. No move changes
-    /// which rows there are, so they do not shift under the pointer. An
-    /// object alone in its group has no to-top and to-bottom rows, one alone
-    /// on its tile only the sub-layer, and a type the catalog does not
-    /// allow no moves.
+    /// which rows there are, so they do not shift under the pointer. In
+    /// Select mode an object alone in its group has no to-top and to-bottom
+    /// rows, and one alone on its tile only the sub-layer; in Move mode the
+    /// rows are the same on every tile. A type the catalog does not allow
+    /// has no moves.
     pub(super) fn order_rows(&self, rows: &mut UiRows, uid: &str, granted: bool, ready: bool) {
-        if !matches!(self.tools.mode(), ToolMode::Select | ToolMode::Move) {
-            return;
-        }
         let Some(place) = stack_order::place(self.session.world(), uid) else {
             return;
         };
-        let grouped = place.count > 1;
+        let grouped = place.count > 1 || self.tools.mode() == ToolMode::Move;
         let shared = grouped || place.above != Beyond::Nothing || place.below != Beyond::Nothing;
         if shared {
             let at = place.in_front + 1;
@@ -385,8 +387,20 @@ impl Application {
     /// The list at the top of the sidebar, from logical `y`: its heading,
     /// its rows and, when it has more than it shows, a line that says so.
     /// It takes at most about two fifths of the sidebar, so the inspector
-    /// under it stays in reach. Returns the next free row.
+    /// under it stays in reach. Returns the next free row. In Move mode an
+    /// object leaves the spot it was clicked at: the list keeps the room it
+    /// had, so the Move rows do not shift under a pointer that presses them.
     pub(super) fn stack_rows(&mut self, ui: &mut WorkspaceUi, y: u32) -> u32 {
+        let next = self.list_rows(ui, y);
+        let moving = self.tools.mode() == ToolMode::Move;
+        let Some(spot) = &mut self.stack.spot else {
+            return next;
+        };
+        spot.floor = if moving { next.max(spot.floor) } else { 0 };
+        next.max(spot.floor)
+    }
+
+    fn list_rows(&mut self, ui: &mut WorkspaceUi, y: u32) -> u32 {
         self.stack.area = None;
         let Some(stack) = self.listed_stack().cloned() else {
             return y;
