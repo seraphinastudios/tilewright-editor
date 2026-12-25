@@ -3569,9 +3569,14 @@ TILEWRIGHT_PREPARED_FONT_PACK=/absolute/new-prepared-font-pack tools/validate.sh
 Preparation obtains the manifest only from the exact checksum-verified registry
 `tilewright-render-ui` crate. Public upstream downloads use the manifest's
 fixed revision, paths, sizes and hashes, with redirects, proxy inheritance,
-cookies and authentication disabled. Packaging verifies the prepared pack
-again, copies every original OFL notice, records the binding to the UI archive,
-and checks font data identities/hashes/licenses in the binary CycloneDX SBOM.
+cookies and authentication disabled. A download is tried again, up to five
+times and about two minutes a file, after a passing fault only: HTTP 408, 429,
+500, 502, 503 or 504, a time-out or a broken connection. A `Retry-After` of up
+to 60 seconds is honoured; a longer one ends the preparation. A file that takes
+longer than two minutes in all is stopped, so the largest one, about 17 MB,
+needs roughly 1.2 Mbit/s. Any other status, a redirect, or a wrong size or hash
+ends it at once. Packaging verifies the prepared pack again, copies every original OFL notice, records the binding to
+the UI archive, and checks font data identities/hashes/licenses in the binary CycloneDX SBOM.
 A missing pack or notice, extra file, altered payload, link, changed manifest
 or local dependency override refuses production packaging. Preparation refuses
 existing destinations; inspect and remove failed partial preparations explicitly.
