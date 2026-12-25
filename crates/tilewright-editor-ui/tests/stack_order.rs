@@ -39,10 +39,11 @@ fn line(uid: Option<&str>, proto: &str, at: [i64; 2], rest: &str) -> String {
 }
 
 /// The neutral sample with a pile on tile (2, 3) between other tiles'
-/// objects. In list order: `low` and `far` (item 0), `edge` (edge layer), a
-/// bush without a uid (item 0), `high` (item 4), `top` (item 0), and `zero`
-/// (item, its sub-layer spelled `-0`); so the item 0 group is low, far, the
-/// bush, top, zero.
+/// objects. In list order: `low` and `far` (item 0), `edge` (edge 9), `flat`
+/// (edge 0), `highest` (item 6), a bush without a uid (item 0), `high` (item
+/// 4), `top` (item 0), and `zero` (item, its sub-layer spelled `-0`); so the
+/// item 0 group is low, far, the bush, top, zero, and `flat` shares their
+/// sub-layer but not their render layer.
 fn pile(root: &Path) {
     let item = ", \"layer\": \"item\"";
     let mut objects = String::new();
@@ -61,6 +62,13 @@ fn pile(root: &Path) {
             "lamp",
             [2, 3],
             ", \"layer\": \"edge\", \"sub_layer\": 9",
+        ),
+        line(Some("flat"), "lamp", [2, 3], ", \"layer\": \"edge\""),
+        line(
+            Some("highest"),
+            "crate",
+            [2, 3],
+            ", \"layer\": \"item\", \"sub_layer\": 6",
         ),
         line(None, "bush", [2, 3], item),
         line(
@@ -114,10 +122,18 @@ fn pile(root: &Path) {
 }
 
 fn edit_catalog(root: &Path, change: impl FnOnce(&mut serde_json::Map<String, Value>)) {
-    let path = root.join("preview.jsonc");
-    let mut catalog: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    change(catalog["editing"].as_object_mut().unwrap());
-    fs::write(path, catalog.to_string()).unwrap();
+    edit_json(&root.join("preview.jsonc"), |catalog| {
+        change(catalog["editing"].as_object_mut().unwrap());
+    });
+}
+
+fn edit_json(path: &Path, change: impl FnOnce(&mut Value)) {
+    let text = fs::read_to_string(path).unwrap();
+    let syntax = tilewright_jsonc::Document::parse(text, &tilewright_jsonc::Limits::default());
+    let syntax = syntax.unwrap();
+    let mut value = serde_json::from_str(&syntax.canonical(syntax.root())).unwrap();
+    change(&mut value);
+    fs::write(path, value.to_string()).unwrap();
 }
 
 fn fixture(configure: impl FnOnce(&Path)) -> (tempfile::TempDir, Session) {
@@ -180,7 +196,9 @@ fn tile(session: &Session, at: [u16; 2]) -> Vec<String> {
         .collect()
 }
 
-const START: [&str; 7] = ["low", "far", "edge", "bush", "high", "top", "zero"];
+const START: [&str; 9] = [
+    "low", "far", "edge", "flat", "highest", "bush", "high", "top", "zero",
+];
 
 #[test]
 fn each_move_is_one_edit_and_its_undo_gives_the_bytes_back() {
@@ -193,42 +211,58 @@ fn each_move_is_one_edit_and_its_undo_gives_the_bytes_back() {
         (
             "far",
             Up,
-            ["low", "edge", "bush", "far", "high", "top", "zero"],
+            [
+                "low", "edge", "flat", "highest", "bush", "far", "high", "top", "zero",
+            ],
         ),
         (
             "far",
             Down,
-            ["far", "low", "edge", "bush", "high", "top", "zero"],
+            [
+                "far", "low", "edge", "flat", "highest", "bush", "high", "top", "zero",
+            ],
         ),
         (
             "far",
             Top,
-            ["low", "edge", "bush", "high", "top", "zero", "far"],
+            [
+                "low", "edge", "flat", "highest", "bush", "high", "top", "zero", "far",
+            ],
         ),
         (
             "top",
             Bottom,
-            ["top", "low", "far", "edge", "bush", "high", "zero"],
+            [
+                "top", "low", "far", "edge", "flat", "highest", "bush", "high", "zero",
+            ],
         ),
         (
             "top",
             Down,
-            ["low", "far", "edge", "top", "bush", "high", "zero"],
+            [
+                "low", "far", "edge", "flat", "highest", "top", "bush", "high", "zero",
+            ],
         ),
         (
             "top",
             Up,
-            ["low", "far", "edge", "bush", "high", "zero", "top"],
+            [
+                "low", "far", "edge", "flat", "highest", "bush", "high", "zero", "top",
+            ],
         ),
         (
             "zero",
             Down,
-            ["low", "far", "edge", "bush", "high", "zero", "top"],
+            [
+                "low", "far", "edge", "flat", "highest", "bush", "high", "zero", "top",
+            ],
         ),
         (
             "low",
             Up,
-            ["far", "low", "edge", "bush", "high", "top", "zero"],
+            [
+                "far", "low", "edge", "flat", "highest", "bush", "high", "top", "zero",
+            ],
         ),
     ] {
         let (dir, mut session) = fixture(|_| {});
@@ -264,7 +298,7 @@ fn each_move_is_one_edit_and_its_undo_gives_the_bytes_back() {
             own.sort();
             own
         };
-        assert_eq!(sorted(&after).len(), 12);
+        assert_eq!(sorted(&after).len(), 14);
         assert_eq!(sorted(&after), sorted(&before), "{name} {to:?}\n{after}");
         session.dispatch(Action::Undo, &mut records).unwrap();
         assert_eq!(read(), before, "{name} {to:?}");
@@ -518,13 +552,23 @@ fn a_place_says_its_group_and_what_lies_beyond() {
     let edge = place("edge");
     assert_eq!((edge.in_front, edge.count), (0, 1));
     assert_eq!(edge.edge(StackMove::Up), "Above it: item layer");
+    assert_eq!(edge.edge(StackMove::Bottom), "Below it: sub-layer 0");
+    let high = place("high");
     assert_eq!(
-        edge.edge(StackMove::Bottom),
+        (high.above, high.below),
+        (Beyond::SubLayer(6), Beyond::SubLayer(0))
+    );
+    // Of the group's sub-layer but another render layer: a group of its own.
+    let flat = place("flat");
+    assert_eq!((flat.in_front, flat.count), (0, 1));
+    assert_eq!(
+        flat.edge(StackMove::Bottom),
         "Below it: no object on this tile"
     );
-    assert_eq!(place("high").below, Beyond::SubLayer(0));
     // Whether a move does something is whether it has a destination.
-    for name in ["low", "far", "edge", "high", "top", "zero", "chest"] {
+    for name in [
+        "low", "far", "edge", "flat", "highest", "high", "top", "zero", "chest",
+    ] {
         for to in StackMove::ALL {
             assert_eq!(
                 place(name).can(to),
@@ -537,6 +581,33 @@ fn a_place_says_its_group_and_what_lies_beyond() {
         assert_eq!(stack_order::place(world, name), None);
         assert_eq!(stack_order::destination(world, name, StackMove::Up), None);
     }
+}
+
+#[test]
+fn what_lies_beyond_follows_the_picture_where_ground_layers_come_first() {
+    // The profile lists `sys` before the ground layers, which are drawn
+    // under every other layer all the same.
+    let (_dir, session) = fixture(|root| {
+        edit_json(&root.join("profile/profile.jsonc"), |profile| {
+            profile["render_layers"] = json!(["sys", "floor", "edge", "item"]);
+            assert_eq!(profile["ground_layers"], json!(["floor", "edge"]));
+        });
+        edit_json(&root.join(CHUNK), |chunk| {
+            chunk["objects"] = json!([
+                {"uid": "sys", "at": [2, 3], "proto": "crate", "layer": "sys"},
+                {"uid": "plate", "at": [2, 3], "proto": "stone", "layer": "floor"},
+                {"uid": "front", "at": [2, 3], "proto": "bush", "layer": "item"},
+            ]);
+        });
+    });
+    let beyond = |name: &str| {
+        let place = stack_order::place(session.history().document().world(), name).unwrap();
+        (place.below, place.above)
+    };
+    let layer = |name| Beyond::Layer(Some(name));
+    assert_eq!(beyond("plate"), (Beyond::Nothing, layer("sys")));
+    assert_eq!(beyond("sys"), (layer("floor"), layer("item")));
+    assert_eq!(beyond("front"), (layer("sys"), Beyond::Nothing));
 }
 
 #[test]
@@ -559,7 +630,9 @@ fn an_object_at_the_edge_of_its_group_stays_and_the_refusal_says_why() {
         ("low", StackMove::Bottom, "Below it: edge layer"),
         ("edge", StackMove::Up, "Above it: item layer"),
         ("high", StackMove::Down, "Below it: sub-layer 0"),
-        ("high", StackMove::Up, "Above it: no object on this tile"),
+        ("flat", StackMove::Up, "Above it: sub-layer 9"),
+        ("high", StackMove::Up, "Above it: sub-layer 6"),
+        ("highest", StackMove::Up, "Above it: no object on this tile"),
         (
             "chest",
             StackMove::Bottom,
@@ -617,6 +690,45 @@ fn a_sub_layer_is_one_edit_within_the_formats_range() {
     let world = session.history().document().world();
     let place = stack_order::place(world, "low").unwrap();
     assert_eq!((place.in_front, place.count), (1, 2));
+}
+
+#[test]
+fn a_sub_layer_edit_expects_what_the_source_holds() {
+    // Publication is checked, which only Linux provides (see `session.rs`).
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    let (_dir, mut session) = fixture(|_| {});
+    let member = |name: &str, op: Value| {
+        let mut whole = json!({"object": {"uid": name}, "pointer": ["sub_layer"]});
+        let members = whole.as_object_mut().unwrap();
+        members.extend(op.as_object().unwrap().clone());
+        whole
+    };
+    for (name, expected) in [
+        (
+            "low",
+            vec![
+                json!({"op": "test", "absent": true}),
+                json!({"op": "set", "value": 3}),
+            ],
+        ),
+        ("high", vec![json!({"op": "set", "expect": 4, "value": 3})]),
+    ] {
+        let expected: Vec<Value> = expected.into_iter().map(|op| member(name, op)).collect();
+        let action = sub_layer(&session, name, 3);
+        let mut sealed = Value::Null;
+        session
+            .dispatch_checked(action, &mut Records::default(), |prepared| {
+                sealed = serde_json::from_str(prepared.change.sealed()).unwrap();
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(sealed["operations"], json!(expected));
+        session
+            .dispatch(Action::Undo, &mut Records::default())
+            .unwrap();
+    }
 }
 
 #[test]

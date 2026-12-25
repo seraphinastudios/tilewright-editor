@@ -144,10 +144,15 @@ fn grouped(one: &Object, other: &Object) -> bool {
 pub fn place<'w>(world: &'w World, uid: &str) -> Option<StackPlace<'w>> {
     let (tile, own) = tile_objects(world, uid)?;
     let object = tile[own];
+    // As the picture ranks them: every ground layer before all others.
     let key = |object: &Object| {
         let rank = object.layer.as_ref().and_then(|layer| {
-            let layers = &world.profile().render_layers;
-            layers.iter().position(|name| name == layer)
+            let profile = world.profile();
+            let at = profile
+                .render_layers
+                .iter()
+                .position(|name| name == layer)?;
+            Some((!profile.ground_layers.contains(layer), at))
         });
         (rank, object.sub_layer)
     };
