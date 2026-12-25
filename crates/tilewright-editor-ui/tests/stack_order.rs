@@ -30,9 +30,10 @@ fn copy_tree(source: &Path, destination: &Path) {
 
 /// One object line of the pile, with its own spelling and comment.
 fn line(uid: Option<&str>, proto: &str, at: [i64; 2], rest: &str) -> String {
+    let named = uid.unwrap_or(proto);
     let uid = uid.map_or_else(String::new, |uid| format!("\"uid\": \"{uid}\", "));
     format!(
-        "    {{ {uid}\"at\": [{}, {}], \"proto\": \"{proto}\"{rest} }}, /* {proto} */\n",
+        "    {{ {uid}\"at\": [{}, {}], \"proto\": \"{proto}\"{rest} }}, /* {named}'s */\n",
         at[0], at[1]
     )
 }
@@ -85,6 +86,15 @@ fn pile(root: &Path) {
         ),
     ] {
         objects.push_str(&one);
+    }
+    // Comments above two of them, one of several lines.
+    for (name, comment) in [
+        ("far", "// far stays here"),
+        ("top", "/* top,\n       [2 */"),
+    ] {
+        let line = format!("    {{ \"uid\": \"{name}\"");
+        assert!(objects.contains(&line));
+        objects = objects.replace(&line, &format!("    {comment}\n{line}"));
     }
     // No comma after the last one.
     let last = objects.rfind("}, /*").unwrap();
@@ -236,23 +246,261 @@ fn each_move_is_one_edit_and_its_undo_gives_the_bytes_back() {
         assert_eq!(tile(&session, [3, 3]), ["other_b"]);
         let after = read();
         assert_ne!(after, before);
-        // The same objects, layers and sub-layers, in another order. World
-        // leaves a comment behind an object's comma where it stands.
+        // Every object with its own comments, above it and behind it, to
+        // the byte, in another order.
         let sorted = |text: &str| {
-            let mut lines: Vec<String> = text
-                .lines()
-                .map(|line| line.split("/*").next().unwrap())
-                .map(|line| line.replace(',', "").trim().to_owned())
+            let list = text
+                .split_once("[\n")
+                .unwrap()
+                .1
+                .split_once("  ]")
+                .unwrap()
+                .0;
+            let mut own: Vec<String> = list
+                .replace("}, /*", "} /*")
+                .split_inclusive("'s */\n")
+                .map(str::to_owned)
                 .collect();
-            lines.sort();
-            lines
+            own.sort();
+            own
         };
+        assert_eq!(sorted(&after).len(), 12);
         assert_eq!(sorted(&after), sorted(&before), "{name} {to:?}\n{after}");
         session.dispatch(Action::Undo, &mut records).unwrap();
         assert_eq!(read(), before, "{name} {to:?}");
         session.dispatch(Action::Redo, &mut records).unwrap();
         assert_eq!(read(), after, "{name} {to:?}");
     }
+}
+
+/// A session on the fixture whose chunk lists `objects`, brackets and all.
+fn listing(objects: &str) -> (tempfile::TempDir, Session) {
+    fixture(|root| {
+        let head = "\"format\": \"tilewright.chunk/1\", \"plane\": \"main\", \"layer\": 0";
+        let text = format!("{{{head}, \"chunk\": [0, 0], \"objects\": {objects}}}\n");
+        fs::write(root.join(CHUNK), text).unwrap();
+    })
+}
+
+/// A crate of the item layer named `name`.
+fn plain(name: &str, at: [i64; 2]) -> String {
+    let [x, y] = at;
+    format!(r#"{{"uid":"{name}","at":[{x},{y}],"proto":"crate","layer":"item"}}"#)
+}
+
+/// The list as the chunk file holds it, each object as its name.
+fn list_text(dir: &Path) -> String {
+    let text = fs::read_to_string(dir.join(CHUNK)).unwrap();
+    let mut list = text.split_once("\"objects\": ").unwrap().1.to_owned();
+    list.truncate(list.rfind('}').unwrap());
+    while let Some(start) = list.find('{') {
+        let end = start + list[start..].find('}').unwrap();
+        let name = list[start..end].split('"').nth(3).unwrap().to_owned();
+        list.replace_range(start..=end, &name);
+    }
+    list
+}
+
+#[test]
+fn comments_go_with_the_object_they_stand_at() {
+    use StackMove::{Bottom, Down, Top, Up};
+    // Publication is checked, which only Linux provides (see `session.rs`).
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    for (list, name, to, expected) in [
+        // Lines above an object, and back again.
+        (
+            "[\n  // The well.\n  a,\n  // Do not move,\n  // [quest 12].\n  b,\n  // Third.\n  c\n]",
+            "b",
+            Up,
+            "[\n  // The well.\n  a,\n  // Third.\n  c,\n  // Do not move,\n  // [quest 12].\n  b\n]",
+        ),
+        (
+            "[\n  // The well.\n  a,\n  // Third.\n  c,\n  // Do not move,\n  // [quest 12].\n  b\n]",
+            "b",
+            Down,
+            "[\n  // The well.\n  a,\n  // Do not move,\n  // [quest 12].\n  b,\n  // Third.\n  c\n]",
+        ),
+        // Behind the commas; `z` stands on another tile.
+        (
+            "[\n  a, // a's\n  z, // z's\n  b, // b's\n  c // c's\n  // The end.\n]",
+            "b",
+            Up,
+            "[\n  a, // a's\n  z, // z's\n  c, // c's\n  b // b's\n  // The end.\n]",
+        ),
+        (
+            "[\n  a, // a's\n  z, // z's\n  b, // b's\n  c // c's\n]",
+            "a",
+            Top,
+            "[\n  z, // z's\n  b, // b's\n  c, // c's\n  a // a's\n]",
+        ),
+        // Block comments before the comma, and with a comma inside.
+        (
+            "[ // the pile\r\n  /* a,\r\n   ] */\r\n  a /* , */,\r\n  b\r\n]",
+            "b",
+            Bottom,
+            "[ // the pile\r\n  b,\r\n  /* a,\r\n   ] */\r\n  a /* , */\r\n]",
+        ),
+        // On one line, where a line comment needs a line end.
+        ("[a, z, b]", "a", Up, "[ z, b,a]"),
+        ("[a /*1*/, b /*2*/]", "b", Down, "[ b, /*2*/a /*1*/]"),
+        ("[a, b // b's\r\n]", "b", Down, "[ b, // b's\r\na\r\n]"),
+        ("[a // a's\n, b]", "a", Up, "[ b,a // a's\n]"),
+    ] {
+        let mut objects = list.to_owned();
+        for (at, one) in list.char_indices().rev() {
+            // A name stands alone, outside the comments.
+            let alone = |near: Option<char>| near.is_none_or(|near| " ,[]\r\n".contains(near));
+            let line = &list[..at];
+            let commented = line.rfind("/*") > line.rfind("*/")
+                || line[line.rfind('\n').unwrap_or(0)..].contains("//");
+            if "abcz".contains(one)
+                && !commented
+                && alone(line.chars().next_back())
+                && alone(list[at + 1..].chars().next())
+            {
+                let tile = if one == 'z' { [5, 1] } else { [2, 3] };
+                objects.replace_range(at..=at, &plain(&one.to_string(), tile));
+            }
+        }
+        let (dir, mut session) = listing(&objects);
+        assert_eq!(list_text(dir.path()), list);
+        let before = fs::read(dir.path().join(CHUNK)).unwrap();
+        let mut records = Records::default();
+        let action = reorder(&session, name, to);
+        session.dispatch(action, &mut records).unwrap();
+        assert_eq!(list_text(dir.path()), expected, "{list} {name} {to:?}");
+        session.dispatch(Action::Undo, &mut records).unwrap();
+        assert_eq!(fs::read(dir.path().join(CHUNK)).unwrap(), before);
+    }
+}
+
+#[test]
+fn comments_too_long_for_a_transaction_refuse_the_move() {
+    let long = "  // A line of a very long comment.\n".repeat(30_000);
+    let (a, b) = (plain("a", [2, 3]), plain("b", [2, 3]));
+    let (dir, mut session) = listing(&format!("[\n{long}  {a},\n  {b}\n]"));
+    let before = fs::read(dir.path().join(CHUNK)).unwrap();
+    let action = reorder(&session, "b", StackMove::Down);
+    let error = session
+        .dispatch(action, &mut Records::default())
+        .unwrap_err();
+    assert_eq!(error.code(), RefusalCode::InputBudget, "{error}");
+    assert_eq!(fs::read(dir.path().join(CHUNK)).unwrap(), before);
+}
+
+/// One object of the model: the lines above it, its text before the comma
+/// and the rest of its line.
+#[derive(Clone)]
+struct Entry {
+    name: String,
+    x: i64,
+    above: String,
+    inner: String,
+    behind: String,
+}
+
+/// The list as the model writes it, one object a line.
+fn written(list: &[Entry], line_end: &str) -> String {
+    let mut text = format!("[ // kept{line_end}");
+    for (index, one) in list.iter().enumerate() {
+        let object = plain(&one.name, [one.x, 3]);
+        let comma = if index + 1 < list.len() { "," } else { "" };
+        for part in [&one.above, "  ", &object, &one.inner, comma, &one.behind] {
+            text += part;
+        }
+        text += line_end;
+    }
+    text + "  // kept too" + line_end + "]"
+}
+
+#[test]
+fn random_moves_write_what_a_plain_model_of_the_list_says() {
+    // Publication is checked, which only Linux provides (see `session.rs`).
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    let mut seed = 7_u64;
+    let mut pick = |count: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        usize::try_from(seed % 1000).unwrap() % count
+    };
+    let mut edits = 0;
+    for round in 0..40 {
+        let line_end = if round % 3 == 0 { "\r\n" } else { "\n" };
+        let mut list = Vec::new();
+        for index in 0..2 + pick(6) {
+            let aboves = [
+                String::new(),
+                format!("  // above {index}, ]{line_end}"),
+                format!("{line_end}  /* above {index},{line_end} // */{line_end}"),
+            ];
+            list.push(Entry {
+                name: format!("o{index}"),
+                x: if pick(3) == 0 { 3 } else { 2 },
+                above: aboves[pick(3)].clone(),
+                inner: ["", " /* , inner // */"][pick(2)].into(),
+                behind: ["", " // behind, /*", " /* behind */ "][pick(3)].into(),
+            });
+        }
+        let (dir, mut session) = listing(&written(&list, line_end));
+        let read = || fs::read_to_string(dir.path().join(CHUNK)).unwrap();
+        let start = read();
+        let mut records = Records::default();
+        let mut done = 0;
+        for _ in 0..8 {
+            // The last object has no comma for a comment to stand before.
+            let bottom = list.last_mut().unwrap();
+            bottom.behind = std::mem::take(&mut bottom.inner) + &bottom.behind;
+            let own = pick(list.len());
+            let to = StackMove::ALL[pick(4)];
+            // Every object is of one layer and sub-layer: its tile is its
+            // group.
+            let tile: Vec<usize> = (0..list.len())
+                .filter(|other| list[*other].x == list[own].x)
+                .collect();
+            let place = tile.iter().position(|other| *other == own).unwrap();
+            let end = tile.len() - 1;
+            let target = match to {
+                StackMove::Up => end.min(place + 1),
+                StackMove::Down => place.saturating_sub(1),
+                StackMove::Top => end,
+                StackMove::Bottom => 0,
+            };
+            let action = reorder(&session, &list[own].name, to);
+            let result = session.dispatch(action, &mut records);
+            if target == place {
+                assert_eq!(result.unwrap_err().code(), RefusalCode::ChangeNone);
+                continue;
+            }
+            result.unwrap();
+            // Right before the tile's object it goes behind, or right after
+            // the tile's last one.
+            let entry = list.remove(own);
+            let others: Vec<usize> = (0..list.len())
+                .filter(|other| list[*other].x == entry.x)
+                .collect();
+            let at = others
+                .get(target)
+                .map_or_else(|| others[end - 1] + 1, |at| *at);
+            list.insert(at, entry);
+            assert!(
+                read().contains(&written(&list, line_end)),
+                "{to:?}\n{}",
+                read()
+            );
+            done += 1;
+        }
+        for _ in 0..done {
+            session.dispatch(Action::Undo, &mut records).unwrap();
+        }
+        assert_eq!(read(), start);
+        edits += done;
+    }
+    assert!(edits > 100, "{edits}");
 }
 
 #[test]

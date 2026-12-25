@@ -211,12 +211,17 @@ head tile, where the World lists it.
 
 | Engine | Action JSON and MCP `edit` | World operation |
 |---|---|---|
-| `Action::Reorder { uid, to, expected }` | `reorder`: `uid`, `to` (`"up"`, `"down"`, `"top"`, `"bottom"`) | one `object.move` whose `to` is an `index` of the same tile |
+| `Action::Reorder { uid, to, expected }` | `reorder`: `uid`, `to` (`"up"`, `"down"`, `"top"`, `"bottom"`) | tests of uid and prototype, then one `remove` and one `insert` in the chunk's list |
 | `Action::SetSubLayer { uid, sub_layer, expected }` | `set_sub_layer`: `uid`, `sub_layer` (-32,768 to 32,767) | one `set` of the object's `sub_layer` |
 
 - **One edit.** Each is one transaction, one recovery record and one undo
-  step, and its undo gives the exact bytes back. World already has both
+  step, and its undo gives the exact bytes back. World already has these
   operations, so neither World nor the renderer changes.
+- **Comments stay with their objects.** World's `object.move` drops the
+  comments between an object and the commas beside it, a neighbour's among
+  them. A reorder therefore says itself what stands around the object: the
+  lines above an object and what follows it on its own line belong to it and
+  go with it, and every other object keeps its own.
 - **The group** is the tile's objects with the same render layer and the
   same sub-layer; one without a `sub_layer` is on 0. Objects with and
   without a uid count. Up and down go past the next object of the *group*:

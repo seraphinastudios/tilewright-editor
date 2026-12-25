@@ -1092,11 +1092,18 @@ the object by uid.
 `Reorder { uid, to, expected }` moves the object among the objects of its
 own render layer and sub-layer on its tile: `Up` in front of the next one,
 `Down` behind the previous one, `Top` in front of all of them, `Bottom`
-behind all of them. It is one `object.move` to an index of the same tile,
-expecting the prototype. Objects of other groups that stand between them in
-the list keep their own order. An object already there is refused with
-change.none, whose message says what lies beyond: another render layer,
-another sub-layer or no object.
+behind all of them. It is one transaction that tests the uid and the
+prototype, removes the object from its chunk's list and inserts it, as the
+source spells it, at its new place. The lines above an object, and what
+follows it on its own line, belong to it: its comments go with it, and those
+of every other object stay with theirs. What follows the list's opening
+bracket on that line, and what stands below the last object's line, stays.
+World's `object.move` would drop some of these comments. Objects of other
+groups that stand between them in the list keep their own order. An object
+already there is refused with change.none, whose message says what lies
+beyond: another render layer, another sub-layer or no object. More than
+about half a mebibyte of comments around the object can be too much for one
+transaction, and is then refused with input.budget.
 
 `SetSubLayer { uid, sub_layer, expected }` sets the sub-layer, a signed
 16-bit integer. It is one `set` expecting the stored value as the source
@@ -1108,8 +1115,7 @@ Both check, in this order: target.unknown for an unknown uid; the
 prototype in `editing.objects`, or grant.missing; an object placed (else
 target.unsupported) in the active view (else scope.outside_view), as for
 `Remove`; revision.stale; then change.none. No refusal code is new. Undo is
-World's exact inverse. As for every object World moves, a comment behind the
-object's comma in the chunk file stays where it stands.
+World's exact inverse.
 
 `tilewright_editor_ui::stack_order` answers from a World alone: `place`
 (the object's group, its place in it and what lies beyond) and

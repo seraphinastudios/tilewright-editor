@@ -14,6 +14,7 @@ use crate::Actor;
 use crate::uid::{OsUidSource, UidSource};
 
 mod anchor_edit;
+mod carry;
 mod portal_edit;
 pub(crate) mod refusal;
 mod stack_edit;
@@ -510,7 +511,7 @@ impl SourceSpellings {
         text: String,
         limits: &tilewright_jsonc::Limits,
     ) -> Result<String, SessionError> {
-        let mut syntax = tilewright_jsonc::Document::parse(text, limits).map_err(internal)?;
+        let mut syntax = tilewright_jsonc::Document::parse(text, limits).map_err(spliced_budget)?;
         for (index, key, value) in &self.guards {
             let operations = syntax
                 .root()

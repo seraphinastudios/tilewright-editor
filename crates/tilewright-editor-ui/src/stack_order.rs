@@ -180,7 +180,7 @@ pub fn place<'w>(world: &'w World, uid: &str) -> Option<StackPlace<'w>> {
 }
 
 /// The index, among the tile's other objects, that `to` moves object `uid`
-/// to: World's `object.move` `to.index`. Right in front of, or behind, the
+/// to, as World's `object.move` counts its `to.index`. Right in front of, or behind, the
 /// group's next, previous, last or first object, so objects of other groups
 /// between them keep their own order. `None` when it is there already, or
 /// for an object [`place`] knows no place of.
