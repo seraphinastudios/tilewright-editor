@@ -194,7 +194,9 @@ def retry_after(error, now):
 def fetch(opener, request, size, deadline, clock):
     """One try: the response's body, at most one byte more than `size`."""
     data = bytearray()
-    with opener.open(request, timeout=min(30, deadline - clock.monotonic())) as response:
+    # At least a second: a pause can last a little longer than asked.
+    timeout = max(1, min(30, deadline - clock.monotonic()))
+    with opener.open(request, timeout=timeout) as response:
         require(response.status == 200 and response.geturl() == request.full_url, 'font response identity/status')
         try:
             while len(data) <= size and (chunk := response.read1(size + 1 - len(data))):

@@ -167,14 +167,16 @@ class DeliveryTests(unittest.TestCase):
 
 
 class Clock:
-    """Time that passes only when something sleeps or a script says so."""
+    """Time that passes only when something sleeps or a script says so. Its
+    two readings differ, as real ones do, so mixing them up shows."""
     def __init__(self):
         self.now, self.sleeps = 1_800_000_000.0, []
 
-    def monotonic(self):
+    def time(self):
         return self.now
 
-    time = monotonic
+    def monotonic(self):
+        return self.now - 1_800_000_000
 
     def sleep(self, seconds):
         self.sleeps.append(seconds)
@@ -235,6 +237,7 @@ class RetryTests(unittest.TestCase):
             self.download(opener, clock)
         self.assertEqual(clock.sleeps, list(pack.PAUSES))
         self.assertEqual(len(opener.timeouts), len(pack.PAUSES) + 1)
+        self.assertEqual(opener.timeouts[0], 30)
         self.assertLess(clock.now - start, pack.MAX_SECONDS)
         self.assertIn('on try 6, giving up', self.log.getvalue())
         # Tries that each time out use the time up before the tries.
@@ -249,6 +252,15 @@ class RetryTests(unittest.TestCase):
             self.download(opener, clock)
         self.assertLess(len(opener.timeouts), len(pack.PAUSES) + 1)
         self.assertLessEqual(clock.now - start, pack.MAX_SECONDS)
+
+    def test_a_pause_that_runs_long_leaves_a_usable_time_out(self):
+        class Oversleeper(Clock):
+            def sleep(self, seconds):
+                super().sleep(seconds + pack.MAX_SECONDS)
+        opener = Script(refusal(503), TimeoutError())
+        with self.assertRaises(TimeoutError):
+            self.download(opener, Oversleeper())
+        self.assertEqual(opener.timeouts, [30, 1])
 
     def test_a_download_that_trickles_is_stopped(self):
         clock = Clock()
