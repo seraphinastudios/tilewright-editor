@@ -343,7 +343,11 @@ only. In Select mode, moves an object alone could never make are left out. In
 Move mode the rows stand under Move left, right, up and down and are the same
 on every tile, so those four stay under a pointer that presses them again and
 again; the list of what is under the click keeps its room there for the same
-reason. The keys work in every mode, except while text is typed or a road is
+reason, until the next click on the map or until the view pans, zooms or
+turns. In every mode, when an earlier press or a key has moved the rows under
+a pointer that rests, a press that would save through another row, or open or
+close a text draft, does nothing and the status line says so. Look, then press
+again after a moment, or move the pointer. The keys work in every mode, except while text is typed or a road is
 drawn. An object of several tiles is ordered on its head tile. Two objects
 whose footprints differ, or of which one lies flat on the ground, may change
 places or sub-layer without the picture changing

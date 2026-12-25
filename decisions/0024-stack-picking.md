@@ -221,7 +221,9 @@ head tile, where the World lists it.
   comments between an object and the commas beside it, a neighbour's among
   them. A reorder therefore says itself what stands around the object: the
   lines above an object and what follows it on its own line belong to it and
-  go with it, and every other object keeps its own.
+  go with it, and every other object keeps its own. What stands between an
+  object and its comma belongs to that object, also on later lines; so where
+  commas begin the lines, a comment above an object goes with the one before.
 - **The group** is the tile's objects with the same render layer and the
   same sub-layer; one without a `sub_layer` is on 0. Objects with and
   without a uid count. Up and down go past the next object of the *group*:
@@ -249,8 +251,9 @@ The inspector of a selected object has "Order: 2 of 3 from the top", a row
 for each move, and "Edit sub-layer: 0": in Select mode right after its
 position, in Move mode after the four Move rows. At an edge
 a move's row is disabled and says why instead. A move changes none of the
-rows' places, so a second press lands on the same row. All six fit under a
-full list at 1280 x 800.
+rows' places, so a second press lands on the same row. In Select mode all six
+fit under a full list at 1280 x 800; in Move mode the last ones need the
+wheel.
 
 In Select mode rows that could do nothing are left out: an object alone in
 its group has no to-top and to-bottom rows, and one alone on its tile only
@@ -263,16 +266,24 @@ the palettes down.
 over piles and lone tiles. In Move mode the order rows are therefore the same
 on every tile, disabled with their reason, and stand under the Move rows; and
 the list of what is under the click, which the object leaves, keeps the room
-it had until the next click on the map. Without either, a later press would
-land on Delete or on an order row, saved at once.
+it had until the next click on the map or until the view pans, zooms or
+turns.
 
-**A double click** on a row that opens a text draft only opens it. The draft
-pushes the rows below it down, so the second press would land on another
-row. While the draft is not edited, a press that SDL counts as the second or
-later of a run, and that is not on the draft's field, Apply or Discard, does
-nothing. A press of its own still closes the draft and goes on (ADR 0013).
-The palette filter is left out of this rule: its field opens where its row
-was, so the second press lands in it.
+Rows still move under a still pointer when a text draft opens or closes, when
+such a list closes, or when the view changes. So one rule holds for every
+press on a panel: **a press at the same place as the last one that meets
+another row does nothing, and the status line says so**, when it would save an
+edit of the World, open a text draft, or close the open one. That holds for a
+slow second press as for a double click. The open draft's field, Apply and
+Discard always answer. The same place is within 4 logical pixels; it is
+forgotten once the pointer has moved away or the wheel has turned, not by a
+key.
+
+The refused press counts as the last one, so the next press there works, but
+only as a press of its own: the rest of a quick run (SDL counts presses within
+its double-click time, 500 ms unless the system says otherwise) stays refused.
+Otherwise the third of three quick presses on "Order up" could delete the
+object.
 
 Page Up, Page Down, Home and End do the four moves, in every mode, where
 they were free; an open text draft keeps them, and they are refused while a

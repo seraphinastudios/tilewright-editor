@@ -1096,7 +1096,8 @@ behind all of them. It is one transaction that tests the uid and the
 prototype, removes the object from its chunk's list and inserts it, as the
 source spells it, at its new place. The lines above an object, and what
 follows it on its own line, belong to it: its comments go with it, and those
-of every other object stay with theirs. What follows the list's opening
+of every other object stay with theirs. What stands between an object and its
+comma belongs to that object, also on later lines. What follows the list's opening
 bracket on that line, and what stands below the last object's line, stays.
 World's `object.move` would drop some of these comments. Objects of other
 groups that stand between them in the list keep their own order. An object
