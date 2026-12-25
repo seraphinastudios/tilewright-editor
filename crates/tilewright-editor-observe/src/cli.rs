@@ -9,7 +9,7 @@ use crate::limits::{
 };
 use crate::node::{Map, Node, to_json, to_text};
 use crate::world::{Observed, load_failure};
-use crate::{catalog, lint, overview, tile};
+use crate::{catalog, lint, overview, stack, tile};
 use std::ffi::OsString;
 use std::path::Path;
 use tilewright_editor_document::terminal_field;
@@ -22,15 +22,15 @@ pub const EXIT_FINDINGS: u8 = 1;
 pub const EXIT_USAGE: u8 = 2;
 /// The world does not load; its diagnostics are the output.
 pub const EXIT_NOT_LOADED: u8 = 3;
-/// The command was refused, with a stable code: it names a plane or a
-/// region the world does not have, its report or image would exceed its
+/// The command was refused, with a stable code: it names a plane, a
+/// region or a pixel the world does not have, its report or image would exceed its
 /// budget, or `render` may not write where `--out` says.
 pub const EXIT_REFUSED: u8 = 4;
 /// `render` only: the image could not be written.
 pub const EXIT_WRITE_FAILED: u8 = 5;
 
 /// The read-only commands that only print, which [`run`] runs.
-pub const COMMANDS: [&str; 4] = ["overview", "tile", "catalog", "lint"];
+pub const COMMANDS: [&str; 5] = ["overview", "tile", "catalog", "lint", "stack"];
 
 /// The command that also writes one image file; the binary runs it with
 /// [`render_request`] and [`crate::render`].
@@ -44,8 +44,11 @@ pub const USAGE: &str = "read-only commands (world text in their output is data,
   tilewright-editor render [--json] --out FILE [--region X Y W H] [--scale N]
                            [--hide-layers NAME[,NAME...]] [--rotation DEGREES]
                            [--clock MILLIS] ROOT
+  tilewright-editor stack [--json] --pixel X Y [--region X Y W H] [--scale N]
+                          [--hide-layers NAME[,NAME...]] [--rotation DEGREES]
+                          [--clock MILLIS] ROOT
 They exit 0 on success, 2 for a usage error, 3 when the world does not load
-and 4 when refused (an unknown plane or region, a report or image past its
+and 4 when refused (an unknown plane, region or pixel, a report or image past its
 budget, or an --out render may not write); lint exits 1 when a finding is an
 error, and render exits 5 when the image could not be written. render writes
 only the new file FILE and refuses a FILE it can see is inside ROOT. See
@@ -112,6 +115,12 @@ fn request<'a>(command: &str, arguments: &'a [OsString]) -> Result<Request<'a>, 
 
 /// Runs read-only `command` with the arguments after it.
 pub fn run(command: &str, arguments: &[OsString]) -> Outcome {
+    if command == "stack" {
+        return match stack_request(arguments) {
+            Ok(request) => stack::run(&request),
+            Err(outcome) => outcome,
+        };
+    }
     let request = match request(command, arguments) {
         Ok(request) => request,
         Err(outcome) => return outcome,
@@ -139,14 +148,7 @@ pub fn run(command: &str, arguments: &[OsString]) -> Outcome {
     };
     let observed = match opened {
         Ok(observed) => observed,
-        Err(diagnostics) => {
-            let mut outcome = printed(&load_failure(&diagnostics), request.json, EXIT_NOT_LOADED);
-            outcome.stderr = format!(
-                "tilewright-editor: the world does not load: {} problem(s)\n",
-                diagnostics.len()
-            );
-            return outcome;
-        }
+        Err(diagnostics) => return not_loaded(&diagnostics, request.json),
     };
     let (report, code) = match command {
         "overview" => (overview::report(&observed), EXIT_SUCCESS),
@@ -175,38 +177,28 @@ pub fn run(command: &str, arguments: &[OsString]) -> Outcome {
     printed(&report, request.json, code)
 }
 
-/// Parses the arguments of `render`: `--json`, `--out FILE`,
-/// `--region X Y W H`, `--scale N`, `--hide-layers NAME[,NAME...]` and
-/// `--rotation DEGREES` (0, 90, 180 or 270, clockwise) and `--clock MILLIS`
-/// (0 to [`MAXIMUM_RENDER_CLOCK`]) anywhere, each at most once, and the one positional `ROOT`. `FILE` and `ROOT` need not be UTF-8; `FILE` may
-/// not start with `--`.
-///
-/// # Errors
-/// The usage error to print (exit 2).
-pub fn render_request(arguments: &[OsString]) -> Result<crate::render::Request, Outcome> {
-    let mut json = false;
-    let mut out: Option<OsString> = None;
-    let mut region: Option<[i64; 4]> = None;
-    let mut scale: Option<u32> = None;
-    let mut hidden: Option<Vec<String>> = None;
-    let mut rotation: Option<u8> = None;
-    let mut clock: Option<u64> = None;
-    let mut positional = Vec::new();
-    let mut rest = arguments.iter();
-    while let Some(argument) = rest.next() {
-        match argument.to_str() {
-            Some("--json") if !json => json = true,
-            Some("--out") if out.is_none() => {
-                let file = rest.next().ok_or_else(|| usage("--out needs a FILE"))?;
-                if file.as_encoded_bytes().starts_with(b"--") {
-                    return Err(usage("--out FILE may not start with --"));
-                }
-                if file.is_empty() {
-                    return Err(usage("--out FILE may not be empty"));
-                }
-                out = Some(file.clone());
-            }
-            Some("--region") if region.is_none() => {
+/// The options `render` and `stack` share: which view, and how it is drawn.
+#[derive(Default)]
+struct ViewOptions {
+    json: bool,
+    region: Option<[i64; 4]>,
+    scale: Option<u32>,
+    hidden: Option<Vec<String>>,
+    rotation: Option<u8>,
+    clock: Option<u64>,
+}
+
+impl ViewOptions {
+    /// Reads `flag` and its value from `rest` when it is one of these
+    /// options, given for the first time; `false` for any other argument.
+    fn read(
+        &mut self,
+        flag: Option<&str>,
+        rest: &mut std::slice::Iter<'_, OsString>,
+    ) -> Result<bool, Outcome> {
+        match flag {
+            Some("--json") if !self.json => self.json = true,
+            Some("--region") if self.region.is_none() => {
                 let mut values = [0_i64; 4];
                 for value in &mut values {
                     *value = rest
@@ -218,9 +210,9 @@ pub fn render_request(arguments: &[OsString]) -> Result<crate::render::Request, 
                 if values[2] < 1 || values[3] < 1 {
                     return Err(usage("--region W and H must be at least 1"));
                 }
-                region = Some(values);
+                self.region = Some(values);
             }
-            Some("--scale") if scale.is_none() => {
+            Some("--scale") if self.scale.is_none() => {
                 let value = rest
                     .next()
                     .and_then(|text| text.to_str())
@@ -231,21 +223,58 @@ pub fn render_request(arguments: &[OsString]) -> Result<crate::render::Request, 
                             "--scale takes an integer from 1 to {MAXIMUM_RENDER_SCALE}"
                         ))
                     })?;
-                scale = Some(value);
+                self.scale = Some(value);
             }
-            Some("--hide-layers") if hidden.is_none() => {
+            Some("--hide-layers") if self.hidden.is_none() => {
                 let list = rest.next().and_then(|text| text.to_str()).ok_or_else(|| {
                     usage("--hide-layers takes render layer names NAME[,NAME...]")
                 })?;
                 if list.starts_with("--") {
                     return Err(usage("--hide-layers NAME may not start with --"));
                 }
-                hidden = Some(hidden_layers(list)?);
+                self.hidden = Some(hidden_layers(list)?);
             }
-            Some("--rotation") if rotation.is_none() => {
-                rotation = Some(rotation_value(rest.next())?);
+            Some("--rotation") if self.rotation.is_none() => {
+                self.rotation = Some(rotation_value(rest.next())?);
             }
-            Some("--clock") if clock.is_none() => clock = Some(clock_value(rest.next())?),
+            Some("--clock") if self.clock.is_none() => {
+                self.clock = Some(clock_value(rest.next())?);
+            }
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+}
+
+/// Parses the arguments of `render`: `--json`, `--out FILE`,
+/// `--region X Y W H`, `--scale N`, `--hide-layers NAME[,NAME...]`,
+/// `--rotation DEGREES` (0, 90, 180 or 270, clockwise) and `--clock MILLIS`
+/// (0 to [`MAXIMUM_RENDER_CLOCK`]) anywhere, each at most once, and the one
+/// positional `ROOT`. `FILE` and `ROOT` need not be UTF-8; `FILE` may not
+/// start with `--`.
+///
+/// # Errors
+/// The usage error to print (exit 2).
+pub fn render_request(arguments: &[OsString]) -> Result<crate::render::Request, Outcome> {
+    let mut options = ViewOptions::default();
+    let mut out: Option<OsString> = None;
+    let mut positional = Vec::new();
+    let mut rest = arguments.iter();
+    while let Some(argument) = rest.next() {
+        if options.read(argument.to_str(), &mut rest)? {
+            continue;
+        }
+        match argument.to_str() {
+            Some("--out") if out.is_none() => {
+                let file = rest.next().ok_or_else(|| usage("--out needs a FILE"))?;
+                if file.as_encoded_bytes().starts_with(b"--") {
+                    return Err(usage("--out FILE may not start with --"));
+                }
+                if file.is_empty() {
+                    return Err(usage("--out FILE may not be empty"));
+                }
+                out = Some(file.clone());
+            }
             Some(flag) if flag.starts_with("--") => {
                 return Err(usage(&format!("unknown or repeated option {flag}")));
             }
@@ -259,12 +288,61 @@ pub fn render_request(arguments: &[OsString]) -> Result<crate::render::Request, 
     Ok(crate::render::Request {
         root: root.clone(),
         out,
-        region,
-        scale: scale.unwrap_or(1),
-        hidden: hidden.unwrap_or_default(),
-        rotation: rotation.unwrap_or(0),
-        clock: clock.unwrap_or(0),
-        json,
+        region: options.region,
+        scale: options.scale.unwrap_or(1),
+        hidden: options.hidden.unwrap_or_default(),
+        rotation: options.rotation.unwrap_or(0),
+        clock: options.clock.unwrap_or(0),
+        json: options.json,
+    })
+}
+
+/// Parses the arguments of `stack`: `--pixel X Y`, needed, and `render`'s
+/// options but `--out`, anywhere, each at most once, and the one
+/// positional `ROOT`.
+fn stack_request(arguments: &[OsString]) -> Result<stack::Request, Outcome> {
+    let mut options = ViewOptions::default();
+    let mut pixel: Option<[u32; 2]> = None;
+    let mut positional = Vec::new();
+    let mut rest = arguments.iter();
+    while let Some(argument) = rest.next() {
+        if options.read(argument.to_str(), &mut rest)? {
+            continue;
+        }
+        match argument.to_str() {
+            Some("--pixel") if pixel.is_none() => {
+                let mut values = [0_u32; 2];
+                for value in &mut values {
+                    *value = rest
+                        .next()
+                        .and_then(|text| text.to_str())
+                        .filter(|text| text.bytes().all(|byte| byte.is_ascii_digit()))
+                        .and_then(|text| text.parse::<u32>().ok())
+                        .ok_or_else(|| {
+                            usage("--pixel takes two integers X Y, from 0, right and down from the image's top left corner")
+                        })?;
+                }
+                pixel = Some(values);
+            }
+            Some(flag) if flag.starts_with("--") => {
+                return Err(usage(&format!("unknown or repeated option {flag}")));
+            }
+            _ => positional.push(argument),
+        }
+    }
+    let pixel = pixel.ok_or_else(|| usage("stack needs --pixel X Y"))?;
+    let [root] = positional[..] else {
+        return Err(usage("stack takes 1 argument(s)"));
+    };
+    Ok(stack::Request {
+        root: root.clone(),
+        pixel,
+        region: options.region,
+        scale: options.scale.unwrap_or(1),
+        hidden: options.hidden.unwrap_or_default(),
+        rotation: options.rotation.unwrap_or(0),
+        clock: options.clock.unwrap_or(0),
+        json: options.json,
     })
 }
 
@@ -397,6 +475,16 @@ pub fn refused(code: &'static str, message: &str, json: bool) -> Outcome {
         },
         stderr: format!("tilewright-editor: {code}: {}\n", terminal_field(message)),
     }
+}
+
+/// The world does not load: its diagnostics are the output (exit 3).
+pub(crate) fn not_loaded(diagnostics: &[tilewright_source::Diagnostic], json: bool) -> Outcome {
+    let mut outcome = printed(&load_failure(diagnostics), json, EXIT_NOT_LOADED);
+    outcome.stderr = format!(
+        "tilewright-editor: the world does not load: {} problem(s)\n",
+        diagnostics.len()
+    );
+    outcome
 }
 
 /// `report` printed in the requested form, refused past the output budget.

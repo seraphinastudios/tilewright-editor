@@ -79,7 +79,10 @@ fn the_shared_field_draws_with_its_reserved_resources_and_frames_do_not_name_it(
     for quad in presentation.scene.quads() {
         let own = quad.semantic_id.0 >= SHARED_FIRST_SEMANTIC;
         assert_eq!(reserved.contains(&quad.resource_id.0), own, "{quad:?}");
-        assert!(own || quad.resource_id.0 < RESERVED_RESOURCES || quad.resource_id.0 == u64::MAX);
+        // The selection's outline has reserved IDs of its own, below them.
+        assert!(
+            own || quad.resource_id.0 < SHARED_SOLID_RESOURCE || quad.resource_id.0 == u64::MAX
+        );
     }
     let geometry = app.displayed_text.as_ref().unwrap();
     assert_eq!(geometry.snapshot.committed, "Trail marker");
@@ -1263,14 +1266,22 @@ fn a_frame_laid_out_again_reserves_the_shared_field_again() {
     assert_eq!(fitted.scene.quads().len(), all.len());
     assert_eq!(raster_samples(&fitted.scene, fitted.scene.quads()), total);
     assert!(field_drawn(&fitted.scene));
-    // One quad or one sample short: the first layout, without the banner,
+    // One quad or one sample short, once the selection's outline, which
+    // gives way first, is left out: the first layout, without the banner,
     // fits, but the frame laid out again does not once the field's share
     // is set aside again. With no preview to leave out, the editor's own
     // frame is refused; the field is never drawn over the budget.
+    let outline: Vec<_> = all
+        .iter()
+        .copied()
+        .filter(|quad| crate::workspace_render::OUTLINE_RESOURCES.contains(&quad.resource_id.0))
+        .collect();
+    assert!(!outline.is_empty());
+    let total = total - raster_samples(&full.scene, &outline);
     for short in [(1, 0), (0, 1)] {
         typed(app);
         app.frame_limits = tilewright_scene::SceneLimits {
-            maximum_quads: all.len() - short.0,
+            maximum_quads: all.len() - outline.len() - short.0,
             maximum_raster_samples: total - short.1,
             ..tilewright_scene::SceneLimits::default()
         };

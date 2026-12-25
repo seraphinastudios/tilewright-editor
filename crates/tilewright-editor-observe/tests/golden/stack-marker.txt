@@ -1,0 +1,31 @@
+format: tilewright.editor-stack/1
+revision: <revision>
+catalog:
+  status: loaded
+  view:
+    plane: main
+    layer: 0
+    bounds: [0, 0, 8, 6]
+  presentation: authored
+image:
+  plane: main
+  layer: 0
+  region: [0, 0, 8, 6]
+  tiles: 48
+  scale: 1
+  width: 256
+  height: 192
+pixel: [112, 80]
+stack:
+  - kind: object
+    uid: marker_1
+    proto: marker
+    tile: [3, 2]
+    render_layer: item
+    sub_layer: 0
+    z: 0
+  - kind: ground
+    grid: floor
+    tile: [3, 2]
+    value: grass
+stack_more: 0

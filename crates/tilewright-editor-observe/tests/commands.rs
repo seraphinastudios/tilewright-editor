@@ -128,6 +128,39 @@ fn lint_of_the_fixtures() {
 }
 
 #[test]
+fn stack_of_the_neutral_fixture() {
+    // The middle of marker_1's tile, and one of a region at scale 2 with
+    // the placed objects' layer hidden.
+    check(
+        "stack",
+        "prototype-neutral",
+        &["--pixel", "112", "80"],
+        "stack-marker",
+        0,
+    );
+    check(
+        "stack",
+        "prototype-neutral",
+        &[
+            "--region",
+            "2",
+            "1",
+            "3",
+            "2",
+            "--scale",
+            "2",
+            "--hide-layers",
+            "item",
+            "--pixel",
+            "96",
+            "96",
+        ],
+        "stack-hidden",
+        0,
+    );
+}
+
+#[test]
 fn usage_errors_exit_2_and_print_nothing_on_stdout() {
     let root = root("prototype-neutral");
     for (command, arguments) in [
@@ -184,6 +217,8 @@ fn a_world_that_does_not_load_exits_3_with_its_diagnostics() {
     for command in cli::COMMANDS {
         let arguments: &[&str] = if command == "tile" {
             &["--json", root, "a", "0", "0", "0"]
+        } else if command == "stack" {
+            &["--json", root, "--pixel", "0", "0"]
         } else {
             &["--json", root]
         };

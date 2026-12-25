@@ -51,6 +51,7 @@ pub mod mark;
 mod placeholder;
 mod prepare;
 mod reach;
+mod stack;
 mod transition;
 mod turn;
 pub use animation::{
@@ -72,6 +73,7 @@ pub use loader::ReadyResources;
 pub use placeholder::{MAXIMUM_LISTED_UNMAPPED, placeholder_resources};
 pub use prepare::prepare;
 use sha2::{Digest, Sha256};
+pub use stack::{PixelStack, Silhouette};
 use std::{collections::BTreeMap, fmt};
 use tilewright_render_world::Camera;
 use tilewright_scene::SemanticId;

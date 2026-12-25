@@ -107,6 +107,7 @@ fn application_with_source(prepare: impl FnOnce(&Path)) -> (tempfile::TempDir, A
         undone: false,
         transitions: super::transition_view::TransitionCache::default(),
         layers: super::layers_view::LayersState::default(),
+        stack: super::stack_view::StackState::default(),
         playback: super::animation_view::Playback::default(),
         logged_present: None,
     };
@@ -1429,7 +1430,7 @@ fn dispatch_draft_event(
     input: &mut crate::native_input::NativeInput,
     event: &sdl3::event::Event,
 ) -> Result<bool, String> {
-    let scroll = (app.sidebar_scroll, app.details_scroll);
+    let scroll = app.scrolls();
     super::native_text_event(app, event, input).unwrap_or(Ok(()))?;
     Ok(super::update_input_presentation(app, scroll))
 }
@@ -2350,6 +2351,8 @@ mod rotation;
 
 #[path = "animation.rs"]
 mod animation;
+#[path = "stack.rs"]
+mod stack;
 
 fn decoded_png(path: &Path) -> (u32, u32, Vec<u8>) {
     let mut reader = png::Decoder::new(std::io::Cursor::new(fs::read(path).unwrap()))

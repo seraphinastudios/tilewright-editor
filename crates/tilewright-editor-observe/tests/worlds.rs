@@ -543,6 +543,7 @@ fn the_commands_leave_the_world_tree_exactly_as_it_was() {
         ("overview", &[][..]),
         ("tile", &["main", "0", "3", "2"][..]),
         ("tile", &["main", "0", "-2", "2"][..]),
+        ("stack", &["--pixel", "112", "80"][..]),
         ("catalog", &[][..]),
         ("catalog", &["--match", "edge"][..]),
         ("lint", &[][..]),

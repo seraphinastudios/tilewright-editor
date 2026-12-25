@@ -190,6 +190,7 @@ fn discover_and_tools_list_match_their_goldens() {
                     "x",
                     "y",
                     "match",
+                    "pixel",
                     "region",
                     "scale",
                     "hidden_layers",
@@ -280,6 +281,12 @@ fn every_tool_on_the_fixtures_matches_its_golden() {
         rendered.structured()["image"]
             .get("hidden_layers")
             .is_none()
+    );
+    check(
+        "prototype-neutral",
+        "stack",
+        &json!({"pixel": [112, 80]}),
+        "neutral-stack.json",
     );
     let absent = check("meadow", "render", &json!({}), "meadow-render.json");
     assert!(
@@ -642,6 +649,17 @@ fn tool_arguments_are_checked() {
         ("render", json!({"clock": "100"})),
         ("render", json!({"clock": null})),
         ("render", json!({"clock": 9.007_199_254_740_992e15})),
+        ("render", json!({"pixel": [0, 0]})),
+        ("stack", json!({})),
+        ("stack", json!({"pixel": [0]})),
+        ("stack", json!({"pixel": [0, 0, 0]})),
+        ("stack", json!({"pixel": [0, -1]})),
+        ("stack", json!({"pixel": [2048, 0]})),
+        ("stack", json!({"pixel": [0.5, 0]})),
+        ("stack", json!({"pixel": "0,0"})),
+        ("stack", json!({"pixel": null})),
+        ("stack", json!({"pixel": [0, 0], "scale": 5})),
+        ("stack", json!({"pixel": [0, 0], "limit": 5})),
         ("refresh", json!({"revision": "a".repeat(64)})),
     ] {
         let called = call(&mut server, tool, &arguments);
@@ -700,6 +718,69 @@ fn tool_arguments_are_checked() {
                 .error_text()
                 .starts_with(&format!("render failed: {code}: ")),
             "{}",
+            refused.error_text()
+        );
+    }
+}
+
+#[test]
+fn a_stack_is_the_clis_and_is_refused_where_a_render_is() {
+    let mut server = server(&neutral());
+    let found = call(
+        &mut server,
+        "stack",
+        &json!({"pixel": [96, 96], "region": [2, 1, 3, 2], "scale": 2, "hidden_layers": ["edge"], "clock": 40}),
+    );
+    let printed = cli(
+        "stack",
+        &neutral(),
+        &[
+            "--pixel",
+            "96",
+            "96",
+            "--region",
+            "2",
+            "1",
+            "3",
+            "2",
+            "--scale",
+            "2",
+            "--hide-layers",
+            "edge",
+            "--clock",
+            "40",
+        ],
+    );
+    assert_eq!(*found.structured(), printed);
+    assert_eq!(printed["stack"][0]["uid"], "marker_1");
+    // No image is drawn or sent.
+    assert_eq!(found.result()["content"].as_array().unwrap().len(), 1);
+    for (arguments, code) in [
+        (json!({"pixel": [2047, 0]}), "target.unknown"),
+        (
+            json!({"pixel": [0, 0], "region": [-1000, 0, 1, 1]}),
+            "target.unknown",
+        ),
+        (
+            json!({"pixel": [0, 0], "region": [0, 0, 65, 64]}),
+            "output.budget",
+        ),
+        (json!({"pixel": [0, 0], "rotation": 90}), "target.unknown"),
+        (
+            json!({"pixel": [0, 0], "hidden_layers": ["sys"]}),
+            "target.unknown",
+        ),
+        (
+            json!({"pixel": [0, 0], "revision": "a".repeat(64)}),
+            "revision.changed",
+        ),
+    ] {
+        let refused = call(&mut server, "stack", &arguments);
+        assert!(
+            refused
+                .error_text()
+                .starts_with(&format!("stack failed: {code}: ")),
+            "{arguments}: {}",
             refused.error_text()
         );
     }
@@ -1036,6 +1117,26 @@ fn the_input_schemas_accept_exactly_what_the_server_accepts_at_their_bounds() {
     for length in [3, 5] {
         cases.push(("render", json!({"region": vec![1; length]}), false));
     }
+    // `stack`'s `pixel`: two integers within the `items` bounds, required.
+    let pixel = schema("stack")["properties"]["pixel"].clone();
+    assert_eq!(schema("stack")["required"], json!(["pixel"]));
+    assert_eq!(
+        (&pixel["minItems"], &pixel["maxItems"]),
+        (&json!(2), &json!(2))
+    );
+    let least = pixel["items"]["minimum"].as_i64().unwrap();
+    let most = pixel["items"]["maximum"].as_i64().unwrap();
+    for (pixel, accepted) in [
+        (json!([least, most]), true),
+        (json!([most, least]), true),
+        (json!([least - 1, 0]), false),
+        (json!([0, most + 1]), false),
+        (json!([0]), false),
+        (json!([0, 0, 0]), false),
+    ] {
+        cases.push(("stack", json!({"pixel": pixel}), accepted));
+    }
+    cases.push(("stack", json!({}), false));
     // JSON Schema's integer takes a number with no fraction, and the server
     // takes it too; one with a fraction is neither's.
     cases.push(("tile", tile(main.clone(), json!(0), json!(3.0)), true));

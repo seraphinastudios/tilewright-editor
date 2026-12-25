@@ -895,6 +895,12 @@ impl Session {
         x.checked_sub(min_x).is_some_and(|v| v >= 0 && v < w)
             && y.checked_sub(min_y).is_some_and(|v| v >= 0 && v < h)
     }
+    /// Whether `key` names something of the shown World and view that
+    /// [`Action::Select`] accepts.
+    #[must_use]
+    pub fn selectable(&self, key: &SelectionKey) -> bool {
+        self.valid_key(key)
+    }
     fn valid_key(&self, key: &SelectionKey) -> bool {
         match key {
             SelectionKey::Object { uid } => {

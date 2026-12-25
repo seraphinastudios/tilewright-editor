@@ -411,6 +411,7 @@ fn the_revision_argument_pins_the_snapshot() {
         ("catalog", json!({})),
         ("lint", json!({})),
         ("render", json!({"region": [0, 0, 1, 1]})),
+        ("stack", json!({"pixel": [0, 0]})),
     ] {
         arguments["revision"] = json!(revision);
         assert!(!call(&mut server, tool, &arguments).is_error(), "{tool}");
@@ -455,6 +456,7 @@ fn a_world_that_does_not_load_gives_its_diagnostics_until_it_is_fixed() {
         ("catalog", json!({"section": "prototypes"})),
         ("lint", json!({})),
         ("render", json!({})),
+        ("stack", json!({"pixel": [0, 0]})),
     ] {
         let called = call(&mut server, tool, &arguments);
         assert_eq!(error_code(&called), "world.invalid", "{tool}");
@@ -589,7 +591,7 @@ fn marked_world() -> (tempfile::TempDir, PathBuf) {
 /// schema may leave unmarked: a format tag, a revision or digest, a
 /// cursor, an enumerated value, or a stable code.
 fn editor_vocabulary(text: &str) -> bool {
-    const VALUES: [&str; 17] = [
+    const VALUES: [&str; 18] = [
         "absent",
         "invalid",
         "loaded",
@@ -607,6 +609,7 @@ fn editor_vocabulary(text: &str) -> bool {
         "string",
         "json",
         "ground",
+        "object",
     ];
     const CODE_PREFIXES: [&str; 9] = [
         "catalog.", "preview.", "portal.", "anchor.", "zone.", "world.", "source.", "jsonc.",
@@ -634,7 +637,8 @@ fn editor_vocabulary(text: &str) -> bool {
 }
 
 /// Every result of every tool on `root`: each report at the default and
-/// the largest limit, every page of every section, `render` and `refresh`.
+/// the largest limit, every page of every section, `render`, `stack` and
+/// `refresh`.
 fn every_result(server: &mut Server, tiles: &[Value]) -> Vec<common::Called> {
     let mut results = Vec::new();
     let mut calls: Vec<(&str, Value, &[&str])> = vec![
@@ -677,6 +681,11 @@ fn every_result(server: &mut Server, tiles: &[Value]) -> Vec<common::Called> {
         }
     }
     results.push(call(server, "render", &json!({"region": [0, 0, 2, 2]})));
+    results.push(call(
+        server,
+        "stack",
+        &json!({"region": [0, 0, 2, 2], "pixel": [20, 20]}),
+    ));
     results.push(call(server, "refresh", &json!({})));
     results
 }
@@ -716,6 +725,10 @@ fn every_world_string_is_marked_and_every_unmarked_string_is_the_editors() {
     let mut server = server(&root);
     let results = every_result(&mut server, &tiles);
     let marked = check_marks(&results);
+    // What is drawn on tile 3, 2 holds the marker's uids and prototype.
+    let stack = call(&mut server, "stack", &json!({"pixel": [112, 80]}));
+    assert!(stack.line.contains("zq_uid") && stack.line.contains("zq_proto"));
+    assert!(check_marks(&[stack]) >= 4);
     // Every kind of marked string turned up holding the marker.
     let all: String = results.iter().map(|called| called.line.as_str()).collect();
     for spelled in [
@@ -747,11 +760,13 @@ fn every_world_string_is_marked_and_every_unmarked_string_is_the_editors() {
         };
         for called in every_result(&mut server, &tiles) {
             if called.is_error() {
-                // `render` without a catalog.
+                // `render` and `stack` without a catalog.
                 assert!(
-                    called
+                    ["render", "stack"].iter().any(|tool| called
                         .error_text()
-                        .starts_with("render failed: catalog.absent")
+                        .starts_with(&format!("{tool} failed: catalog.absent"))),
+                    "{}",
+                    called.error_text()
                 );
                 continue;
             }
@@ -1118,6 +1133,7 @@ fn nothing_in_or_beside_the_world_changes() {
         call_line(4, "render", &json!({"out": "image.png"})),
         call_line(5, "render", &json!({"region": [0, 0, 2, 2]})),
         call_line(6, "edit", &json!({})),
+        call_line(7, "stack", &json!({"pixel": [20, 20]})),
     ];
     for (index, (tool, arguments, section)) in sections().into_iter().enumerate() {
         let id = i64::try_from(index).unwrap() + 10;

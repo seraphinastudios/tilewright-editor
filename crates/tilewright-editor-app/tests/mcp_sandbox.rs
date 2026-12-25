@@ -211,7 +211,7 @@ fn an_mcp_sandbox_run_edits_only_its_own_copy() {
     );
     let listed = client.send("tools/list", json!({}));
     let tools = listed["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 9);
+    assert_eq!(tools.len(), 10);
     // No review step: nothing accepts, cancels or reviews.
     assert!(
         tools

@@ -36,6 +36,9 @@ pub enum Control {
     /// of the World profile in the view, for this session only (ADR 0021,
     /// E3). View state: nothing is written to the World.
     LayerVisibility(String),
+    /// A row of the list of everything drawn under the last click: select
+    /// it (ADR 0024).
+    StackEntry(tilewright_editor_preview::SelectionKey),
     /// The sidebar's View row: turn the isometric view a quarter turn
     /// clockwise (ADR 0022). View state: nothing is written to the World.
     TurnView,

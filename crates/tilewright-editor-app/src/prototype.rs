@@ -97,6 +97,8 @@ mod layers_view;
 mod road_style_view;
 #[path = "rotation_view.rs"]
 mod rotation_view;
+#[path = "stack_view.rs"]
+mod stack_view;
 #[path = "transition_view.rs"]
 mod transition_view;
 type UiRows = Vec<(String, Option<Control>, bool, bool)>;
@@ -761,6 +763,9 @@ struct Application {
     /// The Layers row's own state (the hidden layers themselves are
     /// `view.hidden_layers`).
     layers: layers_view::LayersState,
+    /// The last clicked spot, what is drawn there, and the selection's
+    /// outline (ADR 0024).
+    stack: stack_view::StackState,
     /// The view clock that chooses each animation's frame (ADR 0023); the
     /// clock drawn is `view.clock_millis`.
     playback: animation_view::Playback,
@@ -860,6 +865,7 @@ pub fn run(arguments: &[String]) -> Result<()> {
         undone: false,
         transitions: transition_view::TransitionCache::default(),
         layers: layers_view::LayersState::default(),
+        stack: stack_view::StackState::default(),
         // The scripted demonstration's evidence is reproducible: it starts
         // paused at clock 0. The desktop plays by default (ADR 0023).
         playback: if demo {
@@ -1159,6 +1165,7 @@ impl Application {
         )
         .map_err(|error| error.to_string())?;
         self.prepared_scenes += 1;
+        self.refresh_stack();
         Ok(())
     }
 
@@ -1369,6 +1376,10 @@ impl Application {
             PreviewLimits::default(),
         )
         .map_err(|error| error.to_string())?;
+        if matches!(self.tools.mode(), ToolMode::Select | ToolMode::Move) {
+            return self.click_stack(x, y);
+        }
+        self.forget_stack();
         let key = self
             .prepared
             .pick(
@@ -4514,7 +4525,8 @@ impl Application {
             };
         }
         self.load_frame_art(&rows, ui.logical_height());
-        let mut y = self.pinned_rows(ui, 56);
+        let y = self.stack_rows(ui, 56);
+        let mut y = self.pinned_rows(ui, y);
         if let Some(snapshot) = self
             .tools
             .draft_snapshot()
@@ -5598,6 +5610,7 @@ impl Application {
                 Ok(())
             }
             Control::LayerVisibility(name) => self.toggle_layer(&name),
+            Control::StackEntry(key) => self.select_listed(key),
             Control::TurnView
             | Control::AnimationPlay
             | Control::AnimationStep
@@ -6336,6 +6349,8 @@ impl Application {
         }
         .ok_or("no visible object with the requested edit capability in reference mask")?;
         self.tools.set_mode(ToolMode::Select);
+        // The script means this object, not the next one down.
+        self.forget_stack();
         self.click(hit.0, hit.1)
     }
 
@@ -6778,6 +6793,8 @@ impl Application {
             })
             .ok_or("demonstration object is not in the object mask")?;
         self.tools.set_mode(ToolMode::Select);
+        // The script means this object, not the next one down.
+        self.forget_stack();
         self.click(hit.0, hit.1)
     }
 
@@ -7110,7 +7127,7 @@ fn native(mut app: Application, demo: bool) -> Result<()> {
             }
             let stroke_before = stroke_shape(&app);
             let hover_before = app.hover.cell.clone();
-            let scroll_before = (app.sidebar_scroll, app.details_scroll);
+            let scroll_before = app.scrolls();
             let composing = app.tools.is_composing();
             let draft_before = app.tools.input_revision().map(|revision| revision.draft);
             let refocus = if let Event::MouseButtonDown { x, y, .. } = event {
@@ -7500,8 +7517,8 @@ fn native_text_event(
 }
 /// Local text revisions already fence presented input. Only actual panel
 /// scrolling additionally changes pointer geometry without a model revision.
-fn update_input_presentation(app: &mut Application, scroll_before: (usize, usize)) -> bool {
-    if scroll_before != (app.sidebar_scroll, app.details_scroll) {
+fn update_input_presentation(app: &mut Application, scroll_before: [usize; 3]) -> bool {
+    if scroll_before != app.scrolls() {
         app.presented_generation = None;
     }
     !app.displayed_input_ready()
@@ -7642,21 +7659,7 @@ fn native_event(
             ) else {
                 return Ok(());
             };
-            let amount = usize::try_from(integer_y.unsigned_abs())
-                .unwrap_or(0)
-                .min(32);
-            let scroll = if app.ui.sidebar.contains(x, y) {
-                &mut app.sidebar_scroll
-            } else if app.ui.details.contains(x, y) {
-                &mut app.details_scroll
-            } else {
-                return Ok(());
-            };
-            *scroll = if *integer_y > 0 {
-                scroll.saturating_sub(amount)
-            } else {
-                scroll.saturating_add(amount)
-            };
+            app.wheel(x, y, *integer_y);
             Ok(())
         }
         _ => native_input_event(
@@ -8839,6 +8842,26 @@ fn ghosted_candidates<'a>(
     candidates
 }
 
+/// `candidates` with the selection's outline: first `outlined`, the first
+/// candidate's overlay with the outline in it, then `candidates`, so a frame
+/// too full for everything leaves out the outline before anything else, and
+/// alone. Without an outline (`outlined` empty), exactly `candidates`.
+fn outlined_candidates<'a>(
+    outlined: &'a [tilewright_scene::Quad],
+    candidates: Vec<ComposeCandidate<'a>>,
+) -> Vec<ComposeCandidate<'a>> {
+    let whole = ComposeCandidate {
+        overlay: outlined,
+        preview_omitted: false,
+        ghosts_omitted: false,
+    };
+    (!outlined.is_empty())
+        .then_some(whole)
+        .into_iter()
+        .chain(candidates)
+        .collect()
+}
+
 /// Compose a frame with the first of `candidates` that fits, composing each
 /// at most once. `candidates` must end with the bare frame, as
 /// [`compose_candidates`] builds it. A candidate before the last whose
@@ -8939,6 +8962,10 @@ fn workspace_presentation(app: &mut Application) -> Result<crate::workspace_rend
     // Its wall marks, smaller, over the points.
     person.extend(road_style_view::styled_wall_marks(app));
     person.extend(marks);
+    // The selection's outline goes here, over whatever covers it and under
+    // the badges, while the frame has room for it.
+    let (outline, outline_art) = app.selection_outline()?;
+    let under_badges = person.len();
     person.extend(badge_overlay(app));
     person.extend(stroke);
     // The edit's ghosts take their tiles' slots in the World's draw order,
@@ -8949,17 +8976,25 @@ fn workspace_presentation(app: &mut Application) -> Result<crate::workspace_rend
     } else {
         person.iter().copied().chain(ghosts).collect()
     };
+    let mut outlined = Vec::new();
+    if !outline.is_empty() {
+        outlined.clone_from(if whole.is_empty() { &person } else { &whole });
+        outlined.splice(under_badges..under_badges, outline);
+    }
     // The shared text field is compiled first, so the editor's frame is
     // fitted with room for its quads and its raster samples: near the
     // budget the preview gives way, as without it, instead of the frame
     // failing. The field is then composed under the editor's
     // whole limits as a backstop (`PreparedField::attach`).
     let field = prepare_shared_field(app)?;
-    let candidates = if whole.is_empty() {
-        compose_candidates(&person)
-    } else {
-        ghosted_candidates(&whole, &person)
-    };
+    let candidates = outlined_candidates(
+        &outlined,
+        if whole.is_empty() {
+            compose_candidates(&person)
+        } else {
+            ghosted_candidates(&whole, &person)
+        },
+    );
     // Composes the first fitting candidate from `start` on, and gives its
     // index in `candidates`.
     let compose = |app: &mut Application, (quads, samples): (usize, u64), start: usize| {
@@ -8971,15 +9006,14 @@ fn workspace_presentation(app: &mut Application) -> Result<crate::workspace_rend
                 .saturating_sub(samples),
             ..app.frame_limits
         };
+        let mut art = app.frame_art.borrow().clone();
+        art.extend(outline_art.clone());
         compose_fitting(&candidates[start..], |overlay| {
             crate::workspace_render::compose_with_overlay(
                 &mut app.text,
                 &app.ui,
                 &app.prepared.scene,
-                loader::with_art(
-                    app.prepared.resources.clone(),
-                    app.frame_art.borrow().clone(),
-                ),
+                loader::with_art(app.prepared.resources.clone(), art.clone()),
                 overlay,
                 limits,
             )

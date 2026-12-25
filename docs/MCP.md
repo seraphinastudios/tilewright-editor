@@ -109,9 +109,9 @@ A tool that is called correctly but cannot answer returns a result with
 | `revision.changed` | The `revision` argument is not the snapshot's World revision; the line ends with the current revision, or says the world does not load |
 | `cursor.invalid` | A cursor not issued for this tool, these arguments and this section, or past the end of the list |
 | `cursor.stale` | A cursor issued for another snapshot of the world |
-| `target.unknown` | `tile`: the world has no plane with that id. `render`: the region is not inside the catalog's view, `hidden_layers` names a layer that is not a render layer of the profile (by its place in the list, never by the name), or `rotation` turns a top-down view |
-| `output.budget` | The result would exceed its budget (see [Limits](#limits)); for `render`, a region past 4,096 tiles, an image past its pixel bounds or a PNG past its byte bound, each with its own message |
-| `catalog.absent`, `catalog.invalid`, `preview.unprepared`, `render.failed` | `render` only, as for the CLI: no view to draw, or the reference renderer failed; `render.failed` also when the drawn image could not be encoded as a PNG |
+| `target.unknown` | `tile`: the world has no plane with that id. `render`: the region is not inside the catalog's view, `hidden_layers` names a layer that is not a render layer of the profile (by its place in the list, never by the name), or `rotation` turns a top-down view. `stack`: the same, or the pixel is outside the drawn view |
+| `output.budget` | The result would exceed its budget (see [Limits](#limits)); for `render` and `stack`, a region past 4,096 tiles or an image past its pixel bounds, and for `render` a PNG past its byte bound, each with its own message |
+| `catalog.absent`, `catalog.invalid`, `preview.unprepared`, `render.failed` | `render` and `stack` only, as for the CLI: no view to draw, or the reference renderer failed; `render.failed` also when the drawn image could not be encoded as a PNG |
 
 Arguments are checked first, then `revision`, then whether the world
 loads, then the cursor.
@@ -133,6 +133,7 @@ the text to a model passes the data. No tool takes a path.
 | `catalog` | `match`, `section`, `limit`, `cursor`, `revision` | `tilewright.editor-catalog/1`, as `catalog --json [--match TEXT]` prints it |
 | `lint` | `section`, `limit`, `cursor`, `revision` | `tilewright.editor-lint/1`, as `lint --json` prints it |
 | `render` | `region`, `scale`, `hidden_layers`, `rotation`, `clock`, `revision` | `tilewright.editor-render/1`, as `render --json` prints it, and the PNG as image content |
+| `stack` | `pixel` (required), `region`, `scale`, `hidden_layers`, `rotation`, `clock`, `revision` | `tilewright.editor-stack/1`, as `stack --json --pixel X Y` prints it |
 | `refresh` | none | Reloads the world: its `revision`, `valid`, the diagnostic count, the `previous_revision`, and whether the snapshot `changed` |
 
 The reports are built by the same functions as the CLI's, from the same
@@ -193,6 +194,18 @@ their meaning, and these tools report the numbers without judging edges).
   milliseconds, an integer from 0 to 2^53 − 1, that chooses each catalog
   animation's frame; the report's `image.clock` gives it when it is not 0.
   Left out, it is 0.
+- `stack`: `pixel` is `[x, y]`, two integers from 0 to 2,047, a pixel of
+  the image `render` returns for the same `region`, `scale`,
+  `hidden_layers`, `rotation` and `clock`, right and down from its top left
+  corner. The report lists what is drawn there, front to back
+  ([docs/CLI.md](CLI.md#stack),
+  [ADR 0024](../decisions/0024-stack-picking.md)), at most 64 entries, and
+  `stack_more` counts the rest; it is not a paged list. The order is
+  `render_layer`, then `sub_layer`, then the place in the chunk's object
+  list, the later in front; `z` takes no part in it. No image is drawn or
+  sent. `render`'s caps on the region and the image's pixels bound the view
+  here too; its cap on the PNG's bytes does not, so `stack` also answers
+  about a view whose picture `render` refuses as over 196,608 bytes.
 
 Every report names `revision`, the World revision (the lowercase hex
 SHA-256 of the files World's load read) it was computed at. Every tool
@@ -391,6 +404,7 @@ appears in or beside it.
 | `render`: `scale` | 1 to 4 |
 | `render`: `hidden_layers` names; characters of one name | 64; 128 |
 | `render`: PNG bytes (before base64) | 196,608 |
+| `stack`: entries; region, image, `scale` and `hidden_layers` | 64; as `render` |
 | `render`: one reply line at most: the result, the largest PNG's 262,144 base64 bytes, and the fields around them | about 524,700 |
 
 A tool's result is sent twice, as `structuredContent` and as its text
