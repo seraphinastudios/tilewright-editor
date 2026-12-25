@@ -1035,11 +1035,11 @@ Keys while a road is drawn, before the global keys:
   step is refused with "Finish the road with Enter or drop it with Esc
   first." when it comes from a key or a direct control, and laid out
   disabled (a press on a disabled row does nothing, as for every disabled
-  row): Undo, Redo, Delete, the inspector's
-  position, order, field and portal controls of an object selected before and
-  the [Grade road](#grading-a-road) rows; so are the keys Z, Y, R,
-  Delete, Page Up, Page Down, Home, End, L and E. So nothing
-  else is prepared while a road is drawn.
+  row): Undo, Redo, Delete, the inspector's position, field and portal
+  controls of an object selected before and the [Grade road](#grading-a-road)
+  rows. The order rows are not there in Terrain mode. The keys Z, Y, R,
+  Delete, Page Up, Page Down, Home, End, L and E are refused the same way. So
+  nothing else is prepared while a road is drawn.
 
 A road needs two points: with one, Enter prepares nothing and the road
 stays. A click on the last point adds none. A click that hits no tile of

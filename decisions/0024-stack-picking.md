@@ -284,14 +284,21 @@ the map starts at the front, as "Stepping" says.
 
 ### Known limit
 
-The order within a group, and the sub-layer, decide the picture only between
-objects the renderer sorts alike. It sorts by the footprint's front tile first and, in
-an isometric view, ground-anchored art before standing art. So two objects
-of one group whose footprints differ, or of which one lies flat, may change
-places in the list and look the same, and a new sub-layer does not bring one
-of them in front of the other. The list of what is under the click
-shows what is drawn, so there the row does not move either. Changing that
-would be a change to the renderer and is not proposed.
+The renderer first compares how far to the front an object's footprint
+reaches and, in an isometric view, whether it lies flat or stands. Between
+objects of one tile that differ in that, an edit is saved but the picture may
+not change:
+
+- **The sub-layer** decides unless the footprints' front rows (top-down) or
+  front diagonals (isometric) differ or, in an isometric view, one object
+  lies flat and the other stands.
+- **The order within a group** decides only if, besides that, the footprints
+  also end in the same column.
+
+In a top-down view a 2 x 1 object against a 1 x 1 one follows the sub-layer,
+then, but not the order. The list of what is under the click shows what is
+drawn, so there the row does not move either. Changing that would be a change
+to the renderer and is not proposed.
 
 Out of scope: the render layer, order between tiles, ground cells, dragging
 rows, and choosing a place in the order while placing.

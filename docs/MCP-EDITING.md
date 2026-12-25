@@ -279,7 +279,9 @@ them, the uids freed and any portal or anchor that targets a cleared tile
 objects of its own render layer and sub-layer on its tile (the `stack` tool
 lists what is drawn at a pixel, front to back), refused with change.none at
 the end it is at, naming what lies beyond; `sub_layer` of `set_sub_layer` is
-an integer from -32,768 to 32,767; both need the prototype in the catalog's
+an integer from -32,768 to 32,767; between objects whose footprints differ,
+or of which one lies flat, either edit may be saved without the picture or
+`stack` changing; both need the prototype in the catalog's
 `editing.objects` ([ENGINE.md, Draw order](ENGINE.md#draw-order),
 [ADR 0024](../decisions/0024-stack-picking.md)); `draw_road` draws a
 road style the catalog names (`style`; the `catalog` tool lists the

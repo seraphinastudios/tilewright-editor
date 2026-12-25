@@ -1117,6 +1117,15 @@ target.unsupported) in the active view (else scope.outside_view), as for
 `Remove`; revision.stale; then change.none. No refusal code is new. Undo is
 World's exact inverse.
 
+Objects without a stored `layer` count as a group of their own, because the
+editor does not know their prototype's layer.
+
+The renderer first compares how far to the front an object's footprint
+reaches and, in an isometric view, whether it lies flat or stands: between
+objects that differ in that, the edit is saved but the picture and the
+`stack` answer may not change
+([ADR 0024](../decisions/0024-stack-picking.md#known-limit)).
+
 `tilewright_editor_ui::stack_order` answers from a World alone: `place`
 (the object's group, its place in it and what lies beyond) and
 `destination` (the index a move goes to). The desktop's rows and the engine

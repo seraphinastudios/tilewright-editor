@@ -18,8 +18,9 @@ pub struct EditingCapabilities {
     pub terrain_erase: BTreeSet<String>,
     pub fields: BTreeSet<(String, String)>,
     /// Optional `editing.objects`: one grant per prototype. Each lets the
-    /// author delete, move and edit the named fields of objects of that
-    /// prototype, but only top-level objects in the active view (see
+    /// author delete and move objects of that prototype, change their draw
+    /// order and sub-layer, and edit their named fields, but only of
+    /// top-level objects in the active view (see
     /// [`PreviewCatalog::in_active_view`]); `layer` is the render layer a
     /// placed object will use.
     pub objects: BTreeMap<String, ObjectGrant>,
