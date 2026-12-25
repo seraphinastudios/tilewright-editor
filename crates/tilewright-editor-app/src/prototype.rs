@@ -22,6 +22,7 @@ use tilewright_editor_ui::brush::StrokeTarget;
 use tilewright_editor_ui::inspector::{self, SelectionSummary};
 use tilewright_editor_ui::line_stroke::{self, LineShape};
 use tilewright_editor_ui::road::{BuiltRoad, RoadGrade, RoadMemory, StyledEnd};
+use tilewright_editor_ui::stack_order::StackMove;
 use tilewright_editor_ui::tools::{
     self, PortalStep, SculptTool, TerrainRule, ToolMode, ToolState, ZoneChoice,
 };
@@ -35,7 +36,7 @@ use tilewright_render_wgpu::WgpuRenderer;
 use tilewright_scene::SemanticId;
 use tilewright_source::SourceRoot;
 
-const HELP: &str = "Select / Move / Terrain / Place (P) / Zone (N) / Anchor (K) / Sculpt (U) | / filters the palette | click a tile places | Stamp in Place: R turns, M mirrors | Facing in Place: R turns it | View row turns an isometric view | C copies an area in Place, Esc drops the copy | Erase objects in Place: drag erases | Delete removes selection | drag paints | [ ] brush size | B brush shape | F brush, fill, replace or road | Road: click points, Enter builds it, Backspace removes a point, Esc drops it | L flattens, E smooths the last road | O shows zones and badges | H shows heights | Sculpt: F raise, lower, flatten or smooth, 1 or 8 step (raise and lower) | Zone list: name, parent, new, delete | Anchors: new, move, delete | Object portal: anchor, tile, typed, clear | every edit saves at once | Z undo | Y redo | R reopen (not while stamping or facing) | WASD pan | +/- zoom | Q quit";
+const HELP: &str = "Select / Move / Terrain / Place (P) / Zone (N) / Anchor (K) / Sculpt (U) | / filters the palette | click a tile places | Stamp in Place: R turns, M mirrors | Facing in Place: R turns it | View row turns an isometric view | C copies an area in Place, Esc drops the copy | Erase objects in Place: drag erases | Delete removes selection | PgUp PgDn Home End order it in its stack | drag paints | [ ] brush size | B brush shape | F brush, fill, replace or road | Road: click points, Enter builds it, Backspace removes a point, Esc drops it | L flattens, E smooths the last road | O shows zones and badges | H shows heights | Sculpt: F raise, lower, flatten or smooth, 1 or 8 step (raise and lower) | Zone list: name, parent, new, delete | Anchors: new, move, delete | Object portal: anchor, tile, typed, clear | every edit saves at once | Z undo | Y redo | R reopen (not while stamping or facing) | WASD pan | +/- zoom | Q quit";
 /// Status when an overlay is wanted but the cells' places in the World's
 /// draw order could not be computed for this view.
 const OVERLAY_UNAVAILABLE: &str = "Zone overlay and stroke preview unavailable for this view.";
@@ -4404,11 +4405,8 @@ impl Application {
             true,
             false,
         ));
-        let position = at.map_or_else(
-            || "Position: not placed".into(),
-            |[x, y]| format!("Position  X {x}  Y {y}"),
-        );
-        rows.push((position, None, true, false));
+        rows.push((position_label(*at), None, true, false));
+        self.order_rows(rows, uid, *deletable, ready);
         self.portal_rows(rows, fits, uid, plane);
         rows.push((
             if *deletable {
@@ -4616,6 +4614,9 @@ impl Application {
     fn draft_hint(&mut self, supported: bool, width: u32) -> String {
         if !supported {
             return "Unsupported text; cannot apply".into();
+        }
+        if self.tools.sub_layer_draft() {
+            return "-32768 to 32767; Enter applies".into();
         }
         if let Some([x, y]) = self.tools.anchor_draft() {
             return format!("New anchor id at ({x}, {y}); Enter applies");
@@ -5611,6 +5612,7 @@ impl Application {
             }
             Control::LayerVisibility(name) => self.toggle_layer(&name),
             Control::StackEntry(key) => self.select_listed(key),
+            Control::Order(to) => self.reorder_selected(to),
             Control::TurnView
             | Control::AnimationPlay
             | Control::AnimationStep
@@ -5694,7 +5696,9 @@ impl Application {
                 self.tools.cancel();
                 Ok(())
             }
-            Control::Coordinates | Control::Field(_) => self.draft_control(control),
+            Control::Coordinates | Control::Field(_) | Control::SubLayer => {
+                self.draft_control(control)
+            }
         }
     }
 
@@ -5843,6 +5847,12 @@ impl Application {
                 let unavailable = self.edit_unavailable()?;
                 self.tools
                     .begin_field(&inspected, &field, unavailable)
+                    .map_err(|error| error.to_string())
+            }
+            Control::SubLayer => {
+                let unavailable = self.edit_unavailable()?;
+                self.tools
+                    .begin_sub_layer(&inspected, unavailable)
                     .map_err(|error| error.to_string())
             }
             _ => Err("not a draft to begin".into()),
@@ -8045,6 +8055,11 @@ fn native_key(app: &mut Application, key: Keycode) -> Result<()> {
         Keycode::R if facing_key(app) => app.control(Control::FacingTurn),
         Keycode::R if !stamp_keys(app) => app.action(Action::Reopen),
         Keycode::Delete => app.control(Control::Delete),
+        // The selected object's place in its stack, in every mode, as Del.
+        Keycode::PageUp => app.control(Control::Order(StackMove::Up)),
+        Keycode::PageDown => app.control(Control::Order(StackMove::Down)),
+        Keycode::Home => app.control(Control::Order(StackMove::Top)),
+        Keycode::End => app.control(Control::Order(StackMove::Bottom)),
         Keycode::Left if app.tools.mode() == ToolMode::Move => app.nudge([-1, 0]),
         Keycode::Right if app.tools.mode() == ToolMode::Move => app.nudge([1, 0]),
         Keycode::Up if app.tools.mode() == ToolMode::Move => app.nudge([0, -1]),
@@ -8242,6 +8257,14 @@ fn road_key(app: &mut Application, key: Keycode) -> Option<Result<()>> {
         Keycode::Z | Keycode::Y | Keycode::R | Keycode::Delete => Err(ROAD_IN_PROGRESS.into()),
         _ => return None,
     })
+}
+
+/// The inspector's line for an object's plane tile.
+fn position_label(at: Option<[i64; 2]>) -> String {
+    at.map_or_else(
+        || "Position: not placed".into(),
+        |[x, y]| format!("Position  X {x}  Y {y}"),
+    )
 }
 
 /// The line above the Grade road rows for a remembered road: its first

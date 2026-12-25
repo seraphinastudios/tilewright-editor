@@ -187,6 +187,8 @@ fn bases(revision: &str) -> Vec<Value> {
         json!({"kind": "move_anchor", "plane": "main", "anchor": "a", "x": 2, "y": 1}),
         json!({"kind": "delete_anchor", "plane": "main", "anchor": "a"}),
         json!({"kind": "set_portal", "uid": "marker_1", "target": anchor}),
+        json!({"kind": "reorder", "uid": "marker_1", "to": "up"}),
+        json!({"kind": "set_sub_layer", "uid": "marker_1", "sub_layer": 3}),
     ]
     .into_iter()
     .map(|mut action| {
@@ -344,6 +346,14 @@ fn variations(base: &Value) -> Vec<Value> {
                 found.push(with(name, json!("-2")));
                 found.push(with(name, Value::Null));
             }
+            "to" if value.is_string() => {
+                for to in ["down", "top", "bottom", "Up", ""] {
+                    found.push(with(name, json!(to)));
+                }
+                found.push(with(name, json!([1, 2])));
+                found.push(with(name, json!(1)));
+                found.push(with(name, Value::Null));
+            }
             "from" | "to" => {
                 // Integral floats; not a pair of integers. Points too far
                 // apart or equal are the decoder's (see below).
@@ -360,6 +370,15 @@ fn variations(base: &Value) -> Vec<Value> {
                 ] {
                     found.push(with(name, other));
                 }
+            }
+            "sub_layer" => {
+                for number in [0, 32_767, -32_768, 32_768, -32_769] {
+                    found.push(with(name, json!(number)));
+                }
+                found.push(with(name, json!(-2.0)));
+                found.push(with(name, json!(7.5)));
+                found.push(with(name, json!("7")));
+                found.push(with(name, Value::Null));
             }
             "radius" => {
                 for number in [0, 8, 9, -1, 65_536] {
@@ -668,7 +687,7 @@ fn the_schema_offers_by_terrain_on_the_stroke_the_fill_and_the_road_only() {
     let edit = tools.iter().find(|tool| tool["name"] == "edit").unwrap();
     let schema = &edit["inputSchema"]["properties"]["action"];
     let choices = schema["anyOf"].as_array().unwrap();
-    assert_eq!(choices.len(), 25);
+    assert_eq!(choices.len(), 27);
     for choice in choices {
         let kind = choice["properties"]["kind"]["const"].as_str().unwrap();
         let offered = ["paint_stroke", "fill_terrain", "draw_road"].contains(&kind);

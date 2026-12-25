@@ -39,6 +39,11 @@ pub enum Control {
     /// A row of the list of everything drawn under the last click: select
     /// it (ADR 0024).
     StackEntry(tilewright_editor_preview::SelectionKey),
+    /// Move the selected object within its render layer and sub-layer on its
+    /// tile (ADR 0024).
+    Order(tilewright_editor_ui::stack_order::StackMove),
+    /// Type the selected object's sub-layer.
+    SubLayer,
     /// The sidebar's View row: turn the isometric view a quarter turn
     /// clockwise (ADR 0022). View state: nothing is written to the World.
     TurnView,

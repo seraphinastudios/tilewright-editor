@@ -9,6 +9,7 @@ use crate::draw_road::StyledRoad;
 use crate::field_input::{FieldInput, SharedInput};
 use crate::line_stroke::{LineShape, LineStroke};
 use crate::road::{MAXIMUM_ROAD_POINTS, Road, StyledEnd};
+use crate::stack_order::{self, StackMove};
 use crate::text_input::{TextInputSnapshot, TextRevision, TextSelection};
 use crate::{
     Action, SelectionKey,
@@ -441,6 +442,8 @@ pub fn palette_matches(prototype: &str, filter: &str) -> bool {
 enum DraftKind {
     Field(String),
     Move,
+    /// The selected object's sub-layer, applied as [`Action::SetSubLayer`].
+    SubLayer,
     /// The Place palette filter. Local view state only: it is bound to no
     /// selection or World revision and never becomes an action.
     Filter,
@@ -2238,6 +2241,50 @@ impl ToolState {
         });
         Ok(())
     }
+    /// Begin typing the inspected object's sub-layer.
+    pub fn begin_sub_layer(
+        &mut self,
+        inspector: &Inspector<'_>,
+        paused: bool,
+    ) -> Result<(), ToolError> {
+        available(paused)?;
+        let (uid, stamp) = orderable(inspector)?;
+        let sub_layer = stack_order::place(inspector.world, uid)
+            .ok_or(ToolError("The object is no longer in the world"))?
+            .sub_layer;
+        let input = self.new_draft_input(sub_layer.to_string(), MAX_INPUT_BYTES)?;
+        self.retire_draft();
+        self.draft = Some(Draft {
+            stamp: Some(stamp.clone()),
+            kind: DraftKind::SubLayer,
+            opened: input.text().to_owned(),
+            input,
+        });
+        Ok(())
+    }
+    /// Whether a sub-layer draft is open.
+    pub fn sub_layer_draft(&self) -> bool {
+        self.draft
+            .as_ref()
+            .is_some_and(|draft| matches!(draft.kind, DraftKind::SubLayer))
+    }
+    /// Move the inspected object within its render layer and sub-layer on
+    /// its tile. At the end it is refused with what holds it there; the
+    /// session checks everything again.
+    pub fn reorder_action(
+        &self,
+        inspector: &Inspector<'_>,
+        to: StackMove,
+        paused: bool,
+    ) -> Result<Action, ToolError> {
+        available(paused)?;
+        let (uid, stamp) = orderable(inspector)?;
+        Ok(Action::Reorder {
+            uid: uid.into(),
+            to,
+            expected: stamp.revision,
+        })
+    }
     /// Replace selection with exact UTF-8 atomically; commit any active preedit.
     pub fn input(&mut self, text: &str) -> Result<(), ToolError> {
         self.input_mut()?.input(text)
@@ -2414,6 +2461,17 @@ impl ToolState {
             }
             DraftKind::PortalLocation { .. } => {
                 Err(ToolError("Portal drafts are applied as portal actions"))
+            }
+            DraftKind::SubLayer => {
+                orderable(inspector)?;
+                let sub_layer = draft.input.text().trim().parse().map_err(|_| {
+                    ToolError("The sub-layer must be a whole number from -32768 to 32767")
+                })?;
+                Ok(Action::SetSubLayer {
+                    uid: uid.clone(),
+                    sub_layer,
+                    expected: stamp.revision,
+                })
             }
             DraftKind::Move => {
                 if !matches!(
@@ -3466,6 +3524,25 @@ fn available(paused: bool) -> Result<(), ToolError> {
         Err(ToolError(EDITING_PAUSED))
     } else {
         Ok(())
+    }
+}
+
+/// The inspected object and its snapshot, when the catalog grants editing
+/// its order: the grant and view of a deletion.
+fn orderable<'a>(inspector: &'a Inspector<'_>) -> Result<(&'a str, &'a SnapshotStamp), ToolError> {
+    match (&inspector.selection, inspector.stamp.as_ref()) {
+        (
+            Some(SelectionSummary::Object {
+                uid,
+                deletable: true,
+                ..
+            }),
+            Some(stamp),
+        ) => Ok((uid, stamp)),
+        (Some(SelectionSummary::Object { .. }), _) => Err(ToolError(
+            "The catalog does not allow changing the order of this object's type",
+        )),
+        _ => Err(ToolError("Select an object to change its order")),
     }
 }
 

@@ -20,7 +20,9 @@
 use serde_json::{Map, Number, Value, json};
 use std::fmt;
 use tilewright_editor_document::revision_hex as hex;
-use tilewright_editor_ui::{Action, PortalTarget, RefusalCode, stamp::StampObject};
+use tilewright_editor_ui::{
+    Action, PortalTarget, RefusalCode, stack_order::StackMove, stamp::StampObject,
+};
 use tilewright_jsonc as jsonc;
 
 /// A refusal of an action's JSON form: a stable [`RefusalCode`]
@@ -468,6 +470,16 @@ pub fn encode_action(action: &Action) -> Result<Value, ActionError> {
             };
             json!({"kind": "set_portal", "uid": text(uid)?, "target": target, "expected": hex(expected)})
         }
+        Action::Reorder { uid, to, expected } => {
+            json!({"kind": "reorder", "uid": text(uid)?, "to": to.name(), "expected": hex(expected)})
+        }
+        Action::SetSubLayer {
+            uid,
+            sub_layer,
+            expected,
+        } => {
+            json!({"kind": "set_sub_layer", "uid": text(uid)?, "sub_layer": sub_layer, "expected": hex(expected)})
+        }
         Action::Select { .. }
         | Action::ClearSelection
         | Action::Undo
@@ -529,6 +541,8 @@ pub fn decode_action(value: &jsonc::Value) -> Result<Action, ActionError> {
         "create_anchor" | "move_anchor" => &["plane", "anchor", "x", "y"],
         "delete_anchor" => &["plane", "anchor"],
         "set_portal" => &["uid", "target"],
+        "reorder" => &["uid", "to"],
+        "set_sub_layer" => &["uid", "sub_layer"],
         _ => return Err(invalid("unknown action kind")),
     };
     // A height edit may also hold `walkable`, a ramp `check_walkable`, a
@@ -803,6 +817,16 @@ pub fn decode_action(value: &jsonc::Value) -> Result<Action, ActionError> {
         "delete_anchor" => Action::DeleteAnchor {
             plane: fields.text("plane")?,
             anchor: fields.text("anchor")?,
+            expected,
+        },
+        "reorder" => Action::Reorder {
+            uid: fields.text("uid")?,
+            to: stack_move(fields.get("to"))?,
+            expected,
+        },
+        "set_sub_layer" => Action::SetSubLayer {
+            uid: fields.text("uid")?,
+            sub_layer: sub_layer(fields.integer("sub_layer")?)?,
             expected,
         },
         _ => Action::SetPortal {
@@ -1170,6 +1194,17 @@ fn cliff_side(value: &jsonc::Value) -> Result<tilewright_editor_ui::cliff::Side,
         .as_str()
         .and_then(tilewright_editor_ui::cliff::Side::named)
         .ok_or_else(|| invalid("a cliff drop is \"left\" or \"right\""))
+}
+/// A `reorder`'s `to`.
+fn stack_move(value: &jsonc::Value) -> Result<StackMove, ActionError> {
+    value
+        .as_str()
+        .and_then(StackMove::named)
+        .ok_or_else(|| invalid("a reorder goes to \"up\", \"down\", \"top\" or \"bottom\""))
+}
+/// A `sub_layer`: the World format's signed 16-bit integer.
+fn sub_layer(value: i64) -> Result<i16, ActionError> {
+    i16::try_from(value).map_err(|_| invalid("a sub-layer is an integer from -32768 to 32767"))
 }
 /// A cliff's `top` or `bottom`: an integer at most
 /// [`limits::CLIFF_HEIGHT`] either way, the engine's rule. Whether the

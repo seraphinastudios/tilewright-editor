@@ -10,6 +10,7 @@ use tilewright_editor_commands::{History, RecoveryStore};
 use tilewright_editor_document::WorldDocument;
 use tilewright_editor_preview::{PreviewLimits, SelectionKey, loader};
 use tilewright_editor_testkit::fixture_world;
+use tilewright_editor_ui::stack_order::StackMove;
 use tilewright_editor_ui::stamp::StampObject;
 use tilewright_editor_ui::uid::SeededUidSource;
 use tilewright_editor_ui::{Action, Actor, PortalTarget, RefusalCode, Session, SessionPhase};
@@ -53,7 +54,7 @@ fn fixture_with(configure: impl FnOnce(&Path)) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     copy_tree(&fixture_world("prototype-neutral"), dir.path());
     // One scatter palette, a height range and one raised tile (5, 5) to
-    // smooth, so every edit kind can be prepared.
+    // smooth, and two bushes on tile (7, 5), so every edit kind can be prepared.
     edit_json(dir.path(), "preview.jsonc", |catalog| {
         catalog["editing"]["palettes"] = json!([{"name": "speckle", "grid": "floor",
             "entries": [{"value": "grass", "weight": 3}, {"value": "sand", "weight": 1}]}]);
@@ -66,6 +67,13 @@ fn fixture_with(configure: impl FnOnce(&Path)) -> tempfile::TempDir {
         let mut rows = vec![vec![0; 32]; 32];
         rows[5][5] = 8;
         chunk["terrain"]["height"] = json!({ "rows": rows });
+        // Two objects on one tile, to reorder.
+        for uid in ["hedge_1", "hedge_2"] {
+            chunk["objects"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"uid": uid, "at": [7, 5], "proto": "bush", "layer": "item"}));
+        }
     });
     configure(dir.path());
     dir
@@ -146,6 +154,8 @@ fn edit_kind(action: &Action) -> Option<&'static str> {
         Action::MoveAnchor { .. } => Some("MoveAnchor"),
         Action::DeleteAnchor { .. } => Some("DeleteAnchor"),
         Action::SetPortal { .. } => Some("SetPortal"),
+        Action::Reorder { .. } => Some("Reorder"),
+        Action::SetSubLayer { .. } => Some("SetSubLayer"),
         Action::Select { .. }
         | Action::ClearSelection
         | Action::Undo
@@ -153,7 +163,7 @@ fn edit_kind(action: &Action) -> Option<&'static str> {
         | Action::Reopen => None,
     }
 }
-const EDIT_KINDS: [&str; 25] = [
+const EDIT_KINDS: [&str; 27] = [
     "Move",
     "SetField",
     "Paint",
@@ -179,6 +189,8 @@ const EDIT_KINDS: [&str; 25] = [
     "MoveAnchor",
     "DeleteAnchor",
     "SetPortal",
+    "Reorder",
+    "SetSubLayer",
 ];
 
 /// One action of every edit kind, built only from uids, ids and plane
@@ -384,6 +396,16 @@ fn edits(expected: [u8; 32]) -> Vec<Action> {
                 plane: main(),
                 anchor: "arrival".into(),
             }),
+            expected,
+        },
+        Action::Reorder {
+            uid: "hedge_1".into(),
+            to: StackMove::Up,
+            expected,
+        },
+        Action::SetSubLayer {
+            uid: "hedge_1".into(),
+            sub_layer: 2,
             expected,
         },
     ]
@@ -1217,6 +1239,22 @@ fn granted_refusals(expected: [u8; 32]) -> Vec<(Action, RefusalCode)> {
             },
             RefusalCode::TargetUnknown,
         ),
+        (
+            Action::Reorder {
+                uid: "hedge_2".into(),
+                to: StackMove::Top,
+                expected,
+            },
+            RefusalCode::ChangeNone,
+        ),
+        (
+            Action::SetSubLayer {
+                uid: "missing".into(),
+                sub_layer: 1,
+                expected,
+            },
+            RefusalCode::TargetUnknown,
+        ),
     ]
 }
 
@@ -1276,6 +1314,16 @@ fn objects_carried_in_an_inventory_are_unsupported_targets() {
         Action::SetPortal {
             uid: "carried_gate".into(),
             target: None,
+            expected,
+        },
+        Action::Reorder {
+            uid: "carried_marker".into(),
+            to: StackMove::Up,
+            expected,
+        },
+        Action::SetSubLayer {
+            uid: "carried_marker".into(),
+            sub_layer: 1,
             expected,
         },
     ] {

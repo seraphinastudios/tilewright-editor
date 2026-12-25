@@ -31,7 +31,7 @@ fn add(root: &Path, objects: Vec<Value>) {
     });
 }
 
-fn pile(root: &Path) {
+pub(super) fn pile(root: &Path) {
     add(
         root,
         vec![
@@ -43,12 +43,12 @@ fn pile(root: &Path) {
     );
 }
 
-fn object(uid: &str) -> SelectionKey {
+pub(super) fn object(uid: &str) -> SelectionKey {
     SelectionKey::Object { uid: uid.into() }
 }
 
 /// The uid of the selection, or `ground` for a cell.
-fn selected(app: &Application) -> &str {
+pub(super) fn selected(app: &Application) -> &str {
     match app.session.selection() {
         Some(SelectionKey::Object { uid }) => uid,
         Some(SelectionKey::Cell { .. }) => "ground",
@@ -56,7 +56,7 @@ fn selected(app: &Application) -> &str {
     }
 }
 
-fn press(app: &mut Application, point: [f32; 2]) -> Result<(), String> {
+pub(super) fn press(app: &mut Application, point: [f32; 2]) -> Result<(), String> {
     acknowledge_ui(app);
     let result = crate::prototype::native_pointer(app, point, BRUSH_WINDOW, BRUSH_WINDOW);
     app.refresh_ui();
@@ -64,7 +64,7 @@ fn press(app: &mut Application, point: [f32; 2]) -> Result<(), String> {
 }
 
 /// The bottom middle of tile (5, 3), where the pile and the lamp overlap.
-fn pile_pixel(app: &mut Application) -> [f32; 2] {
+pub(super) fn pile_pixel(app: &mut Application) -> [f32; 2] {
     let corner = cell_pixel(app, 5, 3);
     [corner[0] + 16.0, corner[1] + 28.0]
 }
@@ -89,7 +89,7 @@ fn list(app: &Application) -> (Option<String>, Vec<(String, bool)>) {
 }
 
 /// The entries the list holds, by uid, front to back.
-fn listed(app: &Application) -> Vec<String> {
+pub(super) fn listed(app: &Application) -> Vec<String> {
     app.listed_stack().map_or_else(Vec::new, |stack| {
         stack
             .keys

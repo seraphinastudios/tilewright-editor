@@ -1,6 +1,6 @@
 # ADR 0024: picking within a stack
 
-Status: accepted, 2026-12-24 (sprite display S1). The owner chose the list,
+Status: accepted, 2026-12-24 (sprite display S1; draw-order editing, S2). The owner chose the list,
 the stepping and the outline below on 2026-12-24; the coordinator's
 defaults and the implementing agent's choices are marked as such.
 
@@ -10,8 +10,9 @@ the bottom of a pile on one tile, could be selected only by hiding a layer
 or moving its cover away. Nor did the map show where a covered selection
 is. This ADR adds the list of what a click covers, two ways to walk down
 it, an outline of the selection drawn over its cover, and the same question
-for the CLI and MCP. It is read-only: nothing changes in the World format,
-in what a first click selects, or in what is drawn of the World.
+for the CLI and MCP. Nothing changes in the World format, in what a first
+click selects, or in what is drawn of the World. Picking is read-only; the
+last section, added by sprite display S2, edits the order.
 
 ## Owner decisions, 2026-12-24
 
@@ -193,11 +194,81 @@ one bounded list of short entries, so the MCP tool does not page it.
 Fading or hiding covers; stepping in other modes; Alt+click; box or
 multiple selection; stamps; lighting; a renderer or World change.
 
-## Draw-order editing (next pull request)
+## Draw-order editing (sprite display S2)
 
-The owner has also chosen that the order and the sub-layer of objects on
-one tile become editable; between tiles, the nearer one stays in front. It
-follows in its own pull request, which fills in this section. The list
-above is where it is meant to live. Its entries carry the render layer and
-the sub-layer; the last of what decides the order, the place in the chunk's
-object list, is the list's own order among entries equal in both.
+The owner chose, on 2026-12-24: an object can be moved **up**, **down**, **to
+the top** and **to the bottom** among the objects of its own render layer
+and sub-layer on its tile, and its **sub-layer can be edited**. Its render
+layer cannot be edited here. Between tiles, the nearer one stays in front.
+
+Coordinator defaults (reversible): an object at the edge of its group stays,
+and the control says what holds it there; no layer or sub-layer ever
+changes silently; the existing `editing.objects` grant covers both edits;
+ground cells are not reordered; an object of several tiles is ordered at its
+head tile, where the World lists it.
+
+### The two edits (implementing agent's form)
+
+| Engine | Action JSON and MCP `edit` | World operation |
+|---|---|---|
+| `Action::Reorder { uid, to, expected }` | `reorder`: `uid`, `to` (`"up"`, `"down"`, `"top"`, `"bottom"`) | one `object.move` whose `to` is an `index` of the same tile |
+| `Action::SetSubLayer { uid, sub_layer, expected }` | `set_sub_layer`: `uid`, `sub_layer` (-32,768 to 32,767) | one `set` of the object's `sub_layer` |
+
+- **One edit.** Each is one transaction, one recovery record and one undo
+  step, and its undo gives the exact bytes back. World already has both
+  operations, so neither World nor the renderer changes.
+- **The group** is the tile's objects with the same render layer and the
+  same sub-layer; one without a `sub_layer` is on 0. Objects with and
+  without a uid count. Up and down go past the next object of the *group*:
+  objects of other groups may stand between the two in the chunk's list, and
+  keep their own order. That is why `to` is a direction and not an index: an
+  index into the tile's whole list would change nothing for most values.
+- **An edge is a refusal**, `change.none`, with what lies beyond the group:
+  "Above it: sub-layer 3", "Above it: wall layer" or "Above it: no object on
+  this tile". The nearest group in draw order is named.
+- **Checks** are a deletion's: a known uid, the prototype in
+  `editing.objects`, and an object placed in the active view. A per-uid
+  movement grant does not give it. Then the revision. A sub-layer outside
+  World's 16 bits has no Action JSON form.
+- **A sub-layer edit keeps the place in the list**, so the object joins its
+  new group where the list has it.
+- **Compatibility.** The change-set proposals the plan speaks of were
+  removed by [ADR 0013](0013-no-review-step.md). The Action JSON form
+  remains, without a version of its own. The two kinds are added to it: every
+  action it held before reads and is written as before, and an older editor
+  refuses the new kinds with `action.invalid`.
+
+### In the desktop (implementing agent's layout)
+
+The inspector of a selected object has, right after its position, "Order: 2
+of 3 from the top", a row for each move, and "Edit sub-layer: 0". At an edge
+a move's row is disabled and says why instead. A move changes none of the
+rows' places, so a second press lands on the same row. All six fit under a
+full list at 1280 x 800.
+
+Rows that could do nothing are left out: an object alone in its group has no
+to-top and to-bottom rows, one alone on its tile only its sub-layer, and a
+type the catalog does not grant no moves. The rows show in Select and Move
+mode, as the list does; in the other modes they would push the palettes
+down.
+
+Page Up, Page Down, Home and End do the four moves, in every mode, where
+they were free; an open text draft keeps them, and they are refused while a road is
+drawn, as Delete is. The sub-layer is typed, as a position is.
+
+After an edit the list shows the new order, the object stays selected, and
+its row is scrolled into sight. The stack has changed, so the next click on
+the map starts at the front, as "Stepping" says.
+
+### Known limit
+
+The order within a group decides the picture only between objects the
+renderer sorts alike. It sorts by the footprint's front tile first and, in
+an isometric view, ground-anchored art before standing art. So two objects
+of one group whose footprints differ, or of which one lies flat, may change
+places in the list and look the same. The list of what is under the click
+shows what is drawn, so there the row does not move either. Changing that
+would be a change to the renderer and is not proposed.
+
+Out of scope: the render layer, order between tiles, ground cells, dragging
+rows, and choosing a place in the order while placing.

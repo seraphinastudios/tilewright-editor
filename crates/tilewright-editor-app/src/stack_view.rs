@@ -6,12 +6,14 @@
 //! everything drawn under it at the top of the sidebar, front to back; in
 //! Select mode a click on the same spot again selects the next one down;
 //! and the selection's outline is drawn over whatever covers it. View state
-//! only: nothing is written to the World.
-use super::{Application, PALETTE_ROW_HEIGHT, ROW_GAP, Result, TEXT_ROW_HEIGHT};
+//! only: nothing is written to the World. The inspector's order rows are
+//! here too: they edit the selected object's place in its stack.
+use super::{Application, PALETTE_ROW_HEIGHT, ROW_GAP, Result, TEXT_ROW_HEIGHT, UiRows};
 use crate::workspace_render::OUTLINE_RESOURCE;
 use crate::workspace_ui::{Control, Rect, WorkspaceUi};
 use std::collections::{BTreeMap, BTreeSet};
 use tilewright_editor_preview::{PixelStack, SelectionKey, loader};
+use tilewright_editor_ui::stack_order::{self, Beyond, StackMove};
 use tilewright_editor_ui::tools::ToolMode;
 use tilewright_editor_ui::{
     Action,
@@ -209,6 +211,8 @@ impl Application {
         let (x, y) = spot.pixel;
         match self.prepared.stack(self.view.frame_revision, x, y, LISTED) {
             Ok(stack) if stack.total > 0 => {
+                // An object that moved within the list stays in sight.
+                self.stack.reveal |= stack != spot.stack;
                 spot.stepping &= stack == spot.stack;
                 spot.stack = stack;
                 spot.world = world;
@@ -249,6 +253,82 @@ impl Application {
             spot.stepping = stepping;
         }
         Ok(())
+    }
+
+    /// The selected object's order rows (ADR 0024, "Draw-order editing"),
+    /// in the modes that list the stack: its place in its render layer and
+    /// sub-layer on its tile, the moves, and its sub-layer. A move that has
+    /// nowhere to go says what holds the object there. No move changes
+    /// which rows there are, so they do not shift under the pointer. An
+    /// object alone in its group has no to-top and to-bottom rows, one alone
+    /// on its tile only the sub-layer, and a type the catalog does not
+    /// allow no moves.
+    pub(super) fn order_rows(&self, rows: &mut UiRows, uid: &str, granted: bool, ready: bool) {
+        if !matches!(self.tools.mode(), ToolMode::Select | ToolMode::Move) {
+            return;
+        }
+        let Some(place) = stack_order::place(self.session.world(), uid) else {
+            return;
+        };
+        let grouped = place.count > 1;
+        let shared = grouped || place.above != Beyond::Nothing || place.below != Beyond::Nothing;
+        if shared {
+            let at = place.in_front + 1;
+            rows.push((
+                format!("Order: {at} of {} from the top", place.count),
+                None,
+                true,
+                false,
+            ));
+        }
+        for to in StackMove::ALL {
+            let step = matches!(to, StackMove::Up | StackMove::Down);
+            if !granted || !shared || !(grouped || step) {
+                continue;
+            }
+            let can = place.can(to);
+            let words = match to {
+                StackMove::Up if can => "Order up  PgUp".into(),
+                StackMove::Down if can => "Order down  PgDn".into(),
+                StackMove::Up | StackMove::Down => place.edge(to),
+                StackMove::Top if can => "Order to top  Home".into(),
+                StackMove::Bottom if can => "Order to bottom  End".into(),
+                StackMove::Top => "At the top of its sub-layer".into(),
+                StackMove::Bottom => "At the bottom of its sub-layer".into(),
+            };
+            rows.push((words, Some(Control::Order(to)), ready && can, false));
+        }
+        rows.push((
+            if granted {
+                format!("Edit sub-layer: {}", place.sub_layer)
+            } else {
+                format!("Sub-layer: {}", place.sub_layer)
+            },
+            Some(Control::SubLayer),
+            ready && granted,
+            false,
+        ));
+    }
+
+    /// Move the selected object within its render layer and sub-layer, as
+    /// one saved edit.
+    pub(super) fn reorder_selected(&mut self, to: StackMove) -> Result<()> {
+        if self.tools.stroking() {
+            return Err("finish the brush stroke before changing the order".into());
+        }
+        let unavailable = self.edit_unavailable()?;
+        let inspected = inspector::inspect(
+            self.session.world(),
+            self.session.catalog(),
+            self.session.selection(),
+            self.session.generation(),
+            self.session.history().document().revision(),
+        );
+        let action = self
+            .tools
+            .reorder_action(&inspected, to, unavailable)
+            .map_err(|error| error.to_string())?;
+        self.action(action)
     }
 
     /// A row's words and its prototype: what is drawn, its tile, and its

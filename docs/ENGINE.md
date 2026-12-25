@@ -93,8 +93,8 @@ descriptor it reports back with `Session::set_recovery_descriptor`.
 ## Addressing
 
 Every edit action names its target by uid, plane, layer, grid and plane
-coordinates, never by the frame selection: `Move`, `SetField`, `Remove`
-and `SetPortal` by uid; `Paint`, `PaintStroke`, `FillTerrain`,
+coordinates, never by the frame selection: `Move`, `SetField`, `Remove`,
+`SetPortal`, `Reorder` and `SetSubLayer` by uid; `Paint`, `PaintStroke`, `FillTerrain`,
 `ScatterTerrain`, `AdjustHeights`, `FlattenHeights`, `RampHeights` and
 `CliffHeights` (their two points), `PaintZones`, `RemoveObjects`, `Place` and
 `PlaceObjects` (its anchor tile and each object's offset) by plane tile; zone and anchor actions by plane and id. `Select` and
@@ -115,7 +115,7 @@ undo step ([ADR 0022](../decisions/0022-facings.md)). `None` writes the
 grant's defaults only, as before.
 
 Per-prototype object grants (`editing.objects`: moving, fields, deletion,
-placement and portals of objects), terrain and zone painting, height
+placement, draw order and portals of objects), terrain and zone painting, height
 adjustments, and anchor creation and moves apply only in the catalog's active view: its plane,
 spatial layer and tile bounds. The active view starts at the catalog's `view.bounds`; in the desktop it is
 the moving view window, the window of the same size that the camera is over
@@ -1081,6 +1081,40 @@ objects; a removal by tile and index is described like one by uid, and an
 object without a uid is named by its prototype and tile ("the bush at
 (5, 5)"). Like a stamp's warning, the summary is given when the removal is
 dispatched, not on its Undo or Redo.
+
+## Draw order
+
+Objects on one tile are drawn by render layer, then by sub-layer, then in
+the order their chunk lists them, the later in front. Two actions change
+the last two ([ADR 0024](../decisions/0024-stack-picking.md)); both address
+the object by uid.
+
+`Reorder { uid, to, expected }` moves the object among the objects of its
+own render layer and sub-layer on its tile: `Up` in front of the next one,
+`Down` behind the previous one, `Top` in front of all of them, `Bottom`
+behind all of them. It is one `object.move` to an index of the same tile,
+expecting the prototype. Objects of other groups that stand between them in
+the list keep their own order. An object already there is refused with
+change.none, whose message says what lies beyond: another render layer,
+another sub-layer or no object.
+
+`SetSubLayer { uid, sub_layer, expected }` sets the sub-layer, a signed
+16-bit integer. It is one `set` expecting the stored value as the source
+spells it, after a test that there is none when the object has no
+`sub_layer` (which is sub-layer 0). The object's place in the list stays.
+The sub-layer it has is refused with change.none.
+
+Both check, in this order: target.unknown for an unknown uid; the
+prototype in `editing.objects`, or grant.missing; an object placed (else
+target.unsupported) in the active view (else scope.outside_view), as for
+`Remove`; revision.stale; then change.none. No refusal code is new. Undo is
+World's exact inverse. As for every object World moves, a comment behind the
+object's comma in the chunk file stays where it stands.
+
+`tilewright_editor_ui::stack_order` answers from a World alone: `place`
+(the object's group, its place in it and what lies beyond) and
+`destination` (the index a move goes to). The desktop's rows and the engine
+use the same functions.
 
 ## Refusal codes
 

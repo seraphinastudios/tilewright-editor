@@ -2353,6 +2353,8 @@ mod rotation;
 mod animation;
 #[path = "stack.rs"]
 mod stack;
+#[path = "stack_order.rs"]
+mod stack_order;
 
 fn decoded_png(path: &Path) -> (u32, u32, Vec<u8>) {
     let mut reader = png::Decoder::new(std::io::Cursor::new(fs::read(path).unwrap()))

@@ -16,6 +16,7 @@ use crate::uid::{OsUidSource, UidSource};
 mod anchor_edit;
 mod portal_edit;
 pub(crate) mod refusal;
+mod stack_edit;
 mod zone_edit;
 
 use refusal::refuse;
@@ -429,6 +430,26 @@ pub enum Action {
     SetPortal {
         uid: String,
         target: Option<PortalTarget>,
+        expected: [u8; 32],
+    },
+    /// Move placed object `uid` among the objects of its render layer and
+    /// sub-layer on its tile, one `object.move` to an index of the same tile
+    /// ([`crate::stack_order::destination`]). Refused with
+    /// [`RefusalCode::ChangeNone`], saying what holds it there, when it is
+    /// already at that end: an order never changes a layer or sub-layer.
+    /// Needs the object's `editing.objects` grant, as a deletion does.
+    Reorder {
+        uid: String,
+        to: crate::stack_order::StackMove,
+        expected: [u8; 32],
+    },
+    /// Set the sub-layer of placed object `uid`: one `set` of its
+    /// `sub_layer`, after an absent test when the object has none (sub-layer
+    /// 0). Its place in its tile's list stays. Needs the object's
+    /// `editing.objects` grant, as a deletion does.
+    SetSubLayer {
+        uid: String,
+        sub_layer: i16,
         expected: [u8; 32],
     },
     Undo,
@@ -2429,6 +2450,12 @@ impl Session {
                 target,
                 expected,
             } => self.edit_portal(&uid, target.as_ref(), expected),
+            Action::Reorder { uid, to, expected } => self.reorder(&uid, to, expected),
+            Action::SetSubLayer {
+                uid,
+                sub_layer,
+                expected,
+            } => self.set_sub_layer(&uid, sub_layer, expected),
             Action::Undo | Action::Redo => {
                 self.verify_revision(self.history.document().revision())?;
                 let result = if matches!(action, Action::Undo) {
@@ -2831,7 +2858,9 @@ fn is_edit(action: &Action) -> bool {
         | Action::CreateAnchor { .. }
         | Action::MoveAnchor { .. }
         | Action::DeleteAnchor { .. }
-        | Action::SetPortal { .. } => true,
+        | Action::SetPortal { .. }
+        | Action::Reorder { .. }
+        | Action::SetSubLayer { .. } => true,
         Action::Select { .. }
         | Action::ClearSelection
         | Action::Undo

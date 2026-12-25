@@ -5,7 +5,7 @@ top-down tile games, designed so that agents can drive it later. Humans and
 agents are meant to edit the same world through one command engine. The bounded offline prototype provides
 a native toolbar, scalar inspector, coordinate tools, a terrain drag brush
 with a live preview of the cells a stroke will change,
-object placement from a searchable palette of granted prototypes with thumbnails, object deletion,
+object placement from a searchable palette of granted prototypes with thumbnails, object deletion, the order of objects within a stack,
 a zone overlay with a legend and a zone brush, zone management (display name, parent, new zones, deleting unused ones),
 anchor and portal badges with an anchor list, anchor editing (create, move, delete anchors no portal names), portal editing one object at a time (an anchor from a list, a tile picked in the view, a typed location, or none), every change saved at once with undo/redo. Deterministic reference capture accompanies native
 window testing; a read-only MCP server observes a world for agents, and an MCP editing server lets an agent edit in its own sandbox; a full widget system remains future work.
