@@ -108,6 +108,7 @@ fn application_with_source(prepare: impl FnOnce(&Path)) -> (tempfile::TempDir, A
         transitions: super::transition_view::TransitionCache::default(),
         layers: super::layers_view::LayersState::default(),
         stack: super::stack_view::StackState::default(),
+        last_press: None,
         playback: super::animation_view::Playback::default(),
         logged_present: None,
     };

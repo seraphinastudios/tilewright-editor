@@ -8,7 +8,8 @@
 use super::fixtures::edit_json;
 use super::stack::{listed, object, pile, pile_pixel, press, selected};
 use super::{acknowledge_ui, delete_application, widget_point};
-use crate::prototype::{Application, native_key, native_pointer_event};
+use crate::prototype::still_press::ROWS_MOVED;
+use crate::prototype::{Application, native_input_event, native_key, native_pointer_event};
 use crate::workspace_ui::{Control, Hit, WorkspaceUi};
 use sdl3::event::Event;
 use sdl3::keyboard::Keycode;
@@ -298,6 +299,11 @@ fn an_object_alone_has_no_moves_it_cannot_make() {
 
 /// One press of the left button, the `clicks`-th at that place, in `window`.
 fn click(app: &mut Application, at: [f32; 2], clicks: u8, window: (u32, u32)) {
+    tap(app, at, clicks, window).unwrap();
+}
+
+/// As `click`, with what the press says.
+fn tap(app: &mut Application, at: [f32; 2], clicks: u8, window: (u32, u32)) -> Result<(), String> {
     acknowledge_ui(app);
     let event = Event::MouseButtonDown {
         timestamp: 0,
@@ -308,8 +314,9 @@ fn click(app: &mut Application, at: [f32; 2], clicks: u8, window: (u32, u32)) {
         x: at[0],
         y: at[1],
     };
-    native_pointer_event(app, &event, window, window, false).unwrap();
+    let result = native_pointer_event(app, &event, window, window, false);
     app.refresh_ui();
+    result
 }
 
 #[test]
@@ -407,7 +414,7 @@ fn a_double_click_on_a_row_that_opens_a_draft_only_opens_it() {
     for mode in [Control::Select, Control::Move] {
         for name in ["crate_a", "crate_b", "marker_1"] {
             let start = || {
-                let (temporary, mut app) = delete_application(pile);
+                let (temporary, mut app) = delete_application(portal_pile);
                 if name == "marker_1" {
                     let generation = app.view.frame_revision;
                     let key = object(name);
@@ -426,7 +433,12 @@ fn a_double_click_on_a_row_that_opens_a_draft_only_opens_it() {
                 widget.enabled
                     && matches!(
                         widget.control,
-                        Some(Control::Coordinates | Control::SubLayer | Control::Field(_))
+                        Some(
+                            Control::Coordinates
+                                | Control::SubLayer
+                                | Control::Field(_)
+                                | Control::PortalLocation
+                        )
                     )
             });
             for widget in drafts {
@@ -443,7 +455,8 @@ fn a_double_click_on_a_row_that_opens_a_draft_only_opens_it() {
                         // A field of choices or a check needs no text.
                         continue;
                     };
-                    click(&mut app, at, 2, window);
+                    let again = tap(&mut app, at, 2, window);
+                    assert!(again.is_ok() || again == refused(), "{label} {again:?}");
                     assert_eq!(app.tools.draft_text(), Some(text.as_str()), "{label}");
                     assert_eq!(app.session.history().depths(), (0, 0), "{label}");
                     opened += 1;
@@ -551,4 +564,313 @@ fn an_object_of_several_tiles_is_ordered_among_those_the_renderer_sorts_alike() 
     assert_eq!(rows(&app)[0].0, "Order: 3 of 3 from the top");
     key(&mut app, Keycode::Home).unwrap();
     assert_eq!(listed(&app), before);
+}
+
+const WINDOW: (u32, u32) = (1280, 800);
+
+fn refused() -> Result<(), String> {
+    Err(ROWS_MOVED.into())
+}
+
+/// Lets the catalog grant a portal to crates.
+fn grant_portal(root: &Path) {
+    edit_json(root, "preview.jsonc", |catalog| {
+        for grant in catalog["editing"]["objects"].as_array_mut().unwrap() {
+            if grant["proto"] == json!("crate") {
+                grant["portal"] = json!(true);
+            }
+        }
+    });
+}
+
+fn portal_pile(root: &Path) {
+    pile(root);
+    grant_portal(root);
+}
+
+/// The pile with `crate_a` chosen from the list, in this mode.
+fn chosen(mode: &Control) -> (tempfile::TempDir, Application) {
+    let (temporary, mut app) = delete_application(pile);
+    let point = pile_pixel(&mut app);
+    press(&mut app, point).unwrap();
+    select(&mut app, "crate_a");
+    app.control(mode.clone()).unwrap();
+    app.refresh_ui();
+    (temporary, app)
+}
+
+/// `crate_a` at `start`, beside two crates on (5, 3), selected in Move mode.
+fn beside(start: [i64; 2]) -> (tempfile::TempDir, Application) {
+    let (temporary, mut app) = delete_application(|root: &Path| {
+        grant_portal(root);
+        edit_json(root, "planes/main/layers/0/0_0.jsonc", |chunk| {
+            let objects = chunk["objects"].as_array_mut().unwrap();
+            for (uid, at) in [("crate_x", [5, 3]), ("crate_a", start), ("crate_y", [5, 3])] {
+                objects.push(json!({ "uid": uid, "at": at, "proto": "crate", "layer": "item" }));
+            }
+        });
+    });
+    app.control(Control::Move).unwrap();
+    let art = app.prepared.quads_of(&object("crate_a"));
+    let art = app.prepared.silhouette(&art).unwrap().unwrap();
+    #[allow(clippy::cast_precision_loss)]
+    let middle = [
+        (art.left + art.width / 2) as f32,
+        (art.top + art.height / 2) as f32,
+    ];
+    click(&mut app, middle, 1, WINDOW);
+    assert_eq!(selected(&app), "crate_a");
+    (temporary, app)
+}
+
+/// Each Move row with a start that brings the object onto (5, 3).
+const ONTO: [([i64; 2], [i64; 2]); 4] = [
+    ([5, 2], [0, 1]),
+    ([5, 4], [0, -1]),
+    ([4, 3], [1, 0]),
+    ([6, 3], [-1, 0]),
+];
+
+/// The row under a press at `at`.
+fn under(app: &Application, at: [f32; 2]) -> Hit {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    app.ui.hit(at[0] as u32, at[1] as u32)
+}
+
+fn edits(app: &Application) -> usize {
+    app.session.history().depths().0
+}
+
+fn stands(app: &Application, name: &str) -> Option<[i64; 2]> {
+    let object = app.session.world().object(name)?;
+    object.at.map(|at| at.map(i64::from))
+}
+
+/// The pointer moves to `to`.
+fn motion(app: &mut Application, to: [f32; 2]) {
+    let event = Event::MouseMotion {
+        timestamp: 0,
+        window_id: 0,
+        which: 0,
+        mousestate: sdl3::mouse::MouseState::from_sdl_state(0),
+        x: to[0],
+        y: to[1],
+        xrel: 0.0,
+        yrel: 0.0,
+    };
+    if let Some(result) = native_input_event(app, &event, WINDOW, WINDOW, false, false) {
+        result.unwrap();
+    }
+}
+
+/// A sub-layer draft, typed in or not, closed by a press on `row`; the rows
+/// have moved, and Delete is under the pointer.
+fn delete_under(typed: Option<&str>, row: StackMove) -> (tempfile::TempDir, Application, [f32; 2]) {
+    let (temporary, mut app) = chosen(&Control::Select);
+    let at = widget_point(&mut app, &Control::SubLayer);
+    click(&mut app, at, 1, WINDOW);
+    if let Some(text) = typed {
+        app.tools.select_all().unwrap();
+        app.tools.input(text).unwrap();
+        app.refresh_ui();
+    }
+    let at = widget_point(&mut app, &Control::Order(row));
+    click(&mut app, at, 1, WINDOW);
+    assert_eq!(edits(&app), 1);
+    assert_eq!(under(&app, at), Hit::Control(Control::Delete));
+    (temporary, app, at)
+}
+
+#[test]
+fn a_press_that_closes_a_draft_does_not_bring_delete_under_the_next() {
+    for (typed, row) in [(Some("3"), StackMove::Up), (None, StackMove::Top)] {
+        for clicks in [1, 2] {
+            let (_temporary, mut app, at) = delete_under(typed, row);
+            if typed.is_some() {
+                let object = app.session.world().object("crate_a").unwrap();
+                assert_eq!(object.sub_layer, 3, "the press only applied the draft");
+            }
+            assert_eq!(tap(&mut app, at, clicks, WINDOW), refused());
+            assert_eq!(edits(&app), 1);
+            assert!(stands(&app, "crate_a").is_some());
+        }
+    }
+}
+
+#[test]
+fn a_refused_press_goes_through_after_a_pause_or_a_move_of_the_pointer() {
+    let start = || delete_under(None, StackMove::Top);
+    // The rest of a quick run stays refused; a press of its own is meant.
+    let (_temporary, mut app, at) = start();
+    for clicks in 2..=6 {
+        assert_eq!(tap(&mut app, at, clicks, WINDOW), refused(), "{clicks}");
+    }
+    assert_eq!(edits(&app), 1);
+    click(&mut app, at, 1, WINDOW);
+    assert_eq!((edits(&app), stands(&app, "crate_a")), (2, None));
+    // A hand that shakes has not moved away.
+    let (_temporary, mut app, at) = start();
+    motion(&mut app, [at[0] + 4.0, at[1] - 4.0]);
+    assert_eq!(tap(&mut app, [at[0] + 2.0, at[1]], 1, WINDOW), refused());
+    // Away and back again it has, before the refusal and after it.
+    for tries in [0, 1] {
+        for away in [[at[0], at[1] + 5.0], [at[0] - 5.0, at[1]], [-1.0, at[1]]] {
+            let (_temporary, mut app, at) = start();
+            for _ in 0..tries {
+                assert_eq!(tap(&mut app, at, 2, WINDOW), refused());
+            }
+            motion(&mut app, away);
+            motion(&mut app, at);
+            click(&mut app, at, 2, WINDOW);
+            assert_eq!(
+                (edits(&app), stands(&app, "crate_a")),
+                (2, None),
+                "{away:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_double_press_on_apply_or_discard_only_closes_the_draft() {
+    let mut over_delete = 0;
+    for mode in [Control::Select, Control::Move] {
+        for (row, text) in [(Control::SubLayer, "1"), (Control::Coordinates, "5, 2")] {
+            for (button, typed) in [
+                (Control::CancelDraft, false),
+                (Control::CancelDraft, true),
+                (Control::ApplyDraft, false),
+                (Control::ApplyDraft, true),
+            ] {
+                for notches in 0..12 {
+                    let label = format!("{mode:?} {row:?} {button:?} {typed} wheel {notches}");
+                    let (_temporary, mut app) = chosen(&mode);
+                    app.wheel(WINDOW.0 - 20, 700, -notches);
+                    app.refresh_ui();
+                    let shown = |app: &Application, control: &Control| {
+                        let mut widgets = app.ui.widgets.iter();
+                        widgets.any(|widget| widget.control.as_ref() == Some(control))
+                    };
+                    if !shown(&app, &row) {
+                        continue;
+                    }
+                    let at = widget_point(&mut app, &row);
+                    click(&mut app, at, 1, WINDOW);
+                    if typed {
+                        app.tools.select_all().unwrap();
+                        app.tools.input(text).unwrap();
+                        app.refresh_ui();
+                    }
+                    assert!(shown(&app, &button), "{label}");
+                    let at = widget_point(&mut app, &button);
+                    click(&mut app, at, 1, WINDOW);
+                    let saved = usize::from(typed && button == Control::ApplyDraft);
+                    assert_eq!(edits(&app), saved, "{label}");
+                    assert_eq!(app.tools.draft_text(), None, "{label}");
+                    over_delete += usize::from(under(&app, at) == Hit::Control(Control::Delete));
+                    let again = tap(&mut app, at, 2, WINDOW);
+                    assert!(again.is_ok() || again == refused(), "{label} {again:?}");
+                    assert_eq!(edits(&app), saved, "{label}");
+                    assert_eq!(app.tools.draft_text(), None, "{label}");
+                }
+            }
+        }
+    }
+    assert!(over_delete >= 4, "{over_delete}");
+}
+
+#[test]
+fn a_view_that_changed_between_two_presses_saves_no_order() {
+    let mut moved = 0;
+    for (start, delta) in ONTO {
+        for view in [Keycode::S, Keycode::Minus] {
+            let label = format!("{start:?} {delta:?} {view:?}");
+            let (_temporary, mut app) = beside(start);
+            assert!(app.listed_stack().is_some(), "{label}");
+            let at = widget_point(&mut app, &Control::Nudge(delta));
+            click(&mut app, at, 1, WINDOW);
+            assert_eq!(stands(&app, "crate_a"), Some([5, 3]), "{label}");
+            key(&mut app, view).unwrap();
+            let order = matches!(under(&app, at), Hit::Control(Control::Order(_)));
+            moved += usize::from(order);
+            let again = tap(&mut app, at, 1, WINDOW);
+            assert_eq!(again == refused(), order, "{label} {again:?}");
+            assert_eq!(edits(&app), 1, "{label}");
+            assert_eq!(app.tools.draft_text(), None, "{label}");
+        }
+    }
+    assert!(moved >= 6, "{moved}");
+}
+
+#[test]
+fn an_anchor_list_that_closes_brings_no_order_row_under_the_next_press() {
+    for (start, delta) in ONTO {
+        let (_temporary, mut app) = beside(start);
+        let at = widget_point(&mut app, &Control::PortalAnchors);
+        click(&mut app, at, 1, WINDOW);
+        let at = widget_point(&mut app, &Control::Nudge(delta));
+        click(&mut app, at, 1, WINDOW);
+        assert!(matches!(under(&app, at), Hit::Control(Control::Order(_))));
+        for clicks in [2, 3] {
+            assert_eq!(tap(&mut app, at, clicks, WINDOW), refused(), "{delta:?}");
+        }
+        assert_eq!((edits(&app), stands(&app, "crate_a")), (1, Some([5, 3])));
+    }
+}
+
+#[test]
+fn a_row_that_the_wheel_brought_is_pressed_at_once() {
+    let (_temporary, mut app) = chosen(&Control::Move);
+    let at = widget_point(&mut app, &Control::Nudge([-1, 0]));
+    click(&mut app, at, 1, WINDOW);
+    assert_eq!(stands(&app, "crate_a"), Some([4, 3]));
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    app.wheel(at[0] as u32, at[1] as u32, -2);
+    app.refresh_ui();
+    assert_eq!(under(&app, at), Hit::Control(Control::Nudge([0, -1])));
+    for clicks in 2..=3 {
+        click(&mut app, at, clicks, WINDOW);
+    }
+    assert_eq!(stands(&app, "crate_a"), Some([4, 1]));
+}
+
+#[test]
+fn five_quick_presses_on_move_down_move_five_tiles() {
+    let (_temporary, mut app) = beside([5, 0]);
+    let at = widget_point(&mut app, &Control::Nudge([0, 1]));
+    for clicks in 1..=5 {
+        click(&mut app, at, clicks, WINDOW);
+    }
+    assert_eq!((edits(&app), stands(&app, "crate_a")), (5, Some([5, 5])));
+}
+
+#[test]
+fn a_draft_keeps_its_own_controls_in_a_quick_run() {
+    // The filter's field opens under the pointer and takes the next press.
+    let (_temporary, mut app) = delete_application(pile);
+    app.control(Control::Place).unwrap();
+    app.refresh_ui();
+    let at = widget_point(&mut app, &Control::PaletteFilter);
+    click(&mut app, at, 1, WINDOW);
+    assert_eq!(under(&app, at), Hit::Control(Control::EditDraft));
+    click(&mut app, at, 2, WINDOW);
+    assert!(app.tools.filter_focused());
+    // A quick press on another row is no press at the same place: it closes
+    // a draft nobody typed in and goes on, and applies one that was typed in.
+    for typed in [false, true] {
+        let (_temporary, mut app) = chosen(&Control::Select);
+        let at = widget_point(&mut app, &Control::SubLayer);
+        click(&mut app, at, 1, WINDOW);
+        if typed {
+            app.tools.select_all().unwrap();
+            app.tools.input("3").unwrap();
+            app.refresh_ui();
+        }
+        let at = widget_point(&mut app, &Control::Order(StackMove::Up));
+        click(&mut app, at, 2, WINDOW);
+        let object = app.session.world().object("crate_a").unwrap();
+        assert_eq!(object.sub_layer, if typed { 3 } else { 0 });
+        assert_eq!(edits(&app), 1);
+        assert_eq!(app.tools.draft_text(), None);
+    }
 }

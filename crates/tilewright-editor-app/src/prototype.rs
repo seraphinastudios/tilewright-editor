@@ -100,6 +100,8 @@ mod road_style_view;
 mod rotation_view;
 #[path = "stack_view.rs"]
 mod stack_view;
+#[path = "still_press.rs"]
+mod still_press;
 #[path = "transition_view.rs"]
 mod transition_view;
 type UiRows = Vec<(String, Option<Control>, bool, bool)>;
@@ -767,6 +769,8 @@ struct Application {
     /// The last clicked spot, what is drawn there, and the selection's
     /// outline (ADR 0024).
     stack: stack_view::StackState,
+    /// The last press on a panel, while the pointer rests there.
+    last_press: Option<still_press::LastPress>,
     /// The view clock that chooses each animation's frame (ADR 0023); the
     /// clock drawn is `view.clock_millis`.
     playback: animation_view::Playback,
@@ -867,6 +871,7 @@ pub fn run(arguments: &[String]) -> Result<()> {
         transitions: transition_view::TransitionCache::default(),
         layers: layers_view::LayersState::default(),
         stack: stack_view::StackState::default(),
+        last_press: None,
         // The scripted demonstration's evidence is reproducible: it starts
         // paused at clock 0. The desktop plays by default (ADR 0023).
         playback: if demo {
@@ -7700,6 +7705,9 @@ fn native_input_event(
     minimized: bool,
     extend_selection: bool,
 ) -> Option<Result<()>> {
+    if let Event::MouseMotion { x, y, .. } = event {
+        app.pointer_moved(crate::viewport::physical_pixel([*x, *y], logical, physical));
+    }
     Some(match event {
         Event::MouseButtonDown {
             mouse_btn: MouseButton::Left,
@@ -7785,22 +7793,7 @@ fn native_pointer_event(
     else {
         return Ok(());
     };
-    // The second press of a double click on a row that opened a draft: the
-    // rows moved under the pointer, so it means none of them.
-    if *clicks > 1
-        && app.displayed_input_ready()
-        && app.tools.draft_text().is_some()
-        && !app.tools.draft_edited()
-        && !app.tools.filter_focused()
-        && let Some((x, y)) = crate::viewport::physical_pixel([*x, *y], logical, physical)
-        && !matches!(
-            app.ui.hit(x, y),
-            Hit::Control(Control::EditDraft | Control::ApplyDraft | Control::CancelDraft)
-        )
-    {
-        return Ok(());
-    }
-    native_pointer_selection(app, [*x, *y], logical, physical, extend)
+    native_pointer_selection(app, [*x, *y], logical, physical, extend, *clicks)
 }
 
 #[cfg(test)]
@@ -7810,7 +7803,7 @@ fn native_pointer(
     logical: (u32, u32),
     physical: (u32, u32),
 ) -> Result<()> {
-    native_pointer_selection(app, position, logical, physical, false)
+    native_pointer_selection(app, position, logical, physical, false, 1)
 }
 fn native_pointer_selection(
     app: &mut Application,
@@ -7818,6 +7811,7 @@ fn native_pointer_selection(
     logical: (u32, u32),
     physical: (u32, u32),
     extend: bool,
+    clicks: u8,
 ) -> Result<()> {
     // A press while a stroke runs means its release was missed. It only
     // ends that stroke, visibly; the press itself does nothing else.
@@ -7844,6 +7838,9 @@ fn native_pointer_selection(
         .ok_or("pointer outside physical viewport")?;
     app.refresh_ui();
     let hit = app.ui.hit(px, py);
+    if app.refuse_press((px, py), &hit, clicks) {
+        return Err(still_press::ROWS_MOVED.into());
+    }
     // A press anywhere but the focused filter field releases its focus and
     // keeps its text; the press then does what it would do anyway.
     if app.tools.filter_focused() && hit != Hit::Control(Control::EditDraft) {

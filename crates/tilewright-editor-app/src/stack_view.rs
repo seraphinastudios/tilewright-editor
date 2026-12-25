@@ -168,16 +168,10 @@ impl Application {
             return None;
         }
         let spot = self.stack.spot.as_ref()?;
-        let (logical, physical) = (self.ui.logical_size(), self.ui.size);
-        let near = |a: u32, b: u32, logical: u32, physical: u32| {
-            u64::from(a.abs_diff(b)) * u64::from(logical)
-                <= u64::from(SAME_SPOT) * u64::from(physical)
-        };
         if !spot.stepping
             || spot.place != self.place()
             || spot.stack != *stack
-            || !near(spot.pixel.0, pixel.0, logical.0, physical.0)
-            || !near(spot.pixel.1, pixel.1, logical.1, physical.1)
+            || !self.same_spot(spot.pixel, pixel)
         {
             return None;
         }
@@ -493,6 +487,7 @@ impl Application {
     /// scrolls the list under the pointer, the sidebar's other rows or the
     /// details.
     pub(super) fn wheel(&mut self, x: u32, y: u32, notches: i32) {
+        self.last_press = None;
         let list = self
             .stack
             .area
