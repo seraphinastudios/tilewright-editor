@@ -136,8 +136,10 @@ hands to the shared renderer as an ordinary overlay quad: no World pixel is
 changed and no projection or painter is added. Gaps in the art narrower
 than the rings, as between the bars of a fence, stay clear rather than fill
 with amber: the rings are drawn only outside the art grown by their width
-and shrunk again. That is worked out past the viewport's edges too, so the
-rule is the same beside them.
+and shrunk again. That is worked out past the viewport's edges too, so for
+the art in the view the rule is the same beside them. A narrow gap whose far
+side is just outside the view still gets a ring, because the silhouette
+holds only the art in the view.
 
 It is worked out for the viewport of the scene that is shown, which a
 refused resize leaves smaller or larger than the window. In a frame at the

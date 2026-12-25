@@ -956,9 +956,10 @@ pub fn outline_bands(
         return Vec::new();
     }
     let (width, height) = (right - left, bottom - top);
-    // Worked out on the art's whole box and `far` pixels more on each side,
-    // past the viewport too, so its edge changes nothing: no pixel out there
-    // is within the rings' reach. Only the bands are cut to the viewport.
+    // Worked out on the whole box of the art in the view and `far` pixels
+    // more on each side, past the viewport too, so for that art its edge
+    // changes nothing; art outside the view is not in the silhouette. Only
+    // the bands are cut to the viewport.
     let far = reach + 1;
     let pad = far as usize;
     let art_columns = silhouette.width as usize;

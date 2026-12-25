@@ -58,7 +58,7 @@ struct Loaded {
 /// A 6 × 6 view of ground layer `floor` and render layers `item` and
 /// `roof`. `ring` has a hole, `tower` is tall enough to reach over the tiles
 /// behind it, `house` covers 2 × 2 tiles, `blink` shows a wide and a narrow
-/// frame in turn, and `unlisted` is not in the catalog, so it draws as
+/// frame in turn, `shadow` is black beside clear black, and `unlisted` is not in the catalog, so it draws as
 /// placeholder art.
 fn load(isometric: bool, objects: &[Value], size: [i64; 2]) -> Loaded {
     load_on(isometric, objects, size, &json!({"fill": 0}))
@@ -119,6 +119,7 @@ fn load_on(isometric: bool, objects: &[Value], size: [i64; 2], height: &Value) -
         ("house", (64, 64), [230, 180, 20, 255], |x, y| x + y >= 32),
         ("wide", (32, 32), [200, 220, 240, 255], |_, _| true),
         ("narrow", (32, 32), [200, 20, 240, 255], |x, _| x < 8),
+        ("shadow", (32, 32), [0, 0, 0, 255], |x, _| x < 8),
     ] {
         let bytes = atx(width, height, color, solid);
         let path = format!("preview-assets/{id}.atx1");
@@ -131,11 +132,14 @@ fn load_on(isometric: bool, objects: &[Value], size: [i64; 2], height: &Value) -
         {"proto": "grass", "resource": "grass", "anchor": "ground"},
         {"proto": "ring", "resource": "ring", "anchor": "standing"},
         {"proto": "tower", "resource": "tower", "anchor": "standing"},
+        {"proto": "shadow", "resource": "shadow", "anchor": "standing"},
         {"proto": "house", "resource": "house", "anchor": "standing", "footprint": [2, 2]},
         {"proto": "blink", "resource": "wide", "anchor": "standing",
             "animation": {"frames": ["wide", "narrow"], "millis": 100, "sync": true}},
     ]);
-    for id in ["grass", "ring", "tower", "house", "blink", "unlisted"] {
+    for id in [
+        "grass", "ring", "tower", "shadow", "house", "blink", "unlisted",
+    ] {
         text(
             &format!("defs/proto/{id}.jsonc"),
             &json!({"format": "tilewright.def/1", "type": "proto", "id": id, "fields": {}}),
@@ -413,6 +417,47 @@ fn holes_tall_art_hidden_layers_and_frames_decide_what_is_in_it() {
     assert_eq!(empty, PixelStack::default());
     assert_eq!(prepared.silhouette(&[]).unwrap(), None);
     assert!(prepared.quads_of(&object("nobody")).is_empty());
+}
+
+/// The silhouette shades a colour once while neighbouring pixels sample it:
+/// never for one that differs in alpha alone, nor for another quad's.
+#[test]
+fn a_silhouette_tells_apart_colours_by_alpha_and_quads_by_their_own() {
+    let shadow = placed("shadow_1", "shadow", [3, 3], "item", 0);
+    let loaded = load(false, &[shadow], [6, 6]);
+    let prepared = loaded.prepared(&loaded.view());
+    let base = prepared.quads_of(&object("shadow_1"))[0];
+    // 32 x 32 pixels from `left` on, over the art's first `part`, at `alpha`.
+    let quad = |left: f32, part: f32, alpha: f32| {
+        let mut quad = base;
+        let right = left + 32.0;
+        quad.positions = [[left, 10.0], [right, 10.0], [right, 42.0], [left, 42.0]];
+        quad.uvs = [[0.0, 0.0], [part, 0.0], [part, 1.0], [0.0, 1.0]];
+        quad.color[3] = alpha;
+        quad
+    };
+    for (what, quads, width, shown) in [
+        ("art", vec![quad(10.0, 1.0, 1.0)], 32, 0..8),
+        // Both sample only the black part; one of them is wholly faded.
+        (
+            "faded, whole",
+            vec![quad(10.0, 0.25, 0.0), quad(42.0, 0.25, 1.0)],
+            64,
+            32..64,
+        ),
+        (
+            "whole, faded",
+            vec![quad(10.0, 0.25, 1.0), quad(42.0, 0.25, 0.0)],
+            64,
+            0..32,
+        ),
+    ] {
+        let silhouette = prepared.silhouette(&quads).unwrap().unwrap();
+        assert_eq!((silhouette.left, silhouette.width), (10, width), "{what}");
+        for (index, covered) in (0_u32..).zip(silhouette.covered) {
+            assert_eq!(covered, shown.contains(&(index % width)), "{what}: {index}");
+        }
+    }
 }
 
 #[test]
