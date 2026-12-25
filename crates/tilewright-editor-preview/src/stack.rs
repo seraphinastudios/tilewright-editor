@@ -225,10 +225,24 @@ impl PreparedPreview {
         for quad in quads {
             let art = images.of(self, quad)?;
             let clock = self.scene.clock_millis();
+            // Neighbouring pixels mostly sample the same colour, and shading
+            // it is most of the work.
+            let mut last = None;
             for_each_quad_pixel(quad, viewport.width, viewport.height, |x, y, _, u, v| {
                 if (left..right).contains(&x) && (top..bottom).contains(&y) {
                     let index = (y - top) as usize * width as usize + (x - left) as usize;
-                    covered[index] = covered[index] || shows(quad, art, [u, v], clock);
+                    if covered[index] {
+                        return;
+                    }
+                    let texel = sample_quad_rgba8(art.0, art.1, u, v, quad.sampling);
+                    covered[index] = match last {
+                        Some((shaded, shows)) if shaded == texel => shows,
+                        _ => {
+                            let shows = shade_quad_rgba8(texel, quad, clock)[3] != 0;
+                            last = Some((texel, shows));
+                            shows
+                        }
+                    };
                 }
             });
         }

@@ -472,7 +472,18 @@ fn a_full_frame_leaves_out_the_outline_first_and_alone() {
     };
     let whole = quads(&mut app);
     assert_eq!(outlines(&whole), 1);
-    assert!(!crate::prototype::badge_overlay(&app).is_empty());
+    let badges = crate::prototype::badge_overlay(&app);
+    assert!(!badges.is_empty());
+    // The outline is drawn before, so under, every badge.
+    let outline = whole
+        .iter()
+        .position(|quad| OUTLINE_RESOURCES.contains(&quad.resource_id.0));
+    let first_badge = whole.iter().position(|quad| {
+        badges
+            .iter()
+            .any(|badge| (badge.resource_id, badge.positions) == (quad.resource_id, quad.positions))
+    });
+    assert!(outline.unwrap() < first_badge.unwrap());
     let status = app.status_label();
     app.frame_limits.maximum_quads = whole.len() - 1;
     let without = quads(&mut app);
@@ -879,30 +890,128 @@ fn a_viewport_smaller_than_the_art_never_wraps() {
     }
 }
 
-/// Times the rings around art of several sizes on the screen and prints one
-/// line per size. ADR 0024 records its numbers.
+/// The rule [`outline_bands`] follows, worked out pixel by pixel on a plane
+/// without edges: a pixel is ringed when art lies within the rings' width,
+/// unless every pixel within that width of it is so near to art too.
+fn model_ring(art: &Silhouette, x: i64, y: i64, unit: i64) -> Option<[u8; 4]> {
+    let covered = |x: i64, y: i64| {
+        let (Ok(column), Ok(row)) = (
+            u32::try_from(x - i64::from(art.left)),
+            u32::try_from(y - i64::from(art.top)),
+        ) else {
+            return false;
+        };
+        column < art.width && row < art.height && art.covered[(row * art.width + column) as usize]
+    };
+    let near = |x: i64, y: i64, reach: i64| {
+        (-reach..=reach).any(|dy| (-reach..=reach).any(|dx| covered(x + dx, y + dy)))
+    };
+    let reach = 3 * unit;
+    let closed = (-reach..=reach).all(|dy| (-reach..=reach).all(|dx| near(x + dx, y + dy, reach)));
+    if closed || !near(x, y, reach) {
+        None
+    } else if near(x, y, 2 * unit) {
+        Some(OUTLINE_LIGHT)
+    } else {
+        Some(OUTLINE_DARK)
+    }
+}
+
 #[test]
-#[ignore = "a benchmark: run it in release with --ignored (ADR 0024)"]
-fn outline_benchmark() {
-    for (width, height) in [(300, 300), (1200, 700), (2500, 1400), (3800, 2100)] {
+fn rings_follow_the_rule_at_every_side_of_the_view() {
+    let check = |art: &Silhouette, size: (u32, u32), unit: u32, what: &str| {
+        let mut drawn = vec![None; (size.0 * size.1) as usize];
+        for band in outline_bands(art, size, unit) {
+            for (index, pixel) in (0_u32..).zip(band.bytes[12..].chunks(4)) {
+                let (x, y) = (
+                    band.left + index % band.width,
+                    band.top + index / band.width,
+                );
+                if pixel[3] != 0 {
+                    drawn[(y * size.0 + x) as usize] = Some(<[u8; 4]>::try_from(pixel).unwrap());
+                }
+            }
+        }
+        for (index, drawn) in (0_u32..).zip(drawn) {
+            let (x, y) = (index % size.0, index / size.0);
+            let rule = model_ring(art, x.into(), y.into(), unit.into());
+            assert_eq!(drawn, rule, "{what}: {x}, {y} of {size:?}, {art:?}");
+        }
+    };
+    // Two rails with four clear rows between them, from the left edge on.
+    let rails = Silhouette {
+        left: 0,
+        top: 6,
+        width: 8,
+        height: 6,
+        covered: (0..48).map(|index| matches!(index / 8, 0 | 5)).collect(),
+    };
+    check(&rails, (20, 20), 1, "rails");
+    let middle: Vec<_> = (0..11).map(|x| model_ring(&rails, x, 8, 1)).collect();
+    assert_eq!(middle[..8], [None; 8], "the gap is clear up to the edge");
+    // Random art against each side in turn, and against all four.
+    let mut state = 0x9e37_79b9_u32;
+    let mut random = |below: u32| {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        state % below
+    };
+    for round in 0..400 {
+        let unit = 1 + round % 2;
+        let (width, height) = (4 + random(14), 4 + random(14));
+        let (across, down) = (random(9), random(9));
+        let (left, top, right, bottom) = match round % 5 {
+            0 => (0, down, 9, 9),
+            1 => (across, 0, 9, 9),
+            2 => (across, down, 0, 9),
+            3 => (across, down, 9, 0),
+            _ => (0, 0, 0, 0),
+        };
+        let one_in = 2 + random(30);
         let art = Silhouette {
-            left: 10,
-            top: 10,
+            left,
+            top,
             width,
             height,
-            covered: vec![true; (width * height) as usize],
+            covered: (0..width * height).map(|_| random(one_in) == 0).collect(),
         };
-        let mut samples: Vec<f64> = (0..15)
-            .map(|_| {
-                let start = std::time::Instant::now();
-                assert!(!outline_bands(&art, (width + 20, height + 20), 1).is_empty());
-                start.elapsed().as_secs_f64() * 1000.0
-            })
-            .collect();
-        samples.sort_by(f64::total_cmp);
+        let size = (left + width + right, top + height + bottom);
+        check(&art, size, unit, &format!("round {round}, unit {unit}"));
+    }
+}
+
+/// Times working out the outline of art of several sizes on the screen, its
+/// silhouette and then its rings, and prints one line per size. ADR 0024
+/// records its numbers.
+#[test]
+#[ignore = "a benchmark: run it in release with --ignored (ADR 0024)"]
+#[allow(clippy::cast_precision_loss)]
+fn outline_benchmark() {
+    let (_temporary, mut app) = delete_application(pile);
+    let size = scaled(&mut app, 3.0, 1.0);
+    let mut quad = app.prepared.quads_of(&object("crate_a"))[0];
+    for (width, height) in [(300, 300), (1200, 700), (2500, 1400), (3800, 2100)] {
+        let (right, bottom) = (10.0 + width as f32, 10.0 + height as f32);
+        quad.positions = [[10.0, 10.0], [right, 10.0], [right, bottom], [10.0, bottom]];
+        let mut samples = [const { Vec::new() }; 3];
+        for _ in 0..15 {
+            let start = std::time::Instant::now();
+            let art = app.prepared.silhouette(&[quad]).unwrap().unwrap();
+            let drawn = start.elapsed().as_secs_f64() * 1000.0;
+            assert_eq!((art.width, art.height), (width, height));
+            assert!(!outline_bands(&art, size, 1).is_empty());
+            let total = start.elapsed().as_secs_f64() * 1000.0;
+            for (samples, value) in samples.iter_mut().zip([drawn, total - drawn, total]) {
+                samples.push(value);
+            }
+        }
+        let [silhouette, rings, total] = samples.map(|mut samples| {
+            samples.sort_by(f64::total_cmp);
+            samples[7]
+        });
         println!(
-            "{width}x{height}: rings_ms={:.1} (worst {:.1})",
-            samples[7], samples[14]
+            "{width}x{height}: silhouette_ms={silhouette:.1} rings_ms={rings:.1} total_ms={total:.1}"
         );
     }
 }

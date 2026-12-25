@@ -136,7 +136,8 @@ hands to the shared renderer as an ordinary overlay quad: no World pixel is
 changed and no projection or painter is added. Gaps in the art narrower
 than the rings, as between the bars of a fence, stay clear rather than fill
 with amber: the rings are drawn only outside the art grown by their width
-and shrunk again.
+and shrunk again. That is worked out past the viewport's edges too, so the
+rule is the same beside them.
 
 It is worked out for the viewport of the scene that is shown, which a
 refused resize leaves smaller or larger than the window. In a frame at the
@@ -146,23 +147,23 @@ then gives up overlays as before.
 
 **Cost.** It is worked out again only when what is drawn of the selection
 changes, which is also each step of the selection's animation, each pan and
-each zoom. The silhouette takes 0.02 to 0.04 ms in the views above; the
-rings cost more, by the size of the art on the screen:
+each zoom. The silhouette, which pixels the art covers, and the rings round
+it cost about the same, by the size of the art on the screen:
 
-| Art on the screen | Rings, gaps filled | Rings, gaps clear (as built) |
-|---|---|---|
-| 300 x 300 | 0.8 ms | 1.6 ms |
-| 1200 x 700 | 7 to 8 ms | 15 ms |
-| 2500 x 1400 | 32 to 37 ms | 57 ms |
-| 3800 x 2100 | 82 to 85 ms | 120 ms |
+| Art on the screen | Silhouette | Rings | Together |
+|---|---|---|---|
+| 300 x 300 | 1.0 to 1.5 ms | 0.8 to 1.0 ms | 1.7 to 2.5 ms |
+| 1200 x 700 | 9 to 10 ms | 7 ms | 16 to 18 ms |
+| 2500 x 1400 | 34 to 36 ms | 41 to 46 ms | 81 to 83 ms |
+| 3800 x 2100 | 74 to 77 ms | 80 to 92 ms | 154 to 166 ms |
 
-The first column of times is from the review of this change, before the
-second pass that keeps gaps clear; the second is the median of 15 runs of
-`outline_benchmark` on solid art, in a release build. Read them
-as sizes, not as an exact comparison: they are separate runs.
+These are the medians of 15 rounds in each of two runs of
+`outline_benchmark`, in a release build on one desktop's CPU, for one crate
+stretched to that size. Art of ordinary size takes far less: 0.02 to 0.04 ms
+for the silhouette in the views above.
 
 A selection that fills a large screen is therefore felt while it animates
-or the view moves. Nothing is optimised for it here.
+or the view moves. Nothing more is done about it here.
 
 ## The CLI and MCP query
 
