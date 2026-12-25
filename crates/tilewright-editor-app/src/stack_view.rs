@@ -6,12 +6,14 @@
 //! everything drawn under it at the top of the sidebar, front to back; in
 //! Select mode a click on the same spot again selects the next one down;
 //! and the selection's outline is drawn over whatever covers it. View state
-//! only: nothing is written to the World.
-use super::{Application, PALETTE_ROW_HEIGHT, ROW_GAP, Result, TEXT_ROW_HEIGHT};
+//! only: nothing is written to the World. The inspector's order rows are
+//! here too: they edit the selected object's place in its stack.
+use super::{Application, PALETTE_ROW_HEIGHT, ROW_GAP, Result, TEXT_ROW_HEIGHT, UiRows};
 use crate::workspace_render::OUTLINE_RESOURCE;
 use crate::workspace_ui::{Control, Rect, WorkspaceUi};
 use std::collections::{BTreeMap, BTreeSet};
 use tilewright_editor_preview::{PixelStack, SelectionKey, loader};
+use tilewright_editor_ui::stack_order::{self, Beyond, StackMove};
 use tilewright_editor_ui::tools::ToolMode;
 use tilewright_editor_ui::{
     Action,
@@ -55,6 +57,9 @@ struct Spot {
     /// with a click or a chosen row in Select mode, and an edit that
     /// changed the stack ends it, so the next click starts at the top.
     stepping: bool,
+    /// In Move mode, the lowest the sidebar's next row has been under this
+    /// spot's list, in logical pixels.
+    floor: u32,
 }
 
 /// Art a frame draws besides the World's, by resource identity.
@@ -143,6 +148,7 @@ impl Application {
             hidden: self.view.hidden_layers.clone(),
             stack,
             stepping: self.tools.mode() == ToolMode::Select,
+            floor: 0,
         });
         self.stack.reveal = true;
         self.action(Action::Select {
@@ -162,16 +168,10 @@ impl Application {
             return None;
         }
         let spot = self.stack.spot.as_ref()?;
-        let (logical, physical) = (self.ui.logical_size(), self.ui.size);
-        let near = |a: u32, b: u32, logical: u32, physical: u32| {
-            u64::from(a.abs_diff(b)) * u64::from(logical)
-                <= u64::from(SAME_SPOT) * u64::from(physical)
-        };
         if !spot.stepping
             || spot.place != self.place()
             || spot.stack != *stack
-            || !near(spot.pixel.0, pixel.0, logical.0, physical.0)
-            || !near(spot.pixel.1, pixel.1, logical.1, physical.1)
+            || !self.same_spot(spot.pixel, pixel)
         {
             return None;
         }
@@ -209,6 +209,8 @@ impl Application {
         let (x, y) = spot.pixel;
         match self.prepared.stack(self.view.frame_revision, x, y, LISTED) {
             Ok(stack) if stack.total > 0 => {
+                // An object that moved within the list stays in sight.
+                self.stack.reveal |= stack != spot.stack;
                 spot.stepping &= stack == spot.stack;
                 spot.stack = stack;
                 spot.world = world;
@@ -249,6 +251,80 @@ impl Application {
             spot.stepping = stepping;
         }
         Ok(())
+    }
+
+    /// The selected object's order rows (ADR 0024, "Draw-order editing"),
+    /// in the modes that list the stack: its place in its render layer and
+    /// sub-layer on its tile, the moves, and its sub-layer. A move that has
+    /// nowhere to go says what holds the object there. No move changes
+    /// which rows there are, so they do not shift under the pointer. In
+    /// Select mode an object alone in its group has no to-top and to-bottom
+    /// rows, and one alone on its tile only the sub-layer; in Move mode the
+    /// rows are the same on every tile. A type the catalog does not allow
+    /// has no moves.
+    pub(super) fn order_rows(&self, rows: &mut UiRows, uid: &str, granted: bool, ready: bool) {
+        let Some(place) = stack_order::place(self.session.world(), uid) else {
+            return;
+        };
+        let grouped = place.count > 1 || self.tools.mode() == ToolMode::Move;
+        let shared = grouped || place.above != Beyond::Nothing || place.below != Beyond::Nothing;
+        if shared {
+            let at = place.in_front + 1;
+            rows.push((
+                format!("Order: {at} of {} from the top", place.count),
+                None,
+                true,
+                false,
+            ));
+        }
+        for to in StackMove::ALL {
+            let step = matches!(to, StackMove::Up | StackMove::Down);
+            if !granted || !shared || !(grouped || step) {
+                continue;
+            }
+            let can = place.can(to);
+            let words = match to {
+                StackMove::Up if can => "Order up  PgUp".into(),
+                StackMove::Down if can => "Order down  PgDn".into(),
+                StackMove::Up | StackMove::Down => place.edge(to),
+                StackMove::Top if can => "Order to top  Home".into(),
+                StackMove::Bottom if can => "Order to bottom  End".into(),
+                StackMove::Top => "At the top of its sub-layer".into(),
+                StackMove::Bottom => "At the bottom of its sub-layer".into(),
+            };
+            rows.push((words, Some(Control::Order(to)), ready && can, false));
+        }
+        rows.push((
+            if granted {
+                format!("Edit sub-layer: {}", place.sub_layer)
+            } else {
+                format!("Sub-layer: {}", place.sub_layer)
+            },
+            Some(Control::SubLayer),
+            ready && granted,
+            false,
+        ));
+    }
+
+    /// Move the selected object within its render layer and sub-layer, as
+    /// one saved edit.
+    pub(super) fn reorder_selected(&mut self, to: StackMove) -> Result<()> {
+        if self.tools.stroking() {
+            return Err("finish the brush stroke before changing the order".into());
+        }
+        let unavailable = self.edit_unavailable()?;
+        let inspected = inspector::inspect(
+            self.session.world(),
+            self.session.catalog(),
+            self.session.selection(),
+            self.session.generation(),
+            self.session.history().document().revision(),
+        );
+        let action = self
+            .tools
+            .reorder_action(&inspected, to, unavailable)
+            .map_err(|error| error.to_string())?;
+        self.action(action)
     }
 
     /// A row's words and its prototype: what is drawn, its tile, and its
@@ -305,8 +381,20 @@ impl Application {
     /// The list at the top of the sidebar, from logical `y`: its heading,
     /// its rows and, when it has more than it shows, a line that says so.
     /// It takes at most about two fifths of the sidebar, so the inspector
-    /// under it stays in reach. Returns the next free row.
+    /// under it stays in reach. Returns the next free row. In Move mode an
+    /// object leaves the spot it was clicked at: the list keeps the room it
+    /// had, so the Move rows do not shift under a pointer that presses them.
     pub(super) fn stack_rows(&mut self, ui: &mut WorkspaceUi, y: u32) -> u32 {
+        let next = self.list_rows(ui, y);
+        let moving = self.tools.mode() == ToolMode::Move;
+        let Some(spot) = &mut self.stack.spot else {
+            return next;
+        };
+        spot.floor = if moving { next.max(spot.floor) } else { 0 };
+        next.max(spot.floor)
+    }
+
+    fn list_rows(&mut self, ui: &mut WorkspaceUi, y: u32) -> u32 {
         self.stack.area = None;
         let Some(stack) = self.listed_stack().cloned() else {
             return y;
@@ -412,12 +500,17 @@ impl Application {
         } else {
             return;
         };
+        let before = *scroll;
         let amount = usize::try_from(notches.unsigned_abs()).unwrap_or(0).min(32);
         *scroll = if notches > 0 {
             scroll.saturating_sub(amount)
         } else {
             scroll.saturating_add(amount)
         };
+        // Part of a notch, or one at the top, moves no row.
+        if *scroll != before {
+            self.last_press = None;
+        }
     }
 
     /// The scroll positions a pointer's meaning depends on.

@@ -12,7 +12,7 @@ use tilewright_jsonc::Value;
 
 /// Every action kind and its members besides `kind` and `expected`, in
 /// the decoder's order. Each member's schema is [`member`]'s.
-pub const KINDS: [(&str, &[&str]); 25] = [
+pub const KINDS: [(&str, &[&str]); 27] = [
     ("move", &["uid", "x", "y"]),
     ("set_field", &["uid", "field", "value"]),
     ("paint", &["plane", "layer", "grid", "x", "y", "proto"]),
@@ -68,6 +68,8 @@ pub const KINDS: [(&str, &[&str]); 25] = [
     ("move_anchor", &["plane", "anchor", "x", "y"]),
     ("delete_anchor", &["plane", "anchor"]),
     ("set_portal", &["uid", "target"]),
+    ("reorder", &["uid", "to"]),
+    ("set_sub_layer", &["uid", "sub_layer"]),
 ];
 
 /// The action kinds that may also hold `walkable`, which is optional:
@@ -151,7 +153,10 @@ fn cell() -> String {
 
 /// The schema of member `name` of a `draw_road`, for the members whose
 /// schema is the road's own.
-fn road_member(name: &str) -> Option<String> {
+fn road_member(kind: &str, name: &str) -> Option<String> {
+    if kind != "draw_road" {
+        return None;
+    }
     Some(match name {
         "points" => format!(
             r#"{{"type":"array","items":{0},"minItems":2,"maxItems":{1},"description":"The road's points: plane tiles [x, y] of the catalog's active view, 2 to {1}, in drawing order, no tile twice in a row, consecutive tiles at most {2} apart along x and along y, and a line of at most {4} tiles over all segments, each joint counted once (past that, action.budget). The centre is the square of 2 * radius + 1 tiles on a side centred on every tile of the straight tile line between consecutive points, clipped to the active view; the bank (when the style has one) is the ring of the style's bank width around it. More than {3} tiles of centre and bank together refuse the whole road with input.budget, never cut short."}}"#,
@@ -182,11 +187,23 @@ fn road_member(name: &str) -> Option<String> {
     })
 }
 
+/// The schema of member `name` of a draw-order edit, `reorder` or
+/// `set_sub_layer` (ADR 0024), for the members they do not share.
+fn order_member(kind: &str, name: &str) -> Option<String> {
+    Some(match (kind, name) {
+        ("reorder", "to") => r#"{"enum":["up","down","top","bottom"],"description":"Where the object goes among the objects of its own render layer and sub-layer on its tile, which are drawn in the order the tile lists them, the later in front: up is in front of the next one, down behind the previous one, top in front of all of them, bottom behind all of them. Only the object's place in that list changes, never its render layer or sub-layer, and objects of other render layers and sub-layers keep their own order. Its prototype must be granted by the catalog's editing.objects (grant.missing) and the object placed on a tile of the catalog's active view. An object that is already there is refused with change.none, saying what lies beyond: another render layer, another sub-layer (see set_sub_layer) or nothing. An object belongs to its own tile, whatever its footprint; objects of neighbouring tiles are not reordered. Objects without a stored layer count as a group of their own, because the editor does not know their prototype's layer. The renderer first compares how far to the front an object's footprint reaches and, in an isometric view, whether it lies flat or stands: between objects that differ in that, the edit is saved but the picture and the stack tool's answer may not change."}"#.to_owned(),
+        ("set_sub_layer", "sub_layer") => format!(
+            r#"{{"type":"integer","minimum":{},"maximum":{},"description":"The object's new sub-layer. On a tile, objects are drawn by render layer, then by sub-layer, the higher in front, then in the order the tile lists them (see reorder). An object without one is on 0. The object's place in the tile's list and its render layer do not change. Its prototype must be granted by the catalog's editing.objects (grant.missing) and the object placed on a tile of the catalog's active view. The sub-layer it already has is refused with change.none. The renderer first compares how far to the front an object's footprint reaches and, in an isometric view, whether it lies flat or stands: between objects that differ in that, the edit is saved but the picture and the stack tool's answer may not change."}}"#,
+            i16::MIN,
+            i16::MAX
+        ),
+        _ => return None,
+    })
+}
+
 /// The schema of member `name` of an action of `kind`.
 fn member(kind: &str, name: &str) -> String {
-    if kind == "draw_road"
-        && let Some(schema) = road_member(name)
-    {
+    if let Some(schema) = road_member(kind, name).or_else(|| order_member(kind, name)) {
         return schema;
     }
     match name {
@@ -358,7 +375,7 @@ pub fn action_schema() -> String {
 /// integers in every action are rewritten: `x`, `y`, `layer`, `seed`,
 /// `amount`, `kernel`, a ramp's `radius`, `from_height`, `to_height` and
 /// the two integers of its `from` and `to`, a cliff's `radius`, `top`,
-/// `bottom`, `from` and `to`, a flatten's `target`, the cells
+/// `bottom`, `from` and `to`, a flatten's `target`, a `sub_layer`, the cells
 /// of `cells`, a stamp
 /// object's `offset`, and a portal target's `layer` and `at`; a field `value`
 /// is never touched, so it keeps its kind; the decoder then gives it
@@ -391,7 +408,7 @@ pub fn normalized(action: &Value) -> Value {
         for member in members {
             match member.key.as_str() {
                 "x" | "y" | "layer" | "seed" | "amount" | "kernel" | "radius" | "from_height"
-                | "to_height" | "top" | "bottom" => whole(&mut member.value),
+                | "to_height" | "top" | "bottom" | "sub_layer" => whole(&mut member.value),
                 // A ramp's or cliff's point, or a road's heights.
                 "from" | "to" | "heights" => pair(&mut member.value),
                 "cells" | "points" => {
@@ -484,7 +501,7 @@ mod tests {
     fn only_integer_members_are_rewritten() {
         let parse = |text: &str| Document::parse(text, &Limits::default()).unwrap();
         let action = parse(
-            r#"{"x":3.0,"y":-0.0,"layer":1e0,"cells":[[1.0,2]],"target":{"layer":2.0,"at":[4.0,5.0],"plane":1.0},"objects":[{"proto":2.0,"offset":[-1.0,6e0]}],"value":7.0,"uid":1.5,"other":2.0}"#,
+            r#"{"x":3.0,"y":-0.0,"layer":1e0,"sub_layer":-2.0,"cells":[[1.0,2]],"target":{"layer":2.0,"at":[4.0,5.0],"plane":1.0},"objects":[{"proto":2.0,"offset":[-1.0,6e0]}],"value":7.0,"uid":1.5,"other":2.0}"#,
         );
         // A flatten's target height.
         let flatten = normalized(parse(r#"{"target":-8.0}"#).root());
@@ -494,6 +511,7 @@ mod tests {
             ("/x", Some(3)),
             ("/y", Some(0)),
             ("/layer", Some(1)),
+            ("/sub_layer", Some(-2)),
             ("/cells/0/0", Some(1)),
             ("/target/layer", Some(2)),
             ("/target/at/1", Some(5)),

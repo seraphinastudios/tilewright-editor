@@ -23,6 +23,7 @@ use std::path::Path;
 use tilewright_editor_preview::SelectionKey;
 use tilewright_editor_ui::Action;
 use tilewright_editor_ui::brush::{Brush, BrushShape};
+use tilewright_editor_ui::stack_order::StackMove;
 use tilewright_editor_ui::tools::{TerrainRule, ToolMode};
 use tilewright_editor_ui::uid::{SeededUidSource, UidSource};
 
@@ -684,6 +685,8 @@ fn nothing_else_is_prepared_or_opened_while_a_road_is_drawn() {
         Control::Undo,
         Control::Redo,
         Control::Delete,
+        Control::Order(StackMove::Up),
+        Control::SubLayer,
         Control::ApplyDraft,
         Control::GradeRoad(tilewright_editor_ui::road::RoadGrade::Flatten),
         Control::GradeRoad(tilewright_editor_ui::road::RoadGrade::Smooth),

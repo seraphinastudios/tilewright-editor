@@ -108,6 +108,7 @@ fn application_with_source(prepare: impl FnOnce(&Path)) -> (tempfile::TempDir, A
         transitions: super::transition_view::TransitionCache::default(),
         layers: super::layers_view::LayersState::default(),
         stack: super::stack_view::StackState::default(),
+        last_press: None,
         playback: super::animation_view::Playback::default(),
         logged_present: None,
     };
@@ -2353,6 +2354,8 @@ mod rotation;
 mod animation;
 #[path = "stack.rs"]
 mod stack;
+#[path = "stack_order.rs"]
+mod stack_order;
 
 fn decoded_png(path: &Path) -> (u32, u32, Vec<u8>) {
     let mut reader = png::Decoder::new(std::io::Cursor::new(fs::read(path).unwrap()))

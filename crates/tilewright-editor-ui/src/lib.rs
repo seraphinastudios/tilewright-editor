@@ -170,6 +170,7 @@ pub mod remove_objects;
 pub mod road;
 pub mod scatter;
 pub mod sculpt;
+pub mod stack_order;
 pub mod stamp;
 pub mod stamps;
 pub mod text_input;

@@ -252,7 +252,9 @@
                     "create_anchor",
                     "move_anchor",
                     "delete_anchor",
-                    "set_portal"
+                    "set_portal",
+                    "reorder",
+                    "set_sub_layer"
                   ]
                 }
               },
@@ -1738,6 +1740,71 @@
                     "kind",
                     "uid",
                     "target",
+                    "expected"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "const": "reorder"
+                    },
+                    "uid": {
+                      "type": "string",
+                      "maxLength": 4096,
+                      "pattern": "^[^\\u0000]*$"
+                    },
+                    "to": {
+                      "enum": [
+                        "up",
+                        "down",
+                        "top",
+                        "bottom"
+                      ],
+                      "description": "Where the object goes among the objects of its own render layer and sub-layer on its tile, which are drawn in the order the tile lists them, the later in front: up is in front of the next one, down behind the previous one, top in front of all of them, bottom behind all of them. Only the object's place in that list changes, never its render layer or sub-layer, and objects of other render layers and sub-layers keep their own order. Its prototype must be granted by the catalog's editing.objects (grant.missing) and the object placed on a tile of the catalog's active view. An object that is already there is refused with change.none, saying what lies beyond: another render layer, another sub-layer (see set_sub_layer) or nothing. An object belongs to its own tile, whatever its footprint; objects of neighbouring tiles are not reordered. Objects without a stored layer count as a group of their own, because the editor does not know their prototype's layer. The renderer first compares how far to the front an object's footprint reaches and, in an isometric view, whether it lies flat or stands: between objects that differ in that, the edit is saved but the picture and the stack tool's answer may not change."
+                    },
+                    "expected": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$",
+                      "description": "The sandbox revision the action was made for: state.revision."
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "uid",
+                    "to",
+                    "expected"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "const": "set_sub_layer"
+                    },
+                    "uid": {
+                      "type": "string",
+                      "maxLength": 4096,
+                      "pattern": "^[^\\u0000]*$"
+                    },
+                    "sub_layer": {
+                      "type": "integer",
+                      "minimum": -32768,
+                      "maximum": 32767,
+                      "description": "The object's new sub-layer. On a tile, objects are drawn by render layer, then by sub-layer, the higher in front, then in the order the tile lists them (see reorder). An object without one is on 0. The object's place in the tile's list and its render layer do not change. Its prototype must be granted by the catalog's editing.objects (grant.missing) and the object placed on a tile of the catalog's active view. The sub-layer it already has is refused with change.none. The renderer first compares how far to the front an object's footprint reaches and, in an isometric view, whether it lies flat or stands: between objects that differ in that, the edit is saved but the picture and the stack tool's answer may not change."
+                    },
+                    "expected": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$",
+                      "description": "The sandbox revision the action was made for: state.revision."
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "uid",
+                    "sub_layer",
                     "expected"
                   ],
                   "additionalProperties": false

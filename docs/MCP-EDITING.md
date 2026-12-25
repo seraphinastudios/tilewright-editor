@@ -172,7 +172,7 @@ absent option, and `expected`, the sandbox revision it was made for
 `draw_road` both `check_walkable` and `by_terrain` (a cliff holds neither
 `walkable` nor `check_walkable`).
 The input
-schema says this as an `anyOf` with one choice per kind (25), each listing
+schema says this as an `anyOf` with one choice per kind (27), each listing
 exactly its members as required (a height edit's `walkable`, a ramp's or
 road's `check_walkable` and a stroke's, fill's or road's `by_terrain` are properties
 but not required; the `proto` of `paint`, `paint_stroke` and
@@ -274,7 +274,16 @@ target.unknown), and refuses more than
 sums the removal up: the objects by prototype, the inventory deleted with
 them, the uids freed and any portal or anchor that targets a cleared tile
 ([ENGINE.md, Remove objects](ENGINE.md#remove-objects),
-[ADR 0018](../decisions/0018-remove-objects.md)); `draw_road` draws a
+[ADR 0018](../decisions/0018-remove-objects.md)); `to` of `reorder` is
+`"up"`, `"down"`, `"top"` or `"bottom"`: where the object goes among the
+objects of its own render layer and sub-layer on its tile (the `stack` tool
+lists what is drawn at a pixel, front to back), refused with change.none at
+the end it is at, naming what lies beyond; `sub_layer` of `set_sub_layer` is
+an integer from -32,768 to 32,767; between objects whose footprints differ,
+or of which one lies flat, either edit may be saved without the picture or
+`stack` changing; both need the prototype in the catalog's
+`editing.objects` ([ENGINE.md, Draw order](ENGINE.md#draw-order),
+[ADR 0024](../decisions/0024-stack-picking.md)); `draw_road` draws a
 road style the catalog names (`style`; the `catalog` tool lists the
 styles under `road_styles`, only when the catalog has some) along
 `points`, 2 to 256 tiles of the active view with no tile twice in a row,
@@ -329,7 +338,7 @@ crate's decoder, as the runner does. A test evaluates the schema sent in
 each member missing, an extra member and an unknown kind, and requires them
 to agree (more than 300 cases). To make them agree, the server rewrites a
 number with no fraction (`3.0`, `1e3`), which JSON Schema's `integer`
-admits, to the integer it is, in `x`, `y`, `layer`, `seed`, `amount`, `kernel`, a flatten's `target`, a ramp's
+admits, to the integer it is, in `x`, `y`, `layer`, `seed`, `amount`, `kernel`, `sub_layer`, a flatten's `target`, a ramp's
 `radius`, `from_height`, `to_height`, `from` and `to`, a cliff's
 `radius`, `top`, `bottom`, `from` and `to`, a road's `points`, `heights`,
 `radius` and `seed`, the cells, a

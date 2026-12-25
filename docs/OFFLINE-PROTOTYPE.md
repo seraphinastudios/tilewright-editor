@@ -320,6 +320,40 @@ The CLI and MCP `stack` ([docs/CLI.md](CLI.md#stack),
 [docs/MCP.md](MCP.md#tools)) answer the same question about a pixel of a
 `render` image.
 
+**Change the order.** In Select and Move mode the inspector of a selected
+object says where it stands among the objects of its own render layer and
+sub-layer on its tile, "Order: 2 of 3 from the top", and moves it:
+
+| Row | Key | What it does |
+|---|---|---|
+| Order up | Page Up | in front of the next one |
+| Order down | Page Down | behind the previous one |
+| Order to top | Home | in front of all of them |
+| Order to bottom | End | behind all of them |
+| Edit sub-layer: N | | type another, -32768 to 32767, and Enter |
+
+Each press is one saved change with one undo step. The object stays
+selected and the list shows the new order. At the edge the row is disabled
+and says what holds the object there, "Above it: sub-layer 3" or "Below it:
+floor layer": a move never changes a layer or a sub-layer. Objects of a
+higher sub-layer are drawn in front, and the render layer comes before
+both; it is not edited here. The catalog's `editing.objects` must grant the
+prototype, as for Delete; otherwise the place and the sub-layer are shown
+only. In Select mode, moves an object alone could never make are left out. In
+Move mode the rows stand under Move left, right, up and down and are the same
+on every tile, so those four stay under a pointer that presses them again and
+again; the list of what is under the click keeps its room there for the same
+reason, until the next click on the map or until the view pans, zooms or
+turns. In every mode, a press at the same place as the last one that meets
+another row, because that press or a key has moved the rows, does nothing when
+it would save, or open or close a text draft, and the status line says so.
+Look, then press again after a moment, or move the pointer. The keys work in
+every mode, except while text is typed or a road is drawn. An object of
+several tiles is ordered on its head tile. Two objects whose footprints
+differ, or of which one lies flat on the ground, may change places or
+sub-layer without the picture changing
+([ADR 0024](../decisions/0024-stack-picking.md#known-limit)).
+
 What only a person can check, in a real window: click a pile, step through
 it by clicking without moving the mouse, choose a row, and see that the
 outline reads on light and dark ground and over the cover.
@@ -1006,11 +1040,11 @@ Keys while a road is drawn, before the global keys:
   step is refused with "Finish the road with Enter or drop it with Esc
   first." when it comes from a key or a direct control, and laid out
   disabled (a press on a disabled row does nothing, as for every disabled
-  row): Undo, Redo, Delete, the inspector's
-  position, field and portal controls of an object selected before and
-  the [Grade road](#grading-a-road) rows; so are the keys Z, Y, R,
-  Delete, L and E. So nothing
-  else is prepared while a road is drawn.
+  row): Undo, Redo, Delete, the inspector's position, field and portal
+  controls of an object selected before and the [Grade road](#grading-a-road)
+  rows. The order rows are not there in Terrain mode. The keys Z, Y, R,
+  Delete, Page Up, Page Down, Home, End, L and E are refused the same way. So
+  nothing else is prepared while a road is drawn.
 
 A road needs two points: with one, Enter prepares nothing and the road
 stays. A click on the last point adds none. A click that hits no tile of
@@ -1390,7 +1424,8 @@ inverse recovery record first;
 Undo reinserts the object with its exact source bytes, and when the deletion
 emptied a chunk, its file is deleted and Undo restores it.
 
-The same `editing.objects` entry also grants movement and edits of the fields
+The same `editing.objects` entry also grants movement, the
+[draw order and sub-layer](#picking-within-a-stack), and edits of the fields
 whose names its `fields` member lists, with the same active-view scope. The
 entry carries no field values. The per-uid `movable_uids` and `fields` grants
 keep their own reach and combine with it.

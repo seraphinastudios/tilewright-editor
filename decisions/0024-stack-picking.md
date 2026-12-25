@@ -1,6 +1,6 @@
 # ADR 0024: picking within a stack
 
-Status: accepted, 2026-12-24 (sprite display S1). The owner chose the list,
+Status: accepted, 2026-12-24 (sprite display S1; draw-order editing, S2). The owner chose the list,
 the stepping and the outline below on 2026-12-24; the coordinator's
 defaults and the implementing agent's choices are marked as such.
 
@@ -10,8 +10,9 @@ the bottom of a pile on one tile, could be selected only by hiding a layer
 or moving its cover away. Nor did the map show where a covered selection
 is. This ADR adds the list of what a click covers, two ways to walk down
 it, an outline of the selection drawn over its cover, and the same question
-for the CLI and MCP. It is read-only: nothing changes in the World format,
-in what a first click selects, or in what is drawn of the World.
+for the CLI and MCP. Nothing changes in the World format, in what a first
+click selects, or in what is drawn of the World. Picking is read-only; the
+last section, added by sprite display S2, edits the order.
 
 ## Owner decisions, 2026-12-24
 
@@ -193,11 +194,126 @@ one bounded list of short entries, so the MCP tool does not page it.
 Fading or hiding covers; stepping in other modes; Alt+click; box or
 multiple selection; stamps; lighting; a renderer or World change.
 
-## Draw-order editing (next pull request)
+## Draw-order editing (sprite display S2)
 
-The owner has also chosen that the order and the sub-layer of objects on
-one tile become editable; between tiles, the nearer one stays in front. It
-follows in its own pull request, which fills in this section. The list
-above is where it is meant to live. Its entries carry the render layer and
-the sub-layer; the last of what decides the order, the place in the chunk's
-object list, is the list's own order among entries equal in both.
+The owner chose, on 2026-12-24: an object can be moved **up**, **down**, **to
+the top** and **to the bottom** among the objects of its own render layer
+and sub-layer on its tile, and its **sub-layer can be edited**. Its render
+layer cannot be edited here. Between tiles, the nearer one stays in front.
+
+Coordinator defaults (reversible): an object at the edge of its group stays,
+and the control says what holds it there; no layer or sub-layer ever
+changes silently; the existing `editing.objects` grant covers both edits;
+ground cells are not reordered; an object of several tiles is ordered at its
+head tile, where the World lists it.
+
+### The two edits (implementing agent's form)
+
+| Engine | Action JSON and MCP `edit` | World operation |
+|---|---|---|
+| `Action::Reorder { uid, to, expected }` | `reorder`: `uid`, `to` (`"up"`, `"down"`, `"top"`, `"bottom"`) | tests of uid and prototype, then one `remove` and one `insert` in the chunk's list |
+| `Action::SetSubLayer { uid, sub_layer, expected }` | `set_sub_layer`: `uid`, `sub_layer` (-32,768 to 32,767) | one `set` of the object's `sub_layer` |
+
+- **One edit.** Each is one transaction, one recovery record and one undo
+  step, and its undo gives the exact bytes back. World already has these
+  operations, so neither World nor the renderer changes.
+- **Comments stay with their objects.** World's `object.move` drops the
+  comments between an object and the commas beside it, a neighbour's among
+  them. A reorder therefore says itself what stands around the object: the
+  lines above an object and what follows it on its own line belong to it and
+  go with it, and every other object keeps its own. What stands between an
+  object and its comma belongs to that object, also on later lines; so where
+  commas begin the lines, a comment above an object goes with the one before.
+- **The group** is the tile's objects with the same render layer and the
+  same sub-layer; one without a `sub_layer` is on 0. Objects with and
+  without a uid count. Up and down go past the next object of the *group*:
+  objects of other groups may stand between the two in the chunk's list, and
+  keep their own order. That is why `to` is a direction and not an index: an
+  index into the tile's whole list would change nothing for most values.
+- **An edge is a refusal**, `change.none`, with what lies beyond the group:
+  "Above it: sub-layer 3", "Above it: wall layer" or "Above it: no object on
+  this tile". The nearest group in draw order is named.
+- **Checks** are a deletion's: a known uid, the prototype in
+  `editing.objects`, and an object placed in the active view. A per-uid
+  movement grant does not give it. Then the revision. A sub-layer outside
+  World's 16 bits has no Action JSON form.
+- **A sub-layer edit keeps the place in the list**, so the object joins its
+  new group where the list has it.
+- **Compatibility.** The change-set proposals the plan speaks of were
+  removed by [ADR 0013](0013-no-review-step.md). The Action JSON form
+  remains, without a version of its own. The two kinds are added to it: every
+  action it held before reads and is written as before, and an older editor
+  refuses the new kinds with `action.invalid`.
+
+### In the desktop (implementing agent's layout)
+
+The inspector of a selected object has "Order: 2 of 3 from the top", a row
+for each move, and "Edit sub-layer: 0": in Select mode right after its
+position, in Move mode after the four Move rows. At an edge
+a move's row is disabled and says why instead. A move changes none of the
+rows' places, so a second press lands on the same row. In Select mode all six
+fit under a full list at 1280 x 800; in Move mode the last ones need the
+wheel.
+
+In Select mode rows that could do nothing are left out: an object alone in
+its group has no to-top and to-bottom rows, and one alone on its tile only
+its sub-layer. All six there would push the field rows out of sight. A type
+the catalog does not grant has no moves in either mode. The rows show in
+Select and Move mode, as the list does; in the other modes they would push
+the palettes down.
+
+**A still pointer.** Pressing "Move down" again and again carries an object
+over piles and lone tiles. In Move mode the order rows are therefore the same
+on every tile, disabled with their reason, and stand under the Move rows; and
+the list of what is under the click, which the object leaves, keeps the room
+it had until the next click on the map or until the view pans, zooms or
+turns.
+
+Rows still move under a still pointer when a text draft opens or closes, when
+such a list closes, or when the view changes. So one rule holds for every
+press on a panel: **a press at the same place as the last one that meets
+another row does nothing, and the status line says so**, when it would save an
+edit of the World, open a text draft, or close the open one. "Target a tile in
+view" is under the rule too, since the next click on the map then saves. The
+open draft's field, Apply and Discard always answer, and the focused palette
+filter is no open draft: it keeps its text. The rule holds for a slow second
+press as for a double click. The same place is within 4 logical pixels, so a
+double click whose presses are further apart counts as two places. It is
+forgotten once the pointer has moved away or the wheel has scrolled, not by a
+key.
+
+A refused press changes nothing about the row pressed before it: once that row
+is back under the pointer, it answers. The next press on the refused row works
+as well, but only as a press of its own: the rest of a quick run (SDL counts
+presses within its double-click time, 500 ms unless the system says otherwise)
+stays refused. Otherwise the third of three quick presses on "Order up" could
+delete the object.
+
+Page Up, Page Down, Home and End do the four moves, in every mode, where
+they were free; an open text draft keeps them, and they are refused while a
+road is drawn, as Delete is. The sub-layer is typed, as a position is.
+
+After an edit the list shows the new order, the object stays selected, and
+its row is scrolled into sight. The stack has changed, so the next click on
+the map starts at the front, as "Stepping" says.
+
+### Known limit
+
+The renderer first compares how far to the front an object's footprint
+reaches and, in an isometric view, whether it lies flat or stands. Between
+objects of one tile that differ in that, an edit is saved but the picture may
+not change:
+
+- **The sub-layer** decides unless the footprints' front rows (top-down) or
+  front diagonals (isometric) differ or, in an isometric view, one object
+  lies flat and the other stands.
+- **The order within a group** decides only if, besides that, the footprints
+  also end in the same column.
+
+In a top-down view a 2 x 1 object against a 1 x 1 one follows the sub-layer,
+then, but not the order. The list of what is under the click shows what is
+drawn, so there the row does not move either. Changing that would be a change
+to the renderer and is not proposed.
+
+Out of scope: the render layer, order between tiles, ground cells, dragging
+rows, and choosing a place in the order while placing.

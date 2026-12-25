@@ -22,6 +22,7 @@ use tilewright_editor_ui::brush::StrokeTarget;
 use tilewright_editor_ui::inspector::{self, SelectionSummary};
 use tilewright_editor_ui::line_stroke::{self, LineShape};
 use tilewright_editor_ui::road::{BuiltRoad, RoadGrade, RoadMemory, StyledEnd};
+use tilewright_editor_ui::stack_order::StackMove;
 use tilewright_editor_ui::tools::{
     self, PortalStep, SculptTool, TerrainRule, ToolMode, ToolState, ZoneChoice,
 };
@@ -35,7 +36,7 @@ use tilewright_render_wgpu::WgpuRenderer;
 use tilewright_scene::SemanticId;
 use tilewright_source::SourceRoot;
 
-const HELP: &str = "Select / Move / Terrain / Place (P) / Zone (N) / Anchor (K) / Sculpt (U) | / filters the palette | click a tile places | Stamp in Place: R turns, M mirrors | Facing in Place: R turns it | View row turns an isometric view | C copies an area in Place, Esc drops the copy | Erase objects in Place: drag erases | Delete removes selection | drag paints | [ ] brush size | B brush shape | F brush, fill, replace or road | Road: click points, Enter builds it, Backspace removes a point, Esc drops it | L flattens, E smooths the last road | O shows zones and badges | H shows heights | Sculpt: F raise, lower, flatten or smooth, 1 or 8 step (raise and lower) | Zone list: name, parent, new, delete | Anchors: new, move, delete | Object portal: anchor, tile, typed, clear | every edit saves at once | Z undo | Y redo | R reopen (not while stamping or facing) | WASD pan | +/- zoom | Q quit";
+const HELP: &str = "Select / Move / Terrain / Place (P) / Zone (N) / Anchor (K) / Sculpt (U) | / filters the palette | click a tile places | Stamp in Place: R turns, M mirrors | Facing in Place: R turns it | View row turns an isometric view | C copies an area in Place, Esc drops the copy | Erase objects in Place: drag erases | Delete removes selection | PgUp PgDn Home End order it in its stack | drag paints | [ ] brush size | B brush shape | F brush, fill, replace or road | Road: click points, Enter builds it, Backspace removes a point, Esc drops it | L flattens, E smooths the last road | O shows zones and badges | H shows heights | Sculpt: F raise, lower, flatten or smooth, 1 or 8 step (raise and lower) | Zone list: name, parent, new, delete | Anchors: new, move, delete | Object portal: anchor, tile, typed, clear | every edit saves at once | Z undo | Y redo | R reopen (not while stamping or facing) | WASD pan | +/- zoom | Q quit";
 /// Status when an overlay is wanted but the cells' places in the World's
 /// draw order could not be computed for this view.
 const OVERLAY_UNAVAILABLE: &str = "Zone overlay and stroke preview unavailable for this view.";
@@ -99,6 +100,8 @@ mod road_style_view;
 mod rotation_view;
 #[path = "stack_view.rs"]
 mod stack_view;
+#[path = "still_press.rs"]
+mod still_press;
 #[path = "transition_view.rs"]
 mod transition_view;
 type UiRows = Vec<(String, Option<Control>, bool, bool)>;
@@ -766,6 +769,8 @@ struct Application {
     /// The last clicked spot, what is drawn there, and the selection's
     /// outline (ADR 0024).
     stack: stack_view::StackState,
+    /// The last press on a panel, while the pointer rests there.
+    last_press: Option<still_press::LastPress>,
     /// The view clock that chooses each animation's frame (ADR 0023); the
     /// clock drawn is `view.clock_millis`.
     playback: animation_view::Playback,
@@ -866,6 +871,7 @@ pub fn run(arguments: &[String]) -> Result<()> {
         transitions: transition_view::TransitionCache::default(),
         layers: layers_view::LayersState::default(),
         stack: stack_view::StackState::default(),
+        last_press: None,
         // The scripted demonstration's evidence is reproducible: it starts
         // paused at clock 0. The desktop plays by default (ADR 0023).
         playback: if demo {
@@ -4404,11 +4410,10 @@ impl Application {
             true,
             false,
         ));
-        let position = at.map_or_else(
-            || "Position: not placed".into(),
-            |[x, y]| format!("Position  X {x}  Y {y}"),
-        );
-        rows.push((position, None, true, false));
+        rows.push((position_label(*at), None, true, false));
+        if mode == ToolMode::Select {
+            self.order_rows(rows, uid, *deletable, ready);
+        }
         self.portal_rows(rows, fits, uid, plane);
         rows.push((
             if *deletable {
@@ -4440,6 +4445,9 @@ impl Application {
                     false,
                 ));
             }
+            // Under the rows a still pointer presses again and again: what
+            // stands here changes with the tile the object comes to.
+            self.order_rows(rows, uid, *deletable, ready);
         }
         for row in &inspected.rows {
             let value = row.current.map_or_else(
@@ -4616,6 +4624,9 @@ impl Application {
     fn draft_hint(&mut self, supported: bool, width: u32) -> String {
         if !supported {
             return "Unsupported text; cannot apply".into();
+        }
+        if self.tools.sub_layer_draft() {
+            return "-32768 to 32767; Enter applies".into();
         }
         if let Some([x, y]) = self.tools.anchor_draft() {
             return format!("New anchor id at ({x}, {y}); Enter applies");
@@ -5611,6 +5622,7 @@ impl Application {
             }
             Control::LayerVisibility(name) => self.toggle_layer(&name),
             Control::StackEntry(key) => self.select_listed(key),
+            Control::Order(to) => self.reorder_selected(to),
             Control::TurnView
             | Control::AnimationPlay
             | Control::AnimationStep
@@ -5694,7 +5706,9 @@ impl Application {
                 self.tools.cancel();
                 Ok(())
             }
-            Control::Coordinates | Control::Field(_) => self.draft_control(control),
+            Control::Coordinates | Control::Field(_) | Control::SubLayer => {
+                self.draft_control(control)
+            }
         }
     }
 
@@ -5843,6 +5857,12 @@ impl Application {
                 let unavailable = self.edit_unavailable()?;
                 self.tools
                     .begin_field(&inspected, &field, unavailable)
+                    .map_err(|error| error.to_string())
+            }
+            Control::SubLayer => {
+                let unavailable = self.edit_unavailable()?;
+                self.tools
+                    .begin_sub_layer(&inspected, unavailable)
                     .map_err(|error| error.to_string())
             }
             _ => Err("not a draft to begin".into()),
@@ -7685,6 +7705,9 @@ fn native_input_event(
     minimized: bool,
     extend_selection: bool,
 ) -> Option<Result<()>> {
+    if let Event::MouseMotion { x, y, .. } = event {
+        app.pointer_moved(crate::viewport::physical_pixel([*x, *y], logical, physical));
+    }
     Some(match event {
         Event::MouseButtonDown {
             mouse_btn: MouseButton::Left,
@@ -7764,12 +7787,13 @@ fn native_pointer_event(
         mouse_btn: MouseButton::Left,
         x,
         y,
+        clicks,
         ..
     } = event
     else {
         return Ok(());
     };
-    native_pointer_selection(app, [*x, *y], logical, physical, extend)
+    native_pointer_selection(app, [*x, *y], logical, physical, extend, *clicks)
 }
 
 #[cfg(test)]
@@ -7779,7 +7803,7 @@ fn native_pointer(
     logical: (u32, u32),
     physical: (u32, u32),
 ) -> Result<()> {
-    native_pointer_selection(app, position, logical, physical, false)
+    native_pointer_selection(app, position, logical, physical, false, 1)
 }
 fn native_pointer_selection(
     app: &mut Application,
@@ -7787,6 +7811,7 @@ fn native_pointer_selection(
     logical: (u32, u32),
     physical: (u32, u32),
     extend: bool,
+    clicks: u8,
 ) -> Result<()> {
     // A press while a stroke runs means its release was missed. It only
     // ends that stroke, visibly; the press itself does nothing else.
@@ -7813,6 +7838,9 @@ fn native_pointer_selection(
         .ok_or("pointer outside physical viewport")?;
     app.refresh_ui();
     let hit = app.ui.hit(px, py);
+    if app.refuse_press((px, py), &hit, clicks) {
+        return Err(still_press::ROWS_MOVED.into());
+    }
     // A press anywhere but the focused filter field releases its focus and
     // keeps its text; the press then does what it would do anyway.
     if app.tools.filter_focused() && hit != Hit::Control(Control::EditDraft) {
@@ -8045,6 +8073,11 @@ fn native_key(app: &mut Application, key: Keycode) -> Result<()> {
         Keycode::R if facing_key(app) => app.control(Control::FacingTurn),
         Keycode::R if !stamp_keys(app) => app.action(Action::Reopen),
         Keycode::Delete => app.control(Control::Delete),
+        // The selected object's place in its stack, in every mode, as Del.
+        Keycode::PageUp => app.control(Control::Order(StackMove::Up)),
+        Keycode::PageDown => app.control(Control::Order(StackMove::Down)),
+        Keycode::Home => app.control(Control::Order(StackMove::Top)),
+        Keycode::End => app.control(Control::Order(StackMove::Bottom)),
         Keycode::Left if app.tools.mode() == ToolMode::Move => app.nudge([-1, 0]),
         Keycode::Right if app.tools.mode() == ToolMode::Move => app.nudge([1, 0]),
         Keycode::Up if app.tools.mode() == ToolMode::Move => app.nudge([0, -1]),
@@ -8242,6 +8275,14 @@ fn road_key(app: &mut Application, key: Keycode) -> Option<Result<()>> {
         Keycode::Z | Keycode::Y | Keycode::R | Keycode::Delete => Err(ROAD_IN_PROGRESS.into()),
         _ => return None,
     })
+}
+
+/// The inspector's line for an object's plane tile.
+fn position_label(at: Option<[i64; 2]>) -> String {
+    at.map_or_else(
+        || "Position: not placed".into(),
+        |[x, y]| format!("Position  X {x}  Y {y}"),
+    )
 }
 
 /// The line above the Grade road rows for a remembered road: its first

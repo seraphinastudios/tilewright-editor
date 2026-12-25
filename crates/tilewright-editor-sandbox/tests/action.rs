@@ -7,6 +7,7 @@
 use serde_json::{Value, json};
 use tilewright_editor_sandbox::{decode_action, encode_action, limits};
 use tilewright_editor_ui::cliff::Side;
+use tilewright_editor_ui::stack_order::StackMove;
 use tilewright_editor_ui::stamp::StampObject;
 use tilewright_editor_ui::{Action, PortalTarget, RefusalCode, SelectionKey};
 use tilewright_jsonc as jsonc;
@@ -312,6 +313,20 @@ fn every_edit_kind_round_trips_exactly_with_edge_values() {
     for action in &edges {
         round_trip(action);
     }
+    for to in StackMove::ALL {
+        round_trip(&Action::Reorder {
+            uid: "u".into(),
+            to,
+            expected: revision,
+        });
+    }
+    for sub_layer in [i16::MIN, 0, i16::MAX] {
+        round_trip(&Action::SetSubLayer {
+            uid: "u".into(),
+            sub_layer,
+            expected: revision,
+        });
+    }
 }
 
 #[test]
@@ -595,6 +610,10 @@ fn reading_refuses_every_other_form() {
     let cliff = encode_action(&edit(23, [3; 32])).unwrap();
     assert_eq!(cliff["kind"], "cliff_heights");
     assert_eq!(smooth["kernel"], 1);
+    let reorder = encode_action(&edit(26, [3; 32])).unwrap();
+    assert_eq!(reorder["to"], "bottom");
+    let sub_layer = encode_action(&edit(27, [3; 32])).unwrap();
+    assert_eq!(sub_layer["sub_layer"], -3);
     let with = |base: &Value, key: &str, value: Value| {
         let mut changed = base.clone();
         changed[key] = value;
@@ -653,6 +672,19 @@ fn reading_refuses_every_other_form() {
         with(&paint, "cells", json!([[0, 0], [0, 0]])),
         with(&paint, "cells", json!([[0, 1], [0, 0]])),
         with(&place, "x", json!(2.0)),
+        with(&reorder, "to", json!("Up")),
+        with(&reorder, "to", json!("front")),
+        with(&reorder, "to", json!(0)),
+        with(&reorder, "to", json!(null)),
+        with(&reorder, "index", json!(0)),
+        without(&reorder, "to"),
+        with(&sub_layer, "sub_layer", json!(32_768)),
+        with(&sub_layer, "sub_layer", json!(-32_769)),
+        with(&sub_layer, "sub_layer", json!(1.0)),
+        with(&sub_layer, "sub_layer", json!("1")),
+        with(&sub_layer, "sub_layer", json!(null)),
+        with(&sub_layer, "layer", json!("item")),
+        without(&sub_layer, "sub_layer"),
         with(&place, "x", json!(null)),
         without(&field, "value"),
         with(&fill, "contiguous", json!(null)),
@@ -1250,7 +1282,7 @@ fn check_walkable_is_written_only_when_true() {
 /// The edit actions of every kind, in an order in which each applies
 /// after the ones before it on the neutral fixture; the fill twice, once
 /// as a fill and once as a replace.
-const KINDS: usize = 26;
+const KINDS: usize = 28;
 #[allow(clippy::too_many_lines)]
 fn edit(kind: usize, expected: [u8; 32]) -> Action {
     let main = || String::from("main");
@@ -1461,6 +1493,16 @@ fn edit(kind: usize, expected: [u8; 32]) -> Action {
             seed: Some(77),
             check_walkable: false,
             by_terrain: false,
+            expected,
+        },
+        26 => Action::Reorder {
+            uid: "marker_1".into(),
+            to: StackMove::Bottom,
+            expected,
+        },
+        27 => Action::SetSubLayer {
+            uid: "marker_1".into(),
+            sub_layer: -3,
             expected,
         },
         // Flatten the view's top three rows to -2.

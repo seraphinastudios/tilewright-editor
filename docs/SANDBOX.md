@@ -516,6 +516,8 @@ hold no NUL.
 | `create_anchor`, `move_anchor` | `plane`, `anchor`, `x`, `y` |
 | `delete_anchor` | `plane`, `anchor` |
 | `set_portal` | `uid`, `target`: `null`, `{"kind": "anchor", "plane", "anchor"}` or `{"kind": "location", "plane", "layer", "at": [x, y]}` |
+| `reorder` | `uid`, `to` (`"up"`, `"down"`, `"top"` or `"bottom"`) |
+| `set_sub_layer` | `uid`, `sub_layer` (an integer from -32,768 to 32,767) |
 
 Selection, history and reopen actions (`Select`, `ClearSelection`,
 `Undo`, `Redo`, `Reopen`) have no form: the runner has requests of its
@@ -583,7 +585,11 @@ refuses it with input.invalid off the transitions' terrain layer.
 never named, and each object's layer and fields come from the catalog's
 grant of its prototype, as for `place`. A `proto` of `null` on `paint`,
 `paint_stroke` or `fill_terrain` erases ([Erase](ENGINE.md#erase)); a
-`place`'s `proto` is never `null`. An editor older than a kind or
+`place`'s `proto` is never `null`. A `reorder` names a direction, never an
+index: the engine finds the object's place among those of its render layer
+and sub-layer when the step is prepared
+([Draw order](ENGINE.md#draw-order),
+[ADR 0024](../decisions/0024-stack-picking.md)). An editor older than a kind or
 member refuses the whole action with `action.invalid`, and one older than
 erase refuses a `null` `proto` the same way.
 
