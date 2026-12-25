@@ -4,15 +4,22 @@ This MIT delivery helper verifies bytes and inventories, not font syntax. The
 renderer tools/unicode-fonts checker owns cmap, name and license interpretation.
 """
 # Copyright 2026 Seraphina Studios. SPDX-License-Identifier: MIT
+import datetime
+import email.utils
 import gzip
 import hashlib
+import http.client
 import io
 import json
 import os
 from pathlib import Path, PurePosixPath
 import re
+import ssl
 import stat
+import sys
 import tarfile
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -21,6 +28,12 @@ REVISION = '6c1dbe27dcf7d817d4b62cec033ba77fa8e2a5ec'
 PACK_ID = 'tilewright-unicode-noto-v1'
 MAX_MANIFEST = 1024 * 1024
 MAX_TOTAL = 64 * 1024 * 1024
+# A download is tried again after a passing fault only (passing_fault): the
+# pauses between its tries, and the time one file may take in all, in seconds.
+PAUSES = (2, 5, 10, 20, 30)
+MAX_SECONDS = 120
+MAX_RETRY_AFTER = 60
+PASSING_STATUS = frozenset({408, 429, 500, 502, 503, 504})
 
 
 def require(condition, message):
@@ -147,7 +160,84 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         raise ValueError('font acquisition redirects forbidden')
 
 
-def acquire(destination, manifest_blob, expected_sha=MANIFEST_SHA256, opener=None):
+def passing_fault(error):
+    """What to call a fault that may be gone on the next try, or None.
+
+    Text from the server stays out of it, since it goes to the log.
+    """
+    if isinstance(error, urllib.error.HTTPError):
+        return f'HTTP {error.code}' if error.code in PASSING_STATUS else None
+    if isinstance(error, urllib.error.URLError):
+        error = error.reason
+    if isinstance(error, TimeoutError):
+        return 'time-out'
+    if isinstance(error, (ConnectionError, ssl.SSLEOFError)):
+        return 'broken connection'
+    return None
+
+
+def retry_after(error, now):
+    """The seconds a Retry-After header asks to wait, or None."""
+    headers = getattr(error, 'headers', None)
+    value = (headers.get('Retry-After') or '').strip() if headers else ''
+    try:
+        if value.isascii() and value.isdigit():
+            return min(int(value), 10 ** 9)
+        date = email.utils.parsedate_to_datetime(value)
+        if date.tzinfo is None:
+            date = date.replace(tzinfo=datetime.timezone.utc)
+        return max(0, date.timestamp() - now)
+    except (ValueError, OverflowError):
+        return None
+
+
+def fetch(opener, request, size, deadline, clock):
+    """One try: the response's body, at most one byte more than `size`."""
+    data = bytearray()
+    with opener.open(request, timeout=min(30, deadline - clock.monotonic())) as response:
+        require(response.status == 200 and response.geturl() == request.full_url, 'font response identity/status')
+        try:
+            while len(data) <= size and (chunk := response.read1(size + 1 - len(data))):
+                data += chunk
+                if clock.monotonic() >= deadline:
+                    raise TimeoutError('font download took too long')
+        except http.client.IncompleteRead as error:
+            raise ConnectionError('font download was cut short') from error
+        # What the server announced and did not send.
+        if len(data) <= size and getattr(response, 'length', None):
+            raise ConnectionError('font download was cut short')
+    return bytes(data)
+
+
+def download(opener, request, size, clock=time):
+    """The response's body, tried again after a passing fault only.
+
+    The caller checks its size and hash, and a mismatch is never tried again.
+    """
+    deadline = clock.monotonic() + MAX_SECONDS
+    name = request.full_url.rsplit('/', 1)[-1]
+    for attempt, pause in enumerate((*PAUSES, None), start=1):
+        try:
+            return fetch(opener, request, size, deadline, clock)
+        except (OSError, ValueError) as error:
+            fault = passing_fault(error)
+            if fault is None:
+                raise
+            asked = retry_after(error, clock.time())
+            if isinstance(error, urllib.error.HTTPError):
+                error.close()
+            wait = max(pause or 0, asked or 0)
+            if pause is None or wait > MAX_RETRY_AFTER or clock.monotonic() + wait >= deadline:
+                asked = '' if asked is None else f' (Retry-After {asked:.0f} s)'
+                print(f'Font download {name}: {fault}{asked} on try {attempt}, giving up',
+                      file=sys.stderr, flush=True)
+                raise
+        print(f'Font download {name}: {fault} on try {attempt}, trying again in {wait:.0f} s',
+              file=sys.stderr, flush=True)
+        clock.sleep(wait)
+
+
+def acquire(destination, manifest_blob, expected_sha=MANIFEST_SHA256, opener=None, clock=time):
     """Explicit preparation only. Public fixed-revision HTTPS; no ambient auth."""
     _, entries = load_manifest(manifest_blob, expected_sha)
     require(not destination.exists() and not destination.is_symlink(), 'font destination must be absent')
@@ -159,9 +249,7 @@ def acquire(destination, manifest_blob, expected_sha=MANIFEST_SHA256, opener=Non
     for entry in entries.values():
         url = 'https://raw.githubusercontent.com/google/fonts/' + REVISION + '/' + urllib.parse.quote(entry['upstream_path'], safe='/')
         request = urllib.request.Request(url, headers={'User-Agent': 'Tilewright-public-font-preparation/1'})
-        with opener.open(request, timeout=30) as response:
-            require(response.status == 200 and response.geturl() == url, 'font response identity/status')
-            data = response.read(entry['bytes'] + 1)
+        data = download(opener, request, entry['bytes'], clock)
         require(len(data) == entry['bytes'] and digest(data) == entry['sha256'], 'font download checksum/size')
         target = destination / entry['path']
         target.parent.mkdir(parents=True, exist_ok=True)
