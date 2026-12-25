@@ -381,6 +381,13 @@ fn comments_go_with_the_object_they_stand_at() {
         ("[a /*1*/, b /*2*/]", "b", Down, "[ b, /*2*/a /*1*/]"),
         ("[a, b // b's\r\n]", "b", Down, "[ b, // b's\r\na\r\n]"),
         ("[a // a's\n, b]", "a", Up, "[ b,a // a's\n]"),
+        // A lone carriage return ends no line comment.
+        (
+            "[\n a, // a's\n b,\r c\n]",
+            "b",
+            Up,
+            "[\n a, // a's\n\r c,\n b\n]",
+        ),
     ] {
         let mut objects = list.to_owned();
         for (at, one) in list.char_indices().rev() {

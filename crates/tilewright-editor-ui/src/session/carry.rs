@@ -5,7 +5,8 @@
 //!
 //! World's own removal drops the comments between the item and the commas
 //! beside it, a neighbour's among them. Here the lines above an item, and
-//! what follows it on its own line, belong to it and go with it; what
+//! what follows it on its own line, belong to it and go with it; what stands
+//! between an item and its comma is that item's, also on later lines. What
 //! follows the opening bracket on its line, and what stands below the last
 //! item's line, belongs to the list and stays.
 use tilewright_jsonc::Value;
@@ -70,7 +71,7 @@ pub(super) fn texts(
             |item| format!("{}{comma}{}", own[item].inner, own[item].trail),
         );
         let rest = next.map_or(foot, |item| own[item].lead);
-        if scan(&text).open && !rest.starts_with(['\r', '\n']) {
+        if scan(&text).open && !(rest.starts_with('\n') || rest.starts_with("\r\n")) {
             text.push_str(if list.contains("\r\n") { "\r\n" } else { "\n" });
         }
         text + rest

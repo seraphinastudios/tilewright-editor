@@ -434,8 +434,9 @@ pub enum Action {
         expected: [u8; 32],
     },
     /// Move placed object `uid` among the objects of its render layer and
-    /// sub-layer on its tile, one `object.move` to an index of the same tile
-    /// ([`crate::stack_order::destination`]). Refused with
+    /// sub-layer on its tile: one transaction that removes it from its chunk's
+    /// list and inserts it at its new place with its comments
+    /// ([`crate::stack_order::destination`] gives the place). Refused with
     /// [`RefusalCode::ChangeNone`], saying what holds it there, when it is
     /// already at that end: an order never changes a layer or sub-layer.
     /// Needs the object's `editing.objects` grant, as a deletion does.
