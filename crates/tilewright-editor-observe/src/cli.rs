@@ -247,10 +247,11 @@ impl ViewOptions {
 }
 
 /// Parses the arguments of `render`: `--json`, `--out FILE`,
-/// `--region X Y W H`, `--scale N`, `--hide-layers NAME[,NAME...]` and
+/// `--region X Y W H`, `--scale N`, `--hide-layers NAME[,NAME...]`,
 /// `--rotation DEGREES` (0, 90, 180 or 270, clockwise) and `--clock MILLIS`
-/// (0 to [`MAXIMUM_RENDER_CLOCK`]) anywhere, each at most once, and the one positional `ROOT`. `FILE` and `ROOT` need not be UTF-8; `FILE` may
-/// not start with `--`.
+/// (0 to [`MAXIMUM_RENDER_CLOCK`]) anywhere, each at most once, and the one
+/// positional `ROOT`. `FILE` and `ROOT` need not be UTF-8; `FILE` may not
+/// start with `--`.
 ///
 /// # Errors
 /// The usage error to print (exit 2).

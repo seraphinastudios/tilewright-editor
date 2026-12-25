@@ -2,9 +2,9 @@
 
 The `tilewright-editor` binary answers six read-only questions about a world
 without opening a window or an editing session: `overview`, `tile`,
-`catalog`, `lint`, `render` (issue #57) and `stack`. The MCP server's observe tools
-([docs/MCP.md](MCP.md)) return the same reports, with their long lists
-paged, and `render`'s image in the reply. `render` is the only one that writes,
+`catalog`, `lint`, `render` (issue #57) and `stack`. The MCP server's
+observe tools ([docs/MCP.md](MCP.md)) return the same reports, with their
+long lists paged, and `render`'s image in the reply. `render` is the only one that writes,
 and it writes one new file, and refuses any output path it can see is
 inside the world; the cases it cannot see are listed under
 [What it writes](#what-it-writes). They are tested on Linux and Windows in CI; macOS is
