@@ -18,12 +18,14 @@ pub(super) const ROWS_MOVED: &str =
 pub(super) struct LastPress {
     /// In physical pixels.
     at: (u32, u32),
+    /// The row that the last press which was not refused met.
     hit: Hit,
-    refused: bool,
+    /// The row that a refused press since then met.
+    refused: Option<Hit>,
 }
 
-/// Whether a press on this row saves an edit of the World at once or opens a
-/// text draft.
+/// Whether a press on this row saves an edit of the World at once, opens a
+/// text draft or makes the next click on the map save an edit.
 fn edits(control: &Control) -> bool {
     matches!(
         control,
@@ -46,6 +48,7 @@ fn edits(control: &Control) -> bool {
             | Control::PortalAnchor { .. }
             | Control::PortalLocation
             | Control::PortalClear
+            | Control::PortalPick
     )
 }
 
@@ -71,11 +74,11 @@ impl Application {
         }
     }
 
-    /// Whether to refuse a press at `at` that meets `hit`: the last press,
-    /// at the same place, met something else, and this one would edit. The
-    /// refused press then counts as the last one, so the next goes through,
-    /// but only once the run of quick presses has ended: `clicks` is this
-    /// press's number in its run.
+    /// Whether to refuse a press at `at` that meets `hit`: the last press
+    /// that was not refused, at the same place, met something else, and this
+    /// one would edit. The next press on the same row goes through, but only
+    /// once the run of quick presses has ended: `clicks` is this press's
+    /// number in its run.
     pub(super) fn refuse_press(&mut self, at: (u32, u32), hit: &Hit, clicks: u8) -> bool {
         self.pointer_moved(Some(at));
         let (counts, guarded) = match hit {
@@ -86,22 +89,27 @@ impl Application {
             Hit::Control(Control::EditDraft | Control::ApplyDraft | Control::CancelDraft) => {
                 (true, false)
             }
-            // Any other press on a panel closes or applies an open draft.
-            _ if self.tools.draft_text().is_some() => (true, true),
+            // Any other press on a panel closes or applies an open draft; the
+            // palette filter keeps its text and is none.
+            _ if self.tools.draft_text().is_some() && !self.tools.filter_focused() => (true, true),
             Hit::Control(control) => (true, edits(control)),
             // A row without a use now, such as a move at its edge.
             Hit::Panel => (false, false),
         };
         let refused = guarded
-            && self
-                .last_press
-                .as_ref()
-                .is_some_and(|last| last.hit != *hit || (last.refused && clicks > 1));
-        if counts {
+            && self.last_press.as_ref().is_some_and(|last| {
+                last.hit != *hit && (clicks > 1 || last.refused.as_ref() != Some(hit))
+            });
+        if refused {
+            if let Some(last) = &mut self.last_press {
+                last.at = at;
+                last.refused = Some(hit.clone());
+            }
+        } else if counts {
             self.last_press = Some(LastPress {
                 at,
                 hit: hit.clone(),
-                refused,
+                refused: None,
             });
         }
         refused

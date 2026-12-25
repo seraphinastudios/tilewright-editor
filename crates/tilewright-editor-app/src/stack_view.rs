@@ -487,7 +487,6 @@ impl Application {
     /// scrolls the list under the pointer, the sidebar's other rows or the
     /// details.
     pub(super) fn wheel(&mut self, x: u32, y: u32, notches: i32) {
-        self.last_press = None;
         let list = self
             .stack
             .area
@@ -501,12 +500,17 @@ impl Application {
         } else {
             return;
         };
+        let before = *scroll;
         let amount = usize::try_from(notches.unsigned_abs()).unwrap_or(0).min(32);
         *scroll = if notches > 0 {
             scroll.saturating_sub(amount)
         } else {
             scroll.saturating_add(amount)
         };
+        // Part of a notch, or one at the top, moves no row.
+        if *scroll != before {
+            self.last_press = None;
+        }
     }
 
     /// The scroll positions a pointer's meaning depends on.

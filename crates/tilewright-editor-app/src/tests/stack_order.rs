@@ -690,6 +690,11 @@ fn a_press_that_closes_a_draft_does_not_bring_delete_under_the_next() {
                 let object = app.session.world().object("crate_a").unwrap();
                 assert_eq!(object.sub_layer, 3, "the press only applied the draft");
             }
+            // Part of a notch, and a notch up at the top, scroll nothing.
+            for notches in [0, 1] {
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                app.wheel(at[0] as u32, at[1] as u32, notches);
+            }
             assert_eq!(tap(&mut app, at, clicks, WINDOW), refused());
             assert_eq!(edits(&app), 1);
             assert!(stands(&app, "crate_a").is_some());
@@ -872,5 +877,87 @@ fn a_draft_keeps_its_own_controls_in_a_quick_run() {
         assert_eq!(object.sub_layer, if typed { 3 } else { 0 });
         assert_eq!(edits(&app), 1);
         assert_eq!(app.tools.draft_text(), None);
+    }
+}
+
+#[test]
+fn a_row_that_is_back_under_the_pointer_answers_again() {
+    let (_temporary, mut app) = chosen(&Control::Move);
+    let at = widget_point(&mut app, &Control::SubLayer);
+    for round in 1..=4_u8 {
+        assert_eq!(under(&app, at), Hit::Control(Control::SubLayer));
+        click(&mut app, at, 1, WINDOW);
+        assert_eq!(tap(&mut app, at, 2, WINDOW), refused(), "{round}");
+        assert!(app.tools.draft_text().is_some(), "{round}");
+        app.tools.select_all().unwrap();
+        app.tools.input(&round.to_string()).unwrap();
+        app.control(Control::ApplyDraft).unwrap();
+        app.refresh_ui();
+        assert_eq!(edits(&app), usize::from(round));
+    }
+}
+
+#[test]
+fn a_palette_row_that_the_filter_brought_is_chosen() {
+    let (_temporary, mut app) = delete_application(pile);
+    app.control(Control::Place).unwrap();
+    app.refresh_ui();
+    let at = widget_point(&mut app, &Control::PlacePalette("lamp".into()));
+    click(&mut app, at, 1, WINDOW);
+    app.control(Control::PaletteFilter).unwrap();
+    app.tools.input("e").unwrap();
+    app.refresh_ui();
+    let Hit::Control(Control::PlacePalette(name)) = under(&app, at) else {
+        panic!("{:?}", under(&app, at));
+    };
+    assert_ne!(name, "lamp");
+    click(&mut app, at, 1, WINDOW);
+    assert_eq!(app.tools.placement_choice(), Some(name.as_str()));
+}
+
+#[test]
+fn every_row_that_edits_is_refused_under_a_still_pointer() {
+    let (_temporary, mut app) = delete_application(pile);
+    let at = (1100, 400);
+    let mut second = |first: Control, then: &Control| {
+        app.pointer_moved(None);
+        assert!(!app.refuse_press(at, &Hit::Control(first), 1));
+        app.refuse_press(at, &Hit::Control(then.clone()), 1)
+    };
+    for row in [
+        Control::Delete,
+        Control::Undo,
+        Control::Redo,
+        Control::Nudge([1, 0]),
+        Control::Order(StackMove::Up),
+        Control::SubLayer,
+        Control::Coordinates,
+        Control::Field("label".into()),
+        Control::GradeRoad(tilewright_editor_ui::road::RoadGrade::Flatten),
+        Control::ZoneName,
+        Control::ZoneParent(None),
+        Control::ZoneCreate(None),
+        Control::ZoneDelete,
+        Control::AnchorCreate,
+        Control::AnchorMove,
+        Control::AnchorDelete,
+        Control::PortalAnchor {
+            plane: "main".into(),
+            anchor: "arrival".into(),
+        },
+        Control::PortalLocation,
+        Control::PortalClear,
+        Control::PortalPick,
+    ] {
+        // Also after a row that edits nothing.
+        assert!(second(Control::ZoneParents, &row), "{row:?}");
+        assert!(!second(row.clone(), &row), "{row:?}");
+    }
+    for row in [
+        Control::Select,
+        Control::ZoneOverlay,
+        Control::PortalAnchors,
+    ] {
+        assert!(!second(Control::Delete, &row), "{row:?}");
     }
 }
