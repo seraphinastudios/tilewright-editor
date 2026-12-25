@@ -175,6 +175,10 @@ const START: [&str; 7] = ["low", "far", "edge", "bush", "high", "top", "zero"];
 #[test]
 fn each_move_is_one_edit_and_its_undo_gives_the_bytes_back() {
     use StackMove::{Bottom, Down, Top, Up};
+    // Publication is checked, which only Linux provides (see `session.rs`).
+    if !cfg!(target_os = "linux") {
+        return;
+    }
     for (name, to, expected) in [
         (
             "far",
@@ -325,6 +329,10 @@ fn an_object_at_the_edge_of_its_group_stays_and_the_refusal_says_why() {
 
 #[test]
 fn a_sub_layer_is_one_edit_within_the_formats_range() {
+    // Publication is checked, which only Linux provides (see `session.rs`).
+    if !cfg!(target_os = "linux") {
+        return;
+    }
     let (dir, mut session) = fixture(|_| {});
     let read = || fs::read_to_string(dir.path().join(CHUNK)).unwrap();
     let before = read();
