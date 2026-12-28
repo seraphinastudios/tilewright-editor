@@ -337,7 +337,7 @@ fn an_object_draws_the_art_of_the_variant_world_picks() {
     for (uid, at) in &row {
         let variant = picked(&loaded, uid, *at);
         let expected = if variant == "old" { OLD } else { YOUNG };
-        assert_eq!(color_of(&prepared, uid), expected, "{uid}");
+        assert_eq!(color_of(&prepared, uid), expected, "{at:?}");
         seen.insert(variant);
     }
     // Both kinds stand in the row, or it shows nothing about the mix.

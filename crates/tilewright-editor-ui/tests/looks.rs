@@ -284,15 +284,15 @@ fn a_placed_objects_look_changes_in_one_step_that_undo_takes_back() {
     // Refused, and nothing written: the look it has, one it lacks, a type
     // without variants and an unknown object.
     let gate = "gate_east";
-    for (uid, look, words) in [
+    for (name, look, words) in [
         ("marker_1", None, "already mix default"),
         ("marker_1", always("burnt"), "no variant burnt"),
         ("marker_1", mix("burnt"), "no mix burnt"),
         (gate, always("old"), "has no variants"),
         ("nobody", None, "unknown UID"),
     ] {
-        let error = set(&mut session, uid, look).unwrap_err();
-        assert!(error.contains(words), "{uid}: {error}");
+        let error = set(&mut session, name, look).unwrap_err();
+        assert!(error.contains(words), "{name}: {error}");
         assert!(session.history().pending().is_none());
     }
 }
