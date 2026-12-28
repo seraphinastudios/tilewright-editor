@@ -20,6 +20,7 @@
 use serde_json::{Map, Number, Value, json};
 use std::fmt;
 use tilewright_editor_document::revision_hex as hex;
+use tilewright_editor_preview::{ObjectScatter, ScatterEntry, ScatterGround};
 use tilewright_editor_ui::{
     Action, PortalTarget, RefusalCode, stack_order::StackMove, stamp::StampObject,
 };
@@ -79,6 +80,19 @@ pub mod limits {
     /// The largest offset of a stamp object from its anchor tile, on
     /// either axis and either way: the engine's own bound.
     pub const STAMP_OFFSET: i64 = tilewright_editor_ui::stamp::MAXIMUM_STAMP_OFFSET;
+    /// Most entries of a `scatter_objects`: the engine's own bound.
+    pub const SCATTER_ENTRIES: usize = tilewright_editor_preview::MAXIMUM_SCATTER_ENTRIES;
+    /// The largest `weight` of an entry: the engine's own bound.
+    pub const SCATTER_WEIGHT: u32 = tilewright_editor_preview::MAXIMUM_SCATTER_WEIGHT;
+    /// The largest `density`, in tiles of a thousand, and `distance`, in
+    /// tiles, of a `scatter_objects`: the engine's own bounds.
+    pub const SCATTER_DENSITY: u16 = tilewright_editor_preview::MAXIMUM_SCATTER_DENSITY;
+    pub const SCATTER_DISTANCE: u16 = tilewright_editor_preview::MAXIMUM_SCATTER_DISTANCE;
+    /// Most ground values of a `scatter_objects`: the engine's own bound.
+    pub const SCATTER_GROUND: usize = tilewright_editor_preview::MAXIMUM_SCATTER_GROUND;
+    /// Most objects one `scatter_objects` places: the engine's own bound.
+    pub const SCATTERED_OBJECTS: usize =
+        tilewright_editor_ui::scatter_objects::MAXIMUM_SCATTERED_OBJECTS;
     /// The largest `amount` of a height adjustment either way: the
     /// engine's own bound. 0 is not an amount.
     pub const HEIGHT_AMOUNT: i32 = tilewright_editor_ui::sculpt::MAXIMUM_AMOUNT;
@@ -404,6 +418,21 @@ pub fn encode_action(action: &Action) -> Result<Value, ActionError> {
             json!({"kind": "place_objects", "plane": text(plane)?, "layer": layer, "x": integer(*x)?,
             "y": integer(*y)?, "objects": encode_objects(objects)?, "expected": hex(expected)})
         }
+        Action::ScatterObjects {
+            plane,
+            layer,
+            cells,
+            scatter,
+            seed,
+            expected,
+        } => {
+            scatter_settings(scatter)?;
+            json!({"kind": "scatter_objects", "plane": text(plane)?, "layer": layer,
+                "cells": encode_cells(cells)?, "entries": encode_entries(&scatter.entries)?,
+                "density": scatter.density, "distance": scatter.distance,
+                "ground": encode_ground(scatter.ground.as_ref())?, "seed": seed,
+                "expected": hex(expected)})
+        }
         Action::RenameZone {
             plane,
             zone,
@@ -558,6 +587,9 @@ pub fn decode_action(value: &jsonc::Value) -> Result<Action, ActionError> {
         "remove_objects" => &["plane", "layer", "cells", "protos"],
         "place" => &["plane", "layer", "x", "y", "proto"],
         "place_objects" => &["plane", "layer", "x", "y", "objects"],
+        "scatter_objects" => &[
+            "plane", "layer", "cells", "entries", "density", "distance", "ground", "seed",
+        ],
         "rename_zone" => &["plane", "zone", "name"],
         "set_zone_parent" => &["plane", "zone", "parent"],
         "create_zone" => &["plane", "zone", "name", "parent"],
@@ -809,6 +841,23 @@ pub fn decode_action(value: &jsonc::Value) -> Result<Action, ActionError> {
             objects: fields.objects("objects")?,
             expected,
         },
+        "scatter_objects" => {
+            let scatter = ObjectScatter {
+                entries: fields.entries("entries")?,
+                density: fields.small("density")?,
+                distance: fields.small("distance")?,
+                ground: fields.ground("ground")?,
+            };
+            scatter_settings(&scatter)?;
+            Action::ScatterObjects {
+                plane: fields.text("plane")?,
+                layer: fields.layer("layer")?,
+                cells: fields.cells("cells")?,
+                scatter,
+                seed: fields.seed("seed")?,
+                expected,
+            }
+        }
         "rename_zone" => Action::RenameZone {
             plane: fields.text("plane")?,
             zone: fields.text("zone")?,
@@ -1014,6 +1063,72 @@ impl<'v> Fields<'v> {
             .collect::<Result<Vec<_>, ActionError>>()?;
         stamp_objects(&objects)?;
         Ok(objects)
+    }
+    /// A `scatter_objects`'s entries: `proto` and `weight`, and `mix` or
+    /// `variant` when the entry names a look.
+    fn entries(&self, key: &str) -> Result<Vec<ScatterEntry>, ActionError> {
+        let items = self
+            .get(key)
+            .as_array()
+            .ok_or_else(|| invalid(format!("action member {key} is an array of entries")))?;
+        if items.len() > limits::SCATTER_ENTRIES {
+            return Err(budget("an object scatter has too many entries"));
+        }
+        items
+            .iter()
+            .map(|item| {
+                let looks: Vec<&str> = ["mix", "variant"]
+                    .into_iter()
+                    .filter(|name| item.get(name).is_some())
+                    .collect();
+                let fields = Fields::of(item, &["proto", "weight"], &looks)?;
+                let look = match looks.as_slice() {
+                    [] => None,
+                    ["mix"] => Some(VariantChoice::Mix(fields.text("mix")?)),
+                    ["variant"] => Some(VariantChoice::Variant(fields.text("variant")?)),
+                    _ => return Err(invalid("an entry has mix or variant, not both")),
+                };
+                Ok(ScatterEntry {
+                    proto: fields.text("proto")?,
+                    look,
+                    weight: u32::try_from(fields.integer("weight")?)
+                        .map_err(|_| invalid("an entry's weight is from 1 to 10000"))?,
+                })
+            })
+            .collect()
+    }
+    /// A small whole number; the engine's rule bounds it further.
+    fn small(&self, key: &str) -> Result<u16, ActionError> {
+        u16::try_from(self.integer(key)?)
+            .map_err(|_| invalid(format!("action member {key} is outside its range")))
+    }
+    /// The ground of a `scatter_objects`: `null`, or `grid` and `values`.
+    fn ground(&self, key: &str) -> Result<Option<ScatterGround>, ActionError> {
+        let value = self.get(key);
+        if matches!(value, jsonc::Value::Null { .. }) {
+            return Ok(None);
+        }
+        let fields = Fields::of(value, &["grid", "values"], &[])?;
+        let items = fields
+            .get("values")
+            .as_array()
+            .ok_or_else(|| invalid("a scatter's ground values are an array"))?;
+        if items.len() > limits::SCATTER_GROUND {
+            return Err(budget("a scatter names too many ground values"));
+        }
+        let values = items
+            .iter()
+            .map(|item| {
+                item.as_str()
+                    .ok_or_else(|| invalid("a scatter's ground values are strings"))
+                    .and_then(text)
+                    .map(str::to_owned)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Some(ScatterGround {
+            grid: fields.text("grid")?,
+            values,
+        }))
     }
     /// An object filter: `null`, or an array of 1 to
     /// [`limits::FILTER_PROTOS`] prototype strings, distinct and in
@@ -1421,6 +1536,41 @@ fn encode_objects(objects: &[StampObject]) -> Result<Value, ActionError> {
         })
         .collect::<Result<Vec<_>, _>>()
         .map(Value::Array)
+}
+/// The engine's rule for a scatter's settings
+/// ([`tilewright_editor_ui::scatter_objects::check`]): too many entries or
+/// ground values are over a bound; anything else it refuses is not a
+/// scatter the engine could record.
+fn scatter_settings(scatter: &ObjectScatter) -> Result<(), ActionError> {
+    tilewright_editor_ui::scatter_objects::check(scatter).map_err(|error| {
+        if error.code() == RefusalCode::InputBudget {
+            budget(error.message())
+        } else {
+            invalid(error.message())
+        }
+    })
+}
+fn encode_entries(entries: &[ScatterEntry]) -> Result<Value, ActionError> {
+    entries
+        .iter()
+        .map(|entry| {
+            let mut value = json!({"proto": text(&entry.proto)?, "weight": entry.weight});
+            encode_look(&mut value, entry.look.as_ref())?;
+            Ok(value)
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map(Value::Array)
+}
+fn encode_ground(ground: Option<&ScatterGround>) -> Result<Value, ActionError> {
+    let Some(ground) = ground else {
+        return Ok(Value::Null);
+    };
+    let values = ground
+        .values
+        .iter()
+        .map(|value| text(value))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(json!({"grid": text(&ground.grid)?, "values": values}))
 }
 /// The engine's rule for an object filter's size
 /// ([`tilewright_editor_ui::remove_objects::check_filter`]): 1 to

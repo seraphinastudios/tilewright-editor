@@ -36,7 +36,7 @@ fn with_looks(root: &Path) {
     looks_of(root, "marker");
 }
 /// Gives `proto` the variants `new`, its own art, and `old`, the stone's.
-fn looks_of(root: &Path, proto: &str) {
+pub(super) fn looks_of(root: &Path, proto: &str) {
     looks_named(root, proto, ["new", "old"]);
 }
 /// [`looks_of`], with other names for the two variants.

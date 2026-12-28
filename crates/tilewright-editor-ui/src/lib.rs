@@ -170,6 +170,8 @@ mod removal;
 pub mod remove_objects;
 pub mod road;
 pub mod scatter;
+pub mod scatter_brush;
+pub mod scatter_objects;
 pub mod sculpt;
 pub mod stack_order;
 pub mod stamp;

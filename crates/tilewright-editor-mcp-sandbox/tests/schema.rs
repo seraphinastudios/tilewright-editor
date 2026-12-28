@@ -184,6 +184,9 @@ fn bases(revision: &str) -> Vec<Value> {
         json!({"kind": "place", "plane": "main", "layer": 0, "x": 1, "y": 1, "proto": "marker"}),
         json!({"kind": "place_objects", "plane": "main", "layer": 0, "x": 1, "y": 1,
             "objects": [{"proto": "marker", "offset": [0, 0]}, {"proto": "stone", "offset": [1, 0]}]}),
+        json!({"kind": "scatter_objects", "plane": "main", "layer": 0, "cells": [[4, 0], [4, 1]],
+            "entries": [{"proto": "marker", "weight": 2}, {"proto": "stone", "weight": 1}],
+            "density": 900, "distance": 1, "ground": {"grid": "floor", "values": ["grass", "sand"]}, "seed": 7}),
         json!({"kind": "rename_zone", "plane": "main", "zone": "z", "name": null}),
         json!({"kind": "set_zone_parent", "plane": "main", "zone": "z", "parent": "y"}),
         json!({"kind": "create_zone", "plane": "main", "zone": "z", "name": "Z", "parent": null}),
@@ -486,6 +489,73 @@ fn variations(base: &Value) -> Vec<Value> {
                 found.push(with(name, json!({"proto": "marker", "offset": [0, 0]})));
                 found.push(with(name, Value::Null));
             }
+            "density" | "distance" => {
+                for number in [0, 1, 16, 17, 1000, 1001, 65_536, -1] {
+                    found.push(with(name, json!(number)));
+                }
+                found.push(with(name, json!(2.0)));
+                found.push(with(name, json!(2.5)));
+                found.push(with(name, json!("2")));
+                found.push(with(name, Value::Null));
+            }
+            "entries" => {
+                let stone = json!({"proto": "stone", "weight": 1});
+                for count in [0, 32, 33] {
+                    found.push(with(name, json!(vec![stone.clone(); count])));
+                }
+                for weight in [
+                    json!(0),
+                    json!(10_000),
+                    json!(10_001),
+                    json!(4_294_967_297_i64),
+                    json!(2.0),
+                    json!(1.5),
+                    json!("1"),
+                    Value::Null,
+                ] {
+                    found.push(with(name, json!([{"proto": "stone", "weight": weight}])));
+                }
+                for (member, value) in [
+                    ("mix", json!("default")),
+                    ("variant", json!("old")),
+                    ("mix", Value::Null),
+                    ("proto", json!("u".repeat(4097))),
+                    ("layer", json!("item")),
+                ] {
+                    let mut entry = stone.clone();
+                    entry[member] = value;
+                    found.push(with(name, json!([entry])));
+                }
+                found.push(with(name, json!([{"proto": "stone"}])));
+                found.push(with(name, json!([{"weight": 1}])));
+                found.push(with(name, json!(["stone"])));
+                found.push(with(name, stone));
+                found.push(with(name, Value::Null));
+            }
+            "ground" => {
+                let values = |count: usize| {
+                    json!({"grid": "floor", "values": (0..count)
+                        .map(|index| format!("v{index:03}"))
+                        .collect::<Vec<_>>()})
+                };
+                for count in [0, 1, 256, 257] {
+                    found.push(with(name, values(count)));
+                }
+                found.push(with(name, Value::Null));
+                found.push(with(name, json!({"grid": "floor"})));
+                found.push(with(name, json!({"values": ["grass"]})));
+                found.push(with(
+                    name,
+                    json!({"grid": "floor", "values": ["grass", "grass"]}),
+                ));
+                found.push(with(name, json!({"grid": "floor", "values": [7]})));
+                found.push(with(name, json!({"grid": "floor", "values": "grass"})));
+                found.push(with(
+                    name,
+                    json!({"grid": "floor", "values": ["grass"], "layer": 0}),
+                ));
+                found.push(with(name, json!("grass")));
+            }
             "protos" => {
                 // Null, at and past the count, strings at and past their
                 // bound, duplicates, members that are not strings. An
@@ -610,6 +680,18 @@ fn what_the_schema_cannot_express_the_server_still_refuses() {
         base(
             json!({"kind": "remove_objects", "plane": "main", "layer": 0, "cells": [[0, 0]], "protos": ["marker", "bush"]}),
         ),
+        // A scatter's ground values out of order, and an entry that names
+        // both a mix and a variant.
+        base(
+            json!({"kind": "scatter_objects", "plane": "main", "layer": 0, "cells": [[0, 0]],
+            "entries": [{"proto": "stone", "weight": 1}], "density": 1, "distance": 1,
+            "ground": {"grid": "floor", "values": ["sand", "grass"]}, "seed": 1}),
+        ),
+        base(
+            json!({"kind": "scatter_objects", "plane": "main", "layer": 0, "cells": [[0, 0]],
+            "entries": [{"proto": "marker", "weight": 1, "mix": "a", "variant": "b"}],
+            "density": 1, "distance": 1, "ground": null, "seed": 1}),
+        ),
         // A look that is both a mix and a variant.
         base(json!({"kind": "set_look", "uid": "marker_1", "mix": "a", "variant": "b"})),
         // A field value past the engine's budget.
@@ -701,7 +783,7 @@ fn the_schema_offers_by_terrain_on_the_stroke_the_fill_and_the_road_only() {
     let edit = tools.iter().find(|tool| tool["name"] == "edit").unwrap();
     let schema = &edit["inputSchema"]["properties"]["action"];
     let choices = schema["anyOf"].as_array().unwrap();
-    assert_eq!(choices.len(), 28);
+    assert_eq!(choices.len(), 29);
     for choice in choices {
         let kind = choice["properties"]["kind"]["const"].as_str().unwrap();
         let offered = ["paint_stroke", "fill_terrain", "draw_road"].contains(&kind);

@@ -12,7 +12,7 @@ use tilewright_jsonc::Value;
 
 /// Every action kind and its members besides `kind` and `expected`, in
 /// the decoder's order. Each member's schema is [`member`]'s.
-pub const KINDS: [(&str, &[&str]); 28] = [
+pub const KINDS: [(&str, &[&str]); 29] = [
     ("move", &["uid", "x", "y"]),
     ("set_field", &["uid", "field", "value"]),
     ("paint", &["plane", "layer", "grid", "x", "y", "proto"]),
@@ -60,6 +60,12 @@ pub const KINDS: [(&str, &[&str]); 28] = [
     ("remove_objects", &["plane", "layer", "cells", "protos"]),
     ("place", &["plane", "layer", "x", "y", "proto"]),
     ("place_objects", &["plane", "layer", "x", "y", "objects"]),
+    (
+        "scatter_objects",
+        &[
+            "plane", "layer", "cells", "entries", "density", "distance", "ground", "seed",
+        ],
+    ),
     ("rename_zone", &["plane", "zone", "name"]),
     ("set_zone_parent", &["plane", "zone", "parent"]),
     ("create_zone", &["plane", "zone", "name", "parent"]),
@@ -211,6 +217,41 @@ fn road_member(kind: &str, name: &str) -> Option<String> {
     })
 }
 
+/// The schema of member `name` of a `scatter_objects` (ADR 0026), for the
+/// members whose schema is its own.
+fn scatter_member(kind: &str, name: &str) -> Option<String> {
+    if kind != "scatter_objects" {
+        return None;
+    }
+    Some(match name {
+        "entries" => format!(
+            r#"{{"type":"array","items":{{"type":"object","properties":{{"proto":{0},"weight":{{"type":"integer","minimum":1,"maximum":{1}}},"mix":{0},"variant":{0}}},"required":["proto","weight"],"additionalProperties":false}},"minItems":1,"maxItems":{2},"description":"The kinds of object to scatter over the tiles in cells, each a prototype granted by the catalog's editing.objects (the catalog tool lists them), drawn as often as its weight says; mix or variant, not both, gives its look as for place (the catalog tool's prototypes list both under world_variants). The order is part of the draw. Every new object gets a new uid and its grant's render layer and defaults, all in one change and one undo step; the edit reports the uids as applied.placed, a list by increasing x, then y, and its first note counts the objects by prototype and the tiles left free. An object covers its prototype's catalog footprint from its tile on. A drawn tile stays free when the object would cover a tile another top-level object covers, or one without ground. More than {3} objects refuse the whole action with input.budget; none is change.none. The same cells, settings and seed in the same world always place the same objects."}}"#,
+            text(),
+            limits::SCATTER_WEIGHT,
+            limits::SCATTER_ENTRIES,
+            limits::SCATTERED_OBJECTS
+        ),
+        "density" => format!(
+            r#"{{"type":"integer","minimum":1,"maximum":{0},"description":"How many of {0} tiles are drawn for an object. Fewer get one when distance is above 1, ground is occupied or ground names values."}}"#,
+            limits::SCATTER_DENSITY
+        ),
+        "distance" => format!(
+            r#"{{"type":"integer","minimum":1,"maximum":{},"description":"The least distance in tiles between two objects of the entries' prototypes, new ones and those already in the world, measured straight between the nearest two tiles they cover: 1 lets neighbours touch, 2 keeps the eight tiles around an object free."}}"#,
+            limits::SCATTER_DISTANCE
+        ),
+        "ground" => format!(
+            r#"{{"anyOf":[{{"type":"object","properties":{{"grid":{0},"values":{{"type":"array","items":{0},"minItems":1,"maxItems":{1},"uniqueItems":true}}}},"required":["grid","values"],"additionalProperties":false}},{{"type":"null"}}],"description":"The ground the objects may stand on: every tile an object covers must hold one of values on ground grid grid (1 to {1} values, distinct and in increasing byte order), so that nothing is placed on water, say. null for any ground."}}"#,
+            text(),
+            limits::SCATTER_GROUND
+        ),
+        "seed" => format!(
+            r#"{{"type":"integer","minimum":0,"maximum":{},"description":"The scatter seed; choose a new one for a different pattern."}}"#,
+            u32::MAX
+        ),
+        _ => return None,
+    })
+}
+
 /// The schema of member `name` of a draw-order edit, `reorder` or
 /// `set_sub_layer` (ADR 0024), for the members they do not share.
 fn order_member(kind: &str, name: &str) -> Option<String> {
@@ -225,9 +266,16 @@ fn order_member(kind: &str, name: &str) -> Option<String> {
     })
 }
 
+/// The schema of member `name` when `kind` has one of its own.
+fn own_member(kind: &str, name: &str) -> Option<String> {
+    road_member(kind, name)
+        .or_else(|| order_member(kind, name))
+        .or_else(|| scatter_member(kind, name))
+}
+
 /// The schema of member `name` of an action of `kind`.
 fn member(kind: &str, name: &str) -> String {
-    if let Some(schema) = road_member(kind, name).or_else(|| order_member(kind, name)) {
+    if let Some(schema) = own_member(kind, name) {
         return schema;
     }
     match name {
@@ -404,7 +452,8 @@ pub fn action_schema() -> String {
 /// integers in every action are rewritten: `x`, `y`, `layer`, `seed`,
 /// `amount`, `kernel`, a ramp's `radius`, `from_height`, `to_height` and
 /// the two integers of its `from` and `to`, a cliff's `radius`, `top`,
-/// `bottom`, `from` and `to`, a flatten's `target`, a `sub_layer`, the cells
+/// `bottom`, `from` and `to`, a flatten's `target`, a `sub_layer`, a scatter's
+/// `density`, `distance` and the `weight` of its entries, the cells
 /// of `cells`, a stamp
 /// object's `offset`, and a portal target's `layer` and `at`; a field `value`
 /// is never touched, so it keeps its kind; the decoder then gives it
@@ -437,12 +486,26 @@ pub fn normalized(action: &Value) -> Value {
         for member in members {
             match member.key.as_str() {
                 "x" | "y" | "layer" | "seed" | "amount" | "kernel" | "radius" | "from_height"
-                | "to_height" | "top" | "bottom" | "sub_layer" => whole(&mut member.value),
+                | "to_height" | "top" | "bottom" | "sub_layer" | "density" | "distance" => {
+                    whole(&mut member.value);
+                }
                 // A ramp's or cliff's point, or a road's heights.
                 "from" | "to" | "heights" => pair(&mut member.value),
                 "cells" | "points" => {
                     if let Value::Array { items, .. } = &mut member.value {
                         items.iter_mut().for_each(pair);
+                    }
+                }
+                "entries" => {
+                    if let Value::Array { items, .. } = &mut member.value {
+                        for item in items {
+                            if let Value::Object { members, .. } = item {
+                                members
+                                    .iter_mut()
+                                    .filter(|member| member.key == "weight")
+                                    .for_each(|member| whole(&mut member.value));
+                            }
+                        }
                     }
                 }
                 "objects" => {

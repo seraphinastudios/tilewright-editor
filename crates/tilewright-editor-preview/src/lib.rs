@@ -65,10 +65,13 @@ pub use catalog::{
     HeightGrant, MAXIMUM_FACINGS, MAXIMUM_FOOTPRINT, MAXIMUM_HEIGHT, MAXIMUM_PALETTE_ENTRIES,
     MAXIMUM_PALETTE_NAME_BYTES, MAXIMUM_PALETTE_WEIGHT, MAXIMUM_PALETTES, MAXIMUM_ROAD_BANK_WIDTH,
     MAXIMUM_ROAD_CARVE_DEPTH, MAXIMUM_ROAD_RADIUS, MAXIMUM_ROAD_STYLE_NAME_BYTES,
-    MAXIMUM_ROAD_STYLES, MAXIMUM_SCALE, MAXIMUM_STAMP_MEMBER_OFFSET, MAXIMUM_STAMP_MEMBERS,
-    MAXIMUM_STAMP_NAME_BYTES, MAXIMUM_STAMPS, ObjectGrant, Palette, Placement, PreviewCatalog,
-    ROAD_WALL_MASKS, RoadBank, RoadHeights, RoadPaint, RoadStyle, RoadWalls, Stamp, StampMember,
-    VariantArt, ZoneGrant, catalog_parse_limits, placed_tile,
+    MAXIMUM_ROAD_STYLES, MAXIMUM_SCALE, MAXIMUM_SCATTER_DENSITY, MAXIMUM_SCATTER_DISTANCE,
+    MAXIMUM_SCATTER_ENTRIES, MAXIMUM_SCATTER_GROUND, MAXIMUM_SCATTER_NAME_BYTES,
+    MAXIMUM_SCATTER_WEIGHT, MAXIMUM_SCATTERS, MAXIMUM_STAMP_MEMBER_OFFSET, MAXIMUM_STAMP_MEMBERS,
+    MAXIMUM_STAMP_NAME_BYTES, MAXIMUM_STAMPS, ObjectGrant, ObjectScatter, Palette, Placement,
+    PreviewCatalog, ROAD_WALL_MASKS, RoadBank, RoadHeights, RoadPaint, RoadStyle, RoadWalls,
+    ScatterEntry, ScatterGround, Stamp, StampMember, VariantArt, ZoneGrant, catalog_parse_limits,
+    placed_tile,
 };
 pub use ghost::{GhostError, Ghosted, MAXIMUM_OBJECT_GHOSTS};
 pub use loader::ReadyResources;

@@ -11,7 +11,7 @@ use tilewright_editor_preview::PreviewCatalog;
 use tilewright_source::{DEFAULT_MIX, FieldValue, Object, VariantChoice, World};
 
 /// The object member that says `look`, and the id it holds.
-pub(super) fn member(look: &VariantChoice) -> (&'static str, &str) {
+pub(crate) fn member(look: &VariantChoice) -> (&'static str, &str) {
     match look {
         VariantChoice::Mix(id) => ("mix", id),
         VariantChoice::Variant(id) => ("variant", id),
@@ -19,7 +19,7 @@ pub(super) fn member(look: &VariantChoice) -> (&'static str, &str) {
 }
 
 /// Refuses a `look` that prototype `proto` does not have.
-pub(super) fn offered(
+pub(crate) fn offered(
     world: &World,
     proto: &str,
     look: &VariantChoice,

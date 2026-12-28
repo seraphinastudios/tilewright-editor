@@ -17,7 +17,7 @@ use tilewright_editor_ui::inspector::{self, Inspector};
 use tilewright_editor_ui::tools::{self, ToolMode};
 use tilewright_editor_ui::{Action, SessionPhase, look_words, placed_object};
 use tilewright_scene::Quad;
-use tilewright_source::{DEFAULT_MIX, VariantChoice};
+use tilewright_source::{DEFAULT_MIX, Object, VariantChoice};
 
 /// The status line's words when the hovered tile is only marked.
 pub(super) const GHOST_OMITTED: &str = " Tile marked: no room to preview the object.";
@@ -54,8 +54,11 @@ pub(super) struct PlaceGhost {
     pub(super) variant: Option<String>,
     /// The view with the object in it, as the click would leave it; or why
     /// it cannot be drawn, when only its tile is marked.
-    pub(super) scene: std::result::Result<Ghosted, GhostError>,
+    pub(super) scene: Previewed,
 }
+
+/// The view with previewed objects in it, or why they cannot be drawn.
+pub(super) type Previewed = std::result::Result<Rc<Ghosted>, GhostError>;
 
 /// `look` in words, as [`look_words`], split before the id that tells it
 /// from the others.
@@ -95,6 +98,7 @@ impl Application {
         self.tools.mode() == ToolMode::Place
             && !self.tools.stamp_chosen()
             && !self.tools.erasing_objects()
+            && self.tools.object_scatter().is_none()
             && !self.tools.portal_picking()
             && (!self.tools.draft_edited() || self.tools.filter_focused())
             && self.tools.capture_gesture().is_none()
@@ -105,8 +109,11 @@ impl Application {
     }
 
     /// What a click on the hovered tile means, whatever the World's
-    /// revision; `None` without a hovered tile.
+    /// revision; `None` without a hovered tile, or when it places no object.
     pub(super) fn place_key(&self) -> Option<Action> {
+        if !self.placing() {
+            return None;
+        }
         let (_, cell) = self.hover.cell.as_ref()?;
         self.tools
             .place_action(self.session.catalog(), cell, [0; 32], false)
@@ -163,16 +170,7 @@ impl Application {
         let variant = world
             .object_variant(&object, self.view.layer, tile)
             .map(|variant| variant.id.clone());
-        let scene = self.prepared.object_ghosts(
-            document.source(),
-            world,
-            catalog,
-            self.session.resources(),
-            &self.view,
-            &[(object, tile)],
-            PLACE_GHOST_TINT,
-            PreviewLimits::default(),
-        );
+        let scene = self.previewed(&[(object, tile)]);
         self.place.built.set(self.place.built.get() + 1);
         let ghost = Rc::new(PlaceGhost {
             action,
@@ -186,13 +184,37 @@ impl Application {
         Some(ghost)
     }
 
-    /// The first clock after `clock` at which the view, with the object a
-    /// click would put down, looks different.
+    /// The view with `objects` in it, as placing them would leave it.
+    pub(super) fn previewed(&self, objects: &[(Object, [i64; 2])]) -> Previewed {
+        self.prepared
+            .object_ghosts(
+                self.session.history().document().source(),
+                self.session.world(),
+                self.session.catalog(),
+                self.session.resources(),
+                &self.view,
+                objects,
+                PLACE_GHOST_TINT,
+                PreviewLimits::default(),
+            )
+            .map(Rc::new)
+    }
+
+    /// The scene shown for the view's own while a click or a scatter's
+    /// release would put objects down; `None` when they cannot be drawn.
+    pub(super) fn preview_scene(&self) -> Option<Rc<Ghosted>> {
+        match self.place_ghost() {
+            Some(ghost) => ghost.scene.as_ref().ok().cloned(),
+            None => self.scatter_scene(),
+        }
+    }
+
+    /// The first clock after `clock` at which the view, with the objects a
+    /// click or a release would put down, looks different.
     pub(super) fn next_change(&self, clock: u64) -> Option<u64> {
-        let ghost = self.place_ghost();
-        let placed = ghost
-            .as_ref()
-            .and_then(|ghost| ghost.scene.as_ref().ok()?.next_change(clock));
+        let placed = self
+            .preview_scene()
+            .and_then(|scene| scene.next_change(clock));
         self.prepared
             .next_change(clock)
             .into_iter()

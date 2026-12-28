@@ -113,8 +113,8 @@ refuse `--palettes` with `--demo-script` (and so with `--reference`).
 
 In Terrain and Place mode a **Favourites** section comes first, before
 the catalog's own lists: in Terrain mode after the brush rows; in Place
-mode the brush rows (shown while Erase objects is chosen) come after the
-palette. Terrain mode shows the terrain
+mode the brush rows (shown while Erase objects or a scatter is chosen)
+come after the palette. Terrain mode shows the terrain
 favourites, then the scatter favourites; Place mode the prototypes, which
 the Place filter does not narrow. A favourite the catalog grants is the
 catalog's own row of that value, with the same words, thumbnail, marking and
@@ -2518,8 +2518,9 @@ render layers, which are not drawn ([Layers](#layers)). (The engine removes obje
 without a uid too, by tile and index, but the desktop's preview does not
 open a World that holds one.)
 No new key is needed: the row is the choice, as Terrain mode's Empty row
-is, and the brush keys `[`, `]` and `B` apply in Place mode while it is
-chosen (elsewhere in Place mode they do nothing, as before).
+is, and the brush keys `[`, `]` and `B` apply in Place mode while it or a
+[scatter](#scattering-objects) is chosen (elsewhere in Place mode they do
+nothing).
 
 While the row is chosen the brush rows are laid out below the palette,
 no prototype row is marked, the favourites' star row reads "Star: erasing
@@ -2871,6 +2872,58 @@ Export is a separate explicit toolkit CLI operation on committed World data.
 A blocked session's unpublished change is never export input. Keep the original content tree read-only
 and export into a new task-owned output. See the adapter's own usage and tests
 for its manifest/stale-source/unsupported-edit rejection contract.
+
+#### Scattering objects
+
+A brush can spread objects over the ground: trees in a wood, stones on a
+field. In Place mode choose "Scatter with the brush" under the chosen
+prototype, which scatters it with its chosen [look](#looks), or one of the
+catalog's scatters under "Scatters: drag places". A catalog names them in an
+optional `editing.scatters`:
+
+```jsonc
+"scatters": [
+  {"name": "field",
+   "entries": [{"proto": "stone", "weight": 2}, {"proto": "bush", "weight": 1}],
+   "density": 100, "distance": 2,
+   "ground": {"grid": "floor", "values": ["grass"]}}
+]
+```
+
+- **`entries`**: 1 to 32 prototypes the catalog grants in
+  `editing.objects`. One with weight 2 comes twice as often as one with
+  weight 1. `mix` or `variant` gives the entry's look.
+- **`density`**: how many of 1,000 tiles are drawn for an object, 1 to
+  1,000. **`distance`**: the least distance between two objects in tiles, 1
+  to 16: at 1 neighbours may touch, at 2 the eight tiles around stay free.
+  The distance also keeps drawn tiles free, so a high density with a wide
+  distance places fewer than the density says.
+- **`ground`**, optional: the ground values objects may stand on, to keep
+  them off water for example.
+
+A catalog holds at most 32 scatters, each name 1 to 64 bytes and once.
+Anything else refuses the catalog when it loads. Like stamps, scatters are
+not in the `catalog` report.
+
+With a scatter chosen the pinned row reads "Scattering: field", the brush
+rows and keys work as in Terrain mode, and the rows below them make the
+scatter thinner or denser and bring the objects closer together or further
+apart. A prototype starts at 20 % and a distance of 2.
+
+Press and drag to cover tiles. They are marked, and the objects the release
+will place are shown in their own art; the status line counts them and says
+how many drawn tiles stay free because they are blocked or too near an
+object of the same kinds. A tile is blocked when an object covers it, when
+it has no ground, or when its ground is not in `ground`; the editor knows
+no other kind of blocked tile. The release saves one `scatter_objects`
+change, undone with one Z. Every stroke has a new pattern, and a second
+stroke over the same ground fills gaps without crowding. Esc drops the
+stroke. More than 1,024 objects in one stroke are refused; nothing is
+placed then. On a hidden layer nothing is scattered.
+
+Choosing a prototype, a stamp or Erase objects ends it, and so does a
+finished copy; Esc from Copy area goes back to it. The rule is in
+[ENGINE.md](ENGINE.md#scatter-objects) and [ADR 0026](../decisions/0026-scatter-objects.md).
 
 ### Moving view window
 

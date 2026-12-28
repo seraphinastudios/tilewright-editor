@@ -250,7 +250,7 @@ impl Application {
     }
 
     /// The refusal of `action` when it would write to a hidden layer: a
-    /// placement or stamp whose grant's layer is hidden, terrain painted,
+    /// placement, stamp or object scatter whose grant's layer is hidden, terrain painted,
     /// filled, scattered or drawn as a road on a hidden ground layer, or an
     /// area erase whose supplied `skip_layers` leaves out a hidden layer.
     /// An erase without one is not refused: it skips the hidden layers
@@ -273,6 +273,11 @@ impl Application {
             Action::PlaceObjects { objects, .. } => objects
                 .iter()
                 .filter_map(|object| self.grant_layer(&object.proto))
+                .try_for_each(refuse),
+            Action::ScatterObjects { scatter, .. } => scatter
+                .entries
+                .iter()
+                .filter_map(|entry| self.grant_layer(&entry.proto))
                 .try_for_each(refuse),
             Action::Paint { grid, .. }
             | Action::PaintStroke { grid, .. }

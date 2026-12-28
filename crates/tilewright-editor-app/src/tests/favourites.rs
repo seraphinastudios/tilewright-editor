@@ -943,6 +943,36 @@ fn favourites_and_stamps_lay_out_together_at_1280x800_720x480_and_twice_the_pixe
 }
 
 #[test]
+fn while_a_catalog_scatter_is_chosen_the_star_row_is_disabled() {
+    let (temporary, mut app) = delete_application(super::scatter_objects::with_scatter);
+    let file = format!(r#"{{"format": "{FORMAT}", "objects": ["stone", "bush"]}}"#);
+    let directory = palettes_directory(temporary.path(), file.as_bytes());
+    app.favourites = Some(Personal::open(SourceRoot::new(&directory)).unwrap());
+    app.control(Control::Place).unwrap();
+    app.control(Control::PlacePalette("bush".into())).unwrap();
+    app.control(Control::ScatterObjects(Some("field".into())))
+        .unwrap();
+    let star = |app: &mut Application| {
+        rows(app)
+            .into_iter()
+            .find(|row| row.1 == Some(Control::FavouriteStar))
+            .map(|row| (row.0, row.2))
+            .unwrap()
+    };
+    assert_eq!(
+        star(&mut app),
+        (favourites_view::SCATTER_CHOSEN.into(), false)
+    );
+    for control in [Control::FavouriteStar, Control::FavouriteRaise] {
+        assert!(app.control(control).is_err());
+    }
+    assert!(!directory.join(favourites_view::saved_name(1)).exists());
+    // The chosen prototype can be starred while it is scattered.
+    app.control(Control::ScatterObjects(None)).unwrap();
+    assert!(star(&mut app).1);
+}
+
+#[test]
 fn while_a_copy_is_held_the_star_row_is_disabled_as_for_a_stamp() {
     let file = format!(r#"{{"format": "{FORMAT}", "objects": ["stone", "bush"]}}"#);
     let (temporary, mut app) = favourite_stamp_application(file.as_bytes());

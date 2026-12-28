@@ -64,8 +64,8 @@ bypass anything the desktop app enforces. See
   part): for each published edit its sealed forward transaction, exactly as
   published, the revisions before and after it, and, when this session
   prepared it, its origin: the edit `Action` as dispatched, the actor in
-  force and, for `Place`, the uid it assigned (for `PlaceObjects`, the
-  uids, `StepOrigin::placed_objects`). An undone step leaves the
+  force and, for `Place`, the uid it assigned (for `PlaceObjects` and
+  `ScatterObjects`, the uids, `StepOrigin::placed_objects`). An undone step leaves the
   list (it moves to the redo stack with its origin); a redone one returns
   with its original Action; a refused edit, including one that would
   change nothing, and undo and redo transactions themselves are never steps. Steps of a
@@ -97,7 +97,7 @@ coordinates, never by the frame selection: `Move`, `SetField`, `Remove`,
 `SetPortal`, `Reorder`, `SetSubLayer` and `SetLook` by uid; `Paint`, `PaintStroke`, `FillTerrain`,
 `ScatterTerrain`, `AdjustHeights`, `FlattenHeights`, `RampHeights` and
 `CliffHeights` (their two points), `PaintZones`, `RemoveObjects`, `Place` and
-`PlaceObjects` (its anchor tile and each object's offset) by plane tile; zone and anchor actions by plane and id. `Select` and
+`PlaceObjects` (its anchor tile and each object's offset) and `ScatterObjects` by plane tile; zone and anchor actions by plane and id. `Select` and
 `ClearSelection` only change what the desktop app highlights; a published
 placement selects the new object. A turned desktop view
 ([ADR 0022](../decisions/0022-facings.md)) changes none of this: the
@@ -1023,6 +1023,55 @@ The desktop's catalog stamps (`editing.stamps`) are one source of the
 list: Place mode turns and mirrors a stamp's offsets with R and M
 (`tilewright_editor_ui::stamps`, [the prototype guide](OFFLINE-PROTOTYPE.md#stamps))
 and records the final offsets, so the engine still has no transform.
+
+## Scatter objects
+
+`ScatterObjects { plane, layer, cells, scatter, seed, expected }` places
+objects on some of the covered tiles in one change
+([ADR 0026](../decisions/0026-scatter-objects.md)). `cells` are a brush
+stroke's. `scatter` is an `ObjectScatter`: `entries` (each a prototype, an
+optional look and a weight), `density` (drawn tiles of a thousand),
+`distance` and an optional `ground` (a ground grid and the values objects
+may stand on). When it is prepared, the engine
+(`tilewright_editor_ui::scatter_objects` and the session):
+
+1. checks that the cells are a stroke's (1 to 4,096, distinct and ordered),
+   then the settings: 1 to 32 entries (more is input.budget), weights 1
+   to 10,000, density 1 to 1,000, distance 1 to 16, and 1 to 256 ground
+   values (more is input.budget), distinct and increasing (input.invalid);
+2. refuses a prototype the catalog does not grant (grant.missing), a look
+   it does not have (input.invalid), a ground grid that is none
+   (target.unknown) and a cell outside the active view
+   (scope.outside_view), in this order;
+3. draws each cell. With terrain scatter's `mix` and `G` and its draw `h`
+   of the seed, layer and tile, the tile is drawn when
+   `((h >> 32) * 1000) >> 32 < density`, and `k = mix(h + G)` picks its
+   entry by weight, in the listed order;
+4. leaves a drawn tile free when its object, over its catalog footprint,
+   would cover a tile that another top-level object covers, one without
+   ground, or one whose value is not among `ground`'s;
+5. leaves it free when an object of one of the entries' prototypes stands
+   nearer than `distance`, also outside the view. The distance of two
+   objects is that of the nearest two tiles they cover, compared as
+   `dx² + dy² < distance²`;
+6. of the tiles left, gives a tile its object when no other nearer than
+   `distance` has a lower `(mix(k + G), x, y)`;
+7. refuses more than 1,024 objects (`MAXIMUM_SCATTERED_OBJECTS`) whole with
+   input.budget, and none with change.none, saying how many drawn tiles
+   were blocked or too near;
+8. refuses a stale revision with revision.stale, draws the uids as for a
+   stamp, and prepares one `object.insert` per object, by increasing x,
+   then y, each what `Place` writes with that look.
+
+The rule is frozen for `scatter_objects`: the same action in the same World
+with the same catalog footprints and grants places the same objects.
+`Session::scatter_objects_plan(plane, layer, cells, scatter, seed,
+expected)` returns them from the same code without preparing anything. The
+change's first note counts them ("Scatters 12 objects over 64 tiles: ...")
+and the drawn tiles that stayed free. The desktop's
+[scatter brush](OFFLINE-PROTOTYPE.md#scattering-objects) and the catalog's
+`editing.scatters` are sources of the settings; the action never names
+them.
 
 ## Remove objects
 

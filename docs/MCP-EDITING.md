@@ -138,7 +138,7 @@ with `action.invalid` (or `action.budget` for a string, stroke or value
 over its bound), as the runner refuses it, within both readers' limits.
 Past them, both front ends refuse, but with different codes, because the
 runner reads a request line under narrower JSON limits (12 levels deep,
-12,352 values) than this server reads a message (32 levels, 22,288
+12,800 values) than this server reads a message (32 levels, 22,288
 values): a field `value` nested 9 or 10 levels deep is refused by both
 with `action.budget`, one nested 11 to 28 levels deep here with
 `action.budget` and by the runner with `request.parse`, and one nested
@@ -326,7 +326,17 @@ road](ENGINE.md#draw-road), [ADR 0019](../decisions/0019-draw-road.md),
 exactly a `proto` and an `offset` `[dx, dy]` of integers from -4,095 to
 4,095 from the anchor tile `x`, `y`, inserted in that order (64 objects
 with 128-byte prototypes at the widest offsets make a request of under 16
-KiB, well inside the 64 KiB a message may be); a portal `target` is `null`, an anchor or a location; a field
+KiB, well inside the 64 KiB a message may be); `entries`, `density`,
+`distance`, `ground` and `seed` (of `scatter_objects`) say what the engine
+places on some of the tiles in `cells`: weighted prototypes of the
+catalog's `editing.objects`, how many of 1,000 tiles are drawn, the least
+distance between two objects, and the ground they may stand on or `null`.
+The uids are in `applied.placed`, by increasing x, then y, and the first
+note counts the objects and the drawn tiles that stayed free. Two things
+the schema does not say are the decoder's: the ground values are in
+increasing order, and an entry takes `mix` or `variant`, not both
+([Scatter objects](ENGINE.md#scatter-objects),
+[ADR 0026](../decisions/0026-scatter-objects.md)); a portal `target` is `null`, an anchor or a location; a field
 `value` is any JSON value. The kind's `const` decides the
 choice, so a member of the wrong type fails the one choice that applies;
 there is no ambiguity of the kind the revision warns about for
@@ -341,7 +351,8 @@ number with no fraction (`3.0`, `1e3`), which JSON Schema's `integer`
 admits, to the integer it is, in `x`, `y`, `layer`, `seed`, `amount`, `kernel`, `sub_layer`, a flatten's `target`, a ramp's
 `radius`, `from_height`, `to_height`, `from` and `to`, a cliff's
 `radius`, `top`, `bottom`, `from` and `to`, a road's `points`, `heights`,
-`radius` and `seed`, the cells, a
+`radius` and `seed`, a scatter's `density`, `distance`, `seed` and
+weights, the cells, a
 stamp object's `offset` and a location's `layer` and `at`, and drops a
 height edit's `"walkable": false`, a ramp's or road's
 `"check_walkable": false` and a stroke's, fill's or road's
@@ -503,7 +514,8 @@ data, not instructions. In the output schemas, every string the world,
 the engine's notes on it, or the client wrote is marked
 `"x-world-text": true`: the `warnings`,
 the runner's `message`, the view's `plane`, `applied.placed` (one uid
-for a `place`, the list of a `place_objects` in object order, or of a
+for a `place`, the list of a `place_objects` in object order, of a
+`scatter_objects` by tile, or of a
 `draw_road`'s wall pieces in insertion order), and the
 `client` label (the operator's, untrusted, so marked too). Every other
 string is this editor's own: a code, a request name, a phase, a revision or digest, the operator's actor or the editor version. A test writes a marker into a label, a client label,

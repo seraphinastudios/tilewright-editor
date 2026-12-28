@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use std::{collections::BTreeSet, fs, path::Path};
 use tilewright_editor_commands::{History, RecoveryStore};
 use tilewright_editor_document::WorldDocument;
-use tilewright_editor_preview::{PreviewLimits, SelectionKey, loader};
+use tilewright_editor_preview::{ObjectScatter, PreviewLimits, ScatterEntry, SelectionKey, loader};
 use tilewright_editor_testkit::fixture_world;
 use tilewright_editor_ui::stack_order::StackMove;
 use tilewright_editor_ui::stamp::StampObject;
@@ -153,6 +153,7 @@ fn edit_kind(action: &Action) -> Option<&'static str> {
         Action::RemoveObjects { .. } => Some("RemoveObjects"),
         Action::Place { .. } => Some("Place"),
         Action::PlaceObjects { .. } => Some("PlaceObjects"),
+        Action::ScatterObjects { .. } => Some("ScatterObjects"),
         Action::RenameZone { .. } => Some("RenameZone"),
         Action::SetZoneParent { .. } => Some("SetZoneParent"),
         Action::CreateZone { .. } => Some("CreateZone"),
@@ -171,7 +172,7 @@ fn edit_kind(action: &Action) -> Option<&'static str> {
         | Action::Reopen => None,
     }
 }
-const EDIT_KINDS: [&str; 28] = [
+const EDIT_KINDS: [&str; 29] = [
     "Move",
     "SetField",
     "Paint",
@@ -189,6 +190,7 @@ const EDIT_KINDS: [&str; 28] = [
     "RemoveObjects",
     "Place",
     "PlaceObjects",
+    "ScatterObjects",
     "RenameZone",
     "SetZoneParent",
     "CreateZone",
@@ -355,6 +357,23 @@ fn edits(expected: [u8; 32]) -> Vec<Action> {
                 stamp_object("marker", [0, 0]),
                 stamp_object("stone", [1, -1]),
             ],
+            expected,
+        },
+        Action::ScatterObjects {
+            plane: main(),
+            layer: 0,
+            cells: vec![[4, 0], [4, 1], [5, 0], [5, 1]],
+            scatter: ObjectScatter {
+                entries: vec![ScatterEntry {
+                    proto: "bush".into(),
+                    look: Some(VariantChoice::Variant("round".into())),
+                    weight: 1,
+                }],
+                density: 1000,
+                distance: 2,
+                ground: None,
+            },
+            seed: 5,
             expected,
         },
         Action::RenameZone {
@@ -1153,6 +1172,27 @@ fn granted_refusals(expected: [u8; 32]) -> Vec<(Action, RefusalCode)> {
                 expected,
             },
             RefusalCode::InputBudget,
+        ),
+        // A scatter of a prototype that is not granted.
+        (
+            Action::ScatterObjects {
+                plane: main_plane(),
+                layer: 0,
+                cells: vec![[1, 1]],
+                scatter: ObjectScatter {
+                    entries: vec![ScatterEntry {
+                        proto: "grass".into(),
+                        look: None,
+                        weight: 1,
+                    }],
+                    density: 1000,
+                    distance: 1,
+                    ground: None,
+                },
+                seed: 1,
+                expected,
+            },
+            RefusalCode::GrantMissing,
         ),
         (
             Action::RenameZone {

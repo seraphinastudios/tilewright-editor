@@ -43,6 +43,11 @@ const fn mix(mut z: u64) -> u64 {
     z ^ (z >> 31)
 }
 
+/// The draw after `h`, for a rule that needs more than one for a cell.
+pub(crate) const fn next(h: u64) -> u64 {
+    mix(h.wrapping_add(GAMMA))
+}
+
 /// The 64-bit draw for plane cell `[x, y]` of spatial `layer` under `seed`.
 #[must_use]
 #[allow(clippy::cast_sign_loss)]
