@@ -293,10 +293,10 @@ fn finding<'a>(prepared: &'a PreparedPreview, code: &str) -> Option<&'a str> {
         .map(|d| d.message.as_str())
 }
 
-/// The variant World says `uid` has where it stands.
-fn picked(loaded: &Loaded, uid: &str, at: [i64; 2]) -> String {
+/// The variant World says `uid` has where it stands, on `layer`.
+fn picked(loaded: &Loaded, uid: &str, layer: i32, at: [i64; 2]) -> String {
     let object = loaded.world.object(uid).unwrap();
-    let variant = loaded.world.object_variant(object, 0, at).unwrap();
+    let variant = loaded.world.object_variant(object, layer, at).unwrap();
     variant.id.clone()
 }
 
@@ -347,7 +347,7 @@ fn an_object_draws_the_art_of_the_variant_world_picks() {
     assert_eq!(color_of(&prepared, "bare"), GREY);
     let mut seen = BTreeSet::new();
     for (uid, at) in &row {
-        let variant = picked(&loaded, uid, *at);
+        let variant = picked(&loaded, uid, 0, *at);
         let expected = if variant == "old" { OLD } else { YOUNG };
         assert_eq!(color_of(&prepared, uid), expected, "{at:?}");
         seen.insert(variant);
@@ -393,6 +393,27 @@ fn unplaced(look: Option<VariantChoice>) -> Object {
         custom: None,
     }
 }
+/// A mix picks by layer too.
+#[test]
+fn an_object_above_the_ground_layer_draws_the_variant_of_its_own_layer() {
+    let mut fixture = Fixture::new(pine(variants()));
+    fixture.layer = 1;
+    let row: Vec<(String, [i64; 2])> = (2..8).map(|x| (format!("row_{x}"), [x, 4])).collect();
+    for (uid, at) in &row {
+        fixture = fixture.pine(uid, *at, json!({}));
+    }
+    let loaded = load(&fixture).unwrap();
+    let prepared = loaded.prepared();
+    let mut differ = 0;
+    for (uid, at) in &row {
+        let variant = picked(&loaded, uid, 1, *at);
+        let expected = if variant == "old" { OLD } else { YOUNG };
+        assert_eq!(color_of(&prepared, uid), expected, "{at:?}");
+        differ += usize::from(variant != picked(&loaded, uid, 0, *at));
+    }
+    assert!(differ > 0, "no tile tells the layers apart");
+}
+
 fn ghosts(
     loaded: &Loaded,
     prepared: &PreparedPreview,
