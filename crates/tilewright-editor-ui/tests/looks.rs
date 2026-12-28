@@ -143,6 +143,12 @@ fn a_look_that_sets_the_facing_keeps_it_until_somebody_turns_the_object() {
     for turned in [Some("n"), Some("e"), Some("s"), None] {
         tools.turn_facing(&catalog).unwrap();
         assert_eq!(facing(&tools, [2, 3]).as_deref(), turned);
+        // The object that is previewed has it too.
+        let action = tools.place_action(&catalog, &cell(2, 3), [0; 32], false);
+        let (ghost, _) = placed_object(&catalog, &action.unwrap()).unwrap();
+        let own = ghost.fields.iter().find(|(name, _)| name == "facing");
+        let expected = turned.map(|value| FieldValue::String(value.into()));
+        assert_eq!(own.map(|(_, value)| value), expected.as_ref());
     }
     // A look without a facing gets the initial one, as without looks.
     tools.choose_look(session.world(), always("plain")).unwrap();
@@ -421,4 +427,40 @@ fn the_inspector_says_the_look_and_what_it_sets() {
     assert!(refused.to_string().contains("does not allow"));
     let error = set(&mut second, "marker_1", always("old")).unwrap_err();
     assert!(error.contains("look editing refused"), "{error}");
+}
+
+/// A mix picks by layer too: an object above the ground layer is said to
+/// have the look of its own layer.
+#[test]
+fn the_inspector_reads_the_look_on_the_objects_own_layer() {
+    let (dir, _) = fixture();
+    let upper = |x: i64| format!("upper_{x}");
+    let objects: Vec<_> = (0..8)
+        .map(|x| json!({"uid": upper(x), "at": [x, 2], "proto": "marker", "layer": "item"}))
+        .collect();
+    let chunk = json!({"format": "tilewright.chunk/1", "plane": "main", "layer": 1,
+        "chunk": [0, 0], "objects": objects});
+    fs::create_dir_all(dir.path().join("planes/main/layers/1")).unwrap();
+    let path = dir.path().join("planes/main/layers/1/0_0.jsonc");
+    fs::write(path, chunk.to_string()).unwrap();
+    edit_json(dir.path(), "preview.jsonc", |catalog| {
+        catalog["view"]["layer"] = json!(1);
+    });
+    let mut session = session(dir.path());
+    let mut differ = 0;
+    for x in 0..8 {
+        let action = Action::Select {
+            generation: session.generation(),
+            key: SelectionKey::Object { uid: upper(x) },
+        };
+        if session.dispatch(action, &mut Records::default()).is_err() {
+            continue; // Outside the view.
+        }
+        let world = session.world();
+        let object = world.object(&upper(x)).unwrap();
+        let on = |layer| &world.object_variant(object, layer, [x, 2]).unwrap().id;
+        assert_eq!(inspected(&session).look.unwrap().variant, on(1));
+        differ += usize::from(on(0) != on(1));
+    }
+    assert!(differ > 0, "no tile tells the layers apart");
 }

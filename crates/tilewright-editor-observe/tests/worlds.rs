@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use tilewright_editor_document::WorldDocument;
 use tilewright_editor_observe::cli::{self, Outcome};
 use tilewright_editor_observe::limits;
 use tilewright_editor_testkit::fixture_world;
@@ -1155,6 +1156,39 @@ fn looks_are_reported_for_a_prototype_with_variants_only() {
     assert_eq!(unmapped["severity"], "warning");
     assert_eq!(unmapped["location"]["prototypes"], json!(["marker"]));
     assert_eq!(finding("preview.variant-default")["severity"], "warning");
+}
+
+/// A mix picks by layer too, so the report of a tile above the ground layer
+/// has the look of its own layer.
+#[test]
+fn a_look_is_reported_for_the_objects_own_layer() {
+    let (_directory, root) = neutral_copy();
+    edit(&root, "defs/proto/marker.jsonc", |definition| {
+        definition["variants"] = json!({"new": {}, "old": {}});
+        definition["mixes"] = json!({"default": {"seed": 1, "of": [
+            {"variant": "new", "weight": 1}, {"variant": "old", "weight": 1}]}});
+    });
+    let mut chunk = read_json(&root, MAIN_CHUNK);
+    chunk["layer"] = json!(1);
+    let marker = |x: i64| json!({"uid": format!("upper_{x}"), "at": [x, 5], "proto": "marker", "layer": "item"});
+    chunk["objects"] = (0..8).map(marker).collect();
+    store_json(&root, "planes/main/layers/1/0_0.jsonc", &chunk);
+    let world = WorldDocument::open(&root).unwrap();
+    let mut differ = 0;
+    for x in 0..8 {
+        let object = world.world().object(&format!("upper_{x}")).unwrap();
+        let on = |layer| {
+            &world
+                .world()
+                .object_variant(object, layer, [x, 5])
+                .unwrap()
+                .id
+        };
+        let (tile, _) = json_of("tile", &root, &["main", "1", &x.to_string(), "5"], 0);
+        assert_eq!(tile["objects"][0]["look"]["variant"], json!(on(1)));
+        differ += usize::from(on(0) != on(1));
+    }
+    assert!(differ > 0, "no tile tells the layers apart");
 }
 
 /// Adds `pole`, 32 x 511 standing art at scale 16 (8,176 pixels tall), to
