@@ -36,6 +36,34 @@ fn the_candidates_are_the_whole_overlay_then_none() {
     );
 }
 
+/// The object a click would put down goes before the overlays do, and only
+/// its frame draws the World with it; the selection's outline goes first.
+#[test]
+fn a_placement_gives_up_its_preview_then_every_overlay() {
+    let (_temporary, app) = brush_application();
+    let scene = &app.prepared.scene;
+    let quads = |count| vec![scene.quads()[0]; count];
+    let (outlined, over, person) = (quads(4), quads(3), quads(2));
+    let placed = || crate::prototype::placed_candidates(scene, &over, &person);
+    let flags = |list: Vec<ComposeCandidate<'_>>| {
+        list.iter()
+            .map(|c| {
+                let omitted = (c.preview_omitted, c.ghosts_omitted);
+                (c.overlay.len(), c.placed.is_some(), omitted)
+            })
+            .collect::<Vec<_>>()
+    };
+    let expected = [
+        (4, true, (false, false)),
+        (3, true, (false, false)),
+        (2, false, (false, true)),
+        (0, false, (true, false)),
+    ];
+    assert_eq!(flags(placed()), expected[1..]);
+    let with_outline = crate::prototype::outlined_candidates(&outlined, placed());
+    assert_eq!(flags(with_outline), expected);
+}
+
 #[test]
 fn only_an_exceeded_limit_before_the_last_candidate_moves_to_the_next() {
     let quad = any_quad();

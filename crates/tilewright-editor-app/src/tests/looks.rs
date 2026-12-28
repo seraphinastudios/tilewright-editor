@@ -28,7 +28,8 @@ use tilewright_editor_preview::SelectionKey;
 use tilewright_editor_ui::Action;
 use tilewright_editor_ui::tools::ToolMode;
 use tilewright_editor_ui::uid::SeededUidSource;
-use tilewright_scene::{Layer, Quad};
+use tilewright_render_testkit::{ReferenceRenderer, offscreen_target};
+use tilewright_scene::{Layer, Quad, SceneBundle, SceneLimits};
 use tilewright_source::{FieldValue, VariantChoice};
 
 fn with_looks(root: &Path) {
@@ -738,52 +739,116 @@ fn a_look_row_has_its_own_picture_and_a_blocked_session_keeps_the_look() {
     );
 }
 
-/// The copies drawn over the World move with it: with something selected and
-/// the zones shown, the frame with the preview is the frame after the click.
-/// A frame without room for it says so.
+/// The World's part of the frame as it is drawn, without the mark of the
+/// hovered tile and with the preview in full color.
+fn world_pixels(app: &mut Application) -> Vec<u8> {
+    app.refresh_ui();
+    let marks = place_mark(app);
+    let frame = crate::prototype::workspace_presentation(app).unwrap();
+    let marked = |quad: &Quad| {
+        let same = |mark: &Quad| (mark.positions, mark.color) == (quad.positions, quad.color);
+        marks.iter().any(same)
+    };
+    let quads = frame.scene.quads().iter();
+    let world = quads
+        .filter(|quad| quad.layer == Layer::World && !marked(quad))
+        .map(|quad| {
+            let color = if quad.color == PLACE_GHOST_TINT {
+                [1.0; 4]
+            } else {
+                quad.color
+            };
+            Quad { color, ..*quad }
+        });
+    let view = &frame.scene;
+    let (clock, clear) = (view.clock_millis(), view.clear_color());
+    let limits = SceneLimits::default();
+    let scene = SceneBundle::from_quads(
+        view.revision(),
+        clock,
+        view.viewport(),
+        clear,
+        world,
+        limits,
+    );
+    let (scene, resources) = (scene.unwrap(), frame.resources.clone());
+    let size = view.viewport();
+    let mut renderer = ReferenceRenderer::new(offscreen_target(size.width, size.height)).unwrap();
+    tilewright_editor_preview::render_scene(&mut renderer, &scene, resources)
+        .unwrap()
+        .rgba8
+}
+
+/// The copies drawn over the World move with it: with an object selected or
+/// none, and the zones shown, the frame with the preview is the frame after
+/// the click, also where ground stands in front of objects.
 #[test]
 fn the_frame_with_a_preview_is_the_frame_after_the_click() {
+    let (_temporary, mut app) = placing_in("marker", |root| {
+        with_looks(root);
+        edit_json(root, "profile/profile.jsonc", |profile| {
+            profile["projection"] =
+                serde_json::json!({"kind": "isometric", "tile_width": 64, "tile_height": 32});
+        });
+        let heights: Vec<Vec<i64>> = (0..32)
+            .map(|y| (0..32).map(|x| (x * 7 + y * 5) % 5 * 6).collect())
+            .collect();
+        edit_json(root, "planes/main/layers/0/0_0.jsonc", |chunk| {
+            chunk["terrain"]["height"] = serde_json::json!({"rows": heights});
+        });
+    });
+    app.control(Control::ZoneOverlay).unwrap();
+    let nothing = |app: &Application| Action::Select {
+        generation: app.session.generation(),
+        key: SelectionKey::Cell {
+            plane: "main".into(),
+            layer: 0,
+            grid: "floor".into(),
+            x: 0,
+            y: 5,
+        },
+    };
+    for (at, selected) in [
+        ([2, 3], false),
+        ([3, 1], true),
+        ([4, 2], false),
+        ([1, 2], true),
+    ] {
+        let choose = |app: &mut Application| {
+            let action = if selected {
+                select("marker_1", app)
+            } else {
+                nothing(app)
+            };
+            app.action(action).unwrap();
+        };
+        choose(&mut app);
+        hover(&mut app, at);
+        assert_eq!(presented(&mut app), 1);
+        let shown = world_pixels(&mut app);
+        click(&mut app, at).unwrap();
+        choose(&mut app);
+        leave(&mut app);
+        assert_eq!(presented(&mut app), 0);
+        assert!(world_pixels(&mut app) == shown, "{at:?} {selected}");
+    }
+}
+
+/// A frame too full for the preview says so, also when the tile's mark has
+/// no room either.
+#[test]
+fn a_frame_without_room_for_the_preview_says_so() {
     let (_temporary, mut app) = placing("marker");
     app.control(Control::ZoneOverlay).unwrap();
-    let world = |app: &mut Application| -> Vec<_> {
-        app.refresh_ui();
-        let marks = place_mark(app);
-        let frame = crate::prototype::workspace_presentation(app).unwrap();
-        let quads = frame.scene.quads().iter();
-        quads
-            .filter(|quad| quad.layer == Layer::World)
-            .filter(|quad| {
-                let same =
-                    |mark: &Quad| (mark.positions, mark.color) == (quad.positions, quad.color);
-                !marks.iter().any(same)
-            })
-            .map(|quad| (quad.positions, quad.resource_id, quad.pickable))
-            .collect()
-    };
-    // The tiles of this part of the view that take a marker.
-    for at in (0..36).map(|i| [i % 6, i / 6]) {
-        app.action(select("marker_2", &app)).unwrap();
-        hover(&mut app, at);
-        if place_quads(&app).is_empty() {
-            continue;
-        }
-        let mut shown = world(&mut app);
-        let ghost = place_quads(&app)[0].positions;
-        for quad in &mut shown {
-            quad.2 |= quad.0 == ghost;
-        }
-        click(&mut app, at).unwrap();
-        app.action(select("marker_2", &app)).unwrap();
-        leave(&mut app);
-        assert!(world(&mut app) == shown, "{at:?}");
-    }
     hover(&mut app, [2, 3]);
     assert_eq!(presented(&mut app), 1);
     let full = crate::prototype::workspace_presentation(&mut app).unwrap();
-    app.frame_limits.maximum_quads = full.scene.quads().len() - 1;
+    app.frame_limits.maximum_quads = full.scene.quads().len();
     while !app.preview_omitted {
         app.frame_limits.maximum_quads -= 1;
-        presented(&mut app);
+        let shown = presented(&mut app);
+        let said = !app.status_label().ends_with("click to place.");
+        assert_eq!(said, shown == 0);
     }
     let status = app.status_label();
     assert!(status.ends_with(GHOST_AND_MARK_OMITTED), "{status}");

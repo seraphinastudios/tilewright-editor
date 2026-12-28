@@ -11,8 +11,8 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeSet, fmt::Write, fs, path::Path};
 use tilewright_editor_preview::{
-    Ghosted, PreparedPreview, PreviewCatalog, PreviewLimits, SelectionKey, ViewSpec, loader,
-    prepare, render_scene,
+    GhostError, Ghosted, PreparedPreview, PreviewCatalog, PreviewLimits, SelectionKey, ViewSpec,
+    loader, prepare, render_scene,
 };
 use tilewright_render_api::{BackendPreference, TargetDescriptor, TargetKind};
 use tilewright_render_testkit::ReferenceRenderer;
@@ -618,4 +618,39 @@ fn ghosts_take_their_place_among_what_stands_there() {
         ..unplaced(None)
     };
     assert!(ghosts(&loaded, &prepared, &[(grid, [5, 5])]).is_err());
+}
+
+/// Art that finds no room beside the view's is not called broken.
+#[test]
+fn a_ghost_without_room_for_its_art_is_told_from_one_without_art() {
+    let loaded = load(&Fixture::new(pine(variants()))).unwrap();
+    let prepared = loaded.prepared();
+    let root = SourceRoot::new(loaded.dir.path());
+    let full = PreviewLimits {
+        maximum_total_resource_bytes: 1,
+        ..PreviewLimits::default()
+    };
+    // Nothing is loaded yet: the art does not fit all at once.
+    let (_, cache) = loader::load(&root, &loaded.world, full).unwrap();
+    let why = |object: Object, limits: PreviewLimits| {
+        let ghosted = prepared.object_ghosts(
+            &root,
+            &loaded.world,
+            &loaded.catalog,
+            &cache,
+            &loaded.view(),
+            &[(object, [5, 5])],
+            [1.0; 4],
+            limits,
+        );
+        ghosted.err()
+    };
+    let old = || unplaced(Some(VariantChoice::Variant("old".into())));
+    let nothing = Object {
+        proto: "nothing".into(),
+        ..unplaced(None)
+    };
+    assert!(matches!(why(old(), full), Some(GhostError::Room(_))));
+    assert!(matches!(why(nothing, full), Some(GhostError::Art(_))));
+    assert_eq!(why(old(), PreviewLimits::default()), None);
 }
