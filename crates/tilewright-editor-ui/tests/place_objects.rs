@@ -17,6 +17,7 @@ use tilewright_editor_ui::{
     stamp::{MAXIMUM_STAMP_OBJECTS, MAXIMUM_STAMP_OFFSET, StampObject},
     uid::{SeededUidSource, UidSource, format_uid},
 };
+use tilewright_source::VariantChoice;
 
 const CHUNK: &str = "planes/main/layers/0/0_0.jsonc";
 const SEED: u64 = 42;
@@ -372,6 +373,48 @@ fn a_stamp_is_refused_whole_before_anything_is_prepared() {
             "{proto}"
         );
     }
+    // Each member's look comes after its own grant and before the next
+    // member's (ADR 0025): `grass` is not granted and has no looks either.
+    let looked = |proto: &str, dx| StampObject {
+        look: Some(VariantChoice::Variant("burnt".into())),
+        ..object(proto, dx, 0)
+    };
+    assert_eq!(
+        code(&mut session, |s: &Session| stamp(
+            s,
+            1,
+            1,
+            vec![looked("grass", 0)]
+        )),
+        RefusalCode::GrantMissing
+    );
+    assert_eq!(
+        code(&mut session, |s: &Session| stamp(
+            s,
+            1,
+            1,
+            vec![looked("marker", 0), object("grass", 0, 0)]
+        )),
+        RefusalCode::InputInvalid
+    );
+    // And before the view and the revision: the first member lies outside
+    // the view, and the revision is stale.
+    let action = Action::PlaceObjects {
+        plane: "main".into(),
+        layer: 0,
+        x: 7,
+        y: 1,
+        objects: vec![object("marker", 1, 0), looked("marker", 0)],
+        expected: [7; 32],
+    };
+    let error = session
+        .dispatch(action, &mut Records::default())
+        .unwrap_err();
+    assert_eq!(error.code(), RefusalCode::InputInvalid);
+    assert!(
+        error.to_string().contains("stamp object 2: look"),
+        "{error}"
+    );
     // One member outside the view refuses the stamp; it is never clipped.
     // The view is x 0..=7, y 0..=5.
     for (x, y, offset) in [
