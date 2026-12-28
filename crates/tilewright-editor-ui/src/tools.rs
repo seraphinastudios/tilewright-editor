@@ -9,6 +9,7 @@ use crate::draw_road::StyledRoad;
 use crate::field_input::{FieldInput, SharedInput};
 use crate::line_stroke::{LineShape, LineStroke};
 use crate::road::{MAXIMUM_ROAD_POINTS, Road, StyledEnd};
+use crate::scatter_brush::ScatterBrush;
 use crate::stack_order::{self, StackMove};
 use crate::text_input::{TextInputSnapshot, TextRevision, TextSelection};
 use crate::{
@@ -19,7 +20,7 @@ use crate::{
 };
 use serde_json::Value;
 use std::fmt;
-use tilewright_editor_preview::PreviewCatalog;
+use tilewright_editor_preview::{ObjectScatter, PreviewCatalog, ScatterEntry};
 use tilewright_source::{DEFAULT_MIX, FieldType, VariantChoice, World};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -553,6 +554,13 @@ pub struct ToolState {
     /// The running area erase of Place mode; never together with `stroke`
     /// or `line`.
     area_erase: Option<AreaErase>,
+    /// What Place mode's object scatter brush scatters, while one is chosen:
+    /// a press-drag then scatters it. Exclusive with a stamp, a copy and
+    /// Erase objects, as they are with each other.
+    object_scatter: Option<ScatterChoice>,
+    /// The running object scatter of Place mode; never together with
+    /// another gesture.
+    scatter_brush: Option<ScatterBrush>,
     /// The catalog stamp Place mode puts down instead of the chosen
     /// prototype, while one is chosen; choosing a prototype ends it. Kept
     /// across modes like the prototype.
@@ -625,6 +633,23 @@ pub struct ToolState {
     /// modes; on by default.
     keep_walkable: KeepWalkable,
 }
+
+/// What the object scatter brush scatters, and how densely.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ScatterChoice {
+    /// The catalog scatter (`editing.scatters`), or `None` for the chosen
+    /// prototype with its chosen look.
+    pub preset: Option<String>,
+    /// As [`ObjectScatter::density`] and [`ObjectScatter::distance`]; a
+    /// catalog scatter's own until changed.
+    pub density: u16,
+    pub distance: u16,
+}
+
+/// The densities the sidebar steps through, in tiles of a thousand.
+pub const SCATTER_DENSITIES: [u16; 12] = [5, 10, 20, 50, 100, 150, 200, 300, 400, 500, 750, 1000];
+/// The density and distance a prototype chosen for the first time starts at.
+const SCATTER_START: (u16, u16) = (200, 2);
 
 /// A chosen road style: its name and the ground grid it paints.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -1752,6 +1777,7 @@ impl ToolState {
         self.stamp = None;
         self.copy = None;
         self.erase_objects = false;
+        self.object_scatter = None;
         Ok(())
     }
     /// The facing the next placement gets: while the chosen prototype has
@@ -1763,7 +1789,7 @@ impl ToolState {
     pub fn facing_choice<'a>(&'a self, catalog: &'a PreviewCatalog) -> Option<&'a str> {
         let proto = self.placement.as_deref()?;
         let member = catalog.facing(proto)?;
-        if self.stamp_chosen() || self.erase_objects {
+        if self.stamp_chosen() || self.erase_objects || self.object_scatter.is_some() {
             return None;
         }
         self.facing
@@ -1827,12 +1853,17 @@ impl ToolState {
     }
     /// The look the next placement gets, `None` for the prototype's mix
     /// `default`; the outer `None` when the chosen prototype has no
-    /// variants, or a stamp, a copy or Erase objects is chosen.
+    /// variants, or a stamp, a copy, Erase objects or a catalog scatter is
+    /// chosen. Scattering the chosen prototype uses its look.
     #[allow(clippy::option_option)]
     pub fn look_choice(&self, world: &World) -> Option<Option<&VariantChoice>> {
         let proto = self.placement.as_deref()?;
         world.variants(proto)?;
-        (!self.stamp_chosen() && !self.erase_objects).then_some(self.look.as_ref())
+        let preset = self
+            .object_scatter
+            .as_ref()
+            .is_some_and(|scatter| scatter.preset.is_some());
+        (!self.stamp_chosen() && !self.erase_objects && !preset).then_some(self.look.as_ref())
     }
     /// Choose the look the next placement of the chosen prototype gets: one
     /// of [`looks`]. Local view state, as a facing is.
@@ -1925,8 +1956,169 @@ impl ToolState {
             ));
         }
         self.erase_objects = true;
+        self.object_scatter = None;
         self.stamp = None;
         self.copy = None;
+        Ok(())
+    }
+    /// What the object scatter brush scatters, while it is chosen.
+    pub fn object_scatter(&self) -> Option<&ScatterChoice> {
+        self.object_scatter.as_ref()
+    }
+    /// Choose the object scatter brush: with the catalog scatter `preset`,
+    /// at its own density and distance, or with the chosen prototype. The
+    /// chosen prototype stays chosen underneath a catalog scatter. Choosing
+    /// what is chosen already changes nothing.
+    pub fn choose_object_scatter(
+        &mut self,
+        catalog: &PreviewCatalog,
+        preset: Option<&str>,
+    ) -> Result<(), ToolError> {
+        if self
+            .object_scatter
+            .as_ref()
+            .is_some_and(|chosen| chosen.preset.as_deref() == preset)
+        {
+            return Ok(());
+        }
+        let (density, distance) = match preset {
+            Some(name) => catalog
+                .editing()
+                .scatters
+                .get(name)
+                .map(|scatter| (scatter.density, scatter.distance))
+                .ok_or(ToolError("The catalog has no scatter of this name"))?,
+            None if self.placement.is_none() => {
+                return Err(ToolError("Choose a prototype in the palette first"));
+            }
+            None => SCATTER_START,
+        };
+        self.stamp = None;
+        self.copy = None;
+        self.erase_objects = false;
+        self.object_scatter = Some(ScatterChoice {
+            preset: preset.map(str::to_owned),
+            density,
+            distance,
+        });
+        Ok(())
+    }
+    /// Scatter denser (`more`) or thinner: the next of
+    /// [`SCATTER_DENSITIES`]; at the end of them nothing changes.
+    pub fn step_scatter_density(&mut self, more: bool) {
+        if let Some(scatter) = &mut self.object_scatter {
+            let next = if more {
+                SCATTER_DENSITIES
+                    .into_iter()
+                    .find(|density| *density > scatter.density)
+            } else {
+                SCATTER_DENSITIES
+                    .into_iter()
+                    .rev()
+                    .find(|density| *density < scatter.density)
+            };
+            scatter.density = next.unwrap_or(scatter.density);
+        }
+    }
+    /// Scatter one tile further apart (`more`) or closer together, within 1
+    /// to [`tilewright_editor_preview::MAXIMUM_SCATTER_DISTANCE`].
+    pub fn step_scatter_distance(&mut self, more: bool) {
+        if let Some(scatter) = &mut self.object_scatter {
+            scatter.distance = if more {
+                scatter.distance.saturating_add(1)
+            } else {
+                scatter.distance.saturating_sub(1)
+            }
+            .clamp(1, tilewright_editor_preview::MAXIMUM_SCATTER_DISTANCE);
+        }
+    }
+    /// The settings a scatter begun now records.
+    ///
+    /// # Errors
+    /// When the scatter is not chosen, or the catalog has it no longer.
+    pub fn scatter_settings(&self, catalog: &PreviewCatalog) -> Result<ObjectScatter, ToolError> {
+        let chosen = self
+            .object_scatter
+            .as_ref()
+            .ok_or(ToolError("Choose what to scatter in the sidebar first"))?;
+        let mut scatter = match &chosen.preset {
+            Some(name) => catalog
+                .editing()
+                .scatters
+                .get(name)
+                .cloned()
+                .ok_or(ToolError("The catalog has no scatter of this name"))?,
+            None => ObjectScatter {
+                entries: vec![ScatterEntry {
+                    proto: self
+                        .placement
+                        .clone()
+                        .ok_or(ToolError("Choose a prototype in the palette first"))?,
+                    look: self.look.clone(),
+                    weight: 1,
+                }],
+                ..ObjectScatter::default()
+            },
+        };
+        scatter.density = chosen.density;
+        scatter.distance = chosen.distance;
+        Ok(scatter)
+    }
+    /// The catalog scatters the palette filter keeps, in name order, by the
+    /// same rule as the prototype rows.
+    pub fn filtered_scatters<'a>(&self, catalog: &'a PreviewCatalog) -> Vec<&'a str> {
+        let filter = self.palette_filter();
+        catalog
+            .editing()
+            .scatters
+            .keys()
+            .map(String::as_str)
+            .filter(|name| palette_matches(name, filter))
+            .collect()
+    }
+    /// The running object scatter, if any.
+    pub fn scatter_brush(&self) -> Option<&ScatterBrush> {
+        self.scatter_brush.as_ref()
+    }
+    /// Begin an object scatter at plane cell `cell`, as
+    /// [`Self::begin_area_erase`] begins an erase, with `seed`. The settings
+    /// are fixed now ([`Self::scatter_settings`]).
+    pub fn begin_scatter_brush(
+        &mut self,
+        catalog: &PreviewCatalog,
+        cell: &SelectionKey,
+        seed: u32,
+        expected: [u8; 32],
+        generation: u64,
+        paused: bool,
+    ) -> Result<(), ToolError> {
+        available(paused)?;
+        if self.mode != ToolMode::Place {
+            return Err(ToolError("Place tool is not active"));
+        }
+        let scatter = self.scatter_settings(catalog)?;
+        let SelectionKey::Cell {
+            plane, layer, x, y, ..
+        } = cell
+        else {
+            return Err(ToolError("Scattering objects requires a tile"));
+        };
+        let (_, _, bounds) = catalog.view();
+        self.retire_draft();
+        let mut brush = ScatterBrush::begin(
+            plane.clone(),
+            *layer,
+            (scatter, seed),
+            self.brush,
+            expected,
+            generation,
+            bounds,
+        );
+        brush.stamp([*x, *y]);
+        self.stroke = None;
+        self.line = None;
+        self.area_erase = None;
+        self.scatter_brush = Some(brush);
         Ok(())
     }
     /// The prototype filter an area erase begun now would record: `None`
@@ -1988,6 +2180,7 @@ impl ToolState {
         self.stamp = Some(name.into());
         self.copy = None;
         self.erase_objects = false;
+        self.object_scatter = None;
         Ok(())
     }
     /// Whether a tile click in Place mode puts a stamp down: a catalog
@@ -2102,6 +2295,7 @@ impl ToolState {
         self.copy = Some(copy);
         self.stamp = None;
         self.erase_objects = false;
+        self.object_scatter = None;
         self.stamp_turn = crate::stamps::StampTurn::NONE;
         self.capture = None;
         Some(Ok(count))
@@ -2260,6 +2454,11 @@ impl ToolState {
         if self.erase_objects {
             return Err(ToolError(
                 "Erase objects drags the brush over the map; it does not place",
+            ));
+        }
+        if self.object_scatter.is_some() {
+            return Err(ToolError(
+                "Scatter drags the brush over the map; it does not place one object",
             ));
         }
         if self.stamp_chosen() {
@@ -2431,6 +2630,7 @@ impl ToolState {
         self.stroke = None;
         self.line = None;
         self.area_erase = None;
+        self.scatter_brush = None;
     }
     /// End the current draft. A focused filter keeps its committed text.
     /// A new draft or step also ends an open portal step.
@@ -2972,7 +3172,10 @@ impl ToolState {
     /// Whether a drag gesture runs: a brush stroke or a Ramp or Cliff
     /// gesture. While one does, it owns the pointer and the keyboard.
     pub fn stroking(&self) -> bool {
-        self.stroke.is_some() || self.line.is_some() || self.area_erase.is_some()
+        self.stroke.is_some()
+            || self.line.is_some()
+            || self.area_erase.is_some()
+            || self.scatter_brush.is_some()
     }
     /// The frame whose cell mask supplies the running gesture's samples.
     pub fn stroke_generation(&self) -> Option<u64> {
@@ -2981,6 +3184,7 @@ impl ToolState {
             .map(Stroke::generation)
             .or_else(|| self.line.as_ref().map(LineStroke::generation))
             .or_else(|| self.area_erase.as_ref().map(AreaErase::generation))
+            .or_else(|| self.scatter_brush.as_ref().map(ScatterBrush::generation))
     }
     /// End a Ramp or Cliff gesture: its one action, with the ramp's end
     /// height or the cliff's bottom sampled now from `world`, the
@@ -3184,6 +3388,25 @@ impl ToolState {
             }
             return Ok(erase.stamp([*x, *y]));
         }
+        if let Some(brush) = self.scatter_brush.as_mut() {
+            if brush.generation() != generation {
+                self.scatter_brush = None;
+                return Err(ToolError(
+                    "View changed during the brush stroke; nothing was prepared",
+                ));
+            }
+            // As for an area erase: a sample of any grid counts.
+            let SelectionKey::Cell {
+                plane, layer, x, y, ..
+            } = cell
+            else {
+                return Err(ToolError("Brush sample is not a terrain cell"));
+            };
+            if plane != brush.plane() || *layer != brush.layer() {
+                return Err(ToolError("Brush sample is outside the stroke's layer"));
+            }
+            return Ok(brush.stamp([*x, *y]));
+        }
         let stroke = self.stroke.as_mut().ok_or(ToolError("No brush stroke"))?;
         if stroke.generation() != generation {
             self.stroke = None;
@@ -3222,6 +3445,15 @@ impl ToolState {
             available(paused)?;
             return erase.into_action().map(Some);
         }
+        if let Some(brush) = self.scatter_brush.take() {
+            if brush.generation() != generation {
+                return Err(ToolError(
+                    "View changed during the brush stroke; nothing was prepared",
+                ));
+            }
+            available(paused)?;
+            return brush.into_action().map(Some);
+        }
         let Some(stroke) = self.stroke.take() else {
             return Ok(None);
         };
@@ -3238,7 +3470,8 @@ impl ToolState {
     pub fn cancel_stroke(&mut self) -> bool {
         let line = self.line.take().is_some();
         let erase = self.area_erase.take().is_some();
-        self.stroke.take().is_some() || line || erase
+        let scatter = self.scatter_brush.take().is_some();
+        self.stroke.take().is_some() || line || erase || scatter
     }
     /// The running area erase of Place mode, if any.
     pub fn area_erase(&self) -> Option<&AreaErase> {

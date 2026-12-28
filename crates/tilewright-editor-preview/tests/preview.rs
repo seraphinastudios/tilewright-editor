@@ -2256,3 +2256,117 @@ fn art_whose_atx1_size_differs_from_its_entry_is_broken() {
         "1 art file the view draws cannot be used, so placeholder art draws 1 object: preview-assets/marker.atx1 (its size differs from the catalog's)."
     );
 }
+
+/// `editing.scatters` (decisions/0026-scatter-objects.md).
+#[test]
+#[allow(clippy::too_many_lines)]
+fn optional_scatters_parse_strictly_and_their_absence_changes_nothing() {
+    use tilewright_editor_preview::{
+        MAXIMUM_SCATTER_DENSITY, MAXIMUM_SCATTER_DISTANCE, MAXIMUM_SCATTER_ENTRIES,
+        MAXIMUM_SCATTER_WEIGHT, MAXIMUM_SCATTERS, ObjectScatter, ScatterEntry, ScatterGround,
+    };
+    let (dir, root, world, mut original) = fixture(false, false);
+    original["editing"]["objects"] =
+        json!([{"proto": "marker", "layer": "item"}, {"proto": "grass", "layer": "floor"}]);
+    let (absent, _) = load_catalog(dir.path(), &root, &world, &original).unwrap();
+    assert!(absent.editing().scatters.is_empty());
+    let field = json!({"name": "field", "entries": [
+            {"proto": "marker", "weight": MAXIMUM_SCATTER_WEIGHT}, {"proto": "grass", "weight": 1}],
+        "density": MAXIMUM_SCATTER_DENSITY, "distance": MAXIMUM_SCATTER_DISTANCE,
+        "ground": {"grid": "floor", "values": ["grass"]}});
+    let load = |scatters: Value| {
+        let mut catalog = original.clone();
+        catalog["editing"]["scatters"] = scatters;
+        load_catalog(dir.path(), &root, &world, &catalog)
+    };
+    let (catalog, _) = load(json!([field])).unwrap();
+    let entry = |proto: &str, weight| ScatterEntry {
+        proto: proto.into(),
+        look: None,
+        weight,
+    };
+    assert_eq!(
+        catalog.editing().scatters["field"],
+        ObjectScatter {
+            entries: vec![entry("marker", MAXIMUM_SCATTER_WEIGHT), entry("grass", 1)],
+            density: MAXIMUM_SCATTER_DENSITY,
+            distance: MAXIMUM_SCATTER_DISTANCE,
+            ground: Some(ScatterGround {
+                grid: "floor".into(),
+                values: vec!["grass".into()],
+            }),
+        }
+    );
+    assert_eq!(catalog.editing().objects, absent.editing().objects);
+    let (empty, _) = load(json!([])).unwrap();
+    assert!(empty.editing().scatters.is_empty());
+
+    let changed = |member: &str, value: Value| {
+        let mut scatter = field.clone();
+        scatter[member] = value;
+        json!([scatter])
+    };
+    let mut without = field.clone();
+    without.as_object_mut().unwrap().remove("density");
+    let many = |count: usize| {
+        Value::Array(
+            (0..count)
+                .map(|index| {
+                    let mut scatter = field.clone();
+                    scatter["name"] = json!(format!("s{index}"));
+                    scatter
+                })
+                .collect(),
+        )
+    };
+    assert!(load(many(MAXIMUM_SCATTERS)).is_ok());
+    let marker = json!({"proto": "marker", "weight": 1});
+    for (scatters, reason) in [
+        (json!({}), "not a list"),
+        (json!([field, field]), "a name twice"),
+        (many(MAXIMUM_SCATTERS + 1), "too many"),
+        (json!([without]), "a member missing"),
+        (changed("name", json!("")), "no name"),
+        (changed("seed", json!(1)), "an unknown member"),
+        (changed("density", json!(0)), "no density"),
+        (
+            changed("density", json!(MAXIMUM_SCATTER_DENSITY + 1)),
+            "past the density",
+        ),
+        (changed("distance", json!(0)), "no distance"),
+        (
+            changed("distance", json!(MAXIMUM_SCATTER_DISTANCE + 1)),
+            "past the distance",
+        ),
+        (changed("entries", json!([])), "no entries"),
+        (
+            changed("entries", json!(vec![marker; MAXIMUM_SCATTER_ENTRIES + 1])),
+            "too many entries",
+        ),
+        (
+            changed("entries", json!([{"proto": "marker", "weight": 0}])),
+            "no weight",
+        ),
+        (
+            changed("entries", json!([{"proto": "sand", "weight": 1}])),
+            "not granted",
+        ),
+        (
+            changed(
+                "entries",
+                json!([{"proto": "marker", "weight": 1, "mix": "default"}]),
+            ),
+            "a look of a type without variants",
+        ),
+        (
+            changed("ground", json!({"grid": "floor", "values": []})),
+            "no ground values",
+        ),
+        (
+            changed("ground", json!({"grid": "ceiling", "values": ["grass"]})),
+            "an unknown grid",
+        ),
+    ] {
+        assert!(load(scatters).is_err(), "{reason}");
+    }
+}

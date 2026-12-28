@@ -144,6 +144,14 @@ pub enum Control {
     /// Place mode's Erase objects row: a press-drag then erases the
     /// granted objects under the brush, one `remove_objects` per stroke.
     EraseObjects,
+    /// A row that makes Place mode's brush scatter objects, one
+    /// `scatter_objects` per stroke (ADR 0026): the catalog scatter of this
+    /// name (`editing.scatters`), or `None` for the chosen prototype.
+    ScatterObjects(Option<String>),
+    /// Scatter denser (`true`) or thinner.
+    ScatterDensity(bool),
+    /// Scatter further apart (`true`) or closer together.
+    ScatterDistance(bool),
     /// Star or unstar the mode's chosen value in the person's favourites.
     FavouriteStar,
     /// Move the mode's chosen value one place up its favourites.

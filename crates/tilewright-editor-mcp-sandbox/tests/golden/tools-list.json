@@ -245,6 +245,7 @@
                     "remove_objects",
                     "place",
                     "place_objects",
+                    "scatter_objects",
                     "rename_zone",
                     "set_zone_parent",
                     "create_zone",
@@ -1383,6 +1384,147 @@
                     "x",
                     "y",
                     "objects",
+                    "expected"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "const": "scatter_objects"
+                    },
+                    "plane": {
+                      "type": "string",
+                      "maxLength": 4096,
+                      "pattern": "^[^\\u0000]*$"
+                    },
+                    "layer": {
+                      "type": "integer",
+                      "minimum": -2147483648,
+                      "maximum": 2147483647
+                    },
+                    "cells": {
+                      "type": "array",
+                      "items": {
+                        "type": "array",
+                        "items": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        },
+                        "minItems": 2,
+                        "maxItems": 2
+                      },
+                      "minItems": 1,
+                      "maxItems": 4096,
+                      "uniqueItems": true,
+                      "description": "Cells [x, y], distinct and in increasing order of x, then y."
+                    },
+                    "entries": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "proto": {
+                            "type": "string",
+                            "maxLength": 4096,
+                            "pattern": "^[^\\u0000]*$"
+                          },
+                          "weight": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 10000
+                          },
+                          "mix": {
+                            "type": "string",
+                            "maxLength": 4096,
+                            "pattern": "^[^\\u0000]*$"
+                          },
+                          "variant": {
+                            "type": "string",
+                            "maxLength": 4096,
+                            "pattern": "^[^\\u0000]*$"
+                          }
+                        },
+                        "required": [
+                          "proto",
+                          "weight"
+                        ],
+                        "additionalProperties": false
+                      },
+                      "minItems": 1,
+                      "maxItems": 32,
+                      "description": "The kinds of object to scatter over the tiles in cells, each a prototype granted by the catalog's editing.objects (the catalog tool lists them), drawn as often as its weight says; mix or variant, not both, gives its look as for place (the catalog tool's prototypes list both under world_variants). The order is part of the draw. Every new object gets a new uid and its grant's render layer and defaults, all in one change and one undo step; the edit reports the uids as applied.placed, a list by increasing x, then y, and its first note counts the objects by prototype and the tiles left free. An object covers its prototype's catalog footprint from its tile on. A drawn tile stays free when the object would cover a tile another top-level object covers, or one without ground. More than 1024 objects refuse the whole action with input.budget; none is change.none. The same cells, settings and seed in the same world always place the same objects."
+                    },
+                    "density": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 1000,
+                      "description": "How many of 1000 tiles are drawn for an object. Fewer get one when distance is above 1, ground is occupied or ground names values."
+                    },
+                    "distance": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 16,
+                      "description": "The least distance in tiles between two objects of the entries' prototypes, new ones and those already in the world, measured straight between the nearest two tiles they cover: 1 lets neighbours touch, 2 keeps the eight tiles around an object free."
+                    },
+                    "ground": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "grid": {
+                              "type": "string",
+                              "maxLength": 4096,
+                              "pattern": "^[^\\u0000]*$"
+                            },
+                            "values": {
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "maxLength": 4096,
+                                "pattern": "^[^\\u0000]*$"
+                              },
+                              "minItems": 1,
+                              "maxItems": 256,
+                              "uniqueItems": true
+                            }
+                          },
+                          "required": [
+                            "grid",
+                            "values"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "The ground the objects may stand on: every tile an object covers must hold one of values on ground grid grid (1 to 256 values, distinct and in increasing byte order), so that nothing is placed on water, say. null for any ground."
+                    },
+                    "seed": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 4294967295,
+                      "description": "The scatter seed; choose a new one for a different pattern."
+                    },
+                    "expected": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$",
+                      "description": "The sandbox revision the action was made for: state.revision."
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "plane",
+                    "layer",
+                    "cells",
+                    "entries",
+                    "density",
+                    "distance",
+                    "ground",
+                    "seed",
                     "expected"
                   ],
                   "additionalProperties": false

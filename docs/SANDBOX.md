@@ -509,6 +509,7 @@ hold no NUL.
 | `remove_objects` | `plane`, `layer`, `cells` (as for `paint_stroke`), `protos` (`null`, or 1 to 64 strings, distinct and in increasing order); optional `skip_layers` (1 to 64 render layers, distinct and in increasing order, written only when some are skipped) |
 | `place` | `plane`, `layer`, `x`, `y`, `proto`; optional `facing` (a string, written only when given: a value the prototype's catalog `facing` member offers, [ADR 0022](../decisions/0022-facings.md)) and one of `mix` or `variant` (a string, written only when given: a mix or a variant of the World's prototype, [ADR 0025](../decisions/0025-looks.md)) |
 | `place_objects` | `plane`, `layer`, `x`, `y` (the anchor tile), `objects`: 1 to 64 objects, each exactly `{"proto", "offset": [dx, dy]}` with `dx` and `dy` integers from -4,095 to 4,095 |
+| `scatter_objects` | `plane`, `layer`, `cells` (as for `paint_stroke`), `entries`: 1 to 32 objects, each `{"proto", "weight"}` with `weight` from 1 to 10,000 and optionally one of `mix` or `variant` (as for `place`), `density` (an integer from 1 to 1,000), `distance` (an integer from 1 to 16), `ground` (`null`, or `{"grid", "values"}` with 1 to 256 strings, distinct and in increasing order), `seed` (an integer from 0 to 4,294,967,295) |
 | `rename_zone` | `plane`, `zone`, `name` (string or `null`) |
 | `set_zone_parent` | `plane`, `zone`, `parent` (string or `null`) |
 | `create_zone` | `plane`, `zone`, `name`, `parent` |
@@ -584,7 +585,9 @@ refuses it with input.invalid off the transitions' terrain layer.
 `draw_road`, is refused. A `place_objects` is a stamp
 ([Stamps](ENGINE.md#stamps)): its objects are written into the action,
 never named, and each object's layer and fields come from the catalog's
-grant of its prototype, as for `place`. A `proto` of `null` on `paint`,
+grant of its prototype, as for `place`. So are the settings of a
+`scatter_objects` ([Scatter objects](ENGINE.md#scatter-objects)), but not
+the objects it places: the engine finds them when the step is prepared. A `proto` of `null` on `paint`,
 `paint_stroke` or `fill_terrain` erases ([Erase](ENGINE.md#erase)); a
 `place`'s `proto` is never `null`. A `reorder` names a direction, never an
 index: the engine finds the object's place among those of its render layer

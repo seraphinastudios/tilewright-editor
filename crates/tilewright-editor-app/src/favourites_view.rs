@@ -57,6 +57,8 @@ pub(super) const STAMP_CHOSEN: &str = "Star: a stamp is chosen";
 /// The star row in Terrain mode while an Empty row is chosen: erasing is
 /// not a value, so it cannot be a favourite.
 pub(super) const ERASE_CHOSEN: &str = "Star: erasing is chosen";
+/// The star row in Place mode while a catalog scatter is chosen.
+pub(super) const SCATTER_CHOSEN: &str = "Star: a scatter is chosen";
 /// The star row in Terrain mode while a road style is chosen: styles are
 /// not favourites.
 pub(super) const STYLE_CHOSEN: &str = "Star: a road style is chosen";
@@ -272,7 +274,13 @@ impl Application {
                         .scatter_choice()
                         .map(|name| Favourite::Scatter(name.to_owned()))
                 }),
-            ToolMode::Place if self.tools.stamp_chosen() || self.tools.erasing_objects() => None,
+            ToolMode::Place
+                if self.tools.stamp_chosen()
+                    || self.tools.erasing_objects()
+                    || self.scatter_hides_choice() =>
+            {
+                None
+            }
             ToolMode::Place => self
                 .tools
                 .placement_choice()
@@ -289,6 +297,16 @@ impl Application {
             ToolMode::Place => self.tools.erasing_objects(),
             _ => false,
         }
+    }
+
+    /// Whether Place mode has a catalog scatter chosen, which is no value to
+    /// star. A prototype being scattered still is one.
+    fn scatter_hides_choice(&self) -> bool {
+        self.tools.mode() == ToolMode::Place
+            && self
+                .tools
+                .object_scatter()
+                .is_some_and(|chosen| chosen.preset.is_some())
     }
 
     /// Whether Place mode's chosen prototype is hidden by a chosen stamp
@@ -330,6 +348,8 @@ impl Application {
                         .into()
                 } else if self.erase_hides_choice() {
                     "erasing cannot be a favourite; choose a terrain value or palette first".into()
+                } else if self.scatter_hides_choice() {
+                    "a catalog scatter cannot be a favourite; choose a prototype first".into()
                 } else if self.style_hides_choice() {
                     "road styles cannot be favourites; choose a terrain value or palette first"
                         .into()
@@ -417,10 +437,12 @@ impl Application {
             }
         }
         let chosen = self.chosen_favourite();
-        // While Erase objects is chosen the prototype under it keeps its
+        // While Erase objects or a scatter is chosen the prototype under it keeps its
         // place in the list, so the Move up row stays laid out (disabled)
         // and the rows below keep their place.
-        let underlying = if self.tools.mode() == ToolMode::Place && self.tools.erasing_objects() {
+        let underlying = if self.tools.mode() == ToolMode::Place
+            && (self.erase_hides_choice() || self.scatter_hides_choice())
+        {
             self.tools
                 .placement_choice()
                 .map(|name| Favourite::Object(name.to_owned()))
@@ -433,6 +455,8 @@ impl Application {
                 STAMP_CHOSEN
             } else if self.erase_hides_choice() {
                 ERASE_CHOSEN
+            } else if self.scatter_hides_choice() {
+                SCATTER_CHOSEN
             } else if self.style_hides_choice() {
                 STYLE_CHOSEN
             } else if starred.is_some() {

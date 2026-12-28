@@ -5,6 +5,7 @@
 //! fail-closed reading.
 
 use serde_json::{Value, json};
+use tilewright_editor_preview::{ObjectScatter, ScatterEntry, ScatterGround};
 use tilewright_editor_sandbox::{decode_action, encode_action, limits};
 use tilewright_editor_ui::cliff::Side;
 use tilewright_editor_ui::stack_order::StackMove;
@@ -1282,7 +1283,7 @@ fn check_walkable_is_written_only_when_true() {
 /// The edit actions of every kind, in an order in which each applies
 /// after the ones before it on the neutral fixture; the fill twice, once
 /// as a fill and once as a replace.
-const KINDS: usize = 28;
+const KINDS: usize = 29;
 #[allow(clippy::too_many_lines)]
 fn edit(kind: usize, expected: [u8; 32]) -> Action {
     let main = || String::from("main");
@@ -1506,6 +1507,23 @@ fn edit(kind: usize, expected: [u8; 32]) -> Action {
             sub_layer: -3,
             expected,
         },
+        // Stones and bushes around the middle, on grass and sand only.
+        28 => Action::ScatterObjects {
+            plane: main(),
+            layer: 0,
+            cells: (2..6).flat_map(|x| (1..5).map(move |y| [x, y])).collect(),
+            scatter: ObjectScatter {
+                entries: vec![scatter_entry("stone", 2), scatter_entry("bush", 1)],
+                density: 900,
+                distance: 2,
+                ground: Some(ScatterGround {
+                    grid: "floor".into(),
+                    values: vec!["grass".into(), "sand".into()],
+                }),
+            },
+            seed: 4_000_000_000,
+            expected,
+        },
         // Flatten the view's top three rows to -2.
         _ => Action::FlattenHeights {
             plane: main(),
@@ -1515,6 +1533,14 @@ fn edit(kind: usize, expected: [u8; 32]) -> Action {
             walkable: false,
             expected,
         },
+    }
+}
+
+fn scatter_entry(proto: &str, weight: u32) -> ScatterEntry {
+    ScatterEntry {
+        proto: proto.into(),
+        look: None,
+        weight,
     }
 }
 

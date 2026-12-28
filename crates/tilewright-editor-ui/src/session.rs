@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use std::fmt::{self, Write as _};
 use tilewright_editor_commands::{History, RecoveryStore};
 use tilewright_editor_preview::{
-    PreviewCatalog, PreviewLimits, ReadyResources, SelectionKey, loader,
+    ObjectScatter, PreviewCatalog, PreviewLimits, ReadyResources, SelectionKey, loader,
 };
 use tilewright_source::{VariantChoice, World};
 
@@ -355,6 +355,24 @@ pub enum Action {
         objects: Vec<crate::stamp::StampObject>,
         expected: [u8; 32],
     },
+    /// One object scatter gesture (ADR 0026): objects of the entries of
+    /// `scatter`, spread over `cells` by its density and distance with
+    /// `seed` ([`crate::scatter_objects::plan`]), as one transaction of one
+    /// `object.insert` per object, by increasing x, then y, each exactly what
+    /// [`Action::Place`] writes for one object with the entry's look. The
+    /// cells follow the stroke rule and are tiles of the active view, and
+    /// every entry's prototype is granted. The settings are recorded, not
+    /// the name of a catalog scatter. More than
+    /// [`crate::scatter_objects::MAXIMUM_SCATTERED_OBJECTS`] objects refuse
+    /// the whole action.
+    ScatterObjects {
+        plane: String,
+        layer: i32,
+        cells: Vec<[i64; 2]>,
+        scatter: ObjectScatter,
+        seed: u32,
+        expected: [u8; 32],
+    },
     /// Set or clear the display name of zone `zone` of the active view's
     /// plane: one `set` (or `remove` when `name` is `None` or empty) on its
     /// `name` in `zones.jsonc`. Needs `editing.zones.manage`. Zone ids are
@@ -601,12 +619,15 @@ impl StepOrigin {
         }
     }
     /// The uids an [`Action::PlaceObjects`] assigned, one per member in
-    /// member order, or an [`Action::DrawRoad`] assigned, one per wall
+    /// member order, or an [`Action::ScatterObjects`] assigned, one per
+    /// object by increasing x, then y, or an [`Action::DrawRoad`] assigned, one per wall
     /// piece in insertion order (none for a road without walls); empty for
     /// other actions.
     pub fn placed_objects(&self) -> &[String] {
         match self.action {
-            Action::PlaceObjects { .. } | Action::DrawRoad { .. } => &self.placed,
+            Action::PlaceObjects { .. }
+            | Action::ScatterObjects { .. }
+            | Action::DrawRoad { .. } => &self.placed,
             _ => &[],
         }
     }
@@ -1407,6 +1428,32 @@ impl Session {
             seed,
         )
     }
+    /// What dispatching an [`Action::ScatterObjects`] would place, computed
+    /// by the same code ([`crate::scatter_objects::plan`]). It reads only
+    /// the committed World in memory and prepares nothing.
+    ///
+    /// # Errors
+    /// As a dispatch would refuse it before publication.
+    pub fn scatter_objects_plan(
+        &self,
+        plane: &str,
+        layer: i32,
+        cells: &[[i64; 2]],
+        scatter: &ObjectScatter,
+        seed: u32,
+        expected: [u8; 32],
+    ) -> Result<crate::scatter_objects::ScatterPlan, SessionError> {
+        self.previewable(expected)?;
+        crate::scatter_objects::plan(
+            self.history.document().world(),
+            &self.catalog,
+            plane,
+            layer,
+            cells,
+            scatter,
+            seed,
+        )
+    }
     /// A fresh scatter seed from the session's uid source: the operating
     /// system's random source, or the deterministic source tests and the
     /// scripted demonstration inject. The desktop draws one when a scatter
@@ -1896,6 +1943,26 @@ impl Session {
                 } => crate::stamp::occupied_warning(committed, plane, *layer, [*x, *y], objects)
                     .into_iter()
                     .collect(),
+                // A scatter's summary first, for the same reason.
+                Action::ScatterObjects {
+                    plane,
+                    layer,
+                    cells,
+                    scatter,
+                    seed,
+                    ..
+                } => crate::scatter_objects::plan(
+                    committed,
+                    &self.catalog,
+                    plane,
+                    *layer,
+                    cells,
+                    scatter,
+                    *seed,
+                )
+                .map(|plan| crate::scatter_objects::note(scatter, cells.len(), &plan))
+                .into_iter()
+                .collect(),
                 // An area removal's summary first, for the same reason.
                 Action::RemoveObjects {
                     plane,
@@ -2463,6 +2530,14 @@ impl Session {
                 objects,
                 expected,
             } => self.place_objects(&plane, layer, [x, y], &objects, expected),
+            Action::ScatterObjects {
+                plane,
+                layer,
+                cells,
+                scatter,
+                seed,
+                expected,
+            } => self.scatter_objects(&plane, layer, &cells, &scatter, seed, expected),
             action @ (Action::RenameZone { .. }
             | Action::SetZoneParent { .. }
             | Action::CreateZone { .. }
@@ -2723,17 +2798,11 @@ impl Session {
             tiles.push(tile);
         }
         self.verify_revision(expected)?;
-        let world = self.history.document().world();
-        let mut uids: Vec<String> = Vec::with_capacity(objects.len());
-        for _ in 0..objects.len() {
-            let taken = |uid: &str| {
-                world.object_location(uid).is_some() || uids.iter().any(|drawn| drawn == uid)
-            };
-            let drawn = crate::uid::unused_uid(self.uids.as_mut(), taken).map_err(|error| {
-                SessionError::new(RefusalCode::UidUnavailable, error.to_string())
-            })?;
-            uids.push(drawn);
-        }
+        let uids = new_uids(
+            self.uids.as_mut(),
+            self.history.document().world(),
+            objects.len(),
+        )?;
         let operations: Vec<String> = objects
             .iter()
             .zip(&grants)
@@ -2742,6 +2811,63 @@ impl Session {
                 insert_operation(plane, layer, *tile, &object.proto, grant, uid)
             })
             .collect();
+        self.prepare_inserts(expected, &operations)?;
+        self.placing_objects = uids;
+        self.invalidate_frame()
+    }
+    /// An object scatter: one `object.insert` per object of its plan, in one
+    /// transaction. Every refusal comes before anything is prepared: the
+    /// plan's, then the revision, then the uids.
+    fn scatter_objects(
+        &mut self,
+        plane: &str,
+        layer: i32,
+        cells: &[[i64; 2]],
+        scatter: &ObjectScatter,
+        seed: u32,
+        expected: [u8; 32],
+    ) -> Result<(), SessionError> {
+        let plan = crate::scatter_objects::plan(
+            self.history.document().world(),
+            &self.catalog,
+            plane,
+            layer,
+            cells,
+            scatter,
+            seed,
+        )?;
+        self.verify_revision(expected)?;
+        let uids = new_uids(
+            self.uids.as_mut(),
+            self.history.document().world(),
+            plan.objects.len(),
+        )?;
+        let mut operations = Vec::with_capacity(uids.len());
+        for (object, uid) in plan.objects.iter().zip(&uids) {
+            let entry = &scatter.entries[object.entry];
+            // The plan checked every entry's grant.
+            let grant = self
+                .catalog
+                .editing()
+                .objects
+                .get(&entry.proto)
+                .ok_or_else(|| {
+                    refuse(
+                        RefusalCode::GrantMissing,
+                        "object scatter refused: the catalog does not grant an entry's prototype",
+                    )
+                })?;
+            operations.push(insert_operation_with(
+                plane,
+                layer,
+                object.at,
+                &entry.proto,
+                grant,
+                uid,
+                None,
+                entry.look.as_ref(),
+            ));
+        }
         self.prepare_inserts(expected, &operations)?;
         self.placing_objects = uids;
         self.invalidate_frame()
@@ -2885,6 +3011,7 @@ fn is_edit(action: &Action) -> bool {
         | Action::RemoveObjects { .. }
         | Action::Place { .. }
         | Action::PlaceObjects { .. }
+        | Action::ScatterObjects { .. }
         | Action::RenameZone { .. }
         | Action::SetZoneParent { .. }
         | Action::CreateZone { .. }
@@ -2902,6 +3029,24 @@ fn is_edit(action: &Action) -> bool {
         | Action::Redo
         | Action::Reopen => false,
     }
+}
+
+/// `count` new uids, each unused in `world` and among themselves.
+fn new_uids(
+    source: &mut dyn UidSource,
+    world: &World,
+    count: usize,
+) -> Result<Vec<String>, SessionError> {
+    let mut uids: Vec<String> = Vec::with_capacity(count);
+    for _ in 0..count {
+        let taken = |uid: &str| {
+            world.object_location(uid).is_some() || uids.iter().any(|drawn| drawn == uid)
+        };
+        let drawn = crate::uid::unused_uid(source, taken)
+            .map_err(|error| SessionError::new(RefusalCode::UidUnavailable, error.to_string()))?;
+        uids.push(drawn);
+    }
+    Ok(uids)
 }
 
 /// One `object.insert` of `proto` on plane tile `at`, on top of the tile's

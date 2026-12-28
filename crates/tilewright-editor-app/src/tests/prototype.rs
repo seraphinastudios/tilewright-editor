@@ -107,6 +107,7 @@ fn application_with_source(prepare: impl FnOnce(&Path)) -> (tempfile::TempDir, A
         undone: false,
         transitions: super::transition_view::TransitionCache::default(),
         place: super::look_view::PlaceCache::default(),
+        scatter: super::scatter_view::ScatterCache::default(),
         layers: super::layers_view::LayersState::default(),
         stack: super::stack_view::StackState::default(),
         last_press: None,
@@ -2023,9 +2024,10 @@ fn p_a_palette_row_and_a_tile_click_save_one_placement_each_that_undoes() {
     assert_eq!(app.tools.mode(), ToolMode::Place);
     // The first palette row is chosen on entry.
     assert_eq!(app.tools.placement_choice(), Some("bush"));
-    // The last palette row sits three scroll steps down in this window,
-    // below the zone, height and Layers toggles and the Erase objects row.
-    app.sidebar_scroll = 3;
+    // The last palette row sits four scroll steps down in this window,
+    // below the zone, height and Layers toggles, the Erase objects row and
+    // the chosen type's scatter row.
+    app.sidebar_scroll = 4;
     app.refresh_ui();
     let rows: Vec<_> = app
         .ui
@@ -2352,6 +2354,8 @@ mod layers;
 mod looks;
 #[path = "rotation.rs"]
 mod rotation;
+#[path = "scatter_objects.rs"]
+mod scatter_objects;
 
 #[path = "animation.rs"]
 mod animation;

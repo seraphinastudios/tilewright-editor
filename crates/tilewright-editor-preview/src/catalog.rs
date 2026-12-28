@@ -37,6 +37,9 @@ pub struct EditingCapabilities {
     /// Optional `editing.stamps`: named groups of objects that Place mode
     /// puts down as one edit, keyed by name. Absent, there are none.
     pub stamps: BTreeMap<String, Stamp>,
+    /// Optional `editing.scatters`: named settings of Place mode's object
+    /// scatter brush, keyed by name. Absent, there are none.
+    pub scatters: BTreeMap<String, ObjectScatter>,
     /// Optional `editing.area`: where edits may be made. Absent, the
     /// catalog's `view.bounds` alone.
     pub area: EditArea,
@@ -124,6 +127,60 @@ pub const MAXIMUM_STAMP_MEMBERS: usize = 64;
 /// either axis and either way: the engine's bound for `place_objects`
 /// (ADR 0009). A quarter turn or a mirror keeps an offset inside it.
 pub const MAXIMUM_STAMP_MEMBER_OFFSET: i64 = 4_095;
+
+/// Most object scatters one catalog may name.
+pub const MAXIMUM_SCATTERS: usize = 32;
+/// Most bytes of an object scatter's name.
+pub const MAXIMUM_SCATTER_NAME_BYTES: usize = 64;
+/// Most entries (kinds of object) one object scatter holds.
+pub const MAXIMUM_SCATTER_ENTRIES: usize = 32;
+/// The largest weight of one entry; the smallest is 1.
+pub const MAXIMUM_SCATTER_WEIGHT: u32 = 10_000;
+/// The largest density of an object scatter: every tile. The smallest is 1.
+pub const MAXIMUM_SCATTER_DENSITY: u16 = 1_000;
+/// The largest distance of an object scatter, in tiles; the smallest is 1.
+pub const MAXIMUM_SCATTER_DISTANCE: u16 = 16;
+/// Most ground values an object scatter names.
+pub const MAXIMUM_SCATTER_GROUND: usize = 256;
+
+/// What the object scatter brush places (`decisions/0026-scatter-objects.md`):
+/// an `editing.scatters` entry, and the settings every `scatter_objects`
+/// edit records.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct ObjectScatter {
+    /// The kinds of object, 1 to [`MAXIMUM_SCATTER_ENTRIES`], each drawn as
+    /// often as its weight says. Their order is part of the draw.
+    pub entries: Vec<ScatterEntry>,
+    /// How many of a thousand tiles are drawn, from 1 to
+    /// [`MAXIMUM_SCATTER_DENSITY`], before the distance thins them out.
+    pub density: u16,
+    /// The least distance between two objects of the entries' prototypes, in
+    /// tiles, from 1 to [`MAXIMUM_SCATTER_DISTANCE`].
+    pub distance: u16,
+    /// The ground the objects may stand on; `None` for any ground.
+    pub ground: Option<ScatterGround>,
+}
+
+/// One kind of object an [`ObjectScatter`] places.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ScatterEntry {
+    /// A prototype `editing.objects` grants.
+    pub proto: String,
+    /// Its mix or its one variant; `None` for its mix `default`, or for a
+    /// prototype without variants.
+    pub look: Option<VariantChoice>,
+    /// From 1 to [`MAXIMUM_SCATTER_WEIGHT`].
+    pub weight: u32,
+}
+
+/// The ground an [`ObjectScatter`] may stand on: tiles that hold one of
+/// `values` on ground grid `grid`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ScatterGround {
+    pub grid: String,
+    /// 1 to [`MAXIMUM_SCATTER_GROUND`], distinct and in increasing order.
+    pub values: Vec<String>,
+}
 
 /// Most road styles one catalog may name.
 pub const MAXIMUM_ROAD_STYLES: usize = 32;
@@ -1682,6 +1739,7 @@ fn editing_specs(
             "palettes",
             "heights",
             "stamps",
+            "scatters",
             "area",
             "road_styles",
         ],
@@ -1739,16 +1797,7 @@ fn editing_specs(
         editing.objects = object_grants(document, objects, world, prototypes)?;
     }
     if let Some(zones) = e.get("zones") {
-        closed(zones, &["paint", "manage"])?;
-        let flag = |key| {
-            member(zones, key)?
-                .as_bool()
-                .ok_or_else(|| failure("zone capability flags must be true or false"))
-        };
-        editing.zones = ZoneGrant {
-            paint: flag("paint")?,
-            manage: flag("manage")?,
-        };
+        editing.zones = zone_grant(zones)?;
     }
     if let Some(anchors) = e.get("anchors") {
         closed(anchors, &["edit"])?;
@@ -1767,10 +1816,27 @@ fn editing_specs(
     if let Some(stamps) = e.get("stamps") {
         editing.stamps = stamp_specs(stamps, &editing.objects)?;
     }
+    if let Some(scatters) = e.get("scatters") {
+        editing.scatters = scatter_specs(scatters, &editing.objects, world, prototypes)?;
+    }
     if let Some(styles) = e.get("road_styles") {
         editing.road_styles = road_style_specs(styles, &editing)?;
     }
     Ok(editing)
+}
+
+/// `editing.zones`: `{paint, manage}`, each true or false.
+fn zone_grant(value: &Value) -> Result<ZoneGrant, PreviewError> {
+    closed(value, &["paint", "manage"])?;
+    let flag = |key| {
+        member(value, key)?
+            .as_bool()
+            .ok_or_else(|| failure("zone capability flags must be true or false"))
+    };
+    Ok(ZoneGrant {
+        paint: flag("paint")?,
+        manage: flag("manage")?,
+    })
 }
 
 /// `editing.heights`: `{min, max}`, integers with
@@ -1853,6 +1919,142 @@ fn palette_specs(
         palettes.insert(name, Palette { grid, entries });
     }
     Ok(palettes)
+}
+
+/// `editing.scatters`: `[{name, entries: [{proto, mix | variant, weight}],
+/// density, distance, ground: {grid, values}}]`, `mix`, `variant` and
+/// `ground` optional. Every prototype must be granted by `editing.objects`
+/// and have the look its entry names.
+fn scatter_specs(
+    value: &Value,
+    objects: &BTreeMap<String, ObjectGrant>,
+    world: &World,
+    prototypes: &BTreeMap<String, PrototypeEntry>,
+) -> Result<BTreeMap<String, ObjectScatter>, PreviewError> {
+    let list = array(value)?;
+    if list.len() > MAXIMUM_SCATTERS {
+        return Err(failure("too many scatters"));
+    }
+    let mut scatters = BTreeMap::new();
+    for (index, s) in list.iter().enumerate() {
+        // As for palettes: named by its place in the list until its name is
+        // known to be a short identifier, then by its name.
+        let place = |error: PreviewError| failure(format!("scatter {}: {}", index + 1, error.0));
+        closed_optional(s, &["name", "entries", "density", "distance"], &["ground"])
+            .map_err(place)?;
+        let name = identifier(member(s, "name").map_err(place)?).map_err(place)?;
+        if name.len() > MAXIMUM_SCATTER_NAME_BYTES {
+            return Err(place(failure("scatter name too long")));
+        }
+        let named = |error: PreviewError| failure(format!("scatter {name}: {}", error.0));
+        let items = array(member(s, "entries").map_err(named)?).map_err(named)?;
+        if items.is_empty() || items.len() > MAXIMUM_SCATTER_ENTRIES {
+            return Err(named(failure("a scatter holds 1 to 32 entries")));
+        }
+        let mut entries = Vec::with_capacity(items.len());
+        for (number, item) in items.iter().enumerate() {
+            entries.push(scatter_entry(item, objects, world).map_err(|error| {
+                failure(format!("scatter {name} entry {}: {}", number + 1, error.0))
+            })?);
+        }
+        let density = bounded(s, "density", MAXIMUM_SCATTER_DENSITY).map_err(named)?;
+        let distance = bounded(s, "distance", MAXIMUM_SCATTER_DISTANCE).map_err(named)?;
+        let ground = s
+            .get("ground")
+            .map(|ground| scatter_ground(ground, world, prototypes))
+            .transpose()
+            .map_err(named)?;
+        if scatters.contains_key(&name) {
+            return Err(named(failure("duplicate scatter name")));
+        }
+        scatters.insert(
+            name,
+            ObjectScatter {
+                entries,
+                density,
+                distance,
+                ground,
+            },
+        );
+    }
+    Ok(scatters)
+}
+
+/// Integer member `key` of `value`, from 1 to `maximum`.
+fn bounded(value: &Value, key: &str, maximum: u16) -> Result<u16, PreviewError> {
+    integer(member(value, key)?)
+        .ok()
+        .and_then(|number| u16::try_from(number).ok())
+        .filter(|number| (1..=maximum).contains(number))
+        .ok_or_else(|| failure(format!("{key} must be an integer from 1 to {maximum}")))
+}
+
+fn scatter_entry(
+    item: &Value,
+    objects: &BTreeMap<String, ObjectGrant>,
+    world: &World,
+) -> Result<ScatterEntry, PreviewError> {
+    closed_optional(item, &["proto", "weight"], &["mix", "variant"])?;
+    let proto = identifier(member(item, "proto")?)?;
+    if !objects.contains_key(&proto) {
+        return Err(failure(
+            "scatter prototype is not granted by editing.objects",
+        ));
+    }
+    let look = match (item.get("mix"), item.get("variant")) {
+        (None, None) => None,
+        (Some(mix), None) => Some(VariantChoice::Mix(identifier(mix)?)),
+        (None, Some(variant)) => Some(VariantChoice::Variant(identifier(variant)?)),
+        (Some(_), Some(_)) => {
+            return Err(failure("an entry has mix or variant, not both"));
+        }
+    };
+    let offered = match (&look, world.variants(&proto)) {
+        (None, _) => true,
+        (Some(_), None) => false,
+        (Some(VariantChoice::Mix(id)), Some(all)) => all.mixes().contains_key(id),
+        (Some(VariantChoice::Variant(id)), Some(all)) => all.variants().contains_key(id),
+    };
+    if !offered {
+        return Err(failure("the prototype has no such mix or variant"));
+    }
+    let weight = integer(member(item, "weight")?)
+        .ok()
+        .and_then(|weight| u32::try_from(weight).ok())
+        .filter(|weight| (1..=MAXIMUM_SCATTER_WEIGHT).contains(weight))
+        .ok_or_else(|| failure("weight must be an integer from 1 to 10000"))?;
+    Ok(ScatterEntry {
+        proto,
+        look,
+        weight,
+    })
+}
+
+fn scatter_ground(
+    value: &Value,
+    world: &World,
+    prototypes: &BTreeMap<String, PrototypeEntry>,
+) -> Result<ScatterGround, PreviewError> {
+    closed(value, &["grid", "values"])?;
+    let grid = identifier(member(value, "grid")?)?;
+    if !world.profile().ground_layers.contains(&grid) {
+        return Err(failure("ground grid is not one of the profile's"));
+    }
+    let items = array(member(value, "values")?)?;
+    if items.is_empty() || items.len() > MAXIMUM_SCATTER_GROUND {
+        return Err(failure("ground holds 1 to 256 values"));
+    }
+    let mut values = BTreeSet::new();
+    for item in items {
+        let proto = identifier(item)?;
+        if !prototypes.contains_key(&proto) || !values.insert(proto) {
+            return Err(failure("unknown or duplicate ground value"));
+        }
+    }
+    Ok(ScatterGround {
+        grid,
+        values: values.into_iter().collect(),
+    })
 }
 
 /// `editing.stamps`: `[{name, objects: [{proto, offset: [dx, dy]}]}]`. Every

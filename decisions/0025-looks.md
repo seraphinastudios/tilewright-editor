@@ -109,5 +109,5 @@ place."
 
 ## Not decided here
 
-A brush that scatters objects from a mix; a look in a stamp; art for a
+A look in a stamp; art for a
 facing together with a variant; editing the mixes themselves.

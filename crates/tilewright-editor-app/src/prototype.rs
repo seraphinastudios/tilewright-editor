@@ -36,7 +36,7 @@ use tilewright_render_wgpu::WgpuRenderer;
 use tilewright_scene::SemanticId;
 use tilewright_source::{SourceRoot, VariantChoice};
 
-const HELP: &str = "Select / Move / Terrain / Place (P) / Zone (N) / Anchor (K) / Sculpt (U) | / filters the palette | click a tile places | Stamp in Place: R turns, M mirrors | Facing in Place: R turns it | Look in Place: V changes it | View row turns an isometric view | C copies an area in Place, Esc drops the copy | Erase objects in Place: drag erases | Delete removes selection | PgUp PgDn Home End order it in its stack | drag paints | [ ] brush size | B brush shape | F brush, fill, replace or road | Road: click points, Enter builds it, Backspace removes a point, Esc drops it | L flattens, E smooths the last road | O shows zones and badges | H shows heights | Sculpt: F raise, lower, flatten or smooth, 1 or 8 step (raise and lower) | Zone list: name, parent, new, delete | Anchors: new, move, delete | Object portal: anchor, tile, typed, clear | every edit saves at once | Z undo | Y redo | R reopen (not while stamping or facing) | WASD pan | +/- zoom | Q quit";
+const HELP: &str = "Select / Move / Terrain / Place (P) / Zone (N) / Anchor (K) / Sculpt (U) | / filters the palette | click a tile places | Stamp in Place: R turns, M mirrors | Facing in Place: R turns it | Look in Place: V changes it | View row turns an isometric view | C copies an area in Place, Esc drops the copy | Erase objects in Place: drag erases | Scatter in Place: drag spreads objects | Delete removes selection | PgUp PgDn Home End order it in its stack | drag paints | [ ] brush size | B brush shape | F brush, fill, replace or road | Road: click points, Enter builds it, Backspace removes a point, Esc drops it | L flattens, E smooths the last road | O shows zones and badges | H shows heights | Sculpt: F raise, lower, flatten or smooth, 1 or 8 step (raise and lower) | Zone list: name, parent, new, delete | Anchors: new, move, delete | Object portal: anchor, tile, typed, clear | every edit saves at once | Z undo | Y redo | R reopen (not while stamping or facing) | WASD pan | +/- zoom | Q quit";
 /// Status when an overlay is wanted but the cells' places in the World's
 /// draw order could not be computed for this view.
 const OVERLAY_UNAVAILABLE: &str = "Zone overlay and stroke preview unavailable for this view.";
@@ -100,6 +100,8 @@ mod look_view;
 mod road_style_view;
 #[path = "rotation_view.rs"]
 mod rotation_view;
+#[path = "scatter_view.rs"]
+mod scatter_view;
 #[path = "stack_view.rs"]
 mod stack_view;
 #[path = "still_press.rs"]
@@ -775,6 +777,8 @@ struct Application {
     transitions: transition_view::TransitionCache,
     /// Place mode's preview of the hovered placement ([`look_view`]).
     place: look_view::PlaceCache,
+    /// The last preview of a running object scatter.
+    scatter: scatter_view::ScatterCache,
     /// The Layers row's own state (the hidden layers themselves are
     /// `view.hidden_layers`).
     layers: layers_view::LayersState,
@@ -882,6 +886,7 @@ pub fn run(arguments: &[String]) -> Result<()> {
         undone: false,
         transitions: transition_view::TransitionCache::default(),
         place: look_view::PlaceCache::default(),
+        scatter: scatter_view::ScatterCache::default(),
         layers: layers_view::LayersState::default(),
         stack: stack_view::StackState::default(),
         last_press: None,
@@ -2816,9 +2821,11 @@ impl Application {
             // The area eraser paints with the brush: its rows show while
             // Erase objects is chosen, below the palette, so choosing or
             // leaving the row never moves a row under the pointer.
-            if self.tools.erasing_objects() {
+            // So do they, and the scatter's own, while a scatter is chosen.
+            if self.tools.erasing_objects() || self.scattering() {
                 self.brush_rows(&mut rows);
             }
+            self.scatter_setting_rows(&mut rows);
         }
         if mode == ToolMode::Zone {
             self.zone_rows(&mut rows, &mut fits, ready);
@@ -3997,8 +4004,10 @@ impl Application {
         for proto in palette {
             self.place_row(rows, proto, ready);
             self.look_rows(rows, fits, proto, ready);
+            self.scatter_prototype_row(rows, proto, ready);
         }
         self.stamp_rows(rows, ready);
+        self.scatter_preset_rows(rows, fits, ready);
     }
 
     /// Place mode's stamps, after the prototype palette and only when the
@@ -4050,9 +4059,10 @@ impl Application {
             ready,
             // While a stamp is chosen a click stamps: no prototype row, nor
             // its favourite copy, is marked.
-            // So is none while Erase objects is chosen.
+            // So is none while Erase objects or a scatter is chosen.
             !self.tools.stamp_chosen()
                 && !self.tools.erasing_objects()
+                && self.tools.object_scatter().is_none()
                 && self.tools.placement_choice() == Some(proto),
         ));
     }
@@ -5026,6 +5036,8 @@ impl Application {
         let (text, thumbnail) = match (self.tools.stamp_choice(), self.tools.placement_choice()) {
             // Erasing places nothing: no thumbnail.
             _ if self.tools.erasing_objects() => (self.area_erase_pinned(), None),
+            // Nor has a scatter one.
+            _ if self.scattering() => (self.scatter_pinned(), None),
             // A copy, like a stamp, has no one thumbnail.
             _ if self.tools.copy_choice().is_some() => {
                 (self.copy_label().unwrap_or_default(), None)
@@ -5049,17 +5061,17 @@ impl Application {
             ),
             (None, None) => ("Placing: choose a type below".into(), None),
         };
-        // While erasing, the row keeps the height it has for the chosen
-        // prototype, so choosing or leaving Erase objects never moves the
-        // rows below it under the pointer.
+        // While erasing or scattering, the row keeps the height it has for
+        // the chosen prototype, so choosing or leaving either never moves
+        // the rows below it under the pointer.
         let has_art = self
             .tools
             .placement_choice()
             .is_some_and(|proto| self.session.resources().prototype_has_art(catalog, proto));
-        let keeps_height = self.tools.erasing_objects() && has_art;
-        let placing = self.tools.stamp_choice().is_none()
-            && self.tools.copy_choice().is_none()
-            && !self.tools.erasing_objects();
+        let brushed = self.tools.erasing_objects() || self.scattering();
+        let keeps_height = brushed && has_art;
+        let placing =
+            self.tools.stamp_choice().is_none() && self.tools.copy_choice().is_none() && !brushed;
         let height = if (placing && has_art) || keeps_height {
             PALETTE_ROW_HEIGHT
         } else {
@@ -5309,7 +5321,7 @@ impl Application {
                 }
             );
         }
-        if let Some(status) = self.area_erase_status() {
+        if let Some(status) = self.area_erase_status().or_else(|| self.scatter_status()) {
             return status;
         }
         if let Some(stroke) = self.tools.stroke() {
@@ -5454,6 +5466,9 @@ impl Application {
             }
             SessionPhase::Ready if self.tools.erasing_objects() && self.area_erase_ready().is_some() => {
                 return self.area_erase_ready().unwrap_or_default();
+            }
+            SessionPhase::Ready if self.scatter_ready().is_some() => {
+                return self.scatter_ready().unwrap_or_default();
             }
             SessionPhase::Ready if self.stamping() => {
                 let name = self.stamp_name().unwrap_or_default();
@@ -5750,6 +5765,9 @@ impl Application {
             | Control::StampTurn
             | Control::StampMirror
             | Control::EraseObjects => self.stamp_control(&control),
+            Control::ScatterObjects(_)
+            | Control::ScatterDensity(_)
+            | Control::ScatterDistance(_) => self.scatter_control(&control),
             Control::CopyArea | Control::DropCopy => self.capture_control(&control),
             Control::Clear => self.action(Action::ClearSelection),
             Control::Delete => self.delete_selected(),
@@ -6300,6 +6318,11 @@ impl Application {
             (self.area_erase_frame(), frame_record.as_object_mut())
         {
             record.insert("erase_preview".into(), preview);
+        }
+        // Only while objects are scattered, so other frames are unchanged.
+        if let (Some(preview), Some(record)) = (self.scatter_frame(), frame_record.as_object_mut())
+        {
+            record.insert("scatter_preview".into(), preview);
         }
         // Only while a sculpt stroke runs, so other frames are unchanged.
         if let (Some(preview), Some(record)) = (self.sculpt_frame(), frame_record.as_object_mut()) {
@@ -7997,6 +8020,8 @@ fn native_pointer_selection(
                 app.begin_stroke(x, y)
             } else if app.tools.mode() == ToolMode::Place && app.tools.erasing_objects() {
                 app.begin_area_erase(x, y)
+            } else if app.scattering() {
+                app.begin_scatter_brush(x, y)
             } else if app.tools.mode() == ToolMode::Place {
                 app.place_at(x, y)
             } else {
@@ -8427,13 +8452,13 @@ fn view_key(app: &mut Application, key: Keycode) -> Result<()> {
 
 /// Whether the brush keys apply: Terrain mode, Zone mode with the paint
 /// grant, Sculpt mode (entered only with its grant), or Place mode with
-/// Erase objects chosen.
+/// Erase objects or a scatter chosen.
 fn brushing(app: &Application) -> bool {
     match app.tools.mode() {
         ToolMode::Terrain => !app.tools.filling(),
         ToolMode::Zone => app.session.catalog().editing().zones.paint,
         ToolMode::Sculpt => true,
-        ToolMode::Place => app.tools.erasing_objects(),
+        ToolMode::Place => app.tools.erasing_objects() || app.scattering(),
         _ => false,
     }
 }
@@ -8564,6 +8589,11 @@ fn stroke_shape(app: &Application) -> Option<(usize, bool, [i64; 2])> {
                 .area_erase()
                 .map(|erase| (erase.len(), erase.capped(), [0, 0]))
         })
+        .or_else(|| {
+            app.tools
+                .scatter_brush()
+                .map(|brush| (brush.len(), brush.capped(), [0, 0]))
+        })
 }
 
 /// The frame evidence's `sculpt_preview` member while a Ramp or Cliff
@@ -8663,6 +8693,9 @@ fn stroke_overlay(app: &Application) -> Vec<tilewright_scene::Quad> {
     }
     if app.tools.area_erase().is_some() {
         return area_erase_view::area_erase_overlay(app);
+    }
+    if app.tools.scatter_brush().is_some() {
+        return scatter_view::scatter_overlay(app);
     }
     if app.tools.stroke().is_none() {
         return fill_overlay(app);
@@ -9130,11 +9163,11 @@ fn workspace_presentation(app: &mut Application) -> Result<crate::workspace_rend
     } else {
         person.iter().copied().chain(ghosts).collect()
     };
-    // The object a click would put down is in the World scene itself, with
-    // the overlays moved to the places their neighbours have there. It is
-    // only in Place mode, where no terrain edit has ghosts.
-    let placed = app.place_ghost();
-    let placed = placed.as_ref().and_then(|ghost| ghost.scene.as_ref().ok());
+    // The objects a click or a scatter's release would put down are in the
+    // World scene itself, with the overlays moved to the places their
+    // neighbours have there. They are only in Place mode, where no terrain edit has ghosts.
+    let placed = app.preview_scene();
+    let placed = placed.as_deref();
     let over = placed.map_or_else(Vec::new, |placed| placed.over(&person));
     let mut outlined = Vec::new();
     if !outline.is_empty() {

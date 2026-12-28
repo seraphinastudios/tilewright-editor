@@ -64,6 +64,9 @@ fn chooses(control: &Control) -> bool {
             | Control::EraseObjects
             | Control::Look { .. }
             | Control::LookNext
+            | Control::ScatterObjects(_)
+            | Control::ScatterDensity(_)
+            | Control::ScatterDistance(_)
     )
 }
 
