@@ -455,7 +455,7 @@ The runner's own codes, for lines that are not a request it can read:
 | Limit | Value |
 |---|---|
 | Request line | 64 KiB, without its newline. |
-| Request JSON | One line, no comments, 4 + 8 levels deep, 12,352 values, 4,096 array items and 256 object members, numbers at most 128 bytes; large enough for every action in the Action JSON form. |
+| Request JSON | One line, no comments, 4 + 8 levels deep, 12,800 values, 4,096 array items and 256 object members, numbers at most 128 bytes; large enough for every action in the Action JSON form. |
 | Reply line | 256 KiB; lists are cut to fit, as above. |
 | Message | 4 KiB before escaping. |
 | History and recovery | The engine's and the recovery store's: 1,024 records, 64 MiB. Past them the store refuses (`recovery.failed`) and no later `edit`, `undo` or `redo` in the run can succeed. |

@@ -2340,4 +2340,22 @@ fn a_look_is_a_mix_or_a_variant_and_left_out_without_one() {
             }
         }
     }
+    // An entry of an object scatter says it the same way.
+    for look in [None, Some(Mix("grove".into())), Some(Variant("old".into()))] {
+        let member = match &look {
+            None => json!({}),
+            Some(Mix(id)) => json!({"mix": id}),
+            Some(Variant(id)) => json!({"variant": id}),
+        };
+        let mut action = edit(28, [7; 32]);
+        let Action::ScatterObjects { scatter, .. } = &mut action else {
+            panic!("not a scatter: {action:?}");
+        };
+        scatter.entries[0].look = look;
+        round_trip(&action);
+        let mut entry = encode_action(&action).unwrap()["entries"][0].clone();
+        entry.as_object_mut().unwrap().remove("proto");
+        entry.as_object_mut().unwrap().remove("weight");
+        assert_eq!(entry, member);
+    }
 }

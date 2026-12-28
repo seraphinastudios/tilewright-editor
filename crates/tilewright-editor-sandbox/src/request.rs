@@ -23,12 +23,13 @@ pub const CODES: [&str; 5] = [TOO_LARGE, NOT_UTF8, PARSE, INVALID, UNKNOWN];
 
 /// The reader's limits for one request: one line of JSON without
 /// comments, large enough for every action in the Action JSON form (a
-/// stroke of 4,096 cells, a field value of 4,096 values nested 8 deep).
+/// stroke of 4,096 cells with the settings of an object scatter, a field
+/// value of 4,096 values nested 8 deep).
 const REQUEST_LIMITS: Limits = Limits {
     max_input_bytes: crate::MAXIMUM_REQUEST_BYTES,
     // The request, the action, then a field value its own bound deep.
     max_depth: 4 + limits::FIELD_VALUE_DEPTH,
-    max_values: 3 * limits::CELLS + 64,
+    max_values: 3 * limits::CELLS + 512,
     max_array_items: limits::CELLS,
     max_object_keys: limits::OBJECT_KEYS,
     max_string_bytes: crate::MAXIMUM_REQUEST_BYTES,
@@ -149,7 +150,28 @@ pub fn edit(action: &Value) -> Result<Request, Refused> {
 
 #[cfg(test)]
 mod tests {
-    use super::{CODES, REQUESTS, Request, read};
+    use super::{CODES, REQUESTS, Request, limits, read};
+    use serde_json::json;
+
+    /// The action with the most JSON values: a whole stroke's cells and
+    /// every entry and ground value an object scatter takes.
+    #[test]
+    fn the_largest_object_scatter_is_read() {
+        let cells: Vec<[usize; 2]> = (0..limits::CELLS).map(|at| [at / 64, at % 64]).collect();
+        let entry = json!({"proto": "pine", "variant": "old", "weight": 1});
+        let values: Vec<String> = (0..limits::SCATTER_GROUND)
+            .map(|index| format!("v{index:03}"))
+            .collect();
+        let line = json!({"request": "edit", "action": {"kind": "scatter_objects",
+            "plane": "main", "layer": 0, "cells": cells,
+            "entries": vec![entry; limits::SCATTER_ENTRIES], "density": 1, "distance": 1,
+            "ground": {"grid": "floor", "values": values}, "seed": 1,
+            "expected": "0".repeat(64)}});
+        assert!(matches!(
+            read(line.to_string().as_bytes()),
+            Ok(Request::Edit(_))
+        ));
+    }
 
     #[test]
     fn each_request_has_exactly_its_members_and_none_names_a_file() {

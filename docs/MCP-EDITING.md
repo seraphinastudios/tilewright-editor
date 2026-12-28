@@ -138,7 +138,7 @@ with `action.invalid` (or `action.budget` for a string, stroke or value
 over its bound), as the runner refuses it, within both readers' limits.
 Past them, both front ends refuse, but with different codes, because the
 runner reads a request line under narrower JSON limits (12 levels deep,
-12,352 values) than this server reads a message (32 levels, 22,288
+12,800 values) than this server reads a message (32 levels, 22,288
 values): a field `value` nested 9 or 10 levels deep is refused by both
 with `action.budget`, one nested 11 to 28 levels deep here with
 `action.budget` and by the runner with `request.parse`, and one nested

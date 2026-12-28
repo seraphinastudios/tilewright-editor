@@ -13,7 +13,7 @@ use tilewright_render_api::{BackendPreference, TargetDescriptor, TargetKind};
 use tilewright_render_resources::ResourceRequest;
 use tilewright_render_testkit::ReferenceRenderer;
 use tilewright_scene::{Digest256, ResourceId};
-use tilewright_source::{SourceRoot, World};
+use tilewright_source::{SourceRoot, VariantChoice, World};
 
 fn put(root: &Path, path: &str, text: &str) {
     let p = root.join(path);
@@ -2265,7 +2265,15 @@ fn optional_scatters_parse_strictly_and_their_absence_changes_nothing() {
         MAXIMUM_SCATTER_DENSITY, MAXIMUM_SCATTER_DISTANCE, MAXIMUM_SCATTER_ENTRIES,
         MAXIMUM_SCATTER_WEIGHT, MAXIMUM_SCATTERS, ObjectScatter, ScatterEntry, ScatterGround,
     };
-    let (dir, root, world, mut original) = fixture(false, false);
+    let (dir, root, _, mut original) = fixture(false, false);
+    put(
+        dir.path(),
+        "defs/proto/marker.jsonc",
+        r#"{"format":"tilewright.def/1","type":"proto","id":"marker","fields":{},
+            "variants":{"new":{},"old":{}},
+            "mixes":{"default":{"seed":1,"of":[{"variant":"new","weight":1}]}}}"#,
+    );
+    let world = tilewright_source::load(dir.path()).unwrap();
     original["editing"]["objects"] =
         json!([{"proto": "marker", "layer": "item"}, {"proto": "grass", "layer": "floor"}]);
     let (absent, _) = load_catalog(dir.path(), &root, &world, &original).unwrap();
@@ -2300,6 +2308,23 @@ fn optional_scatters_parse_strictly_and_their_absence_changes_nothing() {
     assert_eq!(catalog.editing().objects, absent.editing().objects);
     let (empty, _) = load(json!([])).unwrap();
     assert!(empty.editing().scatters.is_empty());
+    let looks = json!([{"proto": "marker", "weight": 1, "mix": "default"},
+        {"proto": "marker", "weight": 1, "variant": "old"}]);
+    let mut looked = field.clone();
+    looked["entries"] = looks;
+    let (catalog, _) = load(json!([looked])).unwrap();
+    let looks: Vec<_> = catalog.editing().scatters["field"]
+        .entries
+        .iter()
+        .map(|entry| entry.look.clone())
+        .collect();
+    assert_eq!(
+        looks,
+        [
+            Some(VariantChoice::Mix("default".into())),
+            Some(VariantChoice::Variant("old".into())),
+        ]
+    );
 
     let changed = |member: &str, value: Value| {
         let mut scatter = field.clone();
@@ -2354,9 +2379,37 @@ fn optional_scatters_parse_strictly_and_their_absence_changes_nothing() {
         (
             changed(
                 "entries",
-                json!([{"proto": "marker", "weight": 1, "mix": "default"}]),
+                json!([{"proto": "grass", "weight": 1, "mix": "default"}]),
             ),
             "a look of a type without variants",
+        ),
+        (
+            changed(
+                "entries",
+                json!([{"proto": "marker", "weight": 1, "variant": "default"}]),
+            ),
+            "an unknown variant",
+        ),
+        (
+            changed(
+                "entries",
+                json!([{"proto": "marker", "weight": 1, "mix": "old"}]),
+            ),
+            "an unknown mix",
+        ),
+        (
+            changed(
+                "entries",
+                json!([{"proto": "marker", "weight": 1, "mix": "default", "variant": "old"}]),
+            ),
+            "two looks",
+        ),
+        (
+            changed(
+                "ground",
+                json!({"grid": "floor", "values": ["grass", "grass"]}),
+            ),
+            "a ground value twice",
         ),
         (
             changed("ground", json!({"grid": "floor", "values": []})),
