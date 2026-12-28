@@ -948,6 +948,10 @@ fn every_row_that_edits_is_refused_under_a_still_pointer() {
         Control::PortalLocation,
         Control::PortalClear,
         Control::PortalPick,
+        Control::ObjectLook {
+            proto: "marker".into(),
+            look: None,
+        },
     ] {
         // Also after a row that edits nothing.
         assert!(second(Control::ZoneParents, &row), "{row:?}");

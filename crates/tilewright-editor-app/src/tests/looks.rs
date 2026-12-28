@@ -11,12 +11,16 @@
 use super::acknowledge_ui;
 use super::fixtures::edit_json;
 use super::stamps::{click, hover, press, press_widget};
-use super::zones::{sidebar_texts, zone_application};
+use super::widget_point;
+use super::zones::{button, route, sidebar_texts, zone_application};
 use crate::prototype::Application;
 use crate::prototype::look_view::{place_mark, place_quads};
+use crate::prototype::still_press::ROWS_MOVED;
 use crate::workspace_render::PLACE_GHOST_TINT;
 use crate::workspace_ui::Control;
+use sdl3::event::Event;
 use sdl3::keyboard::Keycode;
+use sdl3::mouse::MouseButton;
 use std::fs;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -26,7 +30,11 @@ use tilewright_editor_ui::uid::SeededUidSource;
 use tilewright_source::VariantChoice;
 
 fn with_looks(root: &Path) {
-    edit_json(root, "defs/proto/marker.jsonc", |definition| {
+    looks_of(root, "marker");
+}
+/// Gives `proto` the variants `new`, its own art, and `old`, the stone's.
+fn looks_of(root: &Path, proto: &str) {
+    edit_json(root, &format!("defs/proto/{proto}.jsonc"), |definition| {
         definition["variants"] = serde_json::json!({"new": {}, "old": {}});
         definition["mixes"] = serde_json::json!({
             "default": {"seed": 1, "of": [
@@ -36,9 +44,9 @@ fn with_looks(root: &Path) {
     });
     edit_json(root, "preview.jsonc", |catalog| {
         for entry in catalog["prototypes"].as_array_mut().unwrap() {
-            if entry["proto"] == "marker" {
+            if entry["proto"] == proto {
                 entry["variants"] =
-                    serde_json::json!({"resources": {"new": "marker", "old": "stone"}});
+                    serde_json::json!({"resources": {"new": proto, "old": "stone"}});
             }
         }
     });
@@ -251,6 +259,42 @@ fn an_animated_preview_follows_the_clock() {
     assert!(!app.tick_playback(start + Duration::from_millis(99)));
     assert!(app.tick_playback(start + Duration::from_millis(101)));
     assert_eq!(shown(&app), second);
+}
+
+/// A press that closes the list of looks, or hides the pinned Look row,
+/// moves the rows up: the second press of a double click chooses nothing.
+#[test]
+fn a_double_click_that_moves_the_rows_chooses_once() {
+    for first in [Control::PlacePalette("crate".into()), Control::EraseObjects] {
+        let (_temporary, mut app) = placing_in("bush", |root| looks_of(root, "bush"));
+        let at = widget_point(&mut app, &first);
+        let mut press = |clicks| {
+            acknowledge_ui(&mut app);
+            let [x, y] = at;
+            let result = route(
+                &mut app,
+                &Event::MouseButtonDown {
+                    timestamp: 0,
+                    window_id: 7,
+                    which: 0,
+                    mouse_btn: MouseButton::Left,
+                    clicks,
+                    x,
+                    y,
+                },
+            );
+            route(&mut app, &button(false, at)).unwrap();
+            result
+        };
+        press(1).unwrap();
+        assert_eq!(press(2), Err(ROWS_MOVED.into()), "{first:?}");
+        let erasing = first == Control::EraseObjects;
+        assert_eq!(app.tools.erasing_objects(), erasing);
+        assert_eq!(
+            app.tools.placement_choice(),
+            Some(if erasing { "bush" } else { "crate" })
+        );
+    }
 }
 
 #[test]

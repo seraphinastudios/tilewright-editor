@@ -2532,8 +2532,12 @@ chosen stamp or a held copy, as a prototype row does. A finished Copy
 area ends it too, since the copy becomes the chosen stamp.
 Choosing or leaving Erase objects does not move the rows above the brush
 rows, as choosing a prototype row does not: the pinned row keeps its
-height and the favourites keep their rows. Clearing a chosen stamp or a
-held copy, or the scroll stopping at the end of a long list, can still
+height and the favourites keep their rows. Only the rows that belong to the
+chosen prototype come and go with it: its Look and Facing rows, and its
+looks in the palette. The second press of a double click that then meets
+another row chooses nothing
+([ADR 0024](../decisions/0024-stack-picking.md)). Clearing a chosen stamp or
+a held copy, or the scroll stopping at the end of a long list, can still
 shift rows, as they do when switching between a stamp and a prototype.
 
 **The palette filter narrows it.** With an empty filter the stroke records
