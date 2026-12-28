@@ -106,6 +106,72 @@ fn cell(x: i64, y: i64) -> SelectionKey {
         y,
     }
 }
+/// A mix of directions faces each object its own way; R turns them all one
+/// way, and a full round leaves it to the look again.
+#[test]
+fn a_look_that_sets_the_facing_keeps_it_until_somebody_turns_the_object() {
+    let (dir, _) = fixture();
+    edit_json(dir.path(), "profile/schema/object.jsonc", |schema| {
+        schema["fields"]["facing"] = json!({"type": "string", "values": ["n", "e", "s"]});
+    });
+    edit_json(dir.path(), "defs/proto/marker.jsonc", |definition| {
+        definition["variants"] = json!({
+            "new": {"facing": "e"}, "old": {"facing": "s"}, "plain": {"size": 3}});
+    });
+    edit_json(dir.path(), "preview.jsonc", |catalog| {
+        for entry in catalog["prototypes"].as_array_mut().unwrap() {
+            if entry["proto"] == "marker" {
+                entry.as_object_mut().unwrap().remove("variants");
+                entry["facing"] = json!({"field": "facing", "order": ["n", "e", "s"],
+                    "resources": {"n": "marker", "e": "stone", "s": "bush"}});
+            }
+        }
+    });
+    let mut session = session(dir.path());
+    let catalog = session.catalog().clone();
+    let mut tools = ToolState::default();
+    tools.set_mode(ToolMode::Place);
+    tools.choose_placement(&catalog, "marker").unwrap();
+    let facing = |tools: &ToolState, at: [i64; 2]| {
+        let action = tools.place_action(&catalog, &cell(at[0], at[1]), [0; 32], false);
+        let Action::Place { facing, .. } = action.unwrap() else {
+            panic!("not a placement");
+        };
+        facing
+    };
+    assert!(tools.facing_from_look(&catalog));
+    for turned in [Some("n"), Some("e"), Some("s"), None] {
+        tools.turn_facing(&catalog).unwrap();
+        assert_eq!(facing(&tools, [2, 3]).as_deref(), turned);
+    }
+    // A look without a facing gets the initial one, as without looks.
+    tools.choose_look(session.world(), always("plain")).unwrap();
+    assert_eq!(facing(&tools, [2, 3]).as_deref(), Some("n"));
+    for turned in ["e", "s", "n"] {
+        tools.turn_facing(&catalog).unwrap();
+        assert_eq!(facing(&tools, [2, 3]).as_deref(), Some(turned));
+    }
+    tools.choose_placement(&catalog, "stone").unwrap();
+    tools.choose_placement(&catalog, "marker").unwrap();
+    // Publication is checked on Linux only; other platforms refuse it.
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    let mut records = Records::default();
+    let mut seen = std::collections::BTreeSet::new();
+    for x in 0..6 {
+        let revision = session.history().document().revision();
+        let action = tools
+            .place_action(&catalog, &cell(x, 3), revision, false)
+            .unwrap();
+        let uid = placed(&mut session, action, &mut records);
+        let world = session.world();
+        let object = world.object(&uid).unwrap();
+        assert!(object.fields.iter().all(|(name, _)| name != "facing"));
+        seen.insert(world.object_variant(object, 0, [x, 3]).unwrap().id.clone());
+    }
+    assert_eq!(seen.len(), 2);
+}
 /// Dispatches placement `action` and gives the new object's uid.
 fn placed(session: &mut Session, action: Action, records: &mut Records) -> String {
     let uids = |session: &Session| -> std::collections::BTreeSet<String> {

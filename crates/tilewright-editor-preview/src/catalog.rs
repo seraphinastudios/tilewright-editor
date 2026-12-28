@@ -5,7 +5,7 @@ use crate::{PreviewError, PreviewLimits, ViewSpec, animation::CatalogAnimation, 
 use std::collections::{BTreeMap, BTreeSet};
 use tilewright_jsonc::{Document, Value};
 use tilewright_render_world::{Anchor, Camera, Projection};
-use tilewright_source::World;
+use tilewright_source::{DEFAULT_MIX, VariantChoice, World};
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct EditingCapabilities {
@@ -403,9 +403,22 @@ pub struct Facing {
     /// full turn, or 2 values forming an axis pair (90° apart); other counts
     /// never turn with the view. Empty when the entry leaves `order` out.
     pub order: Vec<String>,
+    /// The looks (ADR 0025) that give an object a facing of their own: a
+    /// variant of the World's prototype that sets `field`, or a mix with one.
+    looks: Vec<VariantChoice>,
 }
 
 impl Facing {
+    /// Whether an object with `look` (`None` is its mix `default`) has, or on
+    /// some tiles has, its facing from its variant while it sets none itself.
+    pub fn from_look(&self, look: Option<&VariantChoice>) -> bool {
+        match look {
+            Some(look) => self.looks.contains(look),
+            None => self
+                .looks
+                .contains(&VariantChoice::Mix(DEFAULT_MIX.to_owned())),
+        }
+    }
     /// Whether facings turn with the view: `order` lists 2, 4 or 8 values.
     /// With 4 or 8 a quarter turn of the view is a whole number of steps;
     /// 2 values are an axis pair (such as `ns` and `ew`, 90° apart) that
@@ -1346,6 +1359,28 @@ fn variant_art(
     Ok(art)
 }
 
+/// The looks of `proto` whose variant, or one of whose variants, sets the
+/// object field `field`.
+fn facing_looks(world: &World, proto: &str, field: &str) -> Vec<VariantChoice> {
+    let Some(variants) = world.variants(proto) else {
+        return Vec::new();
+    };
+    let sets = |id: &str| {
+        let variant = variants.variants().get(id);
+        variant.is_some_and(|variant| variant.fields.iter().any(|(name, _)| name == field))
+    };
+    let single = variants.variants().keys().filter(|id| sets(id));
+    let mixes = variants.mixes().iter();
+    single
+        .map(|id| VariantChoice::Variant(id.clone()))
+        .chain(
+            mixes
+                .filter(|(_, mix)| mix.entries().iter().any(|(id, _)| sets(id)))
+                .map(|(id, _)| VariantChoice::Mix(id.clone())),
+        )
+        .collect()
+}
+
 /// A prototype entry's optional `facing` member, read strictly (ADR 0022):
 /// `field`, a profile object field of type `string` with `values`;
 /// `resources`, 1 to [`MAXIMUM_FACINGS`] values of that field, each mapped
@@ -1445,6 +1480,7 @@ fn facing(
         }
     };
     Ok(Facing {
+        looks: facing_looks(world, proto, &field),
         field,
         resources: mapped,
         animations,

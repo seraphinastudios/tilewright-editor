@@ -122,7 +122,6 @@ impl PreparedPreview {
         tint: [f32; 4],
         limits: PreviewLimits,
     ) -> Result<Ghosted, GhostError> {
-        let room = GhostError::Room;
         let keep = |art| {
             *self
                 .art
@@ -135,10 +134,10 @@ impl PreparedPreview {
             || world.source_digest() != self.source_revision
             || catalog.revision() != self.catalog_revision
         {
-            return Err(room(failure("ghosts of another view")));
+            return Err(GhostError::Room(failure("ghosts of another view")));
         }
         if objects.len() > MAXIMUM_OBJECT_GHOSTS {
-            return Err(room(failure("too many ghosts")));
+            return Err(GhostError::Room(failure("too many ghosts")));
         }
         let inputs = &self.slot_inputs;
         let broken = cache.broken();
@@ -149,7 +148,7 @@ impl PreparedPreview {
             view,
             limits,
             broken: &broken,
-            turn: Turn::new(view.rotation).map_err(room)?,
+            turn: Turn::new(view.rotation).map_err(GhostError::Room)?,
             frames: std::cell::RefCell::default(),
         };
         let offset = inputs
@@ -176,13 +175,13 @@ impl PreparedPreview {
             let id = u32::try_from(index + 1)
                 .ok()
                 .and_then(|index| offset.checked_add(index))
-                .ok_or_else(|| room(failure("ghost identity overflow")))?;
+                .ok_or_else(|| GhostError::Room(failure("ghost identity overflow")))?;
             // An object has a uid only once it is placed.
             let mut object = object.clone();
             object.uid.get_or_insert_with(|| "ghost".into());
             let ghost = adapter
                 .ghost(&object, *tile, &mut placeholders)
-                .map_err(room)?;
+                .map_err(GhostError::Room)?;
             ghosts.push((
                 place,
                 WorldObject {
@@ -192,16 +191,20 @@ impl PreparedPreview {
             ));
         }
         let used: BTreeSet<u64> = std::mem::take(&mut placeholders.used);
-        loader::ensure_rows(root, cache, &used, limits).map_err(room)?;
+        loader::ensure_rows(root, cache, &used, limits).map_err(GhostError::Room)?;
         let broken = cache.broken();
         if used.iter().any(|id| broken.contains_key(id)) || !placeholders.findings().is_empty() {
             return Err(GhostError::Art(failure("the art is broken")));
         }
         let held = cache.held(&used).0;
         if used.iter().any(|id| !held.contains_key(id)) {
-            return Err(room(failure("the art does not fit beside the view's")));
+            return Err(GhostError::Room(failure(
+                "the art does not fit beside the view's",
+            )));
         }
-        let ghosted = self.ghosted(ghosts, offset, tint).map_err(room)?;
+        let ghosted = self
+            .ghosted(ghosts, offset, tint)
+            .map_err(GhostError::Room)?;
         keep(held);
         Ok(ghosted)
     }

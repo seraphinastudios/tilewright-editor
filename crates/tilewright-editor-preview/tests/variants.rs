@@ -559,8 +559,8 @@ fn a_view_with_a_ghost_is_the_view_with_the_object_placed() {
                 }
                 let mut above = *own.scene.quads().last().unwrap();
                 above.painter_order += 1;
-                let last = slot(ghosted.scene.quads().last().unwrap());
-                assert!(slot(&ghosted.over(&[above])[0]) > last, "{case}");
+                let top = slot(ghosted.scene.quads().last().unwrap());
+                assert!(slot(&ghosted.over(&[above])[0]) > top, "{case}");
             }
         }
     }

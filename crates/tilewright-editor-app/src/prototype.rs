@@ -5126,6 +5126,9 @@ impl Application {
                 height: TEXT_ROW_HEIGHT,
             },
             match self.seen_facing(facing) {
+                _ if self.tools.facing_from_look(self.session.catalog()) => {
+                    "Facing: from its look  R".into()
+                }
                 Some(seen) => format!("Facing: {facing} (seen as {seen})  R"),
                 None => format!("Facing: {facing}  R"),
             },
@@ -5446,12 +5449,14 @@ impl Application {
                                 "Layer {layer} is hidden: show it in the Layers list to place {proto}."
                             )
                         } else {
-                            let facing = self
-                                .tools
-                                .facing_choice(self.session.catalog())
-                                .map_or_else(String::new, |value| {
-                                    format!(" facing {value} (R turns it)")
-                                });
+                            let catalog = self.session.catalog();
+                            let facing = match self.tools.facing_choice(catalog) {
+                                None => String::new(),
+                                Some(_) if self.tools.facing_from_look(catalog) => {
+                                    ", facing as its look says (R turns it)".into()
+                                }
+                                Some(value) => format!(" facing {value} (R turns it)"),
+                            };
                             let filtered = if self
                                 .tools
                                 .filtered_palette(self.session.catalog())
@@ -9033,6 +9038,21 @@ fn compose_fitting(
     compose(last).map(|presentation| (presentation, before.len()))
 }
 
+/// Whether the running stroke previews heights, by marks above the World.
+fn sculpting(app: &Application) -> bool {
+    app.tools.line_stroke().is_some()
+        || matches!(
+            app.tools
+                .stroke()
+                .map(tilewright_editor_ui::brush::Stroke::target),
+            Some(
+                StrokeTarget::Heights { .. }
+                    | StrokeTarget::Flatten { .. }
+                    | StrokeTarget::Smooth { .. }
+            )
+        )
+}
+
 fn workspace_presentation(app: &mut Application) -> Result<crate::workspace_render::Presentation> {
     // Height tints, zone tints and a terrain, zone or scatter stroke
     // preview take the World's cell slots: each copy draws right after its
@@ -9054,18 +9074,7 @@ fn workspace_presentation(app: &mut Application) -> Result<crate::workspace_rend
     stroke.extend(look_view::place_mark(app));
     // So is Copy area's rectangle, also only in Place mode.
     stroke.extend(capture_view::capture_overlay(app));
-    if app.tools.line_stroke().is_some()
-        || matches!(
-            app.tools
-                .stroke()
-                .map(tilewright_editor_ui::brush::Stroke::target),
-            Some(
-                StrokeTarget::Heights { .. }
-                    | StrokeTarget::Flatten { .. }
-                    | StrokeTarget::Smooth { .. }
-            )
-        )
-    {
+    if sculpting(app) {
         person.append(&mut stroke);
     }
     // Road points, like sculpt marks, take the slot above the World; so do

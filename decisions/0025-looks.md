@@ -41,7 +41,10 @@ formats, as `facing` is ([ADR 0022](0022-facings.md)):
 - An entry sets `facing` or `variants`, not both. Art for each pair of a
   facing and a variant needs a rule of its own, and nobody has asked for
   it. A `facing` member does read its field from the object's variant when
-  the object does not set the field, as World does.
+  the object does not set the field, as World does. So Place mode writes no
+  facing for a look that sets the field until somebody turns the object with
+  R; a mix of directions then gives objects that face different ways. A
+  grant's default for the field is still written, as every default is.
 
 The alternative was to name a field whose value picks the art. It would
 need no new member, but two variants that differ in another field would
