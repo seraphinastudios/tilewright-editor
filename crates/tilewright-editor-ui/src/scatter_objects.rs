@@ -286,26 +286,30 @@ type Candidate = (Scattered, Covered, u64);
 
 /// Which of `left`, in cell order, no other nearer than `distance` outranks.
 fn winners(left: &[Candidate], distance: i64) -> Vec<bool> {
-    let mut kept = vec![true; left.len()];
-    for (index, (a, a_covers, a_rank)) in left.iter().enumerate() {
-        // The cells come by increasing x, so the rest are further away.
-        let end = a.at[0]
-            .saturating_add(a_covers.1[0])
-            .saturating_add(distance);
-        for (offset, (b, b_covers, b_rank)) in left[index + 1..].iter().enumerate() {
-            if b.at[0] >= end {
-                break;
-            }
-            if nearer(*a_covers, *b_covers, distance) {
-                if (a_rank, a.at) < (b_rank, b.at) {
-                    kept[index + 1 + offset] = false;
-                } else {
-                    kept[index] = false;
-                }
-            }
-        }
-    }
-    kept
+    let widest = left.iter().map(|(_, covers, _)| covers.1[0]).max();
+    let widest = widest.unwrap_or(1);
+    // Whether `b`, right of `a` or in its column, is too far right to be
+    // near an `a` this wide.
+    let apart = |a: &Candidate, width: i64, b: &Candidate| {
+        b.0.at[0].saturating_sub(a.0.at[0]) >= width - 1 + distance
+    };
+    left.iter()
+        .enumerate()
+        .map(|(index, a)| {
+            // The cells come by increasing x, so both ways lead away from
+            // `a`, and the first that outranks it decides.
+            let after = left[index + 1..]
+                .iter()
+                .take_while(|b| !apart(a, a.1.1[0], b));
+            let before = left[..index]
+                .iter()
+                .rev()
+                .take_while(|b| !apart(b, widest, a));
+            !after
+                .chain(before)
+                .any(|b| (b.2, b.0.at) < (a.2, a.0.at) && nearer(a.1, b.1, distance))
+        })
+        .collect()
 }
 
 /// The objects a scatter of `scatter` with `seed` over `cells` places in

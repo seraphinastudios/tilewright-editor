@@ -221,6 +221,92 @@ fn the_rule_matches_its_golden_vectors() {
     );
 }
 
+/// As above, from the same rule: spatial layer 2, tiles below 0, wide
+/// objects and ground on either grid.
+#[test]
+fn the_golden_vectors_hold_for_wide_objects_layers_and_every_ground_grid() {
+    let (dir, session) = meadow(&[], |catalog| {
+        catalog["view"]["layer"] = json!(2);
+        catalog["view"]["bounds"] = json!([-SIDE, -SIDE, SIDE, SIDE]);
+        for entry in catalog["prototypes"].as_array_mut().unwrap() {
+            if entry["proto"] == "crate" {
+                entry["footprint"] = json!([40, 3]);
+            }
+        }
+    });
+    drop(session);
+    // The first crate's end is four tiles into the view, from the second
+    // chunk to its left.
+    let objects = [
+        standing("crate_1", "crate", [-100, -20]),
+        standing("crate_2", "crate", [-10, -12]),
+        standing("bush_1", "bush", [-40, -31]),
+    ];
+    // Of a chunk's rows, 0 to 3 hold ground on the second grid only and 4 to
+    // 7 none at all.
+    let rows = |grass: &dyn Fn(usize) -> bool| -> Vec<String> {
+        (0..32)
+            .map(|y| if grass(y) { "g" } else { "." }.repeat(32))
+            .collect()
+    };
+    let ground = |rows| json!({"palette": {"g": "grass"}, "rows": rows});
+    fs::create_dir_all(dir.path().join("planes/main/layers/2")).unwrap();
+    for cx in -4..2 {
+        for cy in -2..1 {
+            let here: Vec<&Value> = objects
+                .iter()
+                .filter(|(chunk, _)| *chunk == [cx, cy])
+                .map(|(_, object)| object)
+                .collect();
+            let chunk = json!({"format": "tilewright.chunk/1", "plane": "main", "layer": 2,
+                "chunk": [cx, cy], "objects": here,
+                "terrain": {"floor": ground(rows(&|y| y >= 8)), "edge": ground(rows(&|y| y < 4))}});
+            let path = format!("planes/main/layers/2/{cx}_{cy}.jsonc");
+            fs::write(dir.path().join(path), chunk.to_string()).unwrap();
+        }
+    }
+    let document = WorldDocument::open(dir.path()).unwrap();
+    let (catalog, _) = loader::load(
+        document.source(),
+        document.world(),
+        PreviewLimits::default(),
+    )
+    .unwrap();
+    let cells: Vec<[i64; 2]> = (-SIDE..0)
+        .flat_map(|x| (-32..0).map(move |y| [x, y]))
+        .collect();
+    let found = tilewright_editor_ui::scatter_objects::plan(
+        document.world(),
+        &catalog,
+        "main",
+        2,
+        &cells,
+        &scatter(vec![entry("crate", 1), entry("stone", 1)], 60, 4),
+        3,
+    )
+    .unwrap();
+    assert_eq!(
+        placed(&found),
+        [
+            (-54, -18, 1),
+            (-52, -32, 1),
+            (-51, -14, 1),
+            (-51, -3, 1),
+            (-50, -10, 1),
+            (-44, -11, 1),
+            (-36, -8, 1),
+            (-30, -18, 0),
+            (-28, -29, 1),
+            (-19, -30, 1),
+            (-17, -11, 1),
+            (-13, -7, 1),
+            (-7, -1, 1),
+            (-4, -32, 1),
+        ]
+    );
+    assert_eq!((found.blocked, found.near), (35, 74));
+}
+
 #[test]
 fn density_weights_and_distance_hold_over_a_large_stroke() {
     let (_dir, session) = meadow(&[], |_| {});
