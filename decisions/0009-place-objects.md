@@ -49,7 +49,9 @@ any of them needs a new kind.
   in proposals and the MCP editing server
   `{"kind": "place_objects", "plane", "layer", "x", "y", "objects":
   [{"proto", "offset": [dx, dy]}], "expected"}`. `x, y` is the anchor
-  tile. An object is exactly a prototype and an offset: no layer, fields,
+  tile. An object is exactly a prototype and an offset, and since
+  [ADR 0025](0025-looks.md) optionally its look, `mix` or `variant`, left
+  out when it names none (so earlier steps read as before): no layer, fields,
   `sub_layer`, `z`, portal, inventory or uid. The render layer and the
   field defaults come from the catalog's `editing.objects` grant of the
   prototype when the step is prepared, as for `place`.
@@ -62,10 +64,11 @@ any of them needs a new kind.
   tile.
 - **Order of inserts.** One `object.insert` per object, in object order,
   and nothing else in the transaction. Each is byte for byte the
-  operation `place` writes for one object on that tile: on top of the
-  tile's stack (no `index`), with members uid, prototype, render layer,
-  then the grant's defaults in catalog order under `fields`. Objects that
-  share a tile stack in object order.
+  operation `place` writes for one object on that tile, without the facing
+  a `place` may add: on top of the tile's stack (no `index`), with members
+  uid, prototype, `mix` or `variant` when the object names a look, render
+  layer, then the grant's defaults in catalog order under `fields`. Objects
+  that share a tile stack in object order.
 - **Uids.** One generated uid per object (`o.` and 26 base32 characters,
   128 bits), drawn in object order from the session's uid source, each
   unused in the World and among the stamp's own, with the same bounded
@@ -75,10 +78,11 @@ any of them needs a new kind.
   Uids stay independent of each other and of their tiles, as the World
   format recommends: none is derived from a seed or an index.
 - **Refusals**, all before anything is prepared, in this order: the
-  members (count, offsets); every object's grant (`grant.missing`,
-  before the view, as for `place`); every object's tile in the active
-  view (`scope.outside_view`: the whole stamp, never clipped; the anchor
-  itself need not be in the view); the revision (`revision.stale`); the
+  members (count, offsets); object by object, its grant (`grant.missing`,
+  before the view, as for `place`) and, since ADR 0025, the look it names
+  (`input.invalid` when its prototype does not have it); every object's
+  tile in the active view (`scope.outside_view`: the whole stamp, never
+  clipped; the anchor itself need not be in the view); the revision (`revision.stale`); the
   uids (`uid.unavailable`). World then validates every object
   (`world.refused`). No refusal code is new.
 - **The warning.** When any object lands on an occupied tile, the review
@@ -128,8 +132,8 @@ them.
   refused with `review.incomplete`, writing nothing. No stamp-specific
   limit was added; a narrower excerpt per insert would be the engine-side
   remedy. An MCP request of 64 objects with the longest World identifiers
-  (128 bytes) at the widest offsets is under 16 KiB of the 64 KiB a
-  message may be (a test pins it).
+  (128 bytes) as prototypes and looks at the widest offsets is under 32 KiB
+  of the 64 KiB a message may be (a test pins it).
 - **An accepted stamp leaves the selection as it is.** A single placement
   selects the new object; a selection holds one object, and picking one
   object of a stamp would be arbitrary.

@@ -6,9 +6,11 @@
 //! a session clipboard, and the copy is then stamped like a catalog stamp,
 //! as one [`crate::Action::PlaceObjects`] (ADR 0009). The copy is
 //! "copied, not named" like every stamp, and records each object's
-//! **prototype and position only** (owner decision 3, 2026-11-27): the
-//! objects it puts down get the grant's render layer and default fields,
-//! and none of the originals' own field values, layering or portal links.
+//! **prototype, position and look only** (owner decision 3, 2026-11-27; the
+//! look since ADR 0025): a mix picks again where the copy lands, and a
+//! variant named for good stays. The objects it puts down get the grant's
+//! render layer and default fields, and none of the originals' own field
+//! values, layering or portal links.
 //!
 //! The rules, all here so the desktop and its tests share them:
 //!
@@ -40,7 +42,7 @@ use std::collections::BTreeSet;
 use std::fmt;
 
 use tilewright_editor_preview::PreviewCatalog;
-use tilewright_source::World;
+use tilewright_source::{Object, World};
 
 use crate::stamp::{MAXIMUM_STAMP_OBJECTS, StampObject};
 
@@ -117,8 +119,8 @@ impl Contents {
             return Self::default();
         }
         let chunks = |from: i64, to: i64| from.div_euclid(size)..=to.div_euclid(size);
-        // Each counted object's plane tile and prototype.
-        let mut found: Vec<([i64; 2], &str)> = Vec::new();
+        // Each counted object and its plane tile.
+        let mut found: Vec<([i64; 2], &Object)> = Vec::new();
         let mut left_out = 0;
         for cy in chunks(area.from[1], area.to[1]) {
             for cx in chunks(area.from[0], area.to[0]) {
@@ -140,7 +142,7 @@ impl Contents {
                     {
                         left_out += 1;
                     } else {
-                        found.push((tile, &object.proto));
+                        found.push((tile, object));
                     }
                 }
             }
@@ -151,15 +153,16 @@ impl Contents {
         let grants = &catalog.editing().objects;
         let ungranted: BTreeSet<&str> = found
             .iter()
-            .map(|(_, proto)| *proto)
+            .map(|(_, object)| object.proto.as_str())
             .filter(|proto| !grants.contains_key(*proto))
             .collect();
         Self {
             objects: found
                 .into_iter()
-                .map(|(tile, proto)| StampObject {
-                    proto: proto.to_owned(),
+                .map(|(tile, object)| StampObject {
+                    proto: object.proto.clone(),
                     offset: [tile[0] - area.from[0], tile[1] - area.from[1]],
+                    look: object.variant.clone(),
                 })
                 .collect(),
             ungranted: ungranted.into_iter().map(str::to_owned).collect(),
@@ -244,8 +247,9 @@ pub enum CaptureGesture {
 }
 
 /// A copy captured from the map: 1 to [`MAXIMUM_STAMP_OBJECTS`] granted
-/// prototypes with their offsets from the rectangle's anchor tile, and the
-/// rectangle it came from. It lives only in the session's tool state.
+/// prototypes with their offsets from the rectangle's anchor tile and their
+/// looks, and the rectangle it came from. It lives only in the session's
+/// tool state.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CapturedCopy {
     objects: Vec<StampObject>,

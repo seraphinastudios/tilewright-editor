@@ -184,6 +184,9 @@ fn bases(revision: &str) -> Vec<Value> {
         json!({"kind": "place", "plane": "main", "layer": 0, "x": 1, "y": 1, "proto": "marker"}),
         json!({"kind": "place_objects", "plane": "main", "layer": 0, "x": 1, "y": 1,
             "objects": [{"proto": "marker", "offset": [0, 0]}, {"proto": "stone", "offset": [1, 0]}]}),
+        json!({"kind": "place_objects", "plane": "main", "layer": 0, "x": 1, "y": 1,
+            "objects": [{"proto": "marker", "offset": [0, 0], "mix": "ruin"},
+                {"proto": "marker", "offset": [1, 0], "variant": "old"}]}),
         json!({"kind": "scatter_objects", "plane": "main", "layer": 0, "cells": [[4, 0], [4, 1]],
             "entries": [{"proto": "marker", "weight": 2}, {"proto": "stone", "weight": 1}],
             "density": 900, "distance": 1, "ground": {"grid": "floor", "values": ["grass", "sand"]}, "seed": 7}),
@@ -692,7 +695,11 @@ fn what_the_schema_cannot_express_the_server_still_refuses() {
             "entries": [{"proto": "marker", "weight": 1, "mix": "a", "variant": "b"}],
             "density": 1, "distance": 1, "ground": null, "seed": 1}),
         ),
-        // A look that is both a mix and a variant.
+        // A look that is both a mix and a variant, also in a stamp.
+        base(
+            json!({"kind": "place_objects", "plane": "main", "layer": 0, "x": 1, "y": 1,
+            "objects": [{"proto": "marker", "offset": [0, 0], "mix": "a", "variant": "b"}]}),
+        ),
         base(json!({"kind": "set_look", "uid": "marker_1", "mix": "a", "variant": "b"})),
         // A field value past the engine's budget.
         base(json!({"kind": "set_field", "uid": "marker_1", "field": "label", "value": deep})),

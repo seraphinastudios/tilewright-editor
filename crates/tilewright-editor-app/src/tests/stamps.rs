@@ -159,6 +159,7 @@ fn camp(turns: u8, mirrored: bool) -> Vec<StampObject> {
             StampObject {
                 proto: (*proto).into(),
                 offset,
+                look: None,
             }
         })
         .collect()
@@ -595,6 +596,7 @@ fn isometric_m_flips_the_shown_stamp_left_to_right_and_a_click_records_it() {
             .map(|(proto, offset)| StampObject {
                 proto: (*proto).into(),
                 offset: *offset,
+                look: None,
             })
             .collect();
         // The buttons read as the top-down keys would: the same turn and
@@ -647,6 +649,7 @@ fn isometric_m_flips_the_shown_stamp_left_to_right_and_a_click_records_it() {
             .map(|object| StampObject {
                 proto: object.proto.clone(),
                 offset: [object.offset[1], object.offset[0]],
+                look: None,
             })
             .collect();
         acknowledge_ui(&mut app);
@@ -687,6 +690,7 @@ fn isometric_m_flips_the_shown_stamp_left_to_right_and_a_click_records_it() {
             .map(|(proto, offset)| StampObject {
                 proto: (*proto).into(),
                 offset: *offset,
+                look: None,
             })
             .collect();
         assert_eq!(
@@ -702,6 +706,7 @@ fn isometric_m_flips_the_shown_stamp_left_to_right_and_a_click_records_it() {
             .map(|((proto, _), offset)| StampObject {
                 proto: (*proto).into(),
                 offset,
+                look: None,
             })
             .collect();
         acknowledge_ui(&mut app);

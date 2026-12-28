@@ -432,3 +432,23 @@ fn a_double_click_on_a_scatter_chooses_once() {
     let chosen = app.tools.object_scatter().unwrap();
     assert_eq!(chosen.preset.as_deref(), Some("field"));
 }
+
+#[test]
+fn a_scatter_whose_picture_is_broken_marks_its_tiles_and_says_so() {
+    let (_temporary, mut app) = application_in(|root| {
+        with_scatter(root);
+        std::fs::write(root.join("preview-assets/bush.atx1"), b"broken").unwrap();
+    });
+    app.control(Control::PlacePalette("bush".into())).unwrap();
+    app.control(Control::ScatterObjects(Some("field".into())))
+        .unwrap();
+    acknowledge_ui(&mut app);
+    drag(&mut app, [1, 1], &[[3, 4]]);
+    let status = app.status_label();
+    assert!(
+        status.contains("release to place. Tiles marked: a picture cannot be used. "),
+        "{status}"
+    );
+    let cells = app.tools.scatter_brush().unwrap().len();
+    assert_eq!(presented(&mut app), (cells, 0));
+}

@@ -323,10 +323,11 @@ pieces placed and turned refuse the whole road with input.budget ([ENGINE.md, Dr
 road](ENGINE.md#draw-road), [ADR 0019](../decisions/0019-draw-road.md),
 [ADR 0020](../decisions/0020-road-walls.md));
 `objects` (of `place_objects`, a stamp) is 1 to 64 objects, each
-exactly a `proto` and an `offset` `[dx, dy]` of integers from -4,095 to
-4,095 from the anchor tile `x`, `y`, inserted in that order (64 objects
-with 128-byte prototypes at the widest offsets make a request of under 16
-KiB, well inside the 64 KiB a message may be); `entries`, `density`,
+a `proto` and an `offset` `[dx, dy]` of integers from -4,095 to 4,095 from
+the anchor tile `x`, `y`, and optionally its look, `mix` or `variant`,
+inserted in that order (64 objects with 128-byte prototypes and looks at
+the widest offsets make a request of under 32 KiB, well inside the 64 KiB a
+message may be); `entries`, `density`,
 `distance`, `ground` and `seed` (of `scatter_objects`) say what the engine
 places on some of the tiles in `cells`: weighted prototypes of the
 catalog's `editing.objects`, how many of 1,000 tiles are drawn, the least
@@ -334,7 +335,8 @@ distance between two objects, and the ground they may stand on or `null`.
 The uids are in `applied.placed`, by increasing x, then y, and the first
 note counts the objects and the drawn tiles that stayed free. Two things
 the schema does not say are the decoder's: the ground values are in
-increasing order, and an entry takes `mix` or `variant`, not both
+increasing order, and an entry or a stamp's object takes `mix` or
+`variant`, not both
 ([Scatter objects](ENGINE.md#scatter-objects),
 [ADR 0026](../decisions/0026-scatter-objects.md)); a portal `target` is `null`, an anchor or a location; a field
 `value` is any JSON value. The kind's `const` decides the

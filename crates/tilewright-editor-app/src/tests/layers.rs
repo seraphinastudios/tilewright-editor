@@ -275,6 +275,7 @@ fn every_edit_that_writes_a_hidden_layer_is_refused_and_others_are_not() {
     let stamp = vec![tilewright_editor_ui::stamp::StampObject {
         proto: "stone".into(),
         offset: [0, 0],
+        look: None,
     }];
     let refused_on = |grid_or_layer: &str| hidden_refusal(grid_or_layer);
     toggle(&mut app, "floor");

@@ -111,11 +111,11 @@ fn an_agent_places_a_stamp_and_the_edit_lists_its_uids() {
 
 #[test]
 fn the_largest_stamp_fits_one_request() {
-    // 64 objects whose prototypes are the longest World identifiers (128
-    // bytes) at the widest offsets: well inside the 64 KiB of a request.
+    // 64 objects whose prototypes and looks are the longest World identifiers
+    // (128 bytes) at the widest offsets: well inside the 64 KiB of a request.
     let long = format!("p{}", "x".repeat(127));
     let widest: Vec<Value> = (0..64)
-        .map(|_| json!({"proto": long, "offset": [-4095, -4095]}))
+        .map(|_| json!({"proto": long, "offset": [-4095, -4095], "variant": long}))
         .collect();
     let mut action = stamp(
         -9_007_199_254_740_991,
@@ -124,7 +124,7 @@ fn the_largest_stamp_fits_one_request() {
     );
     action["expected"] = json!("f".repeat(64));
     let line = common::call_line(1, "edit", &json!({ "action": action }));
-    assert!(line.len() < 16 * 1024, "{} bytes", line.len());
+    assert!(line.len() < 32 * 1024, "{} bytes", line.len());
     // 64 granted objects over the view's 48 tiles, 16 of them twice:
     // published as one change.
     let layout = Layout::new(|_| {});

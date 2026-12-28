@@ -975,10 +975,10 @@ stay gestures of existing edits, graded by "Grade road".
 `PlaceObjects { plane, layer, x, y, objects, expected }` places a stamp:
 several new objects in one change
 ([ADR 0009](../decisions/0009-place-objects.md)). `x, y` is the anchor
-tile; each of `objects` is a `StampObject { proto, offset }`, a prototype
-and its offset `[dx, dy]` from the anchor, after any rotation or
-mirroring the caller applied (the engine has no transform). The objects
-are copied into the action, never named: a catalog stamp and a copy
+tile; each of `objects` is a `StampObject { proto, offset, look }`, a
+prototype, its offset `[dx, dy]` from the anchor, after any rotation or
+mirroring the caller applied (the engine has no transform), and its look
+as for a `Place`. The objects are copied into the action, never named: a catalog stamp and a copy
 captured from the map are two sources of the same list. When it is
 prepared, the engine (`tilewright_editor_ui::stamp` and the session), in
 this order:
@@ -989,7 +989,8 @@ this order:
    and may share a tile;
 2. refuses, with grant.missing, a stamp any of whose prototypes the
    catalog's `editing.objects` does not grant (checked before the view, as
-   for a `Place`), naming the object by its position;
+   for a `Place`), and, with input.invalid, one that names a look its
+   prototype does not have, naming the object by its position;
 3. refuses, with scope.outside_view, a stamp any of whose objects lands
    outside the active view (its plane, spatial layer and bounds), or whose
    tile would overflow. The whole stamp is refused, never clipped; the
@@ -999,10 +1000,11 @@ this order:
    and among the stamp's own (uid.unavailable when the source cannot give
    one);
 6. prepares one transaction of one `object.insert` per object, in object
-   order, each exactly the operation `Place` writes for one object on that
-   tile: on top of the tile's stack, with its uid, the grant's render
-   layer and its defaults. World validates every object; a refusal is
-   world.refused and leaves nothing behind.
+   order, each exactly the operation `Place` writes for one object with that
+   look on that tile, without the facing a `Place` may add: on top of the
+   tile's stack, with its uid, the grant's render layer and its defaults.
+   World validates every object; a refusal is world.refused and leaves
+   nothing behind.
 
 No refusal code is new. Undo is World's exact inverse of the whole
 transaction: one remove per object, every byte restored, a chunk the

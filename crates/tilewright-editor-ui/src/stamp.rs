@@ -8,7 +8,7 @@
 //! map are only two sources of the same list. Any rotation or mirroring is
 //! applied to the offsets before the action is made, so nothing here turns
 //! or flips anything.
-use tilewright_source::World;
+use tilewright_source::{VariantChoice, World};
 
 use crate::session::{RefusalCode, SessionError, refusal::refuse};
 
@@ -20,12 +20,14 @@ pub const MAXIMUM_STAMP_OBJECTS: usize = 64;
 /// in a view fits this bound.
 pub const MAXIMUM_STAMP_OFFSET: i64 = 4_095;
 
-/// One member of a stamp: a prototype and its offset `[dx, dy]` from the
-/// anchor tile, after any rotation or mirroring.
+/// One member of a stamp: a prototype, its offset `[dx, dy]` from the
+/// anchor tile, after any rotation or mirroring, and its look, `None` for
+/// the mix `default` (ADR 0025).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct StampObject {
     pub proto: String,
     pub offset: [i64; 2],
+    pub look: Option<VariantChoice>,
 }
 
 /// The engine's rule for a stamp's members: 1 to
@@ -161,6 +163,7 @@ mod tests {
         StampObject {
             proto: "marker".into(),
             offset: [dx, dy],
+            look: None,
         }
     }
 

@@ -286,13 +286,14 @@ pub struct Stamp {
     pub objects: Vec<StampMember>,
 }
 
-/// One object of a [`Stamp`]: a prototype and its offset `[dx, dy]` in
-/// plane tiles from the anchor tile, as the catalog lists it (before any
-/// turn or mirror the desktop applies).
+/// One object of a [`Stamp`]: a prototype, its offset `[dx, dy]` in plane
+/// tiles from the anchor tile, as the catalog lists it (before any turn or
+/// mirror the desktop applies), and its look, `None` for the mix `default`.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct StampMember {
     pub proto: String,
     pub offset: [i64; 2],
+    pub look: Option<VariantChoice>,
 }
 
 /// `editing.anchors`: a capability flag, never a list of anchor ids, so the
@@ -1814,7 +1815,7 @@ fn editing_specs(
         editing.heights = Some(height_grant(heights)?);
     }
     if let Some(stamps) = e.get("stamps") {
-        editing.stamps = stamp_specs(stamps, &editing.objects)?;
+        editing.stamps = stamp_specs(stamps, &editing.objects, world)?;
     }
     if let Some(scatters) = e.get("scatters") {
         editing.scatters = scatter_specs(scatters, &editing.objects, world, prototypes)?;
@@ -2001,23 +2002,7 @@ fn scatter_entry(
             "scatter prototype is not granted by editing.objects",
         ));
     }
-    let look = match (item.get("mix"), item.get("variant")) {
-        (None, None) => None,
-        (Some(mix), None) => Some(VariantChoice::Mix(identifier(mix)?)),
-        (None, Some(variant)) => Some(VariantChoice::Variant(identifier(variant)?)),
-        (Some(_), Some(_)) => {
-            return Err(failure("an entry has mix or variant, not both"));
-        }
-    };
-    let offered = match (&look, world.variants(&proto)) {
-        (None, _) => true,
-        (Some(_), None) => false,
-        (Some(VariantChoice::Mix(id)), Some(all)) => all.mixes().contains_key(id),
-        (Some(VariantChoice::Variant(id)), Some(all)) => all.variants().contains_key(id),
-    };
-    if !offered {
-        return Err(failure("the prototype has no such mix or variant"));
-    }
+    let look = look(item, &proto, world)?;
     let weight = integer(member(item, "weight")?)
         .ok()
         .and_then(|weight| u32::try_from(weight).ok())
@@ -2028,6 +2013,29 @@ fn scatter_entry(
         look,
         weight,
     })
+}
+
+/// The look an entry or a stamp object of `proto` names with `mix` or
+/// `variant` (ADR 0025), one the prototype has; `None` without either.
+fn look(item: &Value, proto: &str, world: &World) -> Result<Option<VariantChoice>, PreviewError> {
+    let look = match (item.get("mix"), item.get("variant")) {
+        (None, None) => None,
+        (Some(mix), None) => Some(VariantChoice::Mix(identifier(mix)?)),
+        (None, Some(variant)) => Some(VariantChoice::Variant(identifier(variant)?)),
+        (Some(_), Some(_)) => {
+            return Err(failure("an object has mix or variant, not both"));
+        }
+    };
+    let offered = match (&look, world.variants(proto)) {
+        (None, _) => true,
+        (Some(_), None) => false,
+        (Some(VariantChoice::Mix(id)), Some(all)) => all.mixes().contains_key(id),
+        (Some(VariantChoice::Variant(id)), Some(all)) => all.variants().contains_key(id),
+    };
+    if !offered {
+        return Err(failure("the prototype has no such mix or variant"));
+    }
+    Ok(look)
 }
 
 fn scatter_ground(
@@ -2057,12 +2065,14 @@ fn scatter_ground(
     })
 }
 
-/// `editing.stamps`: `[{name, objects: [{proto, offset: [dx, dy]}]}]`. Every
-/// prototype must be granted by `editing.objects`, so a catalog stamp can
+/// `editing.stamps`: `[{name, objects: [{proto, offset: [dx, dy], mix |
+/// variant}]}]`. Every prototype must be granted by `editing.objects` and
+/// have the look its object names, if any, so a catalog stamp can
 /// always be placed wherever it fits in the view.
 fn stamp_specs(
     value: &Value,
     objects: &BTreeMap<String, ObjectGrant>,
+    world: &World,
 ) -> Result<BTreeMap<String, Stamp>, PreviewError> {
     let list = array(value)?;
     if list.len() > MAXIMUM_STAMPS {
@@ -2088,7 +2098,7 @@ fn stamp_specs(
             let object = |error: PreviewError| {
                 failure(format!("stamp {name} object {}: {}", number + 1, error.0))
             };
-            closed(item, &["proto", "offset"]).map_err(object)?;
+            closed_optional(item, &["proto", "offset"], &["mix", "variant"]).map_err(object)?;
             let proto = identifier(member(item, "proto").map_err(object)?).map_err(object)?;
             if !objects.contains_key(&proto) {
                 return Err(object(failure(
@@ -2096,7 +2106,12 @@ fn stamp_specs(
                 )));
             }
             let offset = stamp_offset(member(item, "offset").map_err(object)?).map_err(object)?;
-            members.push(StampMember { proto, offset });
+            let look = look(item, &proto, world).map_err(object)?;
+            members.push(StampMember {
+                proto,
+                offset,
+                look,
+            });
         }
         if stamps.contains_key(&name) {
             return Err(named(failure("duplicate stamp name")));

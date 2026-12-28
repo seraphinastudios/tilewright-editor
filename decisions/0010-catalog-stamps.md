@@ -4,7 +4,8 @@ Status: accepted, 2026-11-27 (world-scale tools decision 4, the second of
 three pull requests: the desktop's catalog stamps).
 
 [ADR 0009](0009-place-objects.md) added the engine kind `place_objects`,
-which records a stamp's objects inline as prototypes and final offsets.
+which records a stamp's objects inline as prototypes and final offsets
+(and, since [ADR 0025](0025-looks.md), the look an object names).
 This change gives the desktop its first source of such lists: named stamps
 in the catalog, put down from Place mode. Rectangle capture from the map is
 the third pull request; its decisions are recorded below, under
@@ -21,7 +22,8 @@ These were chosen by the implementing agent; the owner can revisit any of
 them.
 
 - **Form.** An optional `editing.stamps` member:
-  `[{name, objects: [{proto, offset: [dx, dy]}]}]`. A name is a World
+  `[{name, objects: [{proto, offset: [dx, dy], mix | variant}]}]`, the look
+  optional and since ADR 0025. A name is a World
   identifier of at most 64 bytes, unique; 1 to 64 objects
   (`MAXIMUM_STAMP_MEMBERS`, the engine's limit); each offset two integers
   within ±4,095 (`MAXIMUM_STAMP_MEMBER_OFFSET`, the engine's bound); at most
@@ -33,7 +35,8 @@ them.
   engine would refuse such a stamp on every click (grant.missing), so it is
   a catalog mistake, and refusing it at load is how the other grant-backed
   members (`editing.palettes`, `editing.terrain`) behave. Warning instead
-  would leave a row that can never work.
+  would leave a row that can never work. A look the prototype does not have
+  is refused in the same way.
 - **A stamp that cannot fit the view is a lint warning, not a refusal**
   (`catalog.stamp_unplaceable`, when no tile of the view can anchor it with
   every object inside, as listed or turned: too wide or tall, or reaching
@@ -46,7 +49,8 @@ them.
   editor from before stamps closes `editing` to `movable_uids`, `terrain`,
   `fields`, `objects`, `zones`, `anchors`, `palettes` and `heights` and
   refuses a catalog with stamps ("unknown or missing catalog key") instead
-  of ignoring them. A catalog without the member loads, reports, lints and
+  of ignoring them, and one from before ADR 0025 refuses a stamp that names
+  a look. A catalog without the member loads, reports, lints and
   draws exactly as before.
 - **Copied, not named.** A click records the stamp's objects after the turn
   and mirror, never the stamp's name (ADR 0009), so a recorded step replays
@@ -95,7 +99,8 @@ member, no engine rule and no proposal change.
 only; copies get the grant's default fields, and their own field values,
 layering and portal links do not come along; an ungranted prototype in
 the rectangle makes the copy refuse, and the status line says so; it uses
-the existing `place_objects` kind.
+the existing `place_objects` kind. Since [ADR 0025](0025-looks.md) a copy
+also keeps the look an object names, its `mix` or `variant`.
 
 Implementation decisions (the implementing agent's; the owner can
 revisit any of them):

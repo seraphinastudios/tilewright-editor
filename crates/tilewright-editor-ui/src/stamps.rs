@@ -186,7 +186,8 @@ pub fn catalog_stamps(catalog: &PreviewCatalog) -> impl Iterator<Item = (&str, &
 }
 
 /// The objects of `stamp` as [`crate::Action::PlaceObjects`] records them:
-/// in catalog order, each prototype with its offset after `turn`.
+/// in catalog order, each prototype with its offset after `turn` and its
+/// look.
 pub fn stamp_objects(stamp: &Stamp, turn: StampTurn) -> Vec<StampObject> {
     stamp
         .objects
@@ -194,6 +195,7 @@ pub fn stamp_objects(stamp: &Stamp, turn: StampTurn) -> Vec<StampObject> {
         .map(|member| StampObject {
             proto: member.proto.clone(),
             offset: turn.apply(member.offset),
+            look: member.look.clone(),
         })
         .collect()
 }
@@ -206,6 +208,7 @@ pub fn turned_objects(objects: &[StampObject], turn: StampTurn) -> Vec<StampObje
         .map(|object| StampObject {
             proto: object.proto.clone(),
             offset: turn.apply(object.offset),
+            look: object.look.clone(),
         })
         .collect()
 }
