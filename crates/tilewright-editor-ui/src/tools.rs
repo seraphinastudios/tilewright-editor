@@ -20,7 +20,7 @@ use crate::{
 use serde_json::Value;
 use std::fmt;
 use tilewright_editor_preview::PreviewCatalog;
-use tilewright_source::{FieldType, World};
+use tilewright_source::{DEFAULT_MIX, FieldType, VariantChoice, World};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum ToolMode {
@@ -561,10 +561,15 @@ pub struct ToolState {
     /// catalog layout when another stamp is chosen.
     stamp_turn: crate::stamps::StampTurn,
     /// The facing the next placement of the chosen prototype gets, while
-    /// that prototype has a catalog `facing` member (ADR 0022); R turns it.
-    /// Set when such a prototype is chosen: the grant's default for the
-    /// field when the member offers it, else the member's first value.
+    /// that prototype has a catalog `facing` member (ADR 0022), once R has
+    /// turned it; `None` until then, and when another prototype is chosen.
     facing: Option<String>,
+    /// The look the next placement of the chosen prototype gets, for a
+    /// prototype with variants (ADR 0025): a mix, one variant, or `None`
+    /// for its mix `default`. Back to `None` when another is chosen.
+    look: Option<VariantChoice>,
+    /// The object whose list of looks the inspector shows open.
+    look_list: Option<String>,
     /// A copy captured from the map, put down instead of the chosen
     /// prototype like a catalog stamp: the session clipboard. Choosing a
     /// prototype or a catalog stamp ends it, and a new copy replaces it.
@@ -1739,8 +1744,9 @@ impl ToolState {
                 "The catalog does not allow placing this prototype",
             ));
         }
-        if self.placement.as_deref() != Some(prototype) || self.facing.is_none() {
-            self.facing = initial_facing(catalog, prototype).map(str::to_owned);
+        if self.placement.as_deref() != Some(prototype) {
+            self.facing = None;
+            self.look = None;
         }
         self.placement = Some(prototype.into());
         self.stamp = None;
@@ -1749,7 +1755,8 @@ impl ToolState {
         Ok(())
     }
     /// The facing the next placement gets: while the chosen prototype has
-    /// a catalog `facing` member and no stamp or copy is chosen.
+    /// a catalog `facing` member and no stamp or copy is chosen. Until R
+    /// turns it, the initial one, or its look's ([`Self::facing_from_look`]).
     ///
     /// A facing the member no longer offers (a catalog reloaded under it)
     /// is never used: the prototype's initial facing stands in.
@@ -1764,9 +1771,28 @@ impl ToolState {
             .filter(|value| member.offers(value))
             .or_else(|| initial_facing(catalog, proto))
     }
+    /// Whether the next placement leaves its facing to its look (ADR 0025):
+    /// nobody has turned it, the chosen look sets the facing field, on some
+    /// tiles at least, and the grant has no default for it, which an insert
+    /// would write over the look's.
+    pub fn facing_from_look(&self, catalog: &PreviewCatalog) -> bool {
+        let Some(proto) = self.placement.as_deref() else {
+            return false;
+        };
+        let grant = catalog.editing().objects.get(proto);
+        self.facing.is_none()
+            && catalog.facing(proto).is_some_and(|member| {
+                member.from_look(self.look.as_ref())
+                    && !grant.is_some_and(|grant| {
+                        grant.defaults.iter().any(|(name, _)| *name == member.field)
+                    })
+            })
+    }
     /// R in Place mode with a prototype with a catalog `facing` member
     /// chosen: the next placement's facing turns one step clockwise, to
-    /// the member's next value (`order`, or its values in byte order).
+    /// the member's next value (`order`, or its values in byte order). With
+    /// a look that gives a facing, that is one more step of the round,
+    /// before the initial one.
     /// Local view state: it touches no World, so paused editing does not
     /// block it.
     pub fn turn_facing(&mut self, catalog: &PreviewCatalog) -> Result<(), ToolError> {
@@ -1780,8 +1806,109 @@ impl ToolState {
             .as_deref()
             .and_then(|proto| catalog.facing(proto))
             .ok_or(refused)?;
+        if self.facing_from_look(catalog) {
+            self.facing = Some(current);
+            return Ok(());
+        }
         self.facing = Some(member.next(Some(&current)));
+        // Around once: back to the look's own, where it gives one.
+        if self.facing_choice(catalog)
+            == self
+                .placement
+                .as_deref()
+                .and_then(|proto| initial_facing(catalog, proto))
+        {
+            let turned = self.facing.take();
+            if !self.facing_from_look(catalog) {
+                self.facing = turned;
+            }
+        }
         Ok(())
+    }
+    /// The look the next placement gets, `None` for the prototype's mix
+    /// `default`; the outer `None` when the chosen prototype has no
+    /// variants, or a stamp, a copy or Erase objects is chosen.
+    #[allow(clippy::option_option)]
+    pub fn look_choice(&self, world: &World) -> Option<Option<&VariantChoice>> {
+        let proto = self.placement.as_deref()?;
+        world.variants(proto)?;
+        (!self.stamp_chosen() && !self.erase_objects).then_some(self.look.as_ref())
+    }
+    /// Choose the look the next placement of the chosen prototype gets: one
+    /// of [`looks`]. Local view state, as a facing is.
+    pub fn choose_look(
+        &mut self,
+        world: &World,
+        look: Option<VariantChoice>,
+    ) -> Result<(), ToolError> {
+        if self.mode != ToolMode::Place {
+            return Err(ToolError("Looks are chosen in Place mode"));
+        }
+        let proto = self.placement.as_deref();
+        if self.look_choice(world).is_none()
+            || !proto.is_some_and(|proto| looks(world, proto).contains(&look))
+        {
+            return Err(ToolError(
+                "Choose a prototype with this look in the palette first",
+            ));
+        }
+        self.look = look;
+        Ok(())
+    }
+    /// V in Place mode: the next of [`looks`], wrapping.
+    pub fn next_look(&mut self, world: &World) -> Result<(), ToolError> {
+        let refused = ToolError("Choose a prototype with variants in the palette first");
+        self.look_choice(world).ok_or(refused)?;
+        let all = looks(world, self.placement.as_deref().ok_or(refused)?);
+        let at = all.iter().position(|look| *look == self.look);
+        let next = at.map_or(0, |at| (at + 1) % all.len());
+        self.choose_look(world, all[next].clone())
+    }
+    /// Whether the inspector shows object `uid`'s list of looks open.
+    pub fn look_list_open(&self, uid: &str) -> bool {
+        self.look_list.as_deref() == Some(uid)
+    }
+    /// Open the inspected object's list of looks, or close it.
+    pub fn toggle_look_list(&mut self, inspector: &Inspector<'_>) -> Result<(), ToolError> {
+        let Some(SelectionSummary::Object { uid, .. }) = &inspector.selection else {
+            return Err(ToolError("Select an object to change its look"));
+        };
+        if inspector.look.is_none() {
+            return Err(ToolError("This object's type has no variants"));
+        }
+        self.look_list = (!self.look_list_open(uid)).then(|| (*uid).to_owned());
+        Ok(())
+    }
+    /// Give the inspected object `look` ([`Action::SetLook`]); the session
+    /// checks everything again.
+    pub fn look_action(
+        &self,
+        inspector: &Inspector<'_>,
+        look: Option<VariantChoice>,
+        paused: bool,
+    ) -> Result<Action, ToolError> {
+        available(paused)?;
+        match (&inspector.selection, &inspector.stamp, &inspector.look) {
+            (
+                Some(SelectionSummary::Object {
+                    uid,
+                    deletable: true,
+                    ..
+                }),
+                Some(stamp),
+                Some(_),
+            ) => Ok(Action::SetLook {
+                uid: (*uid).into(),
+                look,
+                expected: stamp.revision,
+            }),
+            (Some(SelectionSummary::Object { .. }), _, Some(_)) => Err(ToolError(
+                "The catalog does not allow changing the look of this object's type",
+            )),
+            _ => Err(ToolError(
+                "Select an object of a type with variants to change its look",
+            )),
+        }
     }
     /// Whether Place mode's Erase objects row is chosen.
     pub fn erasing_objects(&self) -> bool {
@@ -2165,15 +2292,10 @@ impl ToolState {
         else {
             return Err(ToolError("Place requires a tile"));
         };
-        // The facing as chosen while the member still offers it; else the
-        // prototype's initial facing.
-        let facing = catalog.facing(proto).and_then(|member| {
-            self.facing
-                .as_deref()
-                .filter(|value| member.offers(value))
-                .or_else(|| initial_facing(catalog, proto))
-                .map(str::to_owned)
-        });
+        let facing = self
+            .facing_choice(catalog)
+            .filter(|_| !self.facing_from_look(catalog))
+            .map(str::to_owned);
         Ok(Action::Place {
             plane: plane.clone(),
             layer: *layer,
@@ -2181,6 +2303,7 @@ impl ToolState {
             y: *y,
             proto: proto.clone(),
             facing,
+            look: self.look.clone(),
             expected,
         })
     }
@@ -2200,7 +2323,9 @@ impl ToolState {
             .stamp
             .clone()
             .ok_or(ToolError("No valid selection"))?;
-        let text = row.current.map_or_else(String::new, scalar_text);
+        // A value its look gives is where the object's own starts.
+        let shown = row.current.or(row.from_variant);
+        let text = shown.map_or_else(String::new, scalar_text);
         if text.len() > MAX_INPUT_BYTES {
             return Err(ToolError("Input exceeds byte budget"));
         }
@@ -3544,6 +3669,25 @@ fn orderable<'a>(inspector: &'a Inspector<'_>) -> Result<(&'a str, &'a SnapshotS
         )),
         _ => Err(ToolError("Select an object to change its order")),
     }
+}
+
+/// The looks an object of `proto` can be given (ADR 0025), in the order the
+/// desktop lists them: its mix `default` (`None`), its other mixes, then
+/// each variant for good, by id. Empty for a prototype without variants.
+pub fn looks(world: &World, proto: &str) -> Vec<Option<VariantChoice>> {
+    let Some(variants) = world.variants(proto) else {
+        return Vec::new();
+    };
+    let mixes = variants.mixes().keys().filter(|id| *id != DEFAULT_MIX);
+    std::iter::once(None)
+        .chain(mixes.map(|id| Some(VariantChoice::Mix(id.clone()))))
+        .chain(
+            variants
+                .variants()
+                .keys()
+                .map(|id| Some(VariantChoice::Variant(id.clone()))),
+        )
+        .collect()
 }
 
 /// Authoritative enum/reference options, bounded like inspector input.

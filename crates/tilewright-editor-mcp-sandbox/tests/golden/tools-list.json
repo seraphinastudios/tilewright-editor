@@ -254,7 +254,8 @@
                     "delete_anchor",
                     "set_portal",
                     "reorder",
-                    "set_sub_layer"
+                    "set_sub_layer",
+                    "set_look"
                   ]
                 }
               },
@@ -1275,6 +1276,26 @@
                       ],
                       "description": "The new object's facing: a value the prototype's catalog facing member offers (the catalog tool's prototypes list each member), written to the member's field in the same insert in place of any default. Refused with input.invalid when the prototype has no facing member or the member does not offer the value. Omit it to write the grant's defaults only."
                     },
+                    "mix": {
+                      "allOf": [
+                        {
+                          "type": "string",
+                          "maxLength": 4096,
+                          "pattern": "^[^\\u0000]*$"
+                        }
+                      ],
+                      "description": "The mix the object's look is picked from: a mix of its prototype. World picks one of the mix's variants from the object's tile, so the look can change when the object moves. Not together with the other one of mix and variant. The catalog tool's prototypes list both under world_variants. Refused with input.invalid when the prototype does not have it. Omit both and the prototype's mix default picks, when it has variants."
+                    },
+                    "variant": {
+                      "allOf": [
+                        {
+                          "type": "string",
+                          "maxLength": 4096,
+                          "pattern": "^[^\\u0000]*$"
+                        }
+                      ],
+                      "description": "The look the object always has: a variant of its prototype. Not together with the other one of mix and variant. The catalog tool's prototypes list both under world_variants. Refused with input.invalid when the prototype does not have it. Omit both and the prototype's mix default picks, when it has variants."
+                    },
                     "expected": {
                       "type": "string",
                       "pattern": "^[0-9a-f]{64}$",
@@ -1805,6 +1826,50 @@
                     "kind",
                     "uid",
                     "sub_layer",
+                    "expected"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "const": "set_look"
+                    },
+                    "uid": {
+                      "type": "string",
+                      "maxLength": 4096,
+                      "pattern": "^[^\\u0000]*$"
+                    },
+                    "mix": {
+                      "allOf": [
+                        {
+                          "type": "string",
+                          "maxLength": 4096,
+                          "pattern": "^[^\\u0000]*$"
+                        }
+                      ],
+                      "description": "The mix the object's look is picked from: a mix of its prototype. World picks one of the mix's variants from the object's tile, so the look can change when the object moves. Not together with the other one of mix and variant. The catalog tool's prototypes list both under world_variants. Refused with input.invalid when the prototype does not have it. Omit both to remove what the object says: its prototype's mix default then picks. The object's prototype must have variants and be granted by the catalog's editing.objects (grant.missing). A look the object already has is refused with change.none."
+                    },
+                    "variant": {
+                      "allOf": [
+                        {
+                          "type": "string",
+                          "maxLength": 4096,
+                          "pattern": "^[^\\u0000]*$"
+                        }
+                      ],
+                      "description": "The look the object always has: a variant of its prototype. Not together with the other one of mix and variant. The catalog tool's prototypes list both under world_variants. Refused with input.invalid when the prototype does not have it. Omit both to remove what the object says: its prototype's mix default then picks. The object's prototype must have variants and be granted by the catalog's editing.objects (grant.missing). A look the object already has is refused with change.none."
+                    },
+                    "expected": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$",
+                      "description": "The sandbox revision the action was made for: state.revision."
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "uid",
                     "expected"
                   ],
                   "additionalProperties": false

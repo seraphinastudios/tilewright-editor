@@ -7,7 +7,7 @@ use crate::node::{Bounded, Map, Node, Pager};
 use crate::world::{Observed, target_node};
 use tilewright_editor_preview::PreviewCatalog;
 use tilewright_editor_ui::{anchors, grants, zones};
-use tilewright_source::{FieldValue, Object, World};
+use tilewright_source::{DEFAULT_MIX, FieldValue, Object, VariantChoice, World};
 
 pub const FORMAT: &str = "tilewright.editor-tile/1";
 
@@ -124,7 +124,7 @@ pub fn report_paged(
                 "objects",
                 objects,
                 MAXIMUM_TILE_OBJECTS,
-                |object| object_node(world, catalog, plane_id, object).into(),
+                |object| object_node(world, catalog, (plane_id, layer, [x, y]), object).into(),
             )
             .paged(
                 pager,
@@ -171,7 +171,7 @@ fn arrival_node(holder: &anchors::PortalHolder<'_>) -> Node {
 fn object_node(
     world: &World,
     catalog: Option<&PreviewCatalog>,
-    plane: &str,
+    (plane, layer, tile): (&str, i32, [i64; 2]),
     object: &Object,
 ) -> Map {
     let carried = {
@@ -204,10 +204,29 @@ fn object_node(
             )
             .into(),
     };
-    Map::new()
+    let node = Map::new()
         .optional_text("uid", object.uid.as_deref())
-        .text("proto", &object.proto)
-        .optional_text("render_layer", object.layer.as_deref())
+        .text("proto", &object.proto);
+    // Only for a prototype with variants (ADR 0025), so every other report
+    // is unchanged: the mix that picks, null when the object names its
+    // variant itself, and the variant it has on this tile.
+    let node = match world.object_variant(object, layer, tile) {
+        Some(variant) => node.with(
+            "look",
+            Map::new()
+                .optional_text(
+                    "mix",
+                    match &object.variant {
+                        None => Some(DEFAULT_MIX),
+                        Some(VariantChoice::Mix(id)) => Some(id),
+                        Some(VariantChoice::Variant(_)) => None,
+                    },
+                )
+                .text("variant", &variant.id),
+        ),
+        None => node,
+    };
+    node.optional_text("render_layer", object.layer.as_deref())
         .with("sub_layer", object.sub_layer)
         .with("z", object.z)
         .bounded("fields", &object.fields, MAXIMUM_FIELDS, |(name, value)| {

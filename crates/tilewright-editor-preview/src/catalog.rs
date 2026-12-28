@@ -5,7 +5,7 @@ use crate::{PreviewError, PreviewLimits, ViewSpec, animation::CatalogAnimation, 
 use std::collections::{BTreeMap, BTreeSet};
 use tilewright_jsonc::{Document, Value};
 use tilewright_render_world::{Anchor, Camera, Projection};
-use tilewright_source::World;
+use tilewright_source::{DEFAULT_MIX, VariantChoice, World};
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct EditingCapabilities {
@@ -336,6 +336,8 @@ pub(crate) struct PrototypeEntry {
     pub placement: Placement,
     /// The optional `facing` member (ADR 0022).
     pub facing: Option<Facing>,
+    /// The optional `variants` member (ADR 0025).
+    pub variants: Option<VariantArt>,
     /// The optional `animation` member (ADR 0023): objects of the
     /// prototype draw it in place of `resource`, which stays the still the
     /// palette and the terrain ghosts show.
@@ -343,14 +345,40 @@ pub(crate) struct PrototypeEntry {
 }
 
 impl PrototypeEntry {
-    /// The entry's animation and its facing values' (ADR 0023).
+    /// The entry's animation, its facing values' (ADR 0023) and its
+    /// variants' (ADR 0025).
     pub(crate) fn animations(&self) -> impl Iterator<Item = &CatalogAnimation> {
-        self.animation.iter().chain(
-            self.facing
-                .iter()
-                .flat_map(|facing| facing.animations.values()),
-        )
+        let facings = self.facing.iter().flat_map(|f| f.animations.values());
+        let variants = self.variants.iter().flat_map(|v| v.animations.values());
+        self.animation.iter().chain(facings).chain(variants)
     }
+    /// The still that shows variant `variant` in a palette: its own still
+    /// art, or else the entry's.
+    pub(crate) fn still_of(&self, variant: Option<&str>) -> &String {
+        variant
+            .and_then(|variant| self.variants.as_ref()?.resources.get(variant))
+            .unwrap_or(&self.resource)
+    }
+    /// The still art the entry can draw: its own `resource`, each facing's
+    /// (ADR 0022) and each variant's (ADR 0025).
+    pub(crate) fn stills(&self) -> impl Iterator<Item = &String> {
+        let facings = self.facing.iter().flat_map(|f| f.resources.values());
+        let variants = self.variants.iter().flat_map(|v| v.resources.values());
+        std::iter::once(&self.resource)
+            .chain(facings)
+            .chain(variants)
+    }
+}
+
+/// What draws an animation of a prototype's entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AnimationOf<'a> {
+    /// The entry itself.
+    Entry,
+    /// This value of its `facing` member (ADR 0022).
+    Facing(&'a str),
+    /// This variant of its `variants` member (ADR 0025).
+    Variant(&'a str),
 }
 
 /// Most values a `facing` member maps or orders.
@@ -375,9 +403,22 @@ pub struct Facing {
     /// full turn, or 2 values forming an axis pair (90° apart); other counts
     /// never turn with the view. Empty when the entry leaves `order` out.
     pub order: Vec<String>,
+    /// The looks (ADR 0025) that give an object a facing of their own: a
+    /// variant of the World's prototype that sets `field`, or a mix with one.
+    looks: Vec<VariantChoice>,
 }
 
 impl Facing {
+    /// Whether an object with `look` (`None` is its mix `default`) has, or on
+    /// some tiles has, its facing from its variant while it sets none itself.
+    pub fn from_look(&self, look: Option<&VariantChoice>) -> bool {
+        match look {
+            Some(look) => self.looks.contains(look),
+            None => self
+                .looks
+                .contains(&VariantChoice::Mix(DEFAULT_MIX.to_owned())),
+        }
+    }
     /// Whether facings turn with the view: `order` lists 2, 4 or 8 values.
     /// With 4 or 8 a quarter turn of the view is a whole number of steps;
     /// 2 values are an axis pair (such as `ns` and `ew`, 90° apart) that
@@ -454,6 +495,38 @@ impl Facing {
             .filter(|value| !self.has_art(value))
             .map(String::as_str)
             .collect()
+    }
+}
+
+/// A prototype's optional `variants` member (ADR 0025): the art each of the
+/// prototype's World variants draws with. The art shares the entry's
+/// anchor, pivot, scale and footprint; a variant without art draws with the
+/// entry's own `resource`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct VariantArt {
+    /// Each variant mapped to one resource, with the resource id it draws
+    /// with, in byte order.
+    pub resources: BTreeMap<String, String>,
+    /// Each variant mapped to an animation (ADR 0023), in byte order; no
+    /// variant is in both maps.
+    pub animations: BTreeMap<String, CatalogAnimation>,
+}
+
+impl VariantArt {
+    /// Whether `variant` is mapped to art: a resource or an animation.
+    pub fn has_art(&self, variant: &str) -> bool {
+        self.resources.contains_key(variant) || self.animations.contains_key(variant)
+    }
+    /// The mapped variants in byte order, still or animated.
+    pub fn mapped(&self) -> Vec<&str> {
+        let mut variants: Vec<&str> = self
+            .resources
+            .keys()
+            .chain(self.animations.keys())
+            .map(String::as_str)
+            .collect();
+        variants.sort_unstable();
+        variants
     }
 }
 
@@ -576,18 +649,26 @@ impl PreviewCatalog {
     pub fn sets_facings(&self) -> bool {
         self.prototypes.values().any(|entry| entry.facing.is_some())
     }
+    /// The `variants` member `proto`'s entry gives (ADR 0025), `None` when
+    /// it has none or the catalog does not map `proto`.
+    pub fn variant_art(&self, proto: &str) -> Option<&VariantArt> {
+        self.prototypes.get(proto)?.variants.as_ref()
+    }
     /// Each standing prototype with the largest side its art is drawn at,
     /// in screen pixels at zoom 1: the resource's larger side times the
     /// entry's scale.
-    /// An animated entry counts its largest frame, still or animated
-    /// facings included (ADR 0023).
+    /// Still and animated facings (ADR 0022) and variants (ADR 0025) count,
+    /// and an animation counts its largest frame (ADR 0023).
     pub fn standing_sides(&self) -> impl Iterator<Item = (&str, f64)> {
         self.prototypes.iter().filter_map(|(proto, entry)| {
-            let spec = self.resources.get(&entry.resource)?;
+            let stills = entry
+                .stills()
+                .filter_map(|resource| self.resources.get(resource))
+                .map(|spec| (spec.width, spec.height));
             let frames = entry
                 .animations()
                 .flat_map(|animation| animation.sizes(&self.resources));
-            let side = std::iter::once((spec.width, spec.height))
+            let side = stills
                 .chain(frames)
                 .map(|(width, height)| width.max(height))
                 .max()
@@ -605,7 +686,7 @@ impl PreviewCatalog {
     pub fn animation(&self, proto: &str) -> Option<&CatalogAnimation> {
         self.prototypes.get(proto)?.animation.as_ref()
     }
-    /// Whether any entry, or any of its facing values, has an animation
+    /// Whether any entry, facing value or variant has an animation
     /// that changes frame: the desktop then offers its playback rows.
     pub const fn animates(&self) -> bool {
         self.longest.is_some()
@@ -615,21 +696,25 @@ impl PreviewCatalog {
     pub const fn longest_period(&self) -> Option<u64> {
         self.longest
     }
-    /// Each prototype with an animation, its own or a facing value's, in
-    /// id order: the prototype, the facing value (`None` for its own) and
-    /// the animation.
-    pub fn animations(&self) -> impl Iterator<Item = (&str, Option<&str>, &CatalogAnimation)> {
+    /// Each prototype with an animation, its own, a facing value's or a
+    /// variant's, in id order: the prototype, whose it is and the animation.
+    pub fn animations(&self) -> impl Iterator<Item = (&str, AnimationOf<'_>, &CatalogAnimation)> {
         self.prototypes.iter().flat_map(|(proto, entry)| {
             let own = entry
                 .animation
                 .iter()
-                .map(move |animation| (proto.as_str(), None, animation));
+                .map(move |animation| (proto.as_str(), AnimationOf::Entry, animation));
             let faced = entry.facing.iter().flat_map(move |facing| {
                 facing.animations.iter().map(move |(value, animation)| {
-                    (proto.as_str(), Some(value.as_str()), animation)
+                    (proto.as_str(), AnimationOf::Facing(value), animation)
                 })
             });
-            own.chain(faced)
+            let varied = entry.variants.iter().flat_map(move |variants| {
+                variants.animations.iter().map(move |(id, animation)| {
+                    (proto.as_str(), AnimationOf::Variant(id), animation)
+                })
+            });
+            own.chain(faced).chain(varied)
         })
     }
     /// The renderer's largest quad span under `limits`, in screen pixels.
@@ -801,7 +886,9 @@ pub(crate) fn projection(world: &World) -> Projection {
             tile_width,
             tile_height,
         },
-        tilewright_source::Projection::TopDown { tile_size } => Projection::TopDown { tile_size },
+        tilewright_source::Projection::TopDown { tile_size, .. } => {
+            Projection::TopDown { tile_size }
+        }
     }
 }
 
@@ -1122,7 +1209,14 @@ fn prototype_specs(
         closed_optional(
             p,
             &["proto", "resource", "anchor"],
-            &["pivot", "scale", "footprint", "facing", "animation"],
+            &[
+                "pivot",
+                "scale",
+                "footprint",
+                "facing",
+                "variants",
+                "animation",
+            ],
         )?;
         let proto = identifier(member(p, "proto")?)?;
         let resource = identifier(member(p, "resource")?)?;
@@ -1142,22 +1236,28 @@ fn prototype_specs(
             .get(&resource)
             .map_or((1, 1), |spec| (spec.width, spec.height));
         let placement = placement(p, &proto, anchor, projection, size, limits)?;
+        let art = (anchor, projection, placement);
         let facing = match p.get("facing") {
             None => None,
             Some(value) => {
                 let facing = facing(value, &proto, world, resources, limits)?;
-                for resource in facing.resources.values() {
-                    let size = resources
-                        .get(resource)
-                        .map_or((1, 1), |spec| (spec.width, spec.height));
-                    check_span(&proto, anchor, projection, size, placement, limits)?;
-                }
-                for (value, animation) in &facing.animations {
-                    let what = format!("prototype {proto}: facing {value} animation");
-                    let art = (anchor, projection, placement);
-                    check_frames(&what, &proto, animation, art, resources, limits)?;
-                }
+                let mapped = (&facing.resources, &facing.animations);
+                check_mapped("facing", &proto, mapped, art, resources, limits)?;
                 Some(facing)
+            }
+        };
+        let variants = match p.get("variants") {
+            None => None,
+            Some(_) if facing.is_some() => {
+                return Err(failure(format!(
+                    "prototype {proto}: an entry has facing or variants, not both"
+                )));
+            }
+            Some(value) => {
+                let variants = variant_art(value, &proto, world, resources, limits)?;
+                let mapped = (&variants.resources, &variants.animations);
+                check_mapped("variant", &proto, mapped, art, resources, limits)?;
+                Some(variants)
             }
         };
         let animation = match p.get("animation") {
@@ -1165,7 +1265,6 @@ fn prototype_specs(
             Some(value) => {
                 let what = format!("prototype {proto}: animation");
                 let animation = crate::animation::read(value, &what, resources, limits)?;
-                let art = (anchor, projection, placement);
                 check_frames(&what, &proto, &animation, art, resources, limits)?;
                 Some(animation)
             }
@@ -1175,6 +1274,7 @@ fn prototype_specs(
             anchor,
             placement,
             facing,
+            variants,
             animation,
         };
         if prototypes.insert(proto, entry).is_some() {
@@ -1182,6 +1282,108 @@ fn prototype_specs(
         }
     }
     Ok(prototypes)
+}
+
+/// Refuses mapped art of a `facing` or `variants` member (`what`) that the
+/// entry's placement cannot draw: each resource and each animation frame.
+fn check_mapped(
+    what: &str,
+    proto: &str,
+    (stills, animations): (
+        &BTreeMap<String, String>,
+        &BTreeMap<String, CatalogAnimation>,
+    ),
+    art: (Anchor, Projection, Placement),
+    resources: &BTreeMap<String, ResourceSpec>,
+    limits: PreviewLimits,
+) -> Result<(), PreviewError> {
+    let (anchor, projection, placement) = art;
+    for resource in stills.values() {
+        let size = resources
+            .get(resource)
+            .map_or((1, 1), |spec| (spec.width, spec.height));
+        check_span(proto, anchor, projection, size, placement, limits)?;
+    }
+    for (key, animation) in animations {
+        let what = format!("prototype {proto}: {what} {key} animation");
+        check_frames(&what, proto, animation, art, resources, limits)?;
+    }
+    Ok(())
+}
+
+/// A prototype entry's optional `variants` member, read strictly (ADR
+/// 0025): `resources`, at least one variant the World's prototype has, each
+/// mapped to a catalog resource or an animation.
+fn variant_art(
+    value: &Value,
+    proto: &str,
+    world: &World,
+    resources: &BTreeMap<String, ResourceSpec>,
+    limits: PreviewLimits,
+) -> Result<VariantArt, PreviewError> {
+    let refuse = |what: &str| failure(format!("prototype {proto}: variants {what}"));
+    if value.as_object().is_none() || closed_optional(value, &["resources"], &[]).is_err() {
+        return Err(refuse("must be an object with resources"));
+    }
+    let world_variants = world
+        .variants(proto)
+        .ok_or_else(|| refuse("needs a prototype with variants in the World"))?
+        .variants();
+    // World bounds how many variants there are, and no key repeats.
+    let members = member(value, "resources")?
+        .as_object()
+        .filter(|members| !members.is_empty())
+        .ok_or_else(|| refuse("resources must map at least one variant to a resource"))?;
+    let mut art = VariantArt::default();
+    for item in members {
+        if !world_variants.contains_key(&item.key) {
+            return Err(refuse("resources keys must be variants of the prototype"));
+        }
+        if art.has_art(&item.key) {
+            return Err(refuse("resources maps a variant twice"));
+        }
+        // A variant maps to one resource, or to an animation (ADR 0023).
+        if item.value.as_object().is_some() {
+            let what = format!("prototype {proto}: variant {} animation", item.key);
+            let animation = crate::animation::read(&item.value, &what, resources, limits)?;
+            art.animations.insert(item.key.clone(), animation);
+            continue;
+        }
+        let resource = item
+            .value
+            .as_str()
+            .filter(|id| resources.contains_key(*id))
+            .ok_or_else(|| refuse("resources must name catalog resources or be animations"))?;
+        art.resources.insert(item.key.clone(), resource.to_owned());
+    }
+    Ok(art)
+}
+
+/// The looks of `proto` whose variant, or one of whose variants, sets the
+/// object field `field`. None for a required field: World wants that one on
+/// the object itself, whatever its variant sets.
+fn facing_looks(world: &World, proto: &str, field: &str) -> Vec<VariantChoice> {
+    let spec = world.profile().object_fields.field(field);
+    if spec.is_some_and(|spec| spec.required) {
+        return Vec::new();
+    }
+    let Some(variants) = world.variants(proto) else {
+        return Vec::new();
+    };
+    let sets = |id: &str| {
+        let variant = variants.variants().get(id);
+        variant.is_some_and(|variant| variant.fields.iter().any(|(name, _)| name == field))
+    };
+    let single = variants.variants().keys().filter(|id| sets(id));
+    let mixes = variants.mixes().iter();
+    single
+        .map(|id| VariantChoice::Variant(id.clone()))
+        .chain(
+            mixes
+                .filter(|(_, mix)| mix.entries().iter().any(|(id, _)| sets(id)))
+                .map(|(id, _)| VariantChoice::Mix(id.clone())),
+        )
+        .collect()
 }
 
 /// A prototype entry's optional `facing` member, read strictly (ADR 0022):
@@ -1283,6 +1485,7 @@ fn facing(
         }
     };
     Ok(Facing {
+        looks: facing_looks(world, proto, &field),
         field,
         resources: mapped,
         animations,

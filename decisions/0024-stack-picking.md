@@ -277,7 +277,9 @@ edit of the World, open a text draft, or close the open one. "Target a tile in
 view" is under the rule too, since the next click on the map then saves. The
 open draft's field, Apply and Discard always answer, and the focused palette
 filter is no open draft: it keeps its text. The rule holds for a slow second
-press as for a double click. The same place is within 4 logical pixels, so a
+press as for a double click. The rows that choose what Place mode puts down
+save nothing, and the filter may just have brought one: of those only the rest
+of a quick run is refused. The same place is within 4 logical pixels, so a
 double click whose presses are further apart counts as two places. It is
 forgotten once the pointer has moved away or the wheel has scrolled, not by a
 key.

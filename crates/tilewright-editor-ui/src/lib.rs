@@ -139,6 +139,7 @@ mod tests {
 mod actor;
 mod session;
 pub use actor::Actor;
+pub use session::look::{placed_object, words as look_words};
 pub use session::{
     Action, AppliedStep, PortalTarget, PrepareRefusal, Prepared, RefusalCode, Session,
     SessionError, SessionPhase, SessionStatus, StepOrigin, VIEW_ONLY,

@@ -644,13 +644,13 @@ fn compose_candidates_with(
 ) -> Result<(crate::workspace_render::Presentation, bool), crate::workspace_render::CompositionError>
 {
     let candidates = crate::prototype::compose_candidates(overlay);
-    crate::prototype::compose_first_fitting(&candidates, |overlay| {
+    crate::prototype::compose_first_fitting(&candidates, |candidate| {
         crate::workspace_render::compose_with_overlay(
             &mut app.text,
             &app.ui,
             &app.prepared.scene,
             app.prepared.resources.clone(),
-            overlay,
+            candidate.overlay,
             SceneLimits::default(),
         )
     })

@@ -71,6 +71,11 @@ fn matches(schema: &Value, value: &Value) -> bool {
                 .unwrap()
                 .iter()
                 .any(|choice| matches(choice, value)),
+            "allOf" => argument
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|part| matches(part, value)),
             "items" => value
                 .as_array()
                 .is_none_or(|items| items.iter().all(|item| matches(argument, item))),
@@ -189,6 +194,7 @@ fn bases(revision: &str) -> Vec<Value> {
         json!({"kind": "set_portal", "uid": "marker_1", "target": anchor}),
         json!({"kind": "reorder", "uid": "marker_1", "to": "up"}),
         json!({"kind": "set_sub_layer", "uid": "marker_1", "sub_layer": 3}),
+        json!({"kind": "set_look", "uid": "marker_1"}),
     ]
     .into_iter()
     .map(|mut action| {
@@ -530,6 +536,12 @@ fn variations(base: &Value) -> Vec<Value> {
         // `by_terrain`: the same, on a stroke, a fill or a road only.
         found.push(with("by_terrain", value));
     }
+    // `mix` and `variant`: a string on a placement or a look edit only.
+    // Both at once is the decoder's (see below).
+    for value in [json!("old"), Value::Null, json!(1), json!(["old"])] {
+        found.push(with("mix", value.clone()));
+        found.push(with("variant", value));
+    }
     found.push(json!([base]));
     found
 }
@@ -598,6 +610,8 @@ fn what_the_schema_cannot_express_the_server_still_refuses() {
         base(
             json!({"kind": "remove_objects", "plane": "main", "layer": 0, "cells": [[0, 0]], "protos": ["marker", "bush"]}),
         ),
+        // A look that is both a mix and a variant.
+        base(json!({"kind": "set_look", "uid": "marker_1", "mix": "a", "variant": "b"})),
         // A field value past the engine's budget.
         base(json!({"kind": "set_field", "uid": "marker_1", "field": "label", "value": deep})),
         // A ramp whose two points are one tile, or more than 4,096 apart.
@@ -687,7 +701,7 @@ fn the_schema_offers_by_terrain_on_the_stroke_the_fill_and_the_road_only() {
     let edit = tools.iter().find(|tool| tool["name"] == "edit").unwrap();
     let schema = &edit["inputSchema"]["properties"]["action"];
     let choices = schema["anyOf"].as_array().unwrap();
-    assert_eq!(choices.len(), 27);
+    assert_eq!(choices.len(), 28);
     for choice in choices {
         let kind = choice["properties"]["kind"]["const"].as_str().unwrap();
         let offered = ["paint_stroke", "fill_terrain", "draw_road"].contains(&kind);

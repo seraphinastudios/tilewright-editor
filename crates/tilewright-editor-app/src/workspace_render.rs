@@ -382,6 +382,9 @@ pub fn wall_marks(
     marks
 }
 
+/// The preview of the object a click in Place mode would put down, in its
+/// own art.
+pub const PLACE_GHOST_TINT: [f32; 4] = [1.0, 1.0, 1.0, 0.7];
 /// The ghost of a derived tile a terrain edit would draw: the tile's own
 /// art at 70 % opacity, so the tile it replaces still shows through.
 pub const TRANSITION_GHOST_TINT: [f32; 4] = [1.0, 1.0, 1.0, 0.7];
@@ -1216,6 +1219,21 @@ pub fn fit_id(
     middle_elided(system, prefix, id, "", width, height)
 }
 
+/// `prefix`, the identifier `id` and `suffix`, fitted to the row: a long id
+/// is elided in the middle and both ends are kept whole.
+pub fn fit_between(
+    system: &mut TextSystem,
+    (prefix, id, suffix): (&str, &str, &str),
+    width: u32,
+    height: u32,
+) -> String {
+    let text = format!("{prefix}{id}{suffix}");
+    if fits(system, &text, width, height) {
+        return text;
+    }
+    middle_elided(system, prefix, id, suffix, width, height)
+}
+
 /// `name` and `suffix`, fitted to the row: a long name is elided in the
 /// middle and the suffix kept whole.
 pub fn fit_name(
@@ -1225,11 +1243,7 @@ pub fn fit_name(
     width: u32,
     height: u32,
 ) -> String {
-    let text = format!("{name}{suffix}");
-    if fits(system, &text, width, height) {
-        return text;
-    }
-    middle_elided(system, "", name, suffix, width, height)
+    fit_between(system, ("", name, suffix), width, height)
 }
 
 /// `prefix`, the longest middle elision of `id` that fits and `suffix`,

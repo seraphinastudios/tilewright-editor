@@ -109,17 +109,11 @@ pub fn bend_limit(
         if entry.anchor != Anchor::Ground {
             continue;
         }
-        // The entry's own art and each facing's (ADR 0022).
-        let facings = entry
-            .facing
-            .iter()
-            .flat_map(|facing| facing.resources.values());
-        let stills = std::iter::once(&entry.resource)
-            .chain(facings)
-            .filter_map(|resource| {
-                let texture = resources.textures.get(resource)?;
-                Some(((texture.width, texture.height), resource))
-            });
+        // The entry's own art, each facing's and each variant's.
+        let stills = entry.stills().filter_map(|resource| {
+            let texture = resources.textures.get(resource)?;
+            Some(((texture.width, texture.height), resource))
+        });
         // And each animation frame at its own size (ADR 0023).
         let frames = entry.animations().flat_map(|animation| {
             animation.frames.iter().filter_map(|frame| {

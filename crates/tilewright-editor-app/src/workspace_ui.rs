@@ -3,6 +3,8 @@
 
 //! Application-owned layout and input routing. No SDL, GPU, projection or text painter.
 
+use tilewright_source::VariantChoice;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Rect {
     pub x: u32,
@@ -160,6 +162,22 @@ pub enum Control {
     /// Turn the next placement's facing one step clockwise (R), while a
     /// prototype with a catalog `facing` is chosen (ADR 0022).
     FacingTurn,
+    /// The next look of the chosen prototype (V), while it has variants
+    /// (ADR 0025).
+    LookNext,
+    /// A row under the chosen prototype in the Place palette: give the next
+    /// placements this look, `None` for its mix `default`.
+    Look {
+        proto: String,
+        look: Option<VariantChoice>,
+    },
+    /// Show or hide the selected object's list of looks.
+    ObjectLooks,
+    /// A row of that list: give the selected object this look.
+    ObjectLook {
+        proto: String,
+        look: Option<VariantChoice>,
+    },
     /// Copy area (C): arm it, so a drag over the map copies the objects in
     /// a rectangle, or disarm it.
     CopyArea,

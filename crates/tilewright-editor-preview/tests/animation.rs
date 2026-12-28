@@ -13,8 +13,8 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{fmt::Write, fs, path::Path};
 use tilewright_editor_preview::{
-    MINIMUM_REDRAW_MILLIS, PreparedPreview, PreviewCatalog, PreviewLimits, SelectionKey, ViewSpec,
-    loader, next_change, next_redraw, prepare, render_scene,
+    AnimationOf, MINIMUM_REDRAW_MILLIS, PreparedPreview, PreviewCatalog, PreviewLimits,
+    SelectionKey, ViewSpec, loader, next_change, next_redraw, prepare, render_scene,
 };
 use tilewright_render_api::{BackendPreference, TargetDescriptor, TargetKind};
 use tilewright_render_testkit::ReferenceRenderer;
@@ -694,7 +694,10 @@ fn a_facing_value_may_map_to_an_animation() {
             .animations()
             .map(|(p, v, _)| (p, v))
             .collect::<Vec<_>>(),
-        [("torch", Some("e")), ("water", None)]
+        [
+            ("torch", AnimationOf::Facing("e")),
+            ("water", AnimationOf::Entry)
+        ]
     );
     for (clock, east) in [(0, RED), (100, GREEN), (200, RED)] {
         let prepared = loaded.at(clock);

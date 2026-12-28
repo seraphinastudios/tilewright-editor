@@ -46,6 +46,7 @@ pub fn render_scene<R: Renderer>(
 mod animation;
 mod bend;
 mod catalog;
+mod ghost;
 pub mod loader;
 pub mod mark;
 mod placeholder;
@@ -60,15 +61,16 @@ pub use animation::{
 };
 pub use bend::{BendLimit, LARGEST_ZOOM, bend_limit};
 pub use catalog::{
-    AnchorGrant, EditArea, EditingCapabilities, FORMAT_1, FORMAT_2, Facing, HeightGrant,
-    MAXIMUM_FACINGS, MAXIMUM_FOOTPRINT, MAXIMUM_HEIGHT, MAXIMUM_PALETTE_ENTRIES,
+    AnchorGrant, AnimationOf, EditArea, EditingCapabilities, FORMAT_1, FORMAT_2, Facing,
+    HeightGrant, MAXIMUM_FACINGS, MAXIMUM_FOOTPRINT, MAXIMUM_HEIGHT, MAXIMUM_PALETTE_ENTRIES,
     MAXIMUM_PALETTE_NAME_BYTES, MAXIMUM_PALETTE_WEIGHT, MAXIMUM_PALETTES, MAXIMUM_ROAD_BANK_WIDTH,
     MAXIMUM_ROAD_CARVE_DEPTH, MAXIMUM_ROAD_RADIUS, MAXIMUM_ROAD_STYLE_NAME_BYTES,
     MAXIMUM_ROAD_STYLES, MAXIMUM_SCALE, MAXIMUM_STAMP_MEMBER_OFFSET, MAXIMUM_STAMP_MEMBERS,
     MAXIMUM_STAMP_NAME_BYTES, MAXIMUM_STAMPS, ObjectGrant, Palette, Placement, PreviewCatalog,
     ROAD_WALL_MASKS, RoadBank, RoadHeights, RoadPaint, RoadStyle, RoadWalls, Stamp, StampMember,
-    ZoneGrant, catalog_parse_limits, placed_tile,
+    VariantArt, ZoneGrant, catalog_parse_limits, placed_tile,
 };
+pub use ghost::{GhostError, Ghosted, MAXIMUM_OBJECT_GHOSTS};
 pub use loader::ReadyResources;
 pub use placeholder::{MAXIMUM_LISTED_UNMAPPED, placeholder_resources};
 pub use prepare::prepare;
@@ -202,7 +204,8 @@ pub struct PreparedPreview {
     pub(crate) used: std::collections::BTreeSet<u64>,
     pub(crate) unloaded: Vec<u64>,
     /// The art `resources` serves, held by this preview: the catalog art
-    /// it draws and its ghosts' (see [`PreparedPreview::ghost_quads`]).
+    /// it draws and its ghosts' (see [`PreparedPreview::ghost_quads`] and
+    /// [`PreparedPreview::object_ghosts`]).
     pub(crate) art: Arc<loader::PreparedResources>,
     /// [`PreviewCatalog::project_art_resources`] of the catalog this was
     /// prepared with: when nonzero, project art is loaded and every image

@@ -106,6 +106,7 @@ fn application_with_source(prepare: impl FnOnce(&Path)) -> (tempfile::TempDir, A
         roads: tilewright_editor_ui::road::RoadMemory::default(),
         undone: false,
         transitions: super::transition_view::TransitionCache::default(),
+        place: super::look_view::PlaceCache::default(),
         layers: super::layers_view::LayersState::default(),
         stack: super::stack_view::StackState::default(),
         last_press: None,
@@ -2347,6 +2348,8 @@ mod transition_preview;
 #[path = "layers.rs"]
 mod layers;
 
+#[path = "looks.rs"]
+mod looks;
 #[path = "rotation.rs"]
 mod rotation;
 

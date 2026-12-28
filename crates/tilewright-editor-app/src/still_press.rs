@@ -49,6 +49,21 @@ fn edits(control: &Control) -> bool {
             | Control::PortalLocation
             | Control::PortalClear
             | Control::PortalPick
+            | Control::ObjectLook { .. }
+    )
+}
+
+/// Whether a press on this row chooses what Place mode puts down. It saves
+/// nothing and says what it chose, so only the rest of a quick run is
+/// refused: the row of the type chosen before takes its looks with it.
+fn chooses(control: &Control) -> bool {
+    matches!(
+        control,
+        Control::PlacePalette(_)
+            | Control::StampPalette(_)
+            | Control::EraseObjects
+            | Control::Look { .. }
+            | Control::LookNext
     )
 }
 
@@ -92,7 +107,7 @@ impl Application {
             // Any other press on a panel closes or applies an open draft; the
             // palette filter keeps its text and is none.
             _ if self.tools.draft_text().is_some() && !self.tools.filter_focused() => (true, true),
-            Hit::Control(control) => (true, edits(control)),
+            Hit::Control(control) => (true, edits(control) || (clicks > 1 && chooses(control))),
             // A row without a use now, such as a move at its edge.
             Hit::Panel => (false, false),
         };

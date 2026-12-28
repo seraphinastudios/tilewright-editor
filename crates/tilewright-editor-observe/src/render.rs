@@ -477,7 +477,7 @@ fn outside_art(
             tile_height,
         } => tiles(region[2] + region[3], tile_width / 2)
             .zip(tiles(region[2] + region[3], tile_height / 2)),
-        tilewright_source::Projection::TopDown { tile_size } => {
+        tilewright_source::Projection::TopDown { tile_size, .. } => {
             tiles(region[2], tile_size).zip(tiles(region[3], tile_size))
         }
     };

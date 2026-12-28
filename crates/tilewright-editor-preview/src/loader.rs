@@ -94,22 +94,47 @@ impl ReadyResources {
         catalog: &PreviewCatalog,
         proto: &str,
     ) -> Option<(TextureRef, Art)> {
-        let texture = self.mapped_texture(catalog, proto)?;
+        self.variant_texture(catalog, proto, None)
+    }
+    /// [`Self::prototype_texture`] of `proto`'s variant `variant` when one
+    /// is given ([`ensure_variants`] loads it): its own still art in the
+    /// catalog's `variants` member (ADR 0025), else the entry's.
+    pub fn variant_texture(
+        &self,
+        catalog: &PreviewCatalog,
+        proto: &str,
+        variant: Option<&str>,
+    ) -> Option<(TextureRef, Art)> {
+        let texture = self.mapped_texture(catalog, proto, variant)?;
         let art = self.lock().art.get(&texture.id.0)?.0.clone();
         Some((texture, art))
     }
     /// Whether the catalog maps art for `proto` that is not known to be
     /// broken, loaded or not: for layout that must not move as art loads.
     pub fn prototype_has_art(&self, catalog: &PreviewCatalog, proto: &str) -> bool {
-        self.mapped_texture(catalog, proto)
+        self.variant_has_art(catalog, proto, None)
+    }
+    /// [`Self::prototype_has_art`] for what [`Self::variant_texture`] gives.
+    pub fn variant_has_art(
+        &self,
+        catalog: &PreviewCatalog,
+        proto: &str,
+        variant: Option<&str>,
+    ) -> bool {
+        self.mapped_texture(catalog, proto, variant)
             .is_some_and(|texture| !self.lock().broken.contains_key(&texture.id.0))
     }
-    fn mapped_texture(&self, catalog: &PreviewCatalog, proto: &str) -> Option<TextureRef> {
+    fn mapped_texture(
+        &self,
+        catalog: &PreviewCatalog,
+        proto: &str,
+        variant: Option<&str>,
+    ) -> Option<TextureRef> {
         if self.catalog_revision != catalog.revision() {
             return None;
         }
         let entry = catalog.prototypes.get(proto)?;
-        self.textures.get(&entry.resource).copied()
+        self.textures.get(entry.still_of(variant)).copied()
     }
     /// The bytes of art now loaded, how many resources are loaded, and how
     /// many are broken.
@@ -171,12 +196,13 @@ pub(crate) struct MemoryResources(pub(crate) BTreeMap<u64, (TextureRef, Vec<u8>)
 
 /// What one prepared preview serves: the art it adds itself (the cell
 /// reference art and any placeholder art), the catalog art it draws, and
-/// the art of its ghosts (`pins`), all held here, so unloading never takes
+/// the art of its ghosts (`pins` for terrain, `placed` for objects), all held here, so unloading never takes
 /// art from it.
 pub(crate) struct PreparedResources {
     pub(crate) own: MemoryResources,
     pub(crate) drawn: BTreeMap<u64, (TextureRef, Art)>,
     pub(crate) pins: Mutex<BTreeMap<u64, (TextureRef, Art)>>,
+    pub(crate) placed: Mutex<BTreeMap<u64, (TextureRef, Art)>>,
 }
 impl ResourceProvider for PreparedResources {
     fn load(
@@ -189,12 +215,17 @@ impl ResourceProvider for PreparedResources {
         if let Some((texture, art)) = self.drawn.get(&request.id.0) {
             return serve(Some((texture, art.as_slice())), request);
         }
-        let pins = self
-            .pins
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let lock = |ghosts: &Mutex<BTreeMap<u64, (TextureRef, Art)>>| {
+            ghosts
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(&request.id.0)
+                .cloned()
+        };
+        let ghost = lock(&self.pins).or_else(|| lock(&self.placed));
         serve(
-            pins.get(&request.id.0)
+            ghost
+                .as_ref()
                 .map(|(texture, art)| (texture, art.as_slice())),
             request,
         )
@@ -514,16 +545,41 @@ pub fn ensure_prototypes<'a>(
     protos: impl IntoIterator<Item = &'a str>,
     limits: PreviewLimits,
 ) {
+    let looks = protos.into_iter().map(|proto| (proto, None));
+    ensure_variants(root, catalog, cache, looks, limits);
+}
+
+/// [`ensure_prototypes`] for prototypes with the variant whose art is
+/// shown, when it is one's ([`ReadyResources::variant_texture`]).
+pub fn ensure_variants<'a>(
+    root: &SourceRoot,
+    catalog: &PreviewCatalog,
+    cache: &ReadyResources,
+    looks: impl IntoIterator<Item = (&'a str, Option<&'a str>)>,
+    limits: PreviewLimits,
+) {
     if cache.catalog_revision != catalog.revision() {
         return;
     }
-    let ids: BTreeSet<u64> = protos
+    let ids: BTreeSet<u64> = looks
         .into_iter()
-        .filter_map(|proto| catalog.prototypes.get(proto))
-        .filter_map(|entry| cache.textures.get(&entry.resource))
+        .filter_map(|(proto, variant)| {
+            let entry = catalog.prototypes.get(proto)?;
+            cache.textures.get(entry.still_of(variant))
+        })
         .map(|texture| texture.id.0)
         .collect();
     let _ = ensure(root, cache, &ids, Role::Rows, limits);
+}
+
+/// Loads the art `ids` of ghosts beside the view's, as rows' art is.
+pub(crate) fn ensure_rows(
+    root: &SourceRoot,
+    cache: &ReadyResources,
+    ids: &BTreeSet<u64>,
+    limits: PreviewLimits,
+) -> Result<(), PreviewError> {
+    ensure(root, cache, ids, Role::Rows, limits)
 }
 
 /// A resource [`check_art`] found unusable.
