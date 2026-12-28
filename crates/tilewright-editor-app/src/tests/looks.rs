@@ -14,11 +14,11 @@ use super::stamps::{click, hover, press, press_widget};
 use super::widget_point;
 use super::zones::{button, route, sidebar_texts, zone_application};
 use crate::prototype::Application;
-use crate::prototype::look_view::{place_mark, place_quads};
+use crate::prototype::look_view::{GHOST_AND_MARK_OMITTED, place_mark, place_quads};
 use crate::prototype::still_press::ROWS_MOVED;
 use crate::workspace_render::PLACE_GHOST_TINT;
-use crate::workspace_ui::{Control, WorkspaceUi};
-use sdl3::event::Event;
+use crate::workspace_ui::{Control, Hit, WorkspaceUi};
+use sdl3::event::{Event, WindowEvent};
 use sdl3::keyboard::Keycode;
 use sdl3::mouse::MouseButton;
 use std::fs;
@@ -28,6 +28,7 @@ use tilewright_editor_preview::SelectionKey;
 use tilewright_editor_ui::Action;
 use tilewright_editor_ui::tools::ToolMode;
 use tilewright_editor_ui::uid::SeededUidSource;
+use tilewright_scene::{Layer, Quad};
 use tilewright_source::{FieldValue, VariantChoice};
 
 fn with_looks(root: &Path) {
@@ -95,6 +96,15 @@ fn select(uid: &str, app: &Application) -> Action {
         generation: app.session.generation(),
         key: SelectionKey::Object { uid: uid.into() },
     }
+}
+/// The pointer leaves the window.
+fn leave(app: &mut Application) {
+    let event = Event::Window {
+        timestamp: 0,
+        window_id: 7,
+        win_event: WindowEvent::MouseLeave,
+    };
+    route(app, &event).unwrap();
 }
 /// The object on tile `at` that a click just placed, with its variant.
 fn standing(app: &Application, at: [i64; 2]) -> (String, String) {
@@ -314,6 +324,22 @@ fn the_words_of_a_saved_change_stand_over_the_hovered_tile() {
     click(&mut app, [2, 3]).unwrap();
     press(&mut app, Keycode::V).unwrap();
     assert!(app.status_label().starts_with("marker at (2, 3) looks"));
+    // Nor do they stand once the pointer has been on a panel.
+    click(&mut app, [2, 3]).unwrap();
+    let [x, y] = widget_point(&mut app, &Control::LookNext);
+    let motion = Event::MouseMotion {
+        timestamp: 0,
+        window_id: 7,
+        which: 0,
+        mousestate: sdl3::mouse::MouseState::from_sdl_state(0),
+        x,
+        y,
+        xrel: 0.0,
+        yrel: 0.0,
+    };
+    route(&mut app, &motion).unwrap();
+    hover(&mut app, [2, 3]);
+    assert!(app.status_label().starts_with("marker at (2, 3) looks"));
     // A type the filter hides is still said to be hidden.
     press(&mut app, Keycode::Slash).unwrap();
     app.tools.input("bush").unwrap();
@@ -411,6 +437,18 @@ fn long_names_of_looks_read_apart() {
                 let ends = rows.iter().filter(|row| row.ends_with(tail));
                 assert_eq!(ends.count(), 1, "{size:?} {rows:?}");
             }
+            // Words after the name do not eat it up.
+            press(&mut app, Keycode::Slash).unwrap();
+            app.tools.input("bush").unwrap();
+            press(&mut app, Keycode::Return).unwrap();
+            hover(&mut app, [2, 3]);
+            app.refresh_ui();
+            let status = laid(&app, "marker ");
+            let tail = &ids[1][ids[1].len() - 4..];
+            assert!(
+                status.iter().any(|text| text.contains(tail)),
+                "{size:?} {status:?}"
+            );
         }
     }
 }
@@ -698,4 +736,121 @@ fn a_look_row_has_its_own_picture_and_a_blocked_session_keeps_the_look() {
             .map(Option::<&VariantChoice>::cloned),
         before
     );
+}
+
+/// The copies drawn over the World move with it: with something selected and
+/// the zones shown, the frame with the preview is the frame after the click.
+/// A frame without room for it says so.
+#[test]
+fn the_frame_with_a_preview_is_the_frame_after_the_click() {
+    let (_temporary, mut app) = placing("marker");
+    app.control(Control::ZoneOverlay).unwrap();
+    let world = |app: &mut Application| -> Vec<_> {
+        app.refresh_ui();
+        let marks = place_mark(app);
+        let frame = crate::prototype::workspace_presentation(app).unwrap();
+        let quads = frame.scene.quads().iter();
+        quads
+            .filter(|quad| quad.layer == Layer::World)
+            .filter(|quad| {
+                let same =
+                    |mark: &Quad| (mark.positions, mark.color) == (quad.positions, quad.color);
+                !marks.iter().any(same)
+            })
+            .map(|quad| (quad.positions, quad.resource_id, quad.pickable))
+            .collect()
+    };
+    // The tiles of this part of the view that take a marker.
+    for at in (0..36).map(|i| [i % 6, i / 6]) {
+        app.action(select("marker_2", &app)).unwrap();
+        hover(&mut app, at);
+        if place_quads(&app).is_empty() {
+            continue;
+        }
+        let mut shown = world(&mut app);
+        let ghost = place_quads(&app)[0].positions;
+        for quad in &mut shown {
+            quad.2 |= quad.0 == ghost;
+        }
+        click(&mut app, at).unwrap();
+        app.action(select("marker_2", &app)).unwrap();
+        leave(&mut app);
+        assert!(world(&mut app) == shown, "{at:?}");
+    }
+    hover(&mut app, [2, 3]);
+    assert_eq!(presented(&mut app), 1);
+    let full = crate::prototype::workspace_presentation(&mut app).unwrap();
+    app.frame_limits.maximum_quads = full.scene.quads().len() - 1;
+    while !app.preview_omitted {
+        app.frame_limits.maximum_quads -= 1;
+        presented(&mut app);
+    }
+    let status = app.status_label();
+    assert!(status.ends_with(GHOST_AND_MARK_OMITTED), "{status}");
+}
+
+/// A playing view is due for the object under the pointer now, not for the
+/// one of the tile before.
+#[test]
+fn a_playing_view_is_due_for_the_preview_on_the_next_tile() {
+    let (_temporary, mut app) = placing_in("marker", |root| {
+        with_looks(root);
+        edit_json(root, "planes/main/layers/0/0_0.jsonc", |chunk| {
+            for object in chunk["objects"].as_array_mut().unwrap() {
+                if object["proto"] == "marker" {
+                    object["variant"] = "new".into();
+                }
+            }
+        });
+        edit_json(root, "preview.jsonc", |catalog| {
+            for entry in catalog["prototypes"].as_array_mut().unwrap() {
+                if entry["proto"] == "marker" {
+                    entry["variants"]["resources"]["old"] = serde_json::json!({"frames": ["stone", "crate"], "millis": 100, "sync": true});
+                }
+            }
+        });
+    });
+    let mut tile = |variant: &str| {
+        (0..6)
+            .map(|x| [x, 3])
+            .find(|at| {
+                hover(&mut app, *at);
+                app.place_ghost().unwrap().variant.as_deref() == Some(variant)
+            })
+            .unwrap()
+    };
+    let (still, moving) = (tile("new"), tile("old"));
+    hover(&mut app, still);
+    let start = Instant::now();
+    assert!(!app.tick_playback(start));
+    assert!(!app.tick_playback(start + Duration::from_millis(150)));
+    hover(&mut app, moving);
+    assert!(app.tick_playback(start + Duration::from_millis(151)));
+}
+
+/// Of the rows that choose what a click puts down, the rest of a quick run
+/// is refused where another row was; a slow press never is.
+#[test]
+fn only_a_quick_second_press_on_another_choice_is_refused() {
+    let (_temporary, mut app) = placing("marker");
+    let at = (1100, 400);
+    for row in [
+        Control::PlacePalette("crate".into()),
+        Control::StampPalette("camp".into()),
+        Control::EraseObjects,
+        chosen("old"),
+        Control::LookNext,
+    ] {
+        for (clicks, refused) in [(1, false), (2, true)] {
+            app.pointer_moved(None);
+            assert!(!app.refuse_press(at, &Hit::Control(Control::ZoneParents), 1));
+            let hit = Hit::Control(row.clone());
+            assert_eq!(app.refuse_press(at, &hit, clicks), refused, "{row:?}");
+        }
+        // The same row twice is what a double click on it means.
+        let hit = Hit::Control(row.clone());
+        app.pointer_moved(None);
+        assert!(!app.refuse_press(at, &hit, 1));
+        assert!(!app.refuse_press(at, &hit, 2), "{row:?}");
+    }
 }

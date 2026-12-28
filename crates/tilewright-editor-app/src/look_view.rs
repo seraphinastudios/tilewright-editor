@@ -21,8 +21,14 @@ use tilewright_source::{DEFAULT_MIX, VariantChoice};
 
 /// The status line's words when the hovered tile is only marked.
 pub(super) const GHOST_OMITTED: &str = " Tile marked: no room to preview the object.";
+/// The same when the frame has no room for the mark either.
+pub(super) const GHOST_AND_MARK_OMITTED: &str = " No room to preview the object.";
 /// The same when the object has no picture that can be drawn.
 pub(super) const GHOST_BROKEN: &str = " Tile marked: its picture cannot be used.";
+
+/// The fewest characters the status line leaves of a long look's name, the
+/// dots in its middle included.
+const LEAST_NAME: usize = 11;
 
 /// The last preview of a placement.
 #[derive(Default)]
@@ -211,6 +217,7 @@ impl Application {
         };
         let variant = ghost.variant.as_ref()?;
         let omitted = match &ghost.scene {
+            _ if self.preview_omitted => GHOST_AND_MARK_OMITTED,
             Err(GhostError::Art(_)) => GHOST_BROKEN,
             Err(GhostError::Room(_)) => GHOST_OMITTED,
             Ok(_) if self.transitions.ghosts_omitted => GHOST_OMITTED,
@@ -225,7 +232,8 @@ impl Application {
 
     /// The status line's words `status`, fitted to its row. Over a tile, what
     /// [`Self::place_status`] says gives up the tile and the reason before
-    /// anything else, and then the middle of a long name.
+    /// anything else, then the middle of a long name, and then the words
+    /// after it, when they would leave too little of the name.
     pub(super) fn fit_place_status(&mut self, status: String, width: u32, height: u32) -> String {
         if crate::workspace_render::fits(&mut self.text, &status, width, height)
             || self.place_status().as_ref() != Some(&status)
@@ -239,11 +247,16 @@ impl Application {
             return status;
         };
         let end = status.find("; click to place").unwrap_or(status.len());
-        let parts = (
-            &*format!("{proto} looks like "),
-            variant.as_str(),
-            &status[end..],
-        );
+        let prefix = format!("{proto} looks like ");
+        let least = prefix.len() + variant.len().min(LEAST_NAME);
+        for end in [&status[end..], "; click to place."] {
+            let parts = (&*prefix, variant.as_str(), end);
+            let text = crate::workspace_render::fit_between(&mut self.text, parts, width, height);
+            if text.ends_with(end) && text.len() >= least + end.len() {
+                return text;
+            }
+        }
+        let parts = (&*prefix, variant.as_str(), "");
         crate::workspace_render::fit_between(&mut self.text, parts, width, height)
     }
 

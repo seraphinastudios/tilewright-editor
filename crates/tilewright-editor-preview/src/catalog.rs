@@ -1360,8 +1360,13 @@ fn variant_art(
 }
 
 /// The looks of `proto` whose variant, or one of whose variants, sets the
-/// object field `field`.
+/// object field `field`. None for a required field: World wants that one on
+/// the object itself, whatever its variant sets.
 fn facing_looks(world: &World, proto: &str, field: &str) -> Vec<VariantChoice> {
+    let spec = world.profile().object_fields.field(field);
+    if spec.is_some_and(|spec| spec.required) {
+        return Vec::new();
+    }
     let Some(variants) = world.variants(proto) else {
         return Vec::new();
     };

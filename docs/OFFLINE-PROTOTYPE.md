@@ -3236,11 +3236,12 @@ on the row, turns the facing one step clockwise: the next value of
 `order`, or without `order` the next mapped value in byte order. The
 facing starts at the grant's default for the field when the member offers
 it, else at the first value, and choosing the same prototype again keeps
-it. When the grant has no default and the chosen [look](#looks) sets the
-field, on some tiles at least, the row says "Facing: from its look  R" and
-a click writes no facing, so each object faces as its variant says, until R
-turns it; a full round of R leaves it to the look again. Otherwise a tile click writes the facing into the new object with the insert:
-one change, one Undo. R keeps meaning Reopen everywhere else, with a
+it. When the grant has no default, the profile does not require the field
+and the chosen [look](#looks) sets it, on some tiles at least, the row says
+"Facing: from its look  R" and a click writes no facing, so each object
+faces as its variant says, until R turns it; a full round of R leaves it to
+the look again. Otherwise a tile click writes the facing into the new
+object with the insert: one change, one Undo. R keeps meaning Reopen everywhere else, with a
 stamp chosen it turns the stamp, and in a blocked session it is Reopen.
 To turn an object already placed, edit its field in the inspector where
 the grant lists the field. Stamps and copies place their objects with the

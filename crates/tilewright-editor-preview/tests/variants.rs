@@ -499,11 +499,11 @@ fn a_view_with_a_ghost_is_the_view_with_the_object_placed() {
     // Some stand after the hovered tiles in the chunk's list, some before.
     let young = || json!({"variant": "young"});
     let mut fixture = fixture
-        .pine("a", [5, 6], young())
         .pine("b", [4, 5], young())
         .pine("c", [6, 6], young())
         .pine("d", [5, 5], young())
-        .pine("e", [5, 4], young());
+        .pine("e", [5, 4], young())
+        .pine("a", [5, 6], young());
     let before = load(&fixture).unwrap();
     let post = |facing: &str| Object {
         proto: "post".into(),

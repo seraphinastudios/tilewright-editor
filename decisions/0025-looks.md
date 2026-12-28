@@ -44,7 +44,9 @@ formats, as `facing` is ([ADR 0022](0022-facings.md)):
   the object does not set the field, as World does. So Place mode writes no
   facing for a look that sets the field until somebody turns the object with
   R; a mix of directions then gives objects that face different ways. A
-  grant's default for the field is still written, as every default is.
+  grant's default for the field is still written, as every default is, and
+  so is a facing the profile requires, since World wants a required field on
+  the object itself.
 
 The alternative was to name a field whose value picks the art. It would
 need no new member, but two variants that differ in another field would
@@ -61,10 +63,11 @@ The preview is not laid over the finished view. The view's own scene is
 compiled again with the object in the place of the object list an insert
 gives it, so the ground, the objects and the heights around it cover it, and
 are covered, exactly as after the click. It plays its animation as the
-placed object will. It is made once for a tile, a frame, a clock and a
-choice. When it cannot be drawn (broken art, no room beside the view's
-art), only the tile is marked. There is none on a hidden layer, where a
-click is refused.
+placed object will, but without `sync` at another phase, since that comes
+from the uid. It is made once for a tile, a frame, a clock and a choice.
+When it cannot be drawn (broken art, no room beside the view's art), only
+the tile is marked. There is none on a hidden layer, where a click is
+refused.
 
 For a prototype with variants the status line says the result and the
 reason: "pine at (5, 3) looks like old, picked by mix default; click to

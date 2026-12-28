@@ -159,6 +159,28 @@ fn a_look_that_sets_the_facing_keeps_it_until_somebody_turns_the_object() {
     }
     tools.choose_placement(&catalog, "stone").unwrap();
     tools.choose_placement(&catalog, "marker").unwrap();
+    // A default of the grant is written, so it is what the row says too.
+    let (granted, _) = fixture();
+    for path in [
+        "profile/schema/object.jsonc",
+        "defs/proto/marker.jsonc",
+        "preview.jsonc",
+    ] {
+        std::fs::copy(dir.path().join(path), granted.path().join(path)).unwrap();
+    }
+    edit_json(granted.path(), "preview.jsonc", |catalog| {
+        for grant in catalog["editing"]["objects"].as_array_mut().unwrap() {
+            if grant["proto"] == "marker" {
+                grant["defaults"] = json!({"facing": "s"});
+            }
+        }
+    });
+    let other = self::session(granted.path());
+    let mut second = ToolState::default();
+    second.set_mode(ToolMode::Place);
+    second.choose_placement(other.catalog(), "marker").unwrap();
+    assert!(!second.facing_from_look(other.catalog()));
+    assert_eq!(second.facing_choice(other.catalog()), Some("s"));
     // Publication is checked on Linux only; other platforms refuse it.
     if !cfg!(target_os = "linux") {
         return;
@@ -177,6 +199,50 @@ fn a_look_that_sets_the_facing_keeps_it_until_somebody_turns_the_object() {
         seen.insert(world.object_variant(object, 0, [x, 3]).unwrap().id.clone());
     }
     assert_eq!(seen.len(), 2);
+}
+/// World wants a required field on the object itself, whatever its variant
+/// sets: a placement then writes the initial facing, and is not refused.
+#[test]
+fn a_required_facing_is_written_whatever_the_look_sets() {
+    let (dir, _) = fixture();
+    edit_json(dir.path(), "profile/schema/object.jsonc", |schema| {
+        schema["fields"]["facing"] =
+            json!({"type": "string", "values": ["n", "e"], "required": true});
+    });
+    for path in ["0_0", "-1_0"].map(|chunk| format!("planes/main/layers/0/{chunk}.jsonc")) {
+        edit_json(dir.path(), &path, |chunk| {
+            for object in chunk["objects"].as_array_mut().into_iter().flatten() {
+                object["fields"]["facing"] = json!("e");
+            }
+        });
+    }
+    edit_json(dir.path(), "defs/proto/marker.jsonc", |definition| {
+        definition["variants"] = json!({
+            "new": {"facing": "e"}, "old": {"facing": "e"}, "plain": {"facing": "e"}});
+    });
+    edit_json(dir.path(), "preview.jsonc", |catalog| {
+        for entry in catalog["prototypes"].as_array_mut().unwrap() {
+            if entry["proto"] == "marker" {
+                entry.as_object_mut().unwrap().remove("variants");
+                entry["facing"] = json!({"field": "facing", "order": ["n", "e"],
+                    "resources": {"n": "marker", "e": "stone"}});
+            }
+        }
+    });
+    let mut session = session(dir.path());
+    let catalog = session.catalog().clone();
+    let mut tools = ToolState::default();
+    tools.set_mode(ToolMode::Place);
+    tools.choose_placement(&catalog, "marker").unwrap();
+    assert!(!tools.facing_from_look(&catalog));
+    let revision = session.history().document().revision();
+    let action = tools.place_action(&catalog, &cell(2, 3), revision, false);
+    let action = action.unwrap();
+    assert!(matches!(&action, Action::Place { facing: Some(facing), .. } if facing == "n"));
+    // Publication is checked on Linux only; other platforms refuse it.
+    if cfg!(target_os = "linux") {
+        placed(&mut session, action, &mut Records::default());
+    }
 }
 /// Dispatches placement `action` and gives the new object's uid.
 fn placed(session: &mut Session, action: Action, records: &mut Records) -> String {
