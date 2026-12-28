@@ -231,7 +231,14 @@ impl Application {
             .collect::<Option<Vec<Object>>>()?;
         plan.objects
             .iter()
-            .map(|object| Some((kinds.get(object.entry)?.clone(), object.at)))
+            .map(|object| {
+                let [x, y] = object.at;
+                let mut placed = kinds.get(object.entry)?.clone();
+                // A name of its own while it has no uid, so that animations
+                // without `sync` do not all show the same frame.
+                placed.uid = Some(format!("ghost {x} {y}"));
+                Some((placed, object.at))
+            })
             .collect()
     }
 
@@ -252,9 +259,9 @@ impl Application {
         Some(match &preview.plan {
             Err(reason) => format!("{head}: {reason}.{limit}"),
             Ok(plan) => format!(
-                "{head}: {} ({}){}; release to place.{limit}{}",
+                // The kinds last: a narrow window cuts the end off.
+                "{head}: {}{}; release to place.{limit}{} {}.",
                 objects_words(plan.objects.len()),
-                count_words(brush.scatter(), plan),
                 free_words(plan),
                 match &preview.scene {
                     Some(Err(GhostError::Art(_))) => " Tiles marked: a picture cannot be used.",
@@ -262,7 +269,8 @@ impl Application {
                     _ if self.preview_omitted || self.transitions.ghosts_omitted =>
                         " No room to preview them.",
                     _ => "",
-                }
+                },
+                count_words(brush.scatter(), plan),
             ),
         })
     }

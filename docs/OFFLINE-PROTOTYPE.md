@@ -113,8 +113,8 @@ refuse `--palettes` with `--demo-script` (and so with `--reference`).
 
 In Terrain and Place mode a **Favourites** section comes first, before
 the catalog's own lists: in Terrain mode after the brush rows; in Place
-mode the brush rows (shown while Erase objects is chosen) come after the
-palette. Terrain mode shows the terrain
+mode the brush rows (shown while Erase objects or a scatter is chosen)
+come after the palette. Terrain mode shows the terrain
 favourites, then the scatter favourites; Place mode the prototypes, which
 the Place filter does not narrow. A favourite the catalog grants is the
 catalog's own row of that value, with the same words, thumbnail, marking and
@@ -2518,8 +2518,9 @@ render layers, which are not drawn ([Layers](#layers)). (The engine removes obje
 without a uid too, by tile and index, but the desktop's preview does not
 open a World that holds one.)
 No new key is needed: the row is the choice, as Terrain mode's Empty row
-is, and the brush keys `[`, `]` and `B` apply in Place mode while it is
-chosen (elsewhere in Place mode they do nothing, as before).
+is, and the brush keys `[`, `]` and `B` apply in Place mode while it or a
+[scatter](#scattering-objects) is chosen (elsewhere in Place mode they do
+nothing).
 
 While the row is chosen the brush rows are laid out below the palette,
 no prototype row is marked, the favourites' star row reads "Star: erasing
@@ -2920,9 +2921,9 @@ stroke over the same ground fills gaps without crowding. Esc drops the
 stroke. More than 1,024 objects in one stroke are refused; nothing is
 placed then. On a hidden layer nothing is scattered.
 
-Choosing a prototype, a stamp, Copy area or Erase objects ends it. The rule
-is in [ENGINE.md](ENGINE.md#scatter-objects) and
-[ADR 0026](../decisions/0026-scatter-objects.md).
+Choosing a prototype, a stamp or Erase objects ends it, and so does a
+finished copy; Esc from Copy area goes back to it. The rule is in
+[ENGINE.md](ENGINE.md#scatter-objects) and [ADR 0026](../decisions/0026-scatter-objects.md).
 
 ### Moving view window
 

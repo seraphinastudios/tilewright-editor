@@ -1035,12 +1035,14 @@ optional look and a weight), `density` (drawn tiles of a thousand),
 may stand on). When it is prepared, the engine
 (`tilewright_editor_ui::scatter_objects` and the session):
 
-1. checks the settings: 1 to 32 entries (more is input.budget), weights 1
+1. checks that the cells are a stroke's (1 to 4,096, distinct and ordered),
+   then the settings: 1 to 32 entries (more is input.budget), weights 1
    to 10,000, density 1 to 1,000, distance 1 to 16, and 1 to 256 ground
    values (more is input.budget), distinct and increasing (input.invalid);
-2. checks the cells as for `RemoveObjects`, and refuses a prototype the
-   catalog does not grant (grant.missing), a look it does not have
-   (input.invalid) and a ground grid that is none (target.unknown);
+2. refuses a prototype the catalog does not grant (grant.missing), a look
+   it does not have (input.invalid), a ground grid that is none
+   (target.unknown) and a cell outside the active view
+   (scope.outside_view), in this order;
 3. draws each cell. With terrain scatter's `mix` and `G` and its draw `h`
    of the seed, layer and tile, the tile is drawn when
    `((h >> 32) * 1000) >> 32 < density`, and `k = mix(h + G)` picks its

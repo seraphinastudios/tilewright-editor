@@ -65,7 +65,8 @@ never cut short. An object is one `object.insert`, as a road's wall piece
 is, and the bound is the same for the same reason
 ([ADR 0020](0020-road-walls.md)). The largest one, in a small world, takes
 0.6 s from dispatch to published on the development machine, in a release
-build; planning 4,096 tiles takes 0.5 to 13 ms.
+build. Planning 4,096 tiles takes 1 to 7 ms for objects of one tile, 4 ms
+for 8 x 8 and up to 0.3 s for the largest catalog footprint, 64 x 64.
 
 ## In the catalog
 
@@ -99,7 +100,9 @@ While dragging, the covered tiles are marked and the objects the release
 would place are shown in their own art, from the engine's plan
 (`Session::scatter_objects_plan`), with the seed the action will record.
 They are drawn in the scene the release would give, as a single placement's
-preview is ([ADR 0025](0025-looks.md)).
+preview is ([ADR 0025](0025-looks.md)). Only the frame of an animation
+without `sync` can differ: its phase comes from the uid, which an object
+gets at the release.
 The status line counts them and says how many drawn tiles stay free and
 why. Esc drops the stroke. The seed is drawn at the press, so each stroke
 has its own pattern.

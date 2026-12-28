@@ -5610,6 +5610,9 @@ impl Application {
         {
             details.push(format!("Release prepares nothing: {reason}"));
         }
+        if let Some(Err(reason)) = self.scatter_preview().as_ref().map(|preview| &preview.plan) {
+            details.push(format!("Release places nothing: {reason}"));
+        }
         if let Some(RoadPreview {
             changes: Err(reason),
             ..
