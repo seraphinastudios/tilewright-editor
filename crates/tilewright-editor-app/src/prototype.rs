@@ -8880,8 +8880,47 @@ fn cell_shape(app: &Application) -> crate::workspace_render::CellShape {
 struct ComposeCandidate<'a> {
     overlay: &'a [tilewright_scene::Quad],
     preview_omitted: bool,
-    /// Whether it leaves out a terrain edit's ghosts, keeping its marks.
+    /// Whether it leaves out the ghosts of a terrain edit or a placement,
+    /// keeping their marks.
     ghosts_omitted: bool,
+    /// The World scene with the object a click would put down, instead of
+    /// the World scene alone.
+    placed: Option<&'a tilewright_scene::SceneBundle>,
+}
+impl<'a> ComposeCandidate<'a> {
+    /// Over the World scene alone.
+    const fn new(
+        overlay: &'a [tilewright_scene::Quad],
+        preview_omitted: bool,
+        ghosts_omitted: bool,
+    ) -> Self {
+        Self {
+            overlay,
+            preview_omitted,
+            ghosts_omitted,
+            placed: None,
+        }
+    }
+}
+
+/// [`compose_candidates`] of `person` with an object a click would put down:
+/// first `placed`, the World scene with it, and `over`, the person's
+/// overlays for that scene.
+fn placed_candidates<'a>(
+    placed: &'a tilewright_scene::SceneBundle,
+    over: &'a [tilewright_scene::Quad],
+    person: &'a [tilewright_scene::Quad],
+) -> Vec<ComposeCandidate<'a>> {
+    let mut candidates = compose_candidates(person);
+    candidates[0].ghosts_omitted = true;
+    candidates.insert(
+        0,
+        ComposeCandidate {
+            placed: Some(placed),
+            ..ComposeCandidate::new(over, false, false)
+        },
+    );
+    candidates
 }
 
 /// The overlays to compose a frame with, in the order they are tried: the
@@ -8889,16 +8928,8 @@ struct ComposeCandidate<'a> {
 /// frame as the bare one, so it is not listed; the last is always the bare
 /// frame.
 fn compose_candidates(overlay: &[tilewright_scene::Quad]) -> Vec<ComposeCandidate<'_>> {
-    let whole = ComposeCandidate {
-        overlay,
-        preview_omitted: false,
-        ghosts_omitted: false,
-    };
-    let bare = ComposeCandidate {
-        overlay: &[],
-        preview_omitted: !overlay.is_empty(),
-        ghosts_omitted: false,
-    };
+    let whole = ComposeCandidate::new(overlay, false, false);
+    let bare = ComposeCandidate::new(&[], !overlay.is_empty(), false);
     [whole]
         .into_iter()
         .filter(|candidate| !candidate.overlay.is_empty())
@@ -8917,23 +8948,11 @@ fn ghosted_candidates<'a>(
     if whole.len() == marks.len() {
         return compose_candidates(marks);
     }
-    let mut candidates = vec![ComposeCandidate {
-        overlay: whole,
-        preview_omitted: false,
-        ghosts_omitted: false,
-    }];
+    let mut candidates = vec![ComposeCandidate::new(whole, false, false)];
     if !marks.is_empty() {
-        candidates.push(ComposeCandidate {
-            overlay: marks,
-            preview_omitted: false,
-            ghosts_omitted: true,
-        });
+        candidates.push(ComposeCandidate::new(marks, false, true));
     }
-    candidates.push(ComposeCandidate {
-        overlay: &[],
-        preview_omitted: true,
-        ghosts_omitted: false,
-    });
+    candidates.push(ComposeCandidate::new(&[], true, false));
     candidates
 }
 
@@ -8946,9 +8965,8 @@ fn outlined_candidates<'a>(
     candidates: Vec<ComposeCandidate<'a>>,
 ) -> Vec<ComposeCandidate<'a>> {
     let whole = ComposeCandidate {
-        overlay: outlined,
-        preview_omitted: false,
-        ghosts_omitted: false,
+        placed: candidates.first().and_then(|first| first.placed),
+        ..ComposeCandidate::new(outlined, false, false)
     };
     (!outlined.is_empty())
         .then_some(whole)
@@ -8968,7 +8986,7 @@ fn outlined_candidates<'a>(
 fn compose_first_fitting(
     candidates: &[ComposeCandidate<'_>],
     compose: impl FnMut(
-        &[tilewright_scene::Quad],
+        &ComposeCandidate<'_>,
     ) -> std::result::Result<
         crate::workspace_render::Presentation,
         crate::workspace_render::CompositionError,
@@ -8986,7 +9004,7 @@ fn compose_first_fitting(
 fn compose_fitting(
     candidates: &[ComposeCandidate<'_>],
     mut compose: impl FnMut(
-        &[tilewright_scene::Quad],
+        &ComposeCandidate<'_>,
     ) -> std::result::Result<
         crate::workspace_render::Presentation,
         crate::workspace_render::CompositionError,
@@ -9005,14 +9023,14 @@ fn compose_fitting(
         unreachable!("the candidates end with the bare frame");
     };
     for (index, candidate) in before.iter().enumerate() {
-        match compose(candidate.overlay) {
+        match compose(candidate) {
             Err(crate::workspace_render::CompositionError::Scene(
                 tilewright_scene::Error::LimitExceeded,
             )) => {}
             result => return result.map(|presentation| (presentation, index)),
         }
     }
-    compose(last.overlay).map(|presentation| (presentation, before.len()))
+    compose(last).map(|presentation| (presentation, before.len()))
 }
 
 fn workspace_presentation(app: &mut Application) -> Result<crate::workspace_render::Presentation> {
@@ -9052,9 +9070,7 @@ fn workspace_presentation(app: &mut Application) -> Result<crate::workspace_rend
     }
     // Road points, like sculpt marks, take the slot above the World; so do
     // a terrain edit's change and override marks, under the badges.
-    let (marks, mut ghosts) = transition_view::transition_overlays(app);
-    // Only in Place mode, where no terrain edit has ghosts.
-    ghosts.extend(look_view::place_quads(app));
+    let (marks, ghosts) = transition_view::transition_overlays(app);
     // A styled road's height marks are Sculpt mode's, under its points.
     person.extend(road_style_view::styled_height_marks(app));
     person.extend(road_point_marks(app));
@@ -9075,10 +9091,20 @@ fn workspace_presentation(app: &mut Application) -> Result<crate::workspace_rend
     } else {
         person.iter().copied().chain(ghosts).collect()
     };
+    // The object a click would put down is in the World scene itself, with
+    // the overlays moved to the places their neighbours have there. It is
+    // only in Place mode, where no terrain edit has ghosts.
+    let placed = app.place_ghost();
+    let placed = placed.as_ref().and_then(|ghost| ghost.scene.as_ref().ok());
+    let over = placed.map_or_else(Vec::new, |placed| placed.over(&person));
     let mut outlined = Vec::new();
     if !outline.is_empty() {
-        outlined.clone_from(if whole.is_empty() { &person } else { &whole });
-        outlined.splice(under_badges..under_badges, outline);
+        let mut quads = if whole.is_empty() { &person } else { &whole }.clone();
+        quads.splice(under_badges..under_badges, outline);
+        outlined = match placed {
+            Some(placed) => placed.over(&quads),
+            None => quads,
+        };
     }
     // The shared text field is compiled first, so the editor's frame is
     // fitted with room for its quads and its raster samples: near the
@@ -9088,10 +9114,10 @@ fn workspace_presentation(app: &mut Application) -> Result<crate::workspace_rend
     let field = prepare_shared_field(app)?;
     let candidates = outlined_candidates(
         &outlined,
-        if whole.is_empty() {
-            compose_candidates(&person)
-        } else {
-            ghosted_candidates(&whole, &person)
+        match placed {
+            Some(placed) => placed_candidates(&placed.scene, &over, &person),
+            None if whole.is_empty() => compose_candidates(&person),
+            None => ghosted_candidates(&whole, &person),
         },
     );
     // Composes the first fitting candidate from `start` on, and gives its
@@ -9107,13 +9133,13 @@ fn workspace_presentation(app: &mut Application) -> Result<crate::workspace_rend
         };
         let mut art = app.frame_art.borrow().clone();
         art.extend(outline_art.clone());
-        compose_fitting(&candidates[start..], |overlay| {
+        compose_fitting(&candidates[start..], |candidate| {
             crate::workspace_render::compose_with_overlay(
                 &mut app.text,
                 &app.ui,
-                &app.prepared.scene,
+                candidate.placed.unwrap_or(&app.prepared.scene),
                 loader::with_art(app.prepared.resources.clone(), art.clone()),
-                overlay,
+                candidate.overlay,
                 limits,
             )
         })

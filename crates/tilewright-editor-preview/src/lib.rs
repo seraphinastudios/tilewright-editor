@@ -70,7 +70,7 @@ pub use catalog::{
     ROAD_WALL_MASKS, RoadBank, RoadHeights, RoadPaint, RoadStyle, RoadWalls, Stamp, StampMember,
     VariantArt, ZoneGrant, catalog_parse_limits, placed_tile,
 };
-pub use ghost::MAXIMUM_OBJECT_GHOSTS;
+pub use ghost::{GhostError, Ghosted, MAXIMUM_OBJECT_GHOSTS};
 pub use loader::ReadyResources;
 pub use placeholder::{MAXIMUM_LISTED_UNMAPPED, placeholder_resources};
 pub use prepare::prepare;

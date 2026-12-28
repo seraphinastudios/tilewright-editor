@@ -44,16 +44,16 @@ fn only_an_exceeded_limit_before_the_last_candidate_moves_to_the_next() {
     let exceeded = || CompositionError::Scene(tilewright_scene::Error::LimitExceeded);
     // Any error but the limit is returned from the first candidate.
     let mut tried = Vec::new();
-    let result = crate::prototype::compose_first_fitting(&candidates, |overlay| {
-        tried.push(overlay.len());
+    let result = crate::prototype::compose_first_fitting(&candidates, |candidate| {
+        tried.push(candidate.overlay.len());
         Err(CompositionError::TargetMismatch)
     });
     assert!(matches!(result, Err(CompositionError::TargetMismatch)));
     assert_eq!(tried, [3]);
     // The limit moves on; a bare frame past it is returned, once each.
     let mut tried = Vec::new();
-    let result = crate::prototype::compose_first_fitting(&candidates, |overlay| {
-        tried.push(overlay.len());
+    let result = crate::prototype::compose_first_fitting(&candidates, |candidate| {
+        tried.push(candidate.overlay.len());
         Err(exceeded())
     });
     assert!(matches!(

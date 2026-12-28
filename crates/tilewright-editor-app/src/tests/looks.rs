@@ -19,6 +19,7 @@ use crate::workspace_ui::Control;
 use sdl3::keyboard::Keycode;
 use std::fs;
 use std::path::Path;
+use std::time::{Duration, Instant};
 use tilewright_editor_preview::SelectionKey;
 use tilewright_editor_ui::Action;
 use tilewright_editor_ui::uid::SeededUidSource;
@@ -201,11 +202,55 @@ fn a_type_with_one_look_is_previewed_and_one_without_a_picture_marks_its_tile() 
     app.control(Control::PlacePalette("bush".into())).unwrap();
     acknowledge_ui(&mut app);
     hover(&mut app, [3, 3]);
-    assert!(app.place_ghost().unwrap().quads.is_err());
+    assert!(app.place_ghost().unwrap().scene.is_err());
     assert_eq!((place_mark(&app).len(), presented(&mut app)), (1, 0));
     let depth = app.session.history().depths().0;
     click(&mut app, [3, 3]).unwrap();
     assert_eq!(app.session.history().depths().0, depth + 1);
+}
+
+/// A preview plays as the placed object will, and is played for alone: the
+/// next frame of its animation is the view's next change.
+#[test]
+fn an_animated_preview_follows_the_clock() {
+    let (_temporary, mut app) = placing_in("marker", |root| {
+        with_looks(root);
+        edit_json(root, "planes/main/layers/0/0_0.jsonc", |chunk| {
+            for object in chunk["objects"].as_array_mut().unwrap() {
+                if object["proto"] == "marker" {
+                    object["variant"] = "new".into();
+                }
+            }
+        });
+        edit_json(root, "preview.jsonc", |catalog| {
+            for entry in catalog["prototypes"].as_array_mut().unwrap() {
+                if entry["proto"] == "marker" {
+                    entry["variants"]["resources"]["old"] = serde_json::json!({"frames": ["stone", "crate"], "millis": 100, "sync": true});
+                }
+            }
+        });
+    });
+    app.control(chosen("old")).unwrap();
+    acknowledge_ui(&mut app);
+    let clock = app.prepared.clock_millis();
+    assert_eq!(app.next_change(clock), None);
+    hover(&mut app, [2, 3]);
+    assert_eq!(app.next_change(clock), Some(100));
+    let shown = |app: &Application| place_quads(app)[0].resource_id;
+    let first = shown(&app);
+    app.control(Control::AnimationStep).unwrap();
+    assert_eq!(app.prepared.clock_millis(), 100);
+    let second = shown(&app);
+    assert_ne!(first, second);
+    app.control(Control::AnimationStep).unwrap();
+    assert_eq!(shown(&app), first);
+    // Playing, it alone makes the view due.
+    let start = Instant::now();
+    app.toggle_playback(start).unwrap();
+    assert!(!app.tick_playback(start));
+    assert!(!app.tick_playback(start + Duration::from_millis(99)));
+    assert!(app.tick_playback(start + Duration::from_millis(101)));
+    assert_eq!(shown(&app), second);
 }
 
 #[test]

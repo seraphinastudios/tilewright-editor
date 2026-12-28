@@ -12,7 +12,7 @@ use crate::workspace_render::PLACE_GHOST_TINT;
 use crate::workspace_ui::{Control, WorkspaceUi};
 use std::cell::RefCell;
 use std::rc::Rc;
-use tilewright_editor_preview::{PreviewLimits, SelectionKey};
+use tilewright_editor_preview::{GhostError, Ghosted, PreviewLimits, SelectionKey};
 use tilewright_editor_ui::inspector::{self, Inspector};
 use tilewright_editor_ui::tools::{self, ToolMode};
 use tilewright_editor_ui::{Action, SessionPhase, look_words, placed_object};
@@ -33,14 +33,16 @@ pub(super) struct PlaceCache {
 /// What a click would put down, for one hovered tile of one frame.
 pub(super) struct PlaceGhost {
     action: Action,
-    /// The prepared scene it was made from, and that scene's epoch.
-    scene: (u64, u64),
+    /// Its number among those made, from 1.
+    pub(super) made: u64,
+    /// The prepared scene it was made from, and that scene's clock.
+    prepared: (u64, u64),
     pub(super) tile: SelectionKey,
     /// The variant the object would have there, for a prototype with some.
     pub(super) variant: Option<String>,
-    /// The object in its own art and place in the draw order; or why it
-    /// cannot be drawn, when only its tile is marked.
-    pub(super) quads: std::result::Result<Vec<Quad>, String>,
+    /// The view with the object in it, as the click would leave it; or why
+    /// it cannot be drawn, when only its tile is marked.
+    pub(super) scene: std::result::Result<Ghosted, GhostError>,
 }
 
 /// Why an object has the variant it has: `picked by mix default`.
@@ -86,10 +88,10 @@ impl Application {
             .tools
             .place_action(catalog, cell, document.revision(), false)
             .ok()?;
-        let scene = (self.prepared_scenes, self.prepared.scene_epoch());
+        let prepared = (self.prepared_scenes, self.prepared.clock_millis());
         if let Some(ghost) = self.place.ghost.borrow().as_ref()
             && ghost.action == action
-            && ghost.scene == scene
+            && ghost.prepared == prepared
             && ghost.tile == *cell
         {
             return Some(ghost.clone());
@@ -99,29 +101,41 @@ impl Application {
         let variant = world
             .object_variant(&object, self.view.layer, tile)
             .map(|variant| variant.id.clone());
-        let quads = self
-            .prepared
-            .object_ghosts(
-                document.source(),
-                world,
-                catalog,
-                self.session.resources(),
-                &self.view,
-                &[(object, tile)],
-                PLACE_GHOST_TINT,
-                PreviewLimits::default(),
-            )
-            .map_err(|error| error.to_string());
+        let scene = self.prepared.object_ghosts(
+            document.source(),
+            world,
+            catalog,
+            self.session.resources(),
+            &self.view,
+            &[(object, tile)],
+            PLACE_GHOST_TINT,
+            PreviewLimits::default(),
+        );
         self.place.built.set(self.place.built.get() + 1);
         let ghost = Rc::new(PlaceGhost {
             action,
-            scene,
+            made: self.place.built.get(),
+            prepared,
             tile: cell.clone(),
             variant,
-            quads,
+            scene,
         });
         *self.place.ghost.borrow_mut() = Some(ghost.clone());
         Some(ghost)
+    }
+
+    /// The first clock after `clock` at which the view, with the object a
+    /// click would put down, looks different.
+    pub(super) fn next_change(&self, clock: u64) -> Option<u64> {
+        let ghost = self.place_ghost();
+        let placed = ghost
+            .as_ref()
+            .and_then(|ghost| ghost.scene.as_ref().ok()?.next_change(clock));
+        self.prepared
+            .next_change(clock)
+            .into_iter()
+            .chain(placed)
+            .min()
     }
 
     /// The status line over a tile, for a prototype with variants: how the
@@ -135,7 +149,7 @@ impl Application {
             return None;
         };
         let variant = ghost.variant.as_ref()?;
-        let omitted = ghost.quads.is_err() || self.transitions.ghosts_omitted;
+        let omitted = ghost.scene.is_err() || self.transitions.ghosts_omitted;
         Some(format!(
             "{proto} at ({x}, {y}) looks like {variant}, {}; click to place.{}",
             reason(look.as_ref()),
@@ -317,9 +331,10 @@ pub(super) fn place_mark(app: &Application) -> Vec<Quad> {
     })
 }
 
-/// The preview itself; empty when it cannot be drawn.
+/// The preview's own quads; empty when it cannot be drawn.
+#[cfg(all(test, target_os = "linux"))]
 pub(super) fn place_quads(app: &Application) -> Vec<Quad> {
     app.place_ghost()
-        .and_then(|ghost| ghost.quads.clone().ok())
+        .and_then(|ghost| Some(ghost.scene.as_ref().ok()?.ghosts().copied().collect()))
         .unwrap_or_default()
 }

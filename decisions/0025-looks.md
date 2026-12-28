@@ -52,10 +52,16 @@ look alike, and the catalog would depend on how a game names its fields.
 In Place mode the hovered tile shows the object a click puts there, in its
 own art at 70 % and at its own place in the draw order, for every
 prototype and not only for those with variants. The tile is marked too.
-Like a terrain edit's ghosts it is view state: it cannot be picked and
-nothing is written. It is made once for a tile, a frame and a choice. When
-it cannot be drawn (broken art, no room beside the view's art), only the
-tile is marked. There is none on a hidden layer, where a click is refused.
+It is view state: it cannot be picked and nothing is written.
+
+The preview is not laid over the finished view. The view's own scene is
+compiled again with the object in the place of the object list an insert
+gives it, so the ground, the objects and the heights around it cover it, and
+are covered, exactly as after the click. It plays its animation as the
+placed object will. It is made once for a tile, a frame, a clock and a
+choice. When it cannot be drawn (broken art, no room beside the view's
+art), only the tile is marked. There is none on a hidden layer, where a
+click is refused.
 
 For a prototype with variants the status line says the result and the
 reason: "pine at (5, 3) looks like old, picked by mix default; click to

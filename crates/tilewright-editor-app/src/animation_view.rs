@@ -35,11 +35,11 @@ pub(super) struct Playback {
     /// The clock the World scene was last compiled at.
     pub(super) drawn: u64,
     /// When the view next needs drawing again, for the prepared scene and
-    /// the clock drawn it was worked out for: `(scene, drawn)`, where
-    /// `scene` counts the scenes prepared. Asked again only when either
-    /// changes, so a playing view whose next change is far off costs one
+    /// the clock drawn it was worked out for: `(scene, drawn, placed)`,
+    /// where `scene` counts the scenes prepared and `placed` the previews of
+    /// a placement. Asked again only when one of them changes, so a playing view whose next change is far off costs one
     /// comparison per turn of the loop.
-    due: Option<((u64, u64), Option<u64>)>,
+    due: Option<((u64, u64, u64), Option<u64>)>,
 }
 
 impl Default for Playback {
@@ -186,7 +186,7 @@ impl Application {
     /// animation the view draws changes frame.
     pub(super) fn step_playback(&mut self, at: Instant) -> Result<()> {
         let clock = self.playback.at(at);
-        let Some(next) = self.prepared.next_change(clock) else {
+        let Some(next) = self.next_change(clock) else {
             self.playback.hold(clock);
             self.retime(clock)?;
             self.view_note = Some(ViewNote::Playback(STEP_NONE.into()));
@@ -249,12 +249,15 @@ impl Application {
         if self.playback.since.is_none() {
             self.playback.since = Some(at);
         }
-        let key = (self.prepared_scenes, self.playback.drawn);
+        // The object a click would put down plays too, so the next change is
+        // also another one's when the pointer moves to another tile.
+        let placed = self.place_ghost().map_or(0, |ghost| ghost.made);
+        let key = (self.prepared_scenes, self.playback.drawn, placed);
         let due = match self.playback.due {
             Some((cached, due)) if cached == key => due,
             _ => {
                 let due = tilewright_editor_preview::next_redraw(
-                    self.prepared.next_change(self.playback.drawn),
+                    self.next_change(self.playback.drawn),
                     true,
                     self.playback.drawn,
                 );

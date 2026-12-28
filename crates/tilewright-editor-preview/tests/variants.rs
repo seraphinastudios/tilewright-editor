@@ -11,13 +11,13 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeSet, fmt::Write, fs, path::Path};
 use tilewright_editor_preview::{
-    PreparedPreview, PreviewCatalog, PreviewLimits, SelectionKey, ViewSpec, loader, prepare,
-    render_scene,
+    Ghosted, PreparedPreview, PreviewCatalog, PreviewLimits, SelectionKey, ViewSpec, loader,
+    prepare, render_scene,
 };
 use tilewright_render_api::{BackendPreference, TargetDescriptor, TargetKind};
 use tilewright_render_testkit::ReferenceRenderer;
-use tilewright_scene::{Quad, SemanticId};
-use tilewright_source::{Object, SourceRoot, VariantChoice, World};
+use tilewright_scene::{Quad, SceneBundle, SemanticId};
+use tilewright_source::{FieldValue, Object, SourceRoot, VariantChoice, World};
 
 fn put(root: &Path, path: &str, text: &str) {
     let p = root.join(path);
@@ -60,6 +60,8 @@ struct Fixture {
     arts: Vec<Art>,
     prototypes: Vec<Value>,
     objects: Vec<Value>,
+    layer: i32,
+    heights: Value,
 }
 
 #[allow(clippy::needless_pass_by_value)]
@@ -84,6 +86,8 @@ impl Fixture {
                 pine_entry,
             ],
             objects: Vec::new(),
+            layer: 0,
+            heights: json!({"fill": 0}),
         }
     }
     /// A pine with `look`: members of the object, such as its `mix`.
@@ -108,7 +112,7 @@ impl Fixture {
             root,
             "profile/profile.jsonc",
             &json!({"format":"tilewright.profile/1","id":"variants.test","version":"1",
-                "projection":{"kind":"isometric","tile_width":32,"tile_height":16},"render_layers":["floor","item"],
+                "projection":{"kind":"isometric","tile_width":32,"tile_height":16},"render_layers":["floor","item"],"layer_height":40,
                 "ground_layers":["floor"],"definition_types":{"proto":{"schema":"schema/empty.jsonc"}},
                 "object_fields":"schema/object.jsonc","zone_properties":"schema/empty.jsonc"})
             .to_string(),
@@ -133,10 +137,14 @@ impl Fixture {
             "planes/main/plane.jsonc",
             r#"{"format":"tilewright.plane/1","id":"main","kind":"shared","chunk_size":32}"#,
         );
-        let chunk = json!({"format":"tilewright.chunk/1","plane":"main","layer":0,"chunk":[0,0],
-            "terrain":{"floor":{"palette":{"g":"grass"},"fill":"g"},"height":{"fill":0}},
+        let chunk = json!({"format":"tilewright.chunk/1","plane":"main","layer":self.layer,"chunk":[0,0],
+            "terrain":{"floor":{"palette":{"g":"grass"},"fill":"g"},"height":self.heights},
             "objects":self.objects});
-        put(root, "planes/main/layers/0/0_0.jsonc", &chunk.to_string());
+        put(
+            root,
+            &format!("planes/main/layers/{}/0_0.jsonc", self.layer),
+            &chunk.to_string(),
+        );
         let mut resources = Vec::new();
         for Art(id, size, color) in &self.arts {
             let bytes = atx(size.0, size.1, *color);
@@ -172,7 +180,7 @@ impl Fixture {
             );
         }
         let catalog = json!({"format":"tilewright.editor-preview/1","profile":{"id":"variants.test","version":"1"},
-            "view":{"plane":"main","layer":0,"bounds":[2,2,8,8]},"presentation":"schematic",
+            "view":{"plane":"main","layer":self.layer,"bounds":[2,2,8,8]},"presentation":"schematic",
             "resources":resources,"prototypes":self.prototypes,
             "editing":{"movable_uids":[],"terrain":[],"fields":[]}});
         put(root, "preview.jsonc", &catalog.to_string());
@@ -229,6 +237,10 @@ fn id_of(prepared: &PreparedPreview, uid: &str) -> Option<SemanticId> {
         .map(|(id, _)| *id)
 }
 fn frame(prepared: &PreparedPreview) -> Vec<u8> {
+    drawn(prepared, &prepared.scene)
+}
+/// `scene` drawn with the art `prepared` serves.
+fn drawn(prepared: &PreparedPreview, scene: &SceneBundle) -> Vec<u8> {
     let mut renderer = ReferenceRenderer::new(TargetDescriptor {
         kind: TargetKind::Offscreen,
         width: WIDTH,
@@ -236,7 +248,7 @@ fn frame(prepared: &PreparedPreview) -> Vec<u8> {
         backend: BackendPreference::Automatic,
     })
     .unwrap();
-    render_scene(&mut renderer, &prepared.scene, prepared.resources.clone())
+    render_scene(&mut renderer, scene, prepared.resources.clone())
         .unwrap()
         .rgba8
 }
@@ -386,6 +398,13 @@ fn ghosts(
     prepared: &PreparedPreview,
     objects: &[(Object, [i64; 2])],
 ) -> Result<Vec<Quad>, String> {
+    ghosted(loaded, prepared, objects).map(|ghosted| ghosted.ghosts().copied().collect())
+}
+fn ghosted(
+    loaded: &Loaded,
+    prepared: &PreparedPreview,
+    objects: &[(Object, [i64; 2])],
+) -> Result<Ghosted, String> {
     prepared
         .object_ghosts(
             &SourceRoot::new(loaded.dir.path()),
@@ -397,7 +416,7 @@ fn ghosts(
             [1.0, 1.0, 1.0, 0.5],
             PreviewLimits::default(),
         )
-        .map_err(|error| error.0)
+        .map_err(|error| error.to_string())
 }
 
 #[test]
@@ -433,6 +452,116 @@ fn a_ghost_is_the_object_as_it_would_be_placed() {
                 .unwrap();
             assert_eq!(ghost.positions, real.positions, "{at:?}");
             assert_eq!(ghost.resource_id, real.resource_id, "{at:?} {members}");
+        }
+    }
+}
+
+/// Over a layer and heights of its own, in every turn of the view, for a
+/// look, a facing and a footprint: what covers the ghost and what it covers,
+/// every pixel included, is what placing the object gives.
+#[test]
+fn a_view_with_a_ghost_is_the_view_with_the_object_placed() {
+    let mut fixture = Fixture::new(pine(variants()));
+    fixture.layer = 1;
+    let mut rows = vec![vec![0; 32]; 32];
+    (rows[5][6], rows[6][5], rows[4][4], rows[7][7]) = (8, 16, 4, -6);
+    fixture.heights = json!({"rows": rows});
+    for (index, id) in ["post_n", "post_e", "long"].into_iter().enumerate() {
+        let shade = u8::try_from(index).unwrap() * 60;
+        fixture.arts.push(Art(id, (20, 30), [250, shade, 9, 255]));
+    }
+    fixture.prototypes.extend([
+        json!({"proto": "post", "resource": "post_n", "anchor": "standing", "facing": {
+            "field": "facing", "order": ["n", "e"], "resources": {"n": "post_n", "e": "post_e"}}}),
+        json!({"proto": "long", "resource": "long", "anchor": "standing", "footprint": [1, 2]}),
+    ]);
+    // Some stand after the hovered tiles in the chunk's list, some before.
+    let young = || json!({"variant": "young"});
+    let mut fixture = fixture
+        .pine("a", [5, 6], young())
+        .pine("b", [4, 5], young())
+        .pine("c", [6, 6], young())
+        .pine("d", [5, 5], young())
+        .pine("e", [5, 4], young());
+    let before = load(&fixture).unwrap();
+    let post = |facing: &str| Object {
+        proto: "post".into(),
+        fields: vec![("facing".into(), FieldValue::String(facing.into()))],
+        ..unplaced(None)
+    };
+    let long = Object {
+        proto: "long".into(),
+        ..unplaced(None)
+    };
+    let old = unplaced(Some(VariantChoice::Variant("old".into())));
+    for (object, members) in [
+        (old, json!({"proto": "pine", "variant": "old"})),
+        (
+            post("e"),
+            json!({"proto": "post", "fields": {"facing": "e"}}),
+        ),
+        (long, json!({"proto": "long"})),
+        (unplaced(None), json!({"proto": "pine"})),
+    ] {
+        for at in [[4, 5], [5, 5], [5, 3], [6, 4]] {
+            // As an insert does: after the last object of the tile, or last.
+            let mut placed = json!({"uid": "it", "at": at, "layer": "item"});
+            for (name, value) in members.as_object().unwrap() {
+                placed[name] = value.clone();
+            }
+            let list = &mut fixture.objects;
+            let here = |listed: &Value| listed["at"] == json!(at);
+            let index = list.iter().rposition(here).map_or(list.len(), |i| i + 1);
+            list.insert(index, placed);
+            let after = load(&fixture).unwrap();
+            fixture.objects.remove(index);
+            for rotation in 0..4 {
+                let turned = |loaded: &Loaded| {
+                    let mut view = loaded.view();
+                    view.rotation = rotation;
+                    let limits = PreviewLimits::default();
+                    let prepared =
+                        prepare(&loaded.world, &loaded.catalog, &loaded.cache, &view, limits);
+                    (prepared.unwrap(), view)
+                };
+                let (own, view) = turned(&before);
+                let (real, _) = turned(&after);
+                let ghosted = own
+                    .object_ghosts(
+                        &SourceRoot::new(before.dir.path()),
+                        &before.world,
+                        &before.catalog,
+                        &before.cache,
+                        &view,
+                        &[(object.clone(), at)],
+                        [1.0; 4],
+                        PreviewLimits::default(),
+                    )
+                    .unwrap();
+                let case = format!("{members} at {at:?} turned {rotation}");
+                let listed = |scene: &SceneBundle| -> Vec<_> {
+                    let quads = scene.quads().iter();
+                    quads
+                        .map(|q| (q.positions, q.uvs, q.resource_id, q.part))
+                        .collect()
+                };
+                assert_eq!(listed(&ghosted.scene), listed(&real.scene), "{case}");
+                assert_eq!(ghosted.ghosts().count(), 1);
+                assert!(drawn(&own, &ghosted.scene) == frame(&real), "{case}");
+                // An overlay stays right after the quad it was after.
+                let slot = |quad: &Quad| (quad.depth, quad.painter_order);
+                let moved = ghosted.over(own.scene.quads());
+                for (old, new) in own.scene.quads().iter().zip(&moved) {
+                    let same =
+                        |quad: &&Quad| (quad.semantic_id, quad.part) == (old.semantic_id, old.part);
+                    let there = ghosted.scene.quads().iter().find(same).unwrap();
+                    assert_eq!(slot(new), slot(there), "{case}");
+                }
+                let mut above = *own.scene.quads().last().unwrap();
+                above.painter_order += 1;
+                let last = slot(ghosted.scene.quads().last().unwrap());
+                assert!(slot(&ghosted.over(&[above])[0]) > last, "{case}");
+            }
         }
     }
 }
