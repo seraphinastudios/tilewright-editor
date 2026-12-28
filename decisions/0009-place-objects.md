@@ -49,7 +49,9 @@ any of them needs a new kind.
   in proposals and the MCP editing server
   `{"kind": "place_objects", "plane", "layer", "x", "y", "objects":
   [{"proto", "offset": [dx, dy]}], "expected"}`. `x, y` is the anchor
-  tile. An object is exactly a prototype and an offset: no layer, fields,
+  tile. An object is exactly a prototype and an offset, and since
+  [ADR 0025](0025-looks.md) optionally its look, `mix` or `variant`, left
+  out when it names none (so earlier steps read as before): no layer, fields,
   `sub_layer`, `z`, portal, inventory or uid. The render layer and the
   field defaults come from the catalog's `editing.objects` grant of the
   prototype when the step is prepared, as for `place`.

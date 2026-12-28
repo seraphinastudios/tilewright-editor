@@ -68,6 +68,7 @@ fn object(proto: &str, dx: i64, dy: i64) -> StampObject {
     StampObject {
         proto: proto.into(),
         offset: [dx, dy],
+        look: None,
     }
 }
 /// The objects of rectangle `a`-`b` in the session's committed World.

@@ -1480,6 +1480,7 @@ fn optional_stamps_parse_strictly_in_both_formats_and_their_absence_changes_noth
         let member = |proto: &str, offset| StampMember {
             proto: proto.into(),
             offset,
+            look: None,
         };
         assert_eq!(
             stamps["post"],
@@ -2421,5 +2422,66 @@ fn optional_scatters_parse_strictly_and_their_absence_changes_nothing() {
         ),
     ] {
         assert!(load(scatters).is_err(), "{reason}");
+    }
+}
+
+/// A stamp's object may name its look (decisions/0025-looks.md).
+#[test]
+fn a_stamps_object_may_name_a_look_its_prototype_has() {
+    let (dir, root, _, mut original) = fixture(false, false);
+    put(
+        dir.path(),
+        "defs/proto/marker.jsonc",
+        r#"{"format":"tilewright.def/1","type":"proto","id":"marker","fields":{},
+            "variants":{"new":{},"old":{}},
+            "mixes":{"default":{"seed":1,"of":[{"variant":"new","weight":1}]}}}"#,
+    );
+    let world = tilewright_source::load(dir.path()).unwrap();
+    original["editing"]["objects"] =
+        json!([{"proto": "marker", "layer": "item"}, {"proto": "grass", "layer": "floor"}]);
+    let load = |objects: Value| {
+        let mut catalog = original.clone();
+        catalog["editing"]["stamps"] = json!([{"name": "post", "objects": objects}]);
+        load_catalog(dir.path(), &root, &world, &catalog)
+    };
+    let (catalog, _) = load(json!([
+        {"proto": "marker", "offset": [0, 0]},
+        {"proto": "marker", "offset": [0, 1], "mix": "default"},
+        {"proto": "marker", "offset": [0, 2], "variant": "old"},
+    ]))
+    .unwrap();
+    let members = &catalog.editing().stamps["post"].objects;
+    let looks: Vec<_> = members.iter().map(|member| member.look.clone()).collect();
+    assert_eq!(
+        looks,
+        [
+            None,
+            Some(VariantChoice::Mix("default".into())),
+            Some(VariantChoice::Variant("old".into())),
+        ]
+    );
+    let no_such = "stamp post object 1: the prototype has no such mix or variant";
+    for (object, expected) in [
+        (
+            json!({"proto": "marker", "offset": [0, 0], "variant": "burnt"}),
+            no_such,
+        ),
+        (
+            json!({"proto": "marker", "offset": [0, 0], "mix": "old"}),
+            no_such,
+        ),
+        (
+            json!({"proto": "grass", "offset": [0, 0], "mix": "default"}),
+            no_such,
+        ),
+        (
+            json!({"proto": "marker", "offset": [0, 0], "mix": "default", "variant": "old"}),
+            "stamp post object 1: an object has mix or variant, not both",
+        ),
+    ] {
+        let Err(error) = load(json!([object])) else {
+            panic!("loaded");
+        };
+        assert!(error.contains(expected), "{error}");
     }
 }

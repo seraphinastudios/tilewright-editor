@@ -98,6 +98,7 @@ fn copied(turns: u8, mirrored: bool) -> Vec<StampObject> {
             StampObject {
                 proto: (*proto).into(),
                 offset,
+                look: None,
             }
         })
         .collect()
@@ -365,7 +366,8 @@ fn a_rectangle_is_any_shape_clipped_to_the_view_and_refusals_copy_nothing() {
         app.tools.copy_choice().unwrap().objects(),
         [StampObject {
             proto: "marker".into(),
-            offset: [0, 0]
+            offset: [0, 0],
+            look: None,
         }]
     );
     // A whole row and a whole column.
@@ -376,7 +378,8 @@ fn a_rectangle_is_any_shape_clipped_to_the_view_and_refusals_copy_nothing() {
         app.tools.copy_choice().unwrap().objects(),
         [StampObject {
             proto: "gate".into(),
-            offset: [0, 0]
+            offset: [0, 0],
+            look: None,
         }]
     );
     let held = app.tools.copy_choice().cloned();

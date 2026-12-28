@@ -1359,6 +1359,16 @@
                             },
                             "minItems": 2,
                             "maxItems": 2
+                          },
+                          "mix": {
+                            "type": "string",
+                            "maxLength": 4096,
+                            "pattern": "^[^\\u0000]*$"
+                          },
+                          "variant": {
+                            "type": "string",
+                            "maxLength": 4096,
+                            "pattern": "^[^\\u0000]*$"
                           }
                         },
                         "required": [
@@ -1369,7 +1379,7 @@
                       },
                       "minItems": 1,
                       "maxItems": 64,
-                      "description": "A stamp: the objects to place, in the order they are inserted, each a prototype granted by the catalog's editing.objects (the catalog tool lists them) and its offset [dx, dy] from the anchor tile (x, y), after any rotation or mirroring the caller applied. Each object goes on top of the stack of the tile at (x + dx, y + dy), with a new uid and its grant's render layer and defaults, all in one change. The whole stamp is refused if any object's prototype is not granted or its tile is outside the catalog's active view. Two objects may share a tile, and a tile may already hold objects: the edit's warnings say so, and each new one is stacked on top. The edit reports the new uids as applied.placed, a list in this order. With prototype names of World identifiers (at most 128 bytes), 64 objects fit well inside the request's 64 KiB."
+                      "description": "A stamp: the objects to place, in the order they are inserted, each a prototype granted by the catalog's editing.objects (the catalog tool lists them) and its offset [dx, dy] from the anchor tile (x, y), after any rotation or mirroring the caller applied; mix or variant, not both, gives its look as for place (the catalog tool's prototypes list both under world_variants). Each object goes on top of the stack of the tile at (x + dx, y + dy), with a new uid and its grant's render layer and defaults, all in one change. The whole stamp is refused if any object's prototype is not granted or does not have its look, or its tile is outside the catalog's active view. Two objects may share a tile, and a tile may already hold objects: the edit's warnings say so, and each new one is stacked on top. The edit reports the new uids as applied.placed, a list in this order. With names of World identifiers (at most 128 bytes), 64 objects fit well inside the request's 64 KiB."
                     },
                     "expected": {
                       "type": "string",

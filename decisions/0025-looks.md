@@ -103,11 +103,16 @@ place."
 
 - **Moving an object can change its look**, because its mix picks by tile.
   The inspector says "For this tile by mix default", and "always old" keeps a look.
-- **Stamps and copies place prototypes only** ([ADR 0010](0010-catalog-stamps.md)).
-  A copied object therefore picks from the mix `default` where it lands,
-  whatever the original said, as it also loses its field values.
+- **Stamps and copies carry the look** each object names. An object of a
+  catalog stamp and of a `place_objects` takes an optional `mix` or
+  `variant`, as a scatter's entry does, so a step recorded before is
+  byte-identical. A copy takes what the original names: a mix picks again
+  for the tile the copy lands on, so a copied wood is not the same trees
+  again, and "always old" stays old. To copy the variant a mix picked was
+  the alternative; it would turn every copied mix into fixed variants.
+  The rest of the original is still left behind
+  ([ADR 0010](0010-catalog-stamps.md)).
 
 ## Not decided here
 
-A look in a stamp; art for a
-facing together with a variant; editing the mixes themselves.
+Art for a facing together with a variant; editing the mixes themselves.

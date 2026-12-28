@@ -897,9 +897,11 @@ fn reading_refuses_every_other_form() {
 #[allow(clippy::too_many_lines)]
 fn a_stamp_round_trips_at_its_bounds_and_refuses_every_other_form() {
     use tilewright_editor_ui::stamp::StampObject;
+    use tilewright_source::VariantChoice;
     let member = |proto: &str, offset: [i64; 2]| StampObject {
         proto: proto.into(),
         offset,
+        look: None,
     };
     let stamped = |x: i64, objects: Vec<StampObject>| Action::PlaceObjects {
         plane: "main".into(),
@@ -930,6 +932,28 @@ fn a_stamp_round_trips_at_its_bounds_and_refuses_every_other_form() {
             member("quote \" backslash \\ bidi \u{202e}", [1, 1]),
         ],
     ));
+    // Looks, each on its own member (ADR 0025); without one, none is written.
+    let looked = |look| StampObject {
+        look: Some(look),
+        ..member("marker", [0, 0])
+    };
+    let looks = stamped(
+        0,
+        vec![
+            looked(VariantChoice::Mix("ruin".into())),
+            looked(VariantChoice::Variant("old".into())),
+            member("marker", [0, 0]),
+        ],
+    );
+    round_trip(&looks);
+    assert_eq!(
+        encode_action(&looks).unwrap()["objects"],
+        json!([
+            {"proto": "marker", "offset": [0, 0], "mix": "ruin"},
+            {"proto": "marker", "offset": [0, 0], "variant": "old"},
+            {"proto": "marker", "offset": [0, 0]},
+        ])
+    );
     // The writer refuses what the engine would never record.
     for (action, code) in [
         (stamped(0, Vec::new()), RefusalCode::ActionInvalid),
@@ -1011,6 +1035,14 @@ fn a_stamp_round_trips_at_its_bounds_and_refuses_every_other_form() {
             json!([{"proto": "marker", "offset": [0, -edge - 1]}]),
         ),
         with("objects", json!([{"proto": 1, "offset": [0, 0]}])),
+        with(
+            "objects",
+            json!([{"proto": "marker", "offset": [0, 0], "mix": "a", "variant": "b"}]),
+        ),
+        with(
+            "objects",
+            json!([{"proto": "marker", "offset": [0, 0], "mix": null}]),
+        ),
         with("objects", json!([{"proto": null, "offset": [0, 0]}])),
         with("objects", json!(["marker"])),
         with("objects", json!([[0, 0]])),
@@ -1556,6 +1588,7 @@ fn stamp_objects() -> Vec<StampObject> {
     .map(|(proto, offset)| StampObject {
         proto: proto.into(),
         offset,
+        look: None,
     })
     .collect()
 }

@@ -98,6 +98,7 @@ fn object(proto: &str, dx: i64, dy: i64) -> StampObject {
     StampObject {
         proto: proto.into(),
         offset: [dx, dy],
+        look: None,
     }
 }
 fn stamp(session: &Session, x: i64, y: i64, objects: Vec<StampObject>) -> Action {

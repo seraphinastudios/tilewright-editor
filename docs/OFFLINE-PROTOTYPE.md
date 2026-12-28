@@ -2628,7 +2628,9 @@ A `name` is a World identifier of at most 64 bytes, unique in the catalog.
 A stamp holds 1 to 64 objects, in the order they are placed and stacked;
 each `proto` must be granted by `editing.objects`, and each offset is two
 integers from −4,095 to 4,095. Objects may repeat and two may share a
-tile, as the engine allows. A catalog holds at most 32 stamps. A catalog
+tile, as the engine allows. An object may name its [look](#looks) with
+`mix` or `variant`, one its prototype has; without, it picks from the mix
+`default`. A catalog holds at most 32 stamps. A catalog
 that breaks any of these rules does not load, and its message names the
 stamp and the object ("stamp camp object 2: stamp prototype is not
 granted by editing.objects"); `lint` reports it as `catalog.invalid` with
@@ -2758,11 +2760,11 @@ What a copy holds:
   and `y` (top-left top-down, the top corner in an isometric view) is the
   anchor: each object's offset is from it, and a click puts that tile of
   the copy on the clicked tile.
-- **Prototype and position only.** The copy records each object's
-  prototype and offset, never its uid, its field values, its render layer,
-  `sub_layer` or `z`, or its portal. Every object a stamped copy puts down
+- **Prototype, position and look only.** The copy records each object's
+  prototype and offset, and the [look](#looks) it names, never its uid, its
+  field values, its render layer, `sub_layer` or `z`, or its portal. Every object a stamped copy puts down
   is new: a new uid, the grant's render `layer` and the grant's `defaults`,
-  exactly what one Place click of that prototype writes.
+  exactly what one Place click of that prototype and look writes.
 - **1 to 64 objects.** A rectangle with no object, more than 64 (the
   engine's limit), or
   any prototype `editing.objects` does not grant
@@ -3383,8 +3385,8 @@ in the status line.
 
 - **Moving** an object can change its look, because a mix picks by tile.
   Choose "always" its variant to keep it.
-- **Stamps and copies** place prototypes only, so each copy picks from the
-  mix `default` where it lands.
+- **Stamps and copies** keep the look each object names: a mix picks again
+  for the tile the object lands on, and "always old" stays old.
 
 ## Animation
 

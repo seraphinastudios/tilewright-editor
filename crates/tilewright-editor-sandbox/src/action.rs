@@ -993,6 +993,24 @@ impl<'v> Fields<'v> {
         }
         Ok(Self { members: found })
     }
+    /// [`Self::of`], and the look `value` names with `mix` or `variant`.
+    fn with_look(
+        value: &'v jsonc::Value,
+        members: &[&str],
+    ) -> Result<(Self, Option<VariantChoice>), ActionError> {
+        let looks: Vec<&str> = ["mix", "variant"]
+            .into_iter()
+            .filter(|name| value.get(name).is_some())
+            .collect();
+        let fields = Self::of(value, members, &looks)?;
+        let look = match looks.as_slice() {
+            [] => None,
+            ["mix"] => Some(VariantChoice::Mix(fields.text("mix")?)),
+            ["variant"] => Some(VariantChoice::Variant(fields.text("variant")?)),
+            _ => return Err(invalid("an object has mix or variant, not both")),
+        };
+        Ok((fields, look))
+    }
     fn get(&self, key: &str) -> &'v jsonc::Value {
         &self
             .members
@@ -1040,9 +1058,9 @@ impl<'v> Fields<'v> {
             .and_then(unhex)
             .ok_or_else(|| invalid(format!("action member {key} is a revision")))
     }
-    /// A stamp's members: 1 to [`limits::STAMP_OBJECTS`] objects of
-    /// exactly `proto` and `offset`, each offset at most
-    /// [`limits::STAMP_OFFSET`] either way, the engine's rule.
+    /// A stamp's members: 1 to [`limits::STAMP_OBJECTS`] objects of `proto`
+    /// and `offset`, and `mix` or `variant` when one names a look, each
+    /// offset at most [`limits::STAMP_OFFSET`] either way, the engine's rule.
     fn objects(&self, key: &str) -> Result<Vec<StampObject>, ActionError> {
         let items = self
             .get(key)
@@ -1054,10 +1072,11 @@ impl<'v> Fields<'v> {
         let objects = items
             .iter()
             .map(|item| {
-                let fields = Fields::of(item, &["proto", "offset"], &[])?;
+                let (fields, look) = Fields::with_look(item, &["proto", "offset"])?;
                 Ok(StampObject {
                     proto: fields.text("proto")?,
                     offset: cell(fields.get("offset"))?,
+                    look,
                 })
             })
             .collect::<Result<Vec<_>, ActionError>>()?;
@@ -1077,17 +1096,7 @@ impl<'v> Fields<'v> {
         items
             .iter()
             .map(|item| {
-                let looks: Vec<&str> = ["mix", "variant"]
-                    .into_iter()
-                    .filter(|name| item.get(name).is_some())
-                    .collect();
-                let fields = Fields::of(item, &["proto", "weight"], &looks)?;
-                let look = match looks.as_slice() {
-                    [] => None,
-                    ["mix"] => Some(VariantChoice::Mix(fields.text("mix")?)),
-                    ["variant"] => Some(VariantChoice::Variant(fields.text("variant")?)),
-                    _ => return Err(invalid("an entry has mix or variant, not both")),
-                };
+                let (fields, look) = Fields::with_look(item, &["proto", "weight"])?;
                 Ok(ScatterEntry {
                     proto: fields.text("proto")?,
                     look,
@@ -1532,7 +1541,10 @@ fn encode_objects(objects: &[StampObject]) -> Result<Value, ActionError> {
     objects
         .iter()
         .map(|object| {
-            Ok(json!({"proto": text(&object.proto)?, "offset": [object.offset[0], object.offset[1]]}))
+            let mut value = json!({"proto": text(&object.proto)?,
+                "offset": [object.offset[0], object.offset[1]]});
+            encode_look(&mut value, object.look.as_ref())?;
+            Ok(value)
         })
         .collect::<Result<Vec<_>, _>>()
         .map(Value::Array)

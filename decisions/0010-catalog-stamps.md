@@ -95,7 +95,8 @@ member, no engine rule and no proposal change.
 only; copies get the grant's default fields, and their own field values,
 layering and portal links do not come along; an ungranted prototype in
 the rectangle makes the copy refuse, and the status line says so; it uses
-the existing `place_objects` kind.
+the existing `place_objects` kind. Since [ADR 0025](0025-looks.md) a copy
+also keeps the look an object names, its `mix` or `variant`.
 
 Implementation decisions (the implementing agent's; the owner can
 revisit any of them):

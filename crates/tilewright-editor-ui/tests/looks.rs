@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 //! Looks (ADR 0025): the choice of the next placement's look in Place mode,
-//! the placement that writes it, and the edit that changes a placed
-//! object's look. The world is a temporary copy of the MIT neutral sample
+//! the placement that writes it, stamps and copies that carry it, and the
+//! edit that changes a placed object's look. The world is a temporary copy of the MIT neutral sample
 //! whose `marker` has the variants `new` and `old` and the mixes `default`
 //! (both) and `ruin` (`old` alone).
 use serde_json::{Value, json};
@@ -13,7 +13,7 @@ use tilewright_editor_document::WorldDocument;
 use tilewright_editor_preview::{PreviewLimits, loader};
 use tilewright_editor_testkit::fixture_world;
 use tilewright_editor_ui::{
-    Action, SelectionKey, Session,
+    Action, RefusalCode, SelectionKey, Session,
     inspector::{Inspector, inspect},
     look_words, placed_object,
     tools::{ToolMode, ToolState, looks},
@@ -276,6 +276,18 @@ fn set(session: &mut Session, uid: &str, look: Option<VariantChoice>) -> Result<
         .dispatch(action, &mut Records::default())
         .map_err(|error| error.to_string())
 }
+/// The looks on the tiles `at`, one object each.
+fn looks_at(session: &Session, at: &[[u16; 2]]) -> Vec<Option<VariantChoice>> {
+    let objects = &session.world().planes()["main"].chunks[&(0, 0, 0)].objects;
+    at.iter()
+        .map(|at| {
+            let mut found = objects.iter().filter(|object| object.at == Some(*at));
+            let look = found.next().unwrap().variant.clone();
+            assert!(found.next().is_none());
+            look
+        })
+        .collect()
+}
 /// `uid`'s line in its chunk file.
 fn stored(root: &Path, uid: &str) -> Value {
     let path = root.join("planes/main/layers/0/0_0.jsonc");
@@ -529,4 +541,106 @@ fn the_inspector_reads_the_look_on_the_objects_own_layer() {
         differ += usize::from(on(0) != on(1));
     }
     assert!(differ > 0, "no tile tells the layers apart");
+}
+
+/// A copy says of each object what the original says, also turned: a mix
+/// picks again where it lands, and a variant for good stays.
+#[test]
+fn a_copy_keeps_the_looks_of_its_objects() {
+    let (dir, _) = fixture();
+    edit_json(dir.path(), "planes/main/layers/0/0_0.jsonc", |chunk| {
+        let list = chunk["objects"].as_array_mut().unwrap();
+        for (x, member) in [(4, json!({"mix": "ruin"})), (5, json!({"variant": "new"}))] {
+            let mut object = json!({"uid": format!("m{x}"), "at": [x, 2], "proto": "marker",
+                    "layer": "item"});
+            object
+                .as_object_mut()
+                .unwrap()
+                .extend(member.as_object().unwrap().clone());
+            list.push(object);
+        }
+    });
+    let mut session = session(dir.path());
+    let catalog = session.catalog().clone();
+    let mut tools = ToolState::default();
+    tools.set_mode(ToolMode::Place);
+    assert!(tools.toggle_capture().unwrap());
+    // marker_1 on (3, 2) names no look.
+    tools.begin_capture([3, 2]).unwrap();
+    tools.extend_capture([5, 2]);
+    tools
+        .finish_capture(session.world(), &catalog)
+        .unwrap()
+        .unwrap();
+    let copied = [None, mix("ruin"), always("new")];
+    let held = |tools: &ToolState| -> Vec<_> {
+        let objects = tools.stamp_objects(&catalog).unwrap();
+        objects.into_iter().map(|object| object.look).collect()
+    };
+    assert_eq!(held(&tools), copied);
+    tools.turn_stamp().unwrap();
+    assert_eq!(held(&tools), copied);
+    // Publication is checked on Linux only; other platforms refuse it.
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    let revision = session.history().document().revision();
+    let action = tools
+        .place_action(&catalog, &cell(6, 2), revision, false)
+        .unwrap();
+    session.dispatch(action, &mut Records::default()).unwrap();
+    // Turned, the row stands as a column.
+    assert_eq!(looks_at(&session, &[[6, 2], [6, 3], [6, 4]]), copied);
+}
+
+#[test]
+fn a_catalog_stamp_places_the_looks_it_names() {
+    let (dir, _) = fixture();
+    edit_json(dir.path(), "preview.jsonc", |catalog| {
+        catalog["editing"]["stamps"] = json!([{"name": "row", "objects": [
+            {"proto": "marker", "offset": [0, 0]},
+            {"proto": "marker", "offset": [1, 0], "mix": "ruin"},
+            {"proto": "marker", "offset": [2, 0], "variant": "old"}]}]);
+    });
+    let mut session = session(dir.path());
+    let catalog = session.catalog().clone();
+    let mut tools = ToolState::default();
+    tools.set_mode(ToolMode::Place);
+    tools.choose_stamp(&catalog, "row").unwrap();
+    let revision = session.history().document().revision();
+    let action = tools
+        .place_action(&catalog, &cell(4, 4), revision, false)
+        .unwrap();
+    // A look one object's prototype does not have refuses the whole stamp.
+    for (look, words) in [
+        (
+            mix("burnt"),
+            "stamp object 2: look refused: the prototype has no mix burnt",
+        ),
+        (
+            always("burnt"),
+            "stamp object 2: look refused: the prototype has no variant burnt",
+        ),
+    ] {
+        let mut refused = action.clone();
+        let Action::PlaceObjects { objects, .. } = &mut refused else {
+            panic!("not a stamp");
+        };
+        objects[1].look = look;
+        let error = session
+            .dispatch(refused, &mut Records::default())
+            .unwrap_err();
+        assert_eq!(error.code(), RefusalCode::InputInvalid);
+        assert!(error.to_string().contains(words), "{error}");
+        assert!(session.history().pending().is_none());
+    }
+    // Publication is checked on Linux only; other platforms refuse it.
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    session.dispatch(action, &mut Records::default()).unwrap();
+    assert_eq!(
+        looks_at(&session, &[[4, 4], [5, 4], [6, 4]]),
+        [None, mix("ruin"), always("old")]
+    );
 }

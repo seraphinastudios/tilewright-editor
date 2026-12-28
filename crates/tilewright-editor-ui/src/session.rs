@@ -343,9 +343,10 @@ pub enum Action {
     /// tile `x, y` of the active view, as one transaction of one
     /// `object.insert` per member, in member order, each on top of its
     /// tile's stack with a new uid and its grant's render layer and
-    /// defaults, exactly as [`Action::Place`] writes one. 1 to
-    /// [`crate::stamp::MAXIMUM_STAMP_OBJECTS`] members; the whole stamp is
-    /// refused when any member is not granted or lands outside the view.
+    /// defaults, exactly as [`Action::Place`] writes one with that look. 1
+    /// to [`crate::stamp::MAXIMUM_STAMP_OBJECTS`] members; the whole stamp
+    /// is refused when any member is not granted, names a look its
+    /// prototype does not have or lands outside the view.
     /// The members are recorded, not named ([`crate::stamp`], ADR 0009).
     PlaceObjects {
         plane: String,
@@ -2753,8 +2754,8 @@ impl Session {
     /// exactly what [`Session::place`] writes for one object on the
     /// member's tile, in one transaction. Every refusal comes before
     /// anything is prepared: the members (count and offsets), then every
-    /// member's grant, then every member's tile, then the revision, then
-    /// the uids (each unused in the World and among the stamp's own).
+    /// member's grant and look, then every member's tile, then the revision,
+    /// then the uids (each unused in the World and among the stamp's own).
     fn place_objects(
         &mut self,
         plane: &str,
@@ -2780,6 +2781,16 @@ impl Session {
                         ),
                     )
                 })?;
+            if let Some(look) = &object.look {
+                look::offered(self.history.document().world(), &object.proto, look).map_err(
+                    |error| {
+                        SessionError::new(
+                            error.code(),
+                            format!("stamp object {}: {}", index + 1, error.message()),
+                        )
+                    },
+                )?;
+            }
             grants.push(grant);
         }
         let mut tiles = Vec::with_capacity(objects.len());
@@ -2808,7 +2819,16 @@ impl Session {
             .zip(&grants)
             .zip(tiles.iter().zip(&uids))
             .map(|((object, grant), (tile, uid))| {
-                insert_operation(plane, layer, *tile, &object.proto, grant, uid)
+                insert_operation_with(
+                    plane,
+                    layer,
+                    *tile,
+                    &object.proto,
+                    grant,
+                    uid,
+                    None,
+                    object.look.as_ref(),
+                )
             })
             .collect();
         self.prepare_inserts(expected, &operations)?;

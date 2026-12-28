@@ -856,6 +856,7 @@ fn stamp_object(proto: &str, offset: [i64; 2]) -> StampObject {
     StampObject {
         proto: proto.into(),
         offset,
+        look: None,
     }
 }
 
