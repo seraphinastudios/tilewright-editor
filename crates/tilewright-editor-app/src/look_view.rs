@@ -21,6 +21,8 @@ use tilewright_source::VariantChoice;
 
 /// The status line's words when the hovered tile is only marked.
 pub(super) const GHOST_OMITTED: &str = " Tile marked: no room to preview the object.";
+/// The same when the object has no picture that can be drawn.
+pub(super) const GHOST_BROKEN: &str = " Tile marked: its picture cannot be used.";
 
 /// The last preview of a placement.
 #[derive(Default)]
@@ -28,6 +30,10 @@ pub(super) struct PlaceCache {
     ghost: RefCell<Option<Rc<PlaceGhost>>>,
     /// How many were made: a pointer that stays on its tile reuses one.
     pub(super) built: std::cell::Cell<u64>,
+    /// What a click on the hovered tile meant when the last change was
+    /// saved ([`Application::place_key`]): until it means something else,
+    /// the status line keeps the words of the change.
+    saved: RefCell<Option<Action>>,
 }
 
 /// What a click would put down, for one hovered tile of one frame.
@@ -56,17 +62,45 @@ fn reason(look: Option<&VariantChoice>) -> String {
 impl Application {
     /// Whether Place mode puts one object down: the hovered tile then shows
     /// it. As for a stamp ([`Self::stamping`]), not while the click means
-    /// something else.
+    /// something else, such as applying an edited text draft.
     pub(super) fn placing(&self) -> bool {
         self.tools.mode() == ToolMode::Place
             && !self.tools.stamp_chosen()
             && !self.tools.erasing_objects()
             && !self.tools.portal_picking()
+            && !(self.tools.draft_edited() && !self.tools.filter_focused())
             && self.tools.capture_gesture().is_none()
             && self
                 .tools
                 .placement_choice()
                 .is_some_and(|proto| self.placement_hidden(proto).is_none())
+    }
+
+    /// What a click on the hovered tile means, whatever the World's
+    /// revision; `None` without a hovered tile.
+    pub(super) fn place_key(&self) -> Option<Action> {
+        let (_, cell) = self.hover.cell.as_ref()?;
+        self.tools
+            .place_action(self.session.catalog(), cell, [0; 32], false)
+            .ok()
+    }
+
+    /// Keeps the words of a change just saved while a click still means
+    /// `key`, as it did before the change.
+    pub(super) fn keep_saved_words(&self, key: Option<Action>) {
+        *self.place.saved.borrow_mut() = key;
+    }
+
+    /// Whether the status line still says the last saved change.
+    fn saved_words_stand(&self) -> bool {
+        let mut saved = self.place.saved.borrow_mut();
+        // While the frame is made again no tile is hovered.
+        if let Some(key) = self.place_key()
+            && saved.as_ref() != Some(&key)
+        {
+            *saved = None;
+        }
+        saved.is_some() && self.session.status().applied == Some(true)
     }
 
     /// The object a click on the hovered tile would put down; `None`
@@ -139,8 +173,13 @@ impl Application {
     }
 
     /// The status line over a tile, for a prototype with variants: how the
-    /// object would look there, and why.
+    /// object would look there, and why. Not right after a saved change,
+    /// whose note or warning stands until the pointer reaches another tile
+    /// or something else is chosen.
     pub(super) fn place_status(&self) -> Option<String> {
+        if self.saved_words_stand() {
+            return None;
+        }
         let ghost = self.place_ghost()?;
         let Action::Place {
             x, y, proto, look, ..
@@ -149,11 +188,16 @@ impl Application {
             return None;
         };
         let variant = ghost.variant.as_ref()?;
-        let omitted = ghost.scene.is_err() || self.transitions.ghosts_omitted;
+        let omitted = match &ghost.scene {
+            Err(GhostError::Art(_)) => GHOST_BROKEN,
+            Err(GhostError::Room(_)) => GHOST_OMITTED,
+            Ok(_) if self.transitions.ghosts_omitted => GHOST_OMITTED,
+            Ok(_) => "",
+        };
         Some(format!(
-            "{proto} at ({x}, {y}) looks like {variant}, {}; click to place.{}",
+            "{proto} at ({x}, {y}) looks like {variant}, {}; click to place{}.{omitted}",
             reason(look.as_ref()),
-            if omitted { GHOST_OMITTED } else { "" }
+            self.filtered_out(proto)
         ))
     }
 

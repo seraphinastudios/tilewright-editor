@@ -86,6 +86,12 @@ fn presented(app: &mut Application) -> usize {
         .filter(|quad| quad.color == PLACE_GHOST_TINT && !quad.pickable)
         .count()
 }
+fn select(uid: &str, app: &Application) -> Action {
+    Action::Select {
+        generation: app.session.generation(),
+        key: SelectionKey::Object { uid: uid.into() },
+    }
+}
 /// The object on tile `at` that a click just placed, with its variant.
 fn standing(app: &Application, at: [i64; 2]) -> (String, String) {
     let world = app.session.world();
@@ -198,6 +204,7 @@ fn a_type_with_one_look_is_previewed_and_one_without_a_picture_marks_its_tile() 
                 "default": {"seed": 1, "of": [{"variant": "lit", "weight": 1}]}
             });
         });
+        looks_of(root, "bush");
         fs::write(root.join("preview-assets/bush.atx1"), b"broken").unwrap();
     });
     hover(&mut app, [2, 3]);
@@ -208,10 +215,16 @@ fn a_type_with_one_look_is_previewed_and_one_without_a_picture_marks_its_tile() 
     );
     // Its picture is broken: the tile alone is marked, and a click places it.
     app.control(Control::PlacePalette("bush".into())).unwrap();
+    let look = always("new");
+    app.tools.choose_look(app.session.world(), look).unwrap();
     acknowledge_ui(&mut app);
     hover(&mut app, [3, 3]);
     assert!(app.place_ghost().unwrap().scene.is_err());
     assert_eq!((place_mark(&app).len(), presented(&mut app)), (1, 0));
+    assert_eq!(
+        app.status_label(),
+        "bush at (3, 3) looks like new, fixed; click to place. Tile marked: its picture cannot be used."
+    );
     let depth = app.session.history().depths().0;
     click(&mut app, [3, 3]).unwrap();
     assert_eq!(app.session.history().depths().0, depth + 1);
@@ -261,6 +274,54 @@ fn an_animated_preview_follows_the_clock() {
     assert_eq!(shown(&app), second);
 }
 
+/// A saved placement, its warning and an Undo are said until the pointer
+/// reaches another tile or another look is chosen.
+#[test]
+fn the_words_of_a_saved_change_stand_over_the_hovered_tile() {
+    let (_temporary, mut app) = placing("marker");
+    app.tools
+        .choose_look(app.session.world(), always("old"))
+        .unwrap();
+    let looks = "marker at (2, 3) looks like old, fixed; click to place.";
+    hover(&mut app, [2, 3]);
+    assert_eq!(app.status_label(), looks);
+    click(&mut app, [2, 3]).unwrap();
+    let status = app.status_label();
+    assert!(
+        status.starts_with("Changes saved. Adds marker "),
+        "{status}"
+    );
+    click(&mut app, [2, 3]).unwrap();
+    let status = app.status_label();
+    assert!(
+        status.starts_with("Changes saved. Warning: 1 marker object is already"),
+        "{status}"
+    );
+    press(&mut app, Keycode::Z).unwrap();
+    // The pointer resting there changes nothing.
+    hover(&mut app, [2, 3]);
+    let status = app.status_label();
+    assert!(status.starts_with("Changes saved."), "{status}");
+    assert!(!status.contains("Z undoes"), "{status}");
+    hover(&mut app, [3, 3]);
+    assert!(app.status_label().starts_with("marker at (3, 3) looks"));
+    hover(&mut app, [2, 3]);
+    assert_eq!(app.status_label(), looks);
+    click(&mut app, [2, 3]).unwrap();
+    press(&mut app, Keycode::V).unwrap();
+    assert!(app.status_label().starts_with("marker at (2, 3) looks"));
+    // A type the filter hides is still said to be hidden.
+    press(&mut app, Keycode::Slash).unwrap();
+    app.tools.input("bush").unwrap();
+    press(&mut app, Keycode::Return).unwrap();
+    hover(&mut app, [4, 3]);
+    let status = app.status_label();
+    assert!(
+        status.ends_with("click to place (hidden by the filter)."),
+        "{status}"
+    );
+}
+
 /// A press that closes the list of looks, or hides the pinned Look row,
 /// moves the rows up: the second press of a double click chooses nothing.
 #[test]
@@ -301,6 +362,14 @@ fn a_double_click_that_moves_the_rows_chooses_once() {
 fn nothing_is_previewed_where_a_click_would_place_nothing() {
     let (_temporary, mut app) = placing("marker");
     hover(&mut app, [2, 3]);
+    assert_eq!(presented(&mut app), 1);
+    // A press applies an edited draft first.
+    app.action(select("marker_1", &app)).unwrap();
+    app.control(Control::Field("label".into())).unwrap();
+    assert_eq!(presented(&mut app), 1);
+    app.tools.input("x").unwrap();
+    assert_eq!(presented(&mut app), 0);
+    app.control(Control::CancelDraft).unwrap();
     assert_eq!(presented(&mut app), 1);
     // A hidden layer, Erase objects and another mode.
     app.control(Control::LayerVisibility("item".into()))

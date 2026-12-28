@@ -1257,6 +1257,7 @@ impl Application {
         let action = self.skipping_hidden(action);
         let undo = matches!(action, Action::Undo);
         let depths = self.session.history().depths();
+        let placing = self.place_key();
         // What the hidden layers hold, to say when an Undo or Redo changed
         // them; empty while none is hidden.
         let history = matches!(action, Action::Undo | Action::Redo);
@@ -1304,6 +1305,7 @@ impl Application {
         // What the status line says reverses the last saved change.
         if self.session.history().depths() != depths {
             self.undone = undo;
+            self.keep_saved_words(placing);
             self.layers.changed =
                 hidden_before.is_some_and(|before| before != self.hidden_content());
         }
@@ -1866,6 +1868,9 @@ impl Application {
         let hover = cell.map(|cell| (self.view.frame_revision, cell));
         if hover == self.hover.cell {
             return;
+        }
+        if hover.is_none() {
+            self.keep_saved_words(None);
         }
         self.hover.cell = hover;
         self.refresh_fill_preview();
@@ -5224,6 +5229,16 @@ impl Application {
         })
     }
 
+    /// The status line's words when the filter hides the chosen `proto`.
+    fn filtered_out(&self, proto: &str) -> &'static str {
+        let shown = self.tools.filtered_palette(self.session.catalog());
+        if shown.contains(&proto) {
+            ""
+        } else {
+            " (hidden by the filter)"
+        }
+    }
+
     /// The variant the next placement always has, when it has one.
     fn placing_variant(&self) -> Option<&str> {
         match self.tools.look_choice(self.session.world())? {
@@ -5457,15 +5472,7 @@ impl Application {
                                 }
                                 Some(value) => format!(" facing {value} (R turns it)"),
                             };
-                            let filtered = if self
-                                .tools
-                                .filtered_palette(self.session.catalog())
-                                .contains(&proto)
-                            {
-                                ""
-                            } else {
-                                " (hidden by the filter)"
-                            };
+                            let filtered = self.filtered_out(proto);
                             format!("Ready. Click a tile to place {proto}{facing}{filtered}.")
                         }
                     },
