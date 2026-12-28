@@ -300,6 +300,9 @@ enum IdText {
     Path(Vec<String>),
 }
 
+/// The rows to fit, by their index among the sidebar's rows.
+type Fits = Vec<(usize, IdText)>;
+
 /// Which granted edit a scripted selection needs.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Capability {
@@ -2809,7 +2812,7 @@ impl Application {
         }
         if mode == ToolMode::Place {
             self.favourite_rows(&mut rows, &mut fits, ready);
-            self.place_rows(&mut rows, ready);
+            self.place_rows(&mut rows, &mut fits, ready);
             // The area eraser paints with the brush: its rows show while
             // Erase objects is chosen, below the palette, so choosing or
             // leaving the row never moves a row under the pointer.
@@ -3957,7 +3960,7 @@ impl Application {
     /// The Place palette: one row per placeable prototype the filter keeps,
     /// sorted by prototype id, the chosen one marked when it is shown. The
     /// sidebar gives each row its prototype's thumbnail.
-    fn place_rows(&self, rows: &mut UiRows, ready: bool) {
+    fn place_rows(&self, rows: &mut UiRows, fits: &mut Fits, ready: bool) {
         let catalog = self.session.catalog();
         let total = tools::object_palette(catalog).len();
         if total == 0 {
@@ -3993,7 +3996,7 @@ impl Application {
         }
         for proto in palette {
             self.place_row(rows, proto, ready);
-            self.look_rows(rows, proto, ready);
+            self.look_rows(rows, fits, proto, ready);
         }
         self.stamp_rows(rows, ready);
     }
@@ -4421,7 +4424,7 @@ impl Application {
         let mode = self.tools.mode();
         rows.push((format!("Object: {uid}"), None, true, false));
         rows.push((format!("Type: {prototype}"), None, true, false));
-        self.object_look_rows(rows, inspected, (uid, prototype), *deletable);
+        self.object_look_rows((rows, fits), inspected, (uid, prototype), *deletable);
         rows.push((
             format!("Plane: {plane} / Layer: {layer}"),
             None,
@@ -4518,14 +4521,10 @@ impl Application {
         }
     }
 
-    fn sidebar(&mut self, ui: &mut WorkspaceUi) {
-        let ready = self.blocked.is_none() && self.session.can_edit();
-        let x = ui.sidebar_x();
-        let width = ui.sidebar_width();
-        let (mut rows, fits) = self.inspector_rows();
-        // Rows naming a zone id or a terrain palette value are fitted so
-        // the id's distinguishing tail survives a narrow sidebar: they then fit whole and are not cut
-        // at the end again when laid out.
+    /// Rows naming a zone id or a terrain palette value are fitted so
+    /// the id's distinguishing tail survives a narrow sidebar: they then fit
+    /// whole and are not cut at the end again when laid out.
+    fn fit_rows(&mut self, rows: &mut UiRows, fits: Fits, width: u32) {
         for (index, text) in fits {
             let Some(row) = rows.get_mut(index) else {
                 continue;
@@ -4542,6 +4541,19 @@ impl Application {
                     PALETTE_ROW_HEIGHT,
                     crate::workspace_render::thumbnail_indent(PALETTE_ROW_HEIGHT),
                 ),
+                // One variant's row has its picture, when the catalog maps one.
+                Some(Control::Look { .. } | Control::ObjectLook { .. })
+                    if row_prototype(row.1.as_ref()).is_some_and(|(proto, variant)| {
+                        let catalog = self.session.catalog();
+                        let resources = self.session.resources();
+                        resources.variant_has_art(catalog, proto, variant)
+                    }) =>
+                {
+                    (
+                        PALETTE_ROW_HEIGHT,
+                        crate::workspace_render::thumbnail_indent(PALETTE_ROW_HEIGHT),
+                    )
+                }
                 _ => (TEXT_ROW_HEIGHT, 0),
             };
             let available = width.saturating_sub(indent);
@@ -4558,6 +4570,14 @@ impl Application {
                 }
             };
         }
+    }
+
+    fn sidebar(&mut self, ui: &mut WorkspaceUi) {
+        let ready = self.blocked.is_none() && self.session.can_edit();
+        let x = ui.sidebar_x();
+        let width = ui.sidebar_width();
+        let (mut rows, fits) = self.inspector_rows();
+        self.fit_rows(&mut rows, fits, width);
         self.load_frame_art(&rows, ui.logical_height());
         let y = self.stack_rows(ui, 56);
         let mut y = self.pinned_rows(ui, y);
@@ -4923,7 +4943,7 @@ impl Application {
     /// row.
     /// The mode's rows above the scrolled rows: Place's filter and choice,
     /// Terrain's rule, Sculpt's tool. Returns the next free row.
-    fn pinned_rows(&self, ui: &mut WorkspaceUi, mut y: u32) -> u32 {
+    fn pinned_rows(&mut self, ui: &mut WorkspaceUi, mut y: u32) -> u32 {
         match self.tools.mode() {
             ToolMode::Place if !tools::object_palette(self.session.catalog()).is_empty() => {
                 y = self.filter_field(ui, y);
@@ -5071,7 +5091,7 @@ impl Application {
     /// current state, always on screen. Like the keys they never touch the
     /// World, so they stay enabled while editing is paused. Returns the
     /// next free row.
-    fn stamp_turn_row(&self, ui: &mut WorkspaceUi, y: u32) -> u32 {
+    fn stamp_turn_row(&mut self, ui: &mut WorkspaceUi, y: u32) -> u32 {
         let y = self.look_row(ui, y);
         if let Some(facing) = self.tools.facing_choice(self.session.catalog()) {
             return self.facing_row(ui, y, facing);
@@ -5177,12 +5197,14 @@ impl Application {
                 false,
             );
         }
+        let width = logical.0.saturating_sub(320.min(logical.0 / 2) + 20);
         let status = self.status_label();
+        let status = self.fit_place_status(status, width, 22);
         ui.widget(
             Rect {
                 x: 10,
                 y: y + 38,
-                width: logical.0.saturating_sub(320.min(logical.0 / 2) + 20),
+                width,
                 height: 22,
             },
             status,
@@ -7068,6 +7090,7 @@ fn field_description(row: &inspector::FieldRow<'_>) -> String {
             "Field has no editing capability" => "Read-only: editing not allowed".into(),
             "Field choices exceed input budget" => "Read-only: too many choices".into(),
             "Current value exceeds input budget" => "Read-only: value too long".into(),
+            inspector::SET_BY_LOOK => "Set by its look: enter your own".into(),
             "Optional field is absent; enter a value to add it" => {
                 "Optional: enter a value to add".into()
             }

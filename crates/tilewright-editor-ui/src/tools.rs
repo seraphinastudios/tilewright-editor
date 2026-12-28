@@ -2323,7 +2323,9 @@ impl ToolState {
             .stamp
             .clone()
             .ok_or(ToolError("No valid selection"))?;
-        let text = row.current.map_or_else(String::new, scalar_text);
+        // A value its look gives is where the object's own starts.
+        let shown = row.current.or(row.from_variant);
+        let text = shown.map_or_else(String::new, scalar_text);
         if text.len() > MAX_INPUT_BYTES {
             return Err(ToolError("Input exceeds byte budget"));
         }

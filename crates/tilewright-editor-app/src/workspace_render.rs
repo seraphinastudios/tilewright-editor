@@ -1219,6 +1219,21 @@ pub fn fit_id(
     middle_elided(system, prefix, id, "", width, height)
 }
 
+/// `prefix`, the identifier `id` and `suffix`, fitted to the row: a long id
+/// is elided in the middle and both ends are kept whole.
+pub fn fit_between(
+    system: &mut TextSystem,
+    (prefix, id, suffix): (&str, &str, &str),
+    width: u32,
+    height: u32,
+) -> String {
+    let text = format!("{prefix}{id}{suffix}");
+    if fits(system, &text, width, height) {
+        return text;
+    }
+    middle_elided(system, prefix, id, suffix, width, height)
+}
+
 /// `name` and `suffix`, fitted to the row: a long name is elided in the
 /// middle and the suffix kept whole.
 pub fn fit_name(
@@ -1228,11 +1243,7 @@ pub fn fit_name(
     width: u32,
     height: u32,
 ) -> String {
-    let text = format!("{name}{suffix}");
-    if fits(system, &text, width, height) {
-        return text;
-    }
-    middle_elided(system, "", name, suffix, width, height)
+    fit_between(system, ("", name, suffix), width, height)
 }
 
 /// `prefix`, the longest middle elision of `id` that fits and `suffix`,

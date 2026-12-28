@@ -7,7 +7,7 @@
 //! with variants; and the selected object's look in the inspector. World
 //! picks every variant ([`tilewright_source::World::object_variant`]), so
 //! the preview shows what the compiler will write.
-use super::{Application, ROW_GAP, Rect, Result, TEXT_ROW_HEIGHT, UiRows};
+use super::{Application, Fits, ROW_GAP, Rect, Result, TEXT_ROW_HEIGHT, UiRows, id_row};
 use crate::workspace_render::PLACE_GHOST_TINT;
 use crate::workspace_ui::{Control, WorkspaceUi};
 use std::cell::RefCell;
@@ -17,7 +17,7 @@ use tilewright_editor_ui::inspector::{self, Inspector};
 use tilewright_editor_ui::tools::{self, ToolMode};
 use tilewright_editor_ui::{Action, SessionPhase, look_words, placed_object};
 use tilewright_scene::Quad;
-use tilewright_source::VariantChoice;
+use tilewright_source::{DEFAULT_MIX, VariantChoice};
 
 /// The status line's words when the hovered tile is only marked.
 pub(super) const GHOST_OMITTED: &str = " Tile marked: no room to preview the object.";
@@ -51,6 +51,28 @@ pub(super) struct PlaceGhost {
     pub(super) scene: std::result::Result<Ghosted, GhostError>,
 }
 
+/// `look` in words, as [`look_words`], split before the id that tells it
+/// from the others.
+fn look_parts(look: Option<&VariantChoice>) -> (&'static str, &str) {
+    match look {
+        None => ("mix ", DEFAULT_MIX),
+        Some(VariantChoice::Mix(id)) => ("mix ", id),
+        Some(VariantChoice::Variant(id)) => ("always ", id),
+    }
+}
+
+/// Pushes a row that says `prefix`, then the id of a look, which is elided
+/// in the middle when it is long: ids that start alike stay apart.
+fn look_id_row(
+    (rows, fits): (&mut UiRows, &mut Fits),
+    (prefix, id): (String, &str),
+    control: Option<Control>,
+    (enabled, active): (bool, bool),
+) {
+    let variants = vec![(prefix, String::new())];
+    id_row(rows, fits, id, variants, control, enabled, active);
+}
+
 /// Why an object has the variant it has: `picked by mix default`.
 fn reason(look: Option<&VariantChoice>) -> String {
     match look {
@@ -68,7 +90,7 @@ impl Application {
             && !self.tools.stamp_chosen()
             && !self.tools.erasing_objects()
             && !self.tools.portal_picking()
-            && !(self.tools.draft_edited() && !self.tools.filter_focused())
+            && (!self.tools.draft_edited() || self.tools.filter_focused())
             && self.tools.capture_gesture().is_none()
             && self
                 .tools
@@ -201,22 +223,51 @@ impl Application {
         ))
     }
 
+    /// The status line's words `status`, fitted to its row. Over a tile, what
+    /// [`Self::place_status`] says gives up the tile and the reason before
+    /// anything else, and then the middle of a long name.
+    pub(super) fn fit_place_status(&mut self, status: String, width: u32, height: u32) -> String {
+        if crate::workspace_render::fits(&mut self.text, &status, width, height)
+            || self.place_status().as_ref() != Some(&status)
+        {
+            return status;
+        }
+        let Some(ghost) = self.place_ghost() else {
+            return status;
+        };
+        let (Action::Place { proto, .. }, Some(variant)) = (&ghost.action, &ghost.variant) else {
+            return status;
+        };
+        let end = status.find("; click to place").unwrap_or(status.len());
+        let parts = (
+            &*format!("{proto} looks like "),
+            variant.as_str(),
+            &status[end..],
+        );
+        crate::workspace_render::fit_between(&mut self.text, parts, width, height)
+    }
+
     /// With a prototype with variants chosen, under the placing row: the
     /// look the next placement gets, a button that goes to the next one as
     /// V does. Like a facing it never touches the World. Returns the next
     /// free row.
-    pub(super) fn look_row(&self, ui: &mut WorkspaceUi, y: u32) -> u32 {
+    pub(super) fn look_row(&mut self, ui: &mut WorkspaceUi, y: u32) -> u32 {
         let Some(look) = self.tools.look_choice(self.session.world()) else {
             return y;
         };
+        let width = ui.sidebar_width();
+        let (kind, id) = look_parts(look);
+        let parts = (&*format!("Look: {kind}"), id, "  V");
+        let text =
+            crate::workspace_render::fit_between(&mut self.text, parts, width, TEXT_ROW_HEIGHT);
         ui.widget(
             Rect {
                 x: ui.sidebar_x(),
                 y,
-                width: ui.sidebar_width(),
+                width,
                 height: TEXT_ROW_HEIGHT,
             },
-            format!("Look: {}  V", look_words(look)),
+            text,
             Some(Control::LookNext),
             self.session.status().phase != SessionPhase::Blocked,
             false,
@@ -226,7 +277,7 @@ impl Application {
 
     /// The looks of the chosen prototype `proto`, under its row in the
     /// palette, so no row above the pointer moves when it is chosen.
-    pub(super) fn look_rows(&self, rows: &mut UiRows, proto: &str, ready: bool) {
+    pub(super) fn look_rows(&self, rows: &mut UiRows, fits: &mut Fits, proto: &str, ready: bool) {
         if self.tools.placement_choice() != Some(proto) {
             return;
         }
@@ -236,15 +287,17 @@ impl Application {
         };
         for look in tools::looks(world, proto) {
             let active = chosen == look.as_ref();
-            rows.push((
-                format!("  {}", look_words(look.as_ref())),
-                Some(Control::Look {
-                    proto: proto.to_owned(),
-                    look,
-                }),
-                ready,
-                active,
-            ));
+            let (kind, id) = look_parts(look.as_ref());
+            let control = Control::Look {
+                proto: proto.to_owned(),
+                look: look.clone(),
+            };
+            look_id_row(
+                (rows, fits),
+                (format!("  {kind}"), id),
+                Some(control),
+                (ready, active),
+            );
         }
     }
 
@@ -262,7 +315,7 @@ impl Application {
     /// opened, each look it can be given.
     pub(super) fn object_look_rows(
         &self,
-        rows: &mut UiRows,
+        (rows, fits): (&mut UiRows, &mut Fits),
         inspected: &Inspector<'_>,
         (uid, proto): (&str, &str),
         changeable: bool,
@@ -270,19 +323,25 @@ impl Application {
         let Some(look) = inspected.look else {
             return;
         };
-        rows.push((format!("Look now: {}", look.variant), None, true, false));
-        rows.push((
-            match look.choice {
-                Some(VariantChoice::Variant(_)) => "Fixed: stays when moved".into(),
-                mix => format!("For this tile by {}", look_words(mix)),
-            },
-            None,
-            true,
-            false,
-        ));
+        let now = ("Look now: ".into(), look.variant);
+        look_id_row((rows, fits), now, None, (true, false));
+        match look_parts(look.choice) {
+            ("always ", _) => {
+                rows.push(("Fixed: stays when moved".into(), None, true, false));
+            }
+            (kind, id) => {
+                let by = (format!("For this tile by {kind}"), id);
+                look_id_row((rows, fits), by, None, (true, false));
+            }
+        }
         if !changeable {
             rows.push((
-                "Change look: not allowed for this type".into(),
+                if self.session.catalog().editable() {
+                    "Change look: not allowed"
+                } else {
+                    "Change look: only shown here"
+                }
+                .into(),
                 None,
                 false,
                 false,
@@ -307,15 +366,17 @@ impl Application {
         }
         for choice in tools::looks(self.session.world(), proto) {
             let active = look.choice == choice.as_ref();
-            rows.push((
-                format!("  {}", look_words(choice.as_ref())),
-                Some(Control::ObjectLook {
-                    proto: proto.to_owned(),
-                    look: choice,
-                }),
-                ready,
-                active,
-            ));
+            let (kind, id) = look_parts(choice.as_ref());
+            let control = Control::ObjectLook {
+                proto: proto.to_owned(),
+                look: choice.clone(),
+            };
+            look_id_row(
+                (rows, fits),
+                (format!("  {kind}"), id),
+                Some(control),
+                (ready, active),
+            );
         }
     }
 

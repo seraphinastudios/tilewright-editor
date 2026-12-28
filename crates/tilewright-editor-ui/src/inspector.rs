@@ -203,6 +203,9 @@ fn plane_coordinates(
     ])
 }
 
+/// The reason of a field that the object leaves to its variant.
+pub const SET_BY_LOOK: &str = "The object's look sets this field; enter a value to set it here";
+
 fn inspect_fields<'a>(
     world: &'a World,
     catalog: &PreviewCatalog,
@@ -237,16 +240,21 @@ fn inspect_fields<'a>(
         } else if !choices_bounded(world, &spec.field_type) {
             Some("Field choices exceed input budget")
         } else if current
+            .or(from_variant)
             .is_some_and(|v| matches!(v, FieldValue::String(text) if text.len() > MAX_INPUT_BYTES))
         {
             Some("Current value exceeds input budget")
+        } else if from_variant.is_some() {
+            Some(SET_BY_LOOK)
         } else if current.is_none() {
             Some("Optional field is absent; enter a value to add it")
         } else {
             None
         };
-        let editable =
-            reason.is_none() || reason == Some("Optional field is absent; enter a value to add it");
+        let editable = matches!(
+            reason,
+            None | Some(SET_BY_LOOK | "Optional field is absent; enter a value to add it")
+        );
         rows.push(FieldRow {
             name,
             spec,

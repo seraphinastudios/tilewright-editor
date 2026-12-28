@@ -17,7 +17,7 @@ use crate::prototype::Application;
 use crate::prototype::look_view::{place_mark, place_quads};
 use crate::prototype::still_press::ROWS_MOVED;
 use crate::workspace_render::PLACE_GHOST_TINT;
-use crate::workspace_ui::Control;
+use crate::workspace_ui::{Control, WorkspaceUi};
 use sdl3::event::Event;
 use sdl3::keyboard::Keycode;
 use sdl3::mouse::MouseButton;
@@ -26,27 +26,31 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 use tilewright_editor_preview::SelectionKey;
 use tilewright_editor_ui::Action;
+use tilewright_editor_ui::tools::ToolMode;
 use tilewright_editor_ui::uid::SeededUidSource;
-use tilewright_source::VariantChoice;
+use tilewright_source::{FieldValue, VariantChoice};
 
 fn with_looks(root: &Path) {
     looks_of(root, "marker");
 }
 /// Gives `proto` the variants `new`, its own art, and `old`, the stone's.
 fn looks_of(root: &Path, proto: &str) {
+    looks_named(root, proto, ["new", "old"]);
+}
+/// [`looks_of`], with other names for the two variants.
+fn looks_named(root: &Path, proto: &str, [new, old]: [&str; 2]) {
     edit_json(root, &format!("defs/proto/{proto}.jsonc"), |definition| {
-        definition["variants"] = serde_json::json!({"new": {}, "old": {}});
+        definition["variants"] = serde_json::json!({new: {}, old: {}});
         definition["mixes"] = serde_json::json!({
             "default": {"seed": 1, "of": [
-                {"variant": "new", "weight": 1}, {"variant": "old", "weight": 1}]},
-            "ruin": {"seed": 1, "of": [{"variant": "old", "weight": 1}]}
+                {"variant": new, "weight": 1}, {"variant": old, "weight": 1}]},
+            "ruin": {"seed": 1, "of": [{"variant": old, "weight": 1}]}
         });
     });
     edit_json(root, "preview.jsonc", |catalog| {
         for entry in catalog["prototypes"].as_array_mut().unwrap() {
             if entry["proto"] == proto {
-                entry["variants"] =
-                    serde_json::json!({"resources": {"new": proto, "old": "stone"}});
+                entry["variants"] = serde_json::json!({"resources": {new: proto, old: "stone"}});
             }
         }
     });
@@ -322,6 +326,95 @@ fn the_words_of_a_saved_change_stand_over_the_hovered_tile() {
     );
 }
 
+/// V, a zoom and a pan renew the preview under a pointer that rests.
+#[test]
+fn the_preview_follows_the_look_and_the_view_under_a_resting_pointer() {
+    let (_temporary, mut app) = placing("marker");
+    hover(&mut app, [2, 3]);
+    let mut looks = std::collections::BTreeSet::new();
+    for _ in 0..4 {
+        press(&mut app, Keycode::V).unwrap();
+        let variant = app.place_ghost().unwrap().variant.clone().unwrap();
+        assert!(
+            app.status_label()
+                .contains(&format!("looks like {variant}"))
+        );
+        looks.insert((variant, place_quads(&app)[0].resource_id));
+    }
+    assert_eq!(looks.len(), 2, "each look has its own art: {looks:?}");
+    for (there, back) in [(Keycode::Plus, Keycode::Minus), (Keycode::D, Keycode::A)] {
+        hover(&mut app, [2, 3]);
+        let before = place_quads(&app)[0].positions;
+        press(&mut app, there).unwrap();
+        hover(&mut app, [2, 3]);
+        let after = place_quads(&app)[0].positions;
+        assert_ne!(after, before, "{there:?}");
+        // The mark of its tile moved with it.
+        let edge = |of: [[f32; 2]; 4]| of.map(|[x, _]| x);
+        let mark = edge(place_mark(&app)[0].positions);
+        let least = |of: [f32; 4]| of.into_iter().fold(f32::MAX, f32::min);
+        let most = |of: [f32; 4]| of.into_iter().fold(f32::MIN, f32::max);
+        assert!(least(edge(after)) < most(mark) && least(mark) < most(edge(after)));
+        press(&mut app, back).unwrap();
+    }
+}
+
+/// Two long names that differ in the middle or at the end read apart, V and
+/// "click to place" stay in view, in a small window too.
+#[test]
+fn long_names_of_looks_read_apart() {
+    let ids = ["broadleaf_tree_young", "broadleaf_tree_young_dead"];
+    let long = |tail: &str| format!("a_long_name_of_a_look_that_says_what_grows_in_the_{tail}");
+    for ids in [ids.map(str::to_owned), ["wood", "fen"].map(long)] {
+        for size in [super::BRUSH_WINDOW, (720, 480)] {
+            let (_temporary, mut app) = placing_in("marker", |root| {
+                looks_named(root, "marker", [&ids[0], &ids[1]]);
+            });
+            app.ui = WorkspaceUi::new(size, size);
+            app.view.camera.width = size.0;
+            app.view.camera.height = size.1;
+            app.rebuild().unwrap();
+            app.tools
+                .choose_look(app.session.world(), always(&ids[1]))
+                .unwrap();
+            app.refresh_ui();
+            let laid = |app: &Application, starts: &str| -> Vec<String> {
+                let widgets = app.ui.widgets.iter();
+                widgets
+                    .filter(|widget| widget.text.starts_with(starts))
+                    .map(|widget| widget.text.clone())
+                    .collect()
+            };
+            let pinned = laid(&app, "Look: always ");
+            assert!(pinned[0].ends_with("  V"), "{size:?} {pinned:?}");
+            hover(&mut app, [2, 3]);
+            app.refresh_ui();
+            let status = laid(&app, "marker ");
+            assert!(
+                status.iter().any(|text| text.contains("; click to place.")),
+                "{size:?} {status:?}"
+            );
+            // A small window shows them one after the other.
+            let mut rows: Vec<String> = Vec::new();
+            for scroll in 0..30 {
+                app.sidebar_scroll = scroll;
+                app.refresh_ui();
+                for row in laid(&app, "  always ") {
+                    if !rows.contains(&row) {
+                        rows.push(row);
+                    }
+                }
+            }
+            assert_eq!(rows.len(), 2, "{size:?} {rows:?}");
+            for id in &ids {
+                let tail = &id[id.len() - 4..];
+                let ends = rows.iter().filter(|row| row.ends_with(tail));
+                assert_eq!(ends.count(), 1, "{size:?} {rows:?}");
+            }
+        }
+    }
+}
+
 /// A press that closes the list of looks, or hides the pinned Look row,
 /// moves the rows up: the second press of a double click chooses nothing.
 #[test]
@@ -370,6 +463,15 @@ fn nothing_is_previewed_where_a_click_would_place_nothing() {
     app.tools.input("x").unwrap();
     assert_eq!(presented(&mut app), 0);
     app.control(Control::CancelDraft).unwrap();
+    assert_eq!(presented(&mut app), 1);
+    // The click picks a portal's target instead.
+    app.action(select("gate_east", &app)).unwrap();
+    app.control(Control::PortalPick).unwrap();
+    hover(&mut app, [2, 3]);
+    assert_eq!(app.tools.mode(), ToolMode::Place);
+    assert_eq!(presented(&mut app), 0);
+    app.control(Control::PortalPick).unwrap();
+    hover(&mut app, [2, 3]);
     assert_eq!(presented(&mut app), 1);
     // A hidden layer, Erase objects and another mode.
     app.control(Control::LayerVisibility("item".into()))
@@ -446,4 +548,154 @@ fn the_inspector_says_the_look_and_why_and_changes_it() {
     app.action(Action::Undo).unwrap();
     let texts = sidebar_texts(&mut app);
     assert_eq!(texts[row + 1], "For this tile by mix default");
+}
+
+/// The look is the one of the object's own tile; a value the object leaves
+/// to its look is said to come from it, and one it sets itself is not.
+#[test]
+fn the_inspector_reads_the_look_on_the_objects_own_tile() {
+    let (_temporary, mut app) = zone_application(|root| {
+        with_looks(root);
+        edit_json(root, "defs/proto/marker.jsonc", |definition| {
+            definition["variants"]["new"]["label"] = "New marker".into();
+            definition["variants"]["old"]["label"] = "Old marker".into();
+        });
+        edit_json(root, "planes/main/layers/0/0_0.jsonc", |chunk| {
+            for object in chunk["objects"].as_array_mut().unwrap() {
+                if object["uid"] == "marker_2" {
+                    object["fields"].as_object_mut().unwrap().remove("label");
+                }
+            }
+        });
+    });
+    app.session
+        .set_uid_source(Box::new(SeededUidSource::new(3)));
+    app.action(select("marker_2", &app)).unwrap();
+    let variant = {
+        let world = app.session.world();
+        let (_, layer, tile) = tilewright_editor_preview::placed_tile(world, "marker_2").unwrap();
+        let object = world.object("marker_2").unwrap();
+        world
+            .object_variant(object, layer, tile)
+            .unwrap()
+            .id
+            .clone()
+    };
+    let label = if variant == "old" {
+        "Old marker"
+    } else {
+        "New marker"
+    };
+    let texts = sidebar_texts(&mut app);
+    assert!(texts.contains(&format!("Look now: {variant}")), "{texts:?}");
+    let row = texts
+        .iter()
+        .position(|text| *text == format!("label = {label} (from its look)"))
+        .unwrap_or_else(|| panic!("{texts:?}"));
+    assert_eq!(texts[row + 1], "Set by its look: enter your own");
+    // The field opens with the value that is shown.
+    app.control(Control::Field("label".into())).unwrap();
+    assert_eq!(app.tools.draft_text(), Some(label));
+    // Left as it opened it is no edit; an edited one is the object's own.
+    let own = |app: &Application| {
+        let object = app.session.world().object("marker_2").unwrap();
+        let mut fields = object.fields.iter();
+        fields
+            .find(|(name, _)| name == "label")
+            .map(|(_, value)| value.clone())
+    };
+    acknowledge_ui(&mut app);
+    press(&mut app, Keycode::Return).unwrap();
+    assert_eq!(own(&app), None);
+    app.control(Control::Field("label".into())).unwrap();
+    app.tools.input("s").unwrap();
+    acknowledge_ui(&mut app);
+    press(&mut app, Keycode::Return).unwrap();
+    assert_eq!(own(&app), Some(FieldValue::String(format!("{label}s"))));
+    app.action(select("marker_1", &app)).unwrap();
+    let texts = sidebar_texts(&mut app);
+    assert!(!texts.iter().any(|text| text.contains("(from its look)")));
+
+    // Another tile, the other look: placed over several, each is its own.
+    press(&mut app, Keycode::P).unwrap();
+    app.control(Control::PlacePalette("marker".into())).unwrap();
+    acknowledge_ui(&mut app);
+    let mut seen = std::collections::BTreeSet::new();
+    for x in 0..6 {
+        click(&mut app, [x, 3]).unwrap();
+        let (uid, variant) = standing(&app, [x, 3]);
+        app.action(select(&uid, &app)).unwrap();
+        app.sidebar_scroll = 0;
+        let texts = sidebar_texts(&mut app);
+        assert!(texts.contains(&format!("Look now: {variant}")), "{texts:?}");
+        seen.insert(variant);
+    }
+    assert_eq!(seen.len(), 2);
+}
+
+#[test]
+fn a_look_that_cannot_be_changed_says_why() {
+    // The type is not granted.
+    let (_temporary, mut app) = zone_application(|root| {
+        with_looks(root);
+        edit_json(root, "preview.jsonc", |catalog| {
+            let grants = catalog["editing"]["objects"].as_array_mut().unwrap();
+            grants.retain(|grant| grant["proto"] != "marker");
+        });
+    });
+    app.action(select("marker_1", &app)).unwrap();
+    let texts = sidebar_texts(&mut app);
+    assert!(
+        texts.contains(&"Change look: not allowed".to_owned()),
+        "{texts:?}"
+    );
+    // The type is granted, and the view outside the edit area.
+    let (_temporary, mut app) = zone_application(|root| {
+        with_looks(root);
+        edit_json(root, "planes/main/layers/0/0_0.jsonc", |chunk| {
+            let far = serde_json::json!({"uid": "far", "at": [10, 2], "proto": "marker", "layer": "item"});
+            chunk["objects"].as_array_mut().unwrap().push(far);
+        });
+    });
+    for _ in 0..12 {
+        press(&mut app, Keycode::D).unwrap();
+    }
+    assert!(!app.session.catalog().editable());
+    app.action(select("far", &app)).unwrap();
+    let texts = sidebar_texts(&mut app);
+    assert!(
+        texts.contains(&"Change look: only shown here".to_owned()),
+        "{texts:?}"
+    );
+}
+
+/// A variant's row shows that variant's picture, and a blocked session
+/// keeps the look that was chosen.
+#[test]
+fn a_look_row_has_its_own_picture_and_a_blocked_session_keeps_the_look() {
+    let (temporary, mut app) = placing("marker");
+    app.refresh_ui();
+    let picture = |control: &Control| {
+        let mut widgets = app.ui.widgets.iter();
+        let widget = widgets.find(|widget| widget.control.as_ref() == Some(control));
+        widget.unwrap().thumbnail.as_ref().unwrap().digest
+    };
+    let own = picture(&Control::PlacePalette("marker".into()));
+    assert_eq!(picture(&chosen("new")), own);
+    assert_ne!(picture(&chosen("old")), own);
+    let catalog = temporary.path().join("world/preview.jsonc");
+    let original = fs::read(&catalog).unwrap();
+    fs::write(&catalog, [original.as_slice(), b"\n"].concat()).unwrap();
+    assert!(app.action(Action::Reopen).is_err());
+    let before = app
+        .tools
+        .look_choice(app.session.world())
+        .map(Option::<&VariantChoice>::cloned);
+    assert!(press(&mut app, Keycode::V).is_err());
+    assert_eq!(
+        app.tools
+            .look_choice(app.session.world())
+            .map(Option::<&VariantChoice>::cloned),
+        before
+    );
 }

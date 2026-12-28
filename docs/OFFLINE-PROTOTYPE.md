@@ -3319,9 +3319,13 @@ and neither for the mix `default`.
 "Look now: old" and, below it, "For this tile by mix default" or
 "Fixed: stays when moved". "Change look" opens the list of
 looks; a click on one saves it as one change, and the list stays open. It
-needs the prototype in the catalog's `editing.objects`. A field the object
-leaves to its variant shows the variant's value with "(from its look)";
-editing the field sets it on the object.
+needs the prototype in the catalog's `editing.objects` ("Change look: not
+allowed" otherwise, or "only shown here" in a view that cannot be edited).
+A field the object leaves to its variant shows the variant's value with
+"(from its look)" and "Set by its look: enter your own". Its input opens
+with that value; an edited one is set on the object, and one left as it is
+changes nothing. A long name of a look is cut in the middle, in its rows and
+in the status line.
 
 - **Moving** an object can change its look, because a mix picks by tile.
   Choose "always" its variant to keep it.
@@ -3433,7 +3437,7 @@ objects or frames, or fewer different resources, a smaller catalog
   {mode, sync, frames, period_millis}`, and `lint` warns of animations
   with a broken frame (`catalog.animation_frame_broken`) or several frames
   and no duration (`catalog.animation_still`), naming the prototype, the
-  facing value and the frame.
+  facing value or variant and the frame.
 - **Evidence.** The scripted demonstration's world has no animation, so
   its frames are unchanged.
 
