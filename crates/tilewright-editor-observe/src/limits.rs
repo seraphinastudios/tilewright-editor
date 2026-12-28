@@ -48,6 +48,9 @@ pub const MAXIMUM_GRANTS: usize = 64;
 /// object or one prototype, and fields of one object.
 pub const MAXIMUM_FIELDS: usize = 8;
 
+/// `catalog`: variants, and mixes, listed for one prototype.
+pub const MAXIMUM_VARIANTS: usize = 16;
+
 /// `tile`: objects on the tile and portals that lead to it.
 pub const MAXIMUM_TILE_OBJECTS: usize = 16;
 pub const MAXIMUM_ARRIVALS: usize = 8;

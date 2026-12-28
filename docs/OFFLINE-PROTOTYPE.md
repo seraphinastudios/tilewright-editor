@@ -1,6 +1,6 @@
 # Offline editing prototype
 
-The prototype targets World 0.2.6 and renderer 0.10.0. Release builds require
+The prototype targets World 0.3.0 and renderer 0.10.0. Release builds require
 the exact published registry dependencies; local source candidates do not
 establish released-consumer acceptance. The generic
 editor opens ordinary World data and its strict `preview.jsonc` catalog. A
@@ -2432,7 +2432,10 @@ the profile schema before it is saved, and refuses it, writing
 nothing, when the defaults do not satisfy the schema. Nothing can be placed
 while editing is paused or the session is blocked. A prototype with a
 catalog `facing` also gets the facing chosen for it, which R turns
-([Facings and view rotation](#facings-and-view-rotation)).
+([Facings and view rotation](#facings-and-view-rotation)), and one with
+variants the look chosen for it, which V changes ([Looks](#looks)). The
+hovered tile shows the object a click there would place, in its own art
+and draw order, drawn at 70 %; nothing is written until the click.
 
 A filter field sits at the top of the sidebar in Place mode, above the
 scrolled rows. Click it, or press `/` (or keypad divide) in Place mode, to
@@ -3271,6 +3274,52 @@ change; ground art and each object's own art are drawn as they are.
   draw a turned view; the report gives `image.rotation`.
 - **Evidence.** The scripted demonstration's world is top-down and has no
   facing members, so its frames are unchanged.
+
+## Looks
+
+A World prototype may have variants, named sets of field values, and mixes,
+weighted lists of those variants. An object names a mix, or one variant, or
+neither, which is the mix `default`; World picks the variant of a mix from
+its seed and the object's layer and tile. The editor shows what World
+picks and never picks itself
+([ADR 0025](../decisions/0025-looks.md)).
+
+```jsonc
+{"proto": "pine", "resource": "pine_young", "anchor": "standing",
+ "variants": {"resources": {"young": "pine_young", "old": "pine_old"}}}
+```
+
+- **`resources`**: variants of the World's prototype, each mapped to a
+  catalog resource or an [animation](#animation). The art shares the
+  entry's anchor, pivot, scale and footprint. Anything else refuses the
+  catalog when it loads, with a message naming the prototype, and so does
+  an entry with both `facing` and `variants`.
+- An object whose variant has no art draws the entry's own `resource`, and
+  the view gives one `preview.variant-default` warning with the count.
+  `lint` lists the prototypes in `catalog.variant_unmapped`.
+
+**Placing with a look.** With such a prototype chosen in Place mode, a
+"Look: mix default  V" row sits under the placing row, and its looks are
+listed under its row in the palette: "mix default", its other mixes, then
+"always" each variant, with the variant's picture. V, or a click on the
+Look row, goes to the next one. The status line over a tile says what
+would stand there and why: "pine at (5, 3) looks like old, picked by mix
+default; click to place." The choice starts over when another prototype is
+chosen. A click writes the object's `mix` or `variant` with the insert,
+and neither for the mix `default`.
+
+**The look of a placed object.** The inspector of a selected object says
+"Look now: old" and, below it, "For this tile by mix default" or
+"Fixed: stays when moved". "Change look" opens the list of
+looks; a click on one saves it as one change, and the list stays open. It
+needs the prototype in the catalog's `editing.objects`. A field the object
+leaves to its variant shows the variant's value with "(from its look)";
+editing the field sets it on the object.
+
+- **Moving** an object can change its look, because a mix picks by tile.
+  Choose "always" its variant to keep it.
+- **Stamps and copies** place prototypes only, so each copy picks from the
+  mix `default` where it lands.
 
 ## Animation
 

@@ -11,7 +11,7 @@ use crate::limits::MAXIMUM_FINDINGS;
 use crate::node::{Bounded, Map, Node, Pager};
 use crate::world::{Catalog, Observed};
 use std::collections::BTreeSet;
-use tilewright_editor_preview::{BendLimit, HeightGrant, LARGEST_ZOOM, PreviewLimits};
+use tilewright_editor_preview::{AnimationOf, BendLimit, HeightGrant, LARGEST_ZOOM, PreviewLimits};
 use tilewright_editor_ui::{anchors, portals, zones};
 use tilewright_source::World;
 
@@ -201,13 +201,58 @@ fn unmapped_facings(catalog: &tilewright_editor_preview::PreviewCatalog) -> Opti
     })
 }
 
+/// The finding for prototypes some of whose World variants have no art of
+/// their own in the catalog (ADR 0025), so the preview draws them alike.
+/// Prototype ids are in its location; the message has counts only.
+fn unmapped_variants(
+    world: &World,
+    catalog: &tilewright_editor_preview::PreviewCatalog,
+) -> Option<Finding> {
+    let found: Vec<&str> = catalog
+        .prototypes()
+        .map(|(proto, _, _)| proto)
+        .filter(|proto| {
+            let art = catalog.variant_art(proto);
+            world.variants(proto).is_some_and(|variants| {
+                let mut ids = variants.variants().keys();
+                // A facing's art follows the variant's fields instead.
+                catalog.facing(proto).is_none()
+                    && ids.any(|id| !art.is_some_and(|art| art.has_art(id)))
+            })
+        })
+        .collect();
+    (!found.is_empty()).then(|| Finding {
+        code: "catalog.variant_unmapped",
+        severity: Severity::Warning,
+        location: Map::new()
+            .text("path", "preview.jsonc")
+            .ids("prototypes", found.iter().copied().take(LISTED_OVERSIZED)),
+        message: format!(
+            "{} prototype(s) have variants without art of their own (the entry's variants member), so the preview draws those with the prototype's default art; the first {} are listed.",
+            found.len(),
+            found.len().min(LISTED_OVERSIZED)
+        ),
+        detail: None,
+    })
+}
+
 /// Where an animation is in the catalog, for a finding's location: the
-/// prototype, and the facing value when the animation is one's.
-fn animation_location(proto: &str, facing: Option<&str>) -> Map {
-    Map::new()
+/// prototype, and the facing value or variant when the animation is one's.
+fn animation_location(proto: &str, of: AnimationOf<'_>) -> Map {
+    let location = Map::new()
         .text("path", "preview.jsonc")
         .text("prototype", proto)
-        .optional_text("facing", facing)
+        .optional_text(
+            "facing",
+            match of {
+                AnimationOf::Facing(value) => Some(value),
+                _ => None,
+            },
+        );
+    match of {
+        AnimationOf::Variant(variant) => location.text("variant", variant),
+        _ => location,
+    }
 }
 
 /// The findings for animations with a broken frame (ADR 0023): one per
@@ -221,7 +266,7 @@ fn broken_frames<'a>(
     let broken: BTreeSet<&str> = broken.iter().map(|art| art.path.as_str()).collect();
     catalog
         .animations()
-        .filter_map(move |(proto, facing, animation)| {
+        .filter_map(move |(proto, of, animation)| {
             let (index, frame) = animation.frames.iter().enumerate().find(|(_, frame)| {
                 catalog
                     .resource_path(&frame.resource)
@@ -230,7 +275,7 @@ fn broken_frames<'a>(
             Some(Finding {
                 code: "catalog.animation_frame_broken",
                 severity: Severity::Warning,
-                location: animation_location(proto, facing)
+                location: animation_location(proto, of)
                     .count("frame", index)
                     .text("resource", &frame.resource),
                 message: format!(
@@ -251,10 +296,10 @@ fn still_animations(
     catalog
         .animations()
         .filter(|(_, _, animation)| animation.frames.len() > 1 && !animation.moves())
-        .map(|(proto, facing, animation)| Finding {
+        .map(|(proto, of, animation)| Finding {
             code: "catalog.animation_still",
             severity: Severity::Warning,
-            location: animation_location(proto, facing).count("frame", 1),
+            location: animation_location(proto, of).count("frame", 1),
             message: format!(
                 "This animation lists {} frames but none has a duration (millis), so only frame 0 ever shows; frames from 1 on never do.",
                 animation.frames.len()
@@ -396,12 +441,14 @@ fn undrawable_message(grant: HeightGrant, difference: u32, limit: &BendLimit) ->
 
 /// A preview diagnostic's lint severity: placeholder art draws, but the
 /// catalog is probably missing entries, ground objects with a `z` draw
-/// without it (ADR 0021), and objects whose facing has no art draw their
-/// prototype's default art (ADR 0022); the others are notes.
+/// without it (ADR 0021), and objects whose facing (ADR 0022) or variant
+/// (ADR 0025) has no art draw their prototype's default art; the others are
+/// notes.
 fn preview_severity(code: &str) -> Severity {
     if code == "preview.placeholder-art"
         || code == "preview.ground-z-ignored"
         || code == "preview.facing-default"
+        || code == "preview.variant-default"
     {
         Severity::Warning
     } else {
@@ -486,6 +533,7 @@ pub fn findings(observed: &Observed) -> Vec<Finding> {
             found.extend(unplaceable_stamps(catalog));
             found.extend(oversized_art(catalog));
             found.extend(unmapped_facings(catalog));
+            found.extend(unmapped_variants(world, catalog));
             found.extend(broken_frames(catalog, observed.broken_art()));
             found.extend(still_animations(catalog));
             found.extend(view_findings(observed, catalog, resources));

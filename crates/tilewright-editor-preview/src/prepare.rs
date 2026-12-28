@@ -155,19 +155,41 @@ impl Look<'_> {
     }
 }
 
-/// The look of `proto` under `catalog`: for placed `object` (with the
-/// view's turn) when given, a prototype with a `facing` member draws with
-/// the art of the object's facing as the view shows it (ADR 0022), a
-/// resource or an animation; otherwise the entry's `animation` when it has
-/// one (ADR 0023), else its own `resource`. The flag says whether a
-/// prototype with a `facing` member fell back to its entry's own art: the
-/// object has no string value in the facing field, or the value shown has
-/// no art.
+/// A placed object as the view shows it: with the variant it has where it
+/// stands, and the view's turn.
+#[derive(Clone, Copy)]
+struct Seen<'a> {
+    object: &'a tilewright_source::Object,
+    variant: Option<&'a tilewright_source::ObjectVariant>,
+    turn: Turn,
+}
+impl<'a> Seen<'a> {
+    /// The object's string value of field `field`: its own, or else its
+    /// variant's.
+    fn text(self, field: &str) -> Option<&'a str> {
+        let of = |fields: &'a [(String, tilewright_source::FieldValue)]| {
+            fields.iter().find(|(name, _)| name == field)
+        };
+        match of(&self.object.fields).or_else(|| of(&self.variant?.fields))? {
+            (_, tilewright_source::FieldValue::String(value)) => Some(value),
+            _ => None,
+        }
+    }
+}
+
+/// The look of `proto` under `catalog`: for placed `object` when given, a
+/// prototype with a `facing` member draws with the art of the object's
+/// facing as the view shows it (ADR 0022), and one with a `variants` member
+/// with the art of the object's variant (ADR 0025), a resource or an
+/// animation; otherwise the entry's `animation` when it has one (ADR 0023),
+/// else its own `resource`. The flag says whether a prototype with either
+/// member fell back to its entry's own art: the object has no string value
+/// in the facing field, or the value or variant shown has no art.
 fn mapped_as<'a>(
     catalog: &'a PreviewCatalog,
     proto: &str,
     ground: bool,
-    object: Option<(&tilewright_source::Object, Turn)>,
+    object: Option<Seen<'_>>,
 ) -> Result<Option<(Look<'a>, Anchor, Placement, bool)>, PreviewError> {
     let Some(entry) = catalog.prototypes.get(proto) else {
         return Ok(None);
@@ -182,27 +204,32 @@ fn mapped_as<'a>(
         .animation
         .as_ref()
         .map_or(Look::Still(&entry.resource), Look::Animated);
-    let (look, defaulted) = match (object, &entry.facing) {
-        (Some((object, turn)), Some(facing)) => {
-            let value = object
-                .fields
-                .iter()
-                .find(|(name, _)| *name == facing.field)
-                .and_then(|(_, value)| match value {
-                    tilewright_source::FieldValue::String(value) => Some(value.as_str()),
-                    _ => None,
-                });
-            let shown = value.map(|value| facing.shown(value, turn.quarter_turns()));
-            match (
-                shown.and_then(|shown| facing.resources.get(shown)),
-                shown.and_then(|shown| facing.animations.get(shown)),
-            ) {
-                (Some(resource), _) => (Look::Still(resource), false),
-                (None, Some(animation)) => (Look::Animated(animation), false),
-                (None, None) => (own, true),
-            }
-        }
-        _ => (own, false),
+    // The key of the art to draw, and the maps it is looked up in: an entry
+    // has at most one of the two members.
+    let keyed = object.and_then(|seen| match (&entry.facing, &entry.variants) {
+        (Some(facing), _) => Some((
+            seen.text(&facing.field)
+                .map(|value| facing.shown(value, seen.turn.quarter_turns())),
+            &facing.resources,
+            &facing.animations,
+        )),
+        (None, Some(art)) => Some((
+            seen.variant.map(|variant| variant.id.as_str()),
+            &art.resources,
+            &art.animations,
+        )),
+        (None, None) => None,
+    });
+    let (look, defaulted) = match keyed {
+        Some((key, resources, animations)) => match (
+            key.and_then(|key| resources.get(key)),
+            key.and_then(|key| animations.get(key)),
+        ) {
+            (Some(resource), _) => (Look::Still(resource), false),
+            (None, Some(animation)) => (Look::Animated(animation), false),
+            (None, None) => (own, true),
+        },
+        None => (own, false),
     };
     Ok(Some((look, *anchor, entry.placement, defaulted)))
 }
@@ -493,6 +520,7 @@ pub(crate) fn prepare_with(
         own: memory,
         drawn,
         pins: std::sync::Mutex::default(),
+        placed: std::sync::Mutex::default(),
     });
     Ok(PreparedPreview {
         scene,
@@ -578,6 +606,9 @@ struct Placed {
     /// Placed objects of a prototype with a `facing` member drawn with its
     /// entry's own art: no facing value, or none with art (ADR 0022).
     facing_default: usize,
+    /// Placed objects of a prototype with a `variants` member drawn with
+    /// its entry's own art: their variant has none (ADR 0025).
+    variant_default: usize,
 }
 
 /// The preview's notes, and its findings about placeholder art. The note
@@ -626,6 +657,20 @@ fn diagnostics(
             message,
         });
     }
+    if placed.variant_default > 0 {
+        let message = if placed.variant_default == 1 {
+            "1 placed object has no art for its variant; the preview draws its prototype's default art.".to_owned()
+        } else {
+            format!(
+                "{} placed objects have no art for their variant; the preview draws their prototype's default art.",
+                placed.variant_default
+            )
+        };
+        diagnostics.push(PreviewDiagnostic {
+            code: "preview.variant-default",
+            message,
+        });
+    }
     if placed.inventory > 0 {
         diagnostics.push(PreviewDiagnostic {
             code: "preview.inventory-retained",
@@ -638,25 +683,25 @@ fn diagnostics(
     diagnostics
 }
 
-struct Adapter<'a> {
-    world: &'a World,
-    catalog: &'a PreviewCatalog,
-    cache: &'a ReadyResources,
-    view: &'a ViewSpec,
-    limits: PreviewLimits,
+pub(crate) struct Adapter<'a> {
+    pub(crate) world: &'a World,
+    pub(crate) catalog: &'a PreviewCatalog,
+    pub(crate) cache: &'a ReadyResources,
+    pub(crate) view: &'a ViewSpec,
+    pub(crate) limits: PreviewLimits,
     /// Broken catalog art, by resource identity: why.
-    broken: &'a BTreeMap<u64, String>,
+    pub(crate) broken: &'a BTreeMap<u64, String>,
     /// The view's turn (ADR 0022): every tile the renderer is given, the
     /// height field and the camera's centre are turned by it.
-    turn: Turn,
+    pub(crate) turn: Turn,
     /// The animation frames and distinct textures of the World objects so
     /// far (ADR 0023), refused as soon as they pass the renderer's bounds.
-    frames: std::cell::RefCell<Frames>,
+    pub(crate) frames: std::cell::RefCell<Frames>,
 }
 
 /// What [`Adapter::count`] has counted.
 #[derive(Default)]
-struct Frames {
+pub(crate) struct Frames {
     frames: usize,
     textures: std::collections::HashSet<(u64, u64, [u8; 32])>,
 }
@@ -666,7 +711,7 @@ const FEWER_FRAMES: &str = "animate fewer objects or with fewer frames, give the
 /// What helps when a view passes the renderer's distinct-texture bound.
 const FEWER_TEXTURES: &str = "draw fewer different resources: give the catalog a smaller view.bounds, render a smaller region, or hide a render layer";
 
-impl Adapter<'_> {
+impl<'a> Adapter<'a> {
     /// Counts `object`'s animation frames and their textures against the
     /// renderer's bounds for a view: frames at most twice its quad budget,
     /// and at most `MAXIMUM_SCENE_TEXTURES` distinct textures across every
@@ -797,19 +842,29 @@ impl Adapter<'_> {
         self.art_as(proto, ground, None, key, placeholders)
             .map(|(animation, anchor, _)| (animation, anchor))
     }
-    /// [`Self::art`] for placed `object` when given, with its facing's art
-    /// ([`mapped_as`]) and whether that fell back to the entry's own. Art
+    /// Placed `object` standing on plane tile `tile` of the view's layer.
+    fn seen<'o>(&self, object: &'o tilewright_source::Object, tile: [i64; 2]) -> Seen<'o>
+    where
+        'a: 'o,
+    {
+        Seen {
+            object,
+            variant: self.world.object_variant(object, self.view.layer, tile),
+            turn: self.turn,
+        }
+    }
+    /// [`Self::art`] for placed `object` when given, with its facing's or
+    /// variant's art ([`mapped_as`]) and whether that fell back to the entry's own. Art
     /// with a broken frame draws as broken placeholder art; every frame of
     /// the rest is used, so the view loads it all.
     fn art_as(
         &self,
         proto: &str,
         ground: bool,
-        object: Option<&tilewright_source::Object>,
+        object: Option<Seen<'_>>,
         key: &[u8],
         placeholders: &mut Placeholders,
     ) -> Result<(Animation, Anchor, bool), PreviewError> {
-        let object = object.map(|object| (object, self.turn));
         match mapped_as(self.catalog, proto, ground, object)? {
             Some((look, anchor, _, defaulted)) => {
                 let animation = look.animation(self.cache, key)?;
@@ -841,12 +896,13 @@ impl Adapter<'_> {
     fn placed_art(
         &self,
         object: &tilewright_source::Object,
+        tile: [i64; 2],
     ) -> Result<(Art, [f32; 2], [f32; 2]), PreviewError> {
         let proto = object.proto.as_str();
         let projection = self.view.camera.projection;
         let neutral = ([0.0, 0.0], [1.0, 1.0]);
         let (anchor, size, placement, (offset, scale)) =
-            match mapped_as(self.catalog, proto, false, Some((object, self.turn)))? {
+            match mapped_as(self.catalog, proto, false, Some(self.seen(object, tile)))? {
                 Some((look, anchor, placement, _)) => {
                     // Every frame of an animation (ADR 0023): its largest
                     // frame culls, and its first places, since a pivot needs
@@ -916,13 +972,9 @@ impl Adapter<'_> {
                 .turn
                 .footprint([0, 0], entry.placement.tiles())
                 .map_or(entry.placement.tiles(), |(_, sides)| sides);
-            // The entry's own art and each facing's (ADR 0022).
-            let facings = entry
-                .facing
-                .iter()
-                .flat_map(|facing| facing.resources.values());
-            let stills = std::iter::once(&entry.resource)
-                .chain(facings)
+            // The entry's own art, each facing's and each variant's.
+            let stills = entry
+                .stills()
                 .filter_map(|resource| self.catalog.resources.get(resource))
                 .map(|spec| ((spec.width, spec.height), (spec.width, spec.height)));
             // And every animation's frames (ADR 0023), placed by its first.
@@ -1101,12 +1153,16 @@ impl Adapter<'_> {
         let (animation, anchor, defaulted) = self.art_as(
             &object.proto,
             false,
-            Some(object),
+            Some(self.seen(object, [x, y])),
             uid.as_bytes(),
             placeholders,
         )?;
         if defaulted {
-            placed.facing_default += 1;
+            if self.catalog.variant_art(&object.proto).is_some() {
+                placed.variant_default += 1;
+            } else {
+                placed.facing_default += 1;
+            }
         }
         // The renderer is given the turned head tile and footprint.
         let (head, footprint) = self.turn.footprint([x, y], art.footprint)?;
@@ -1154,6 +1210,61 @@ impl Adapter<'_> {
         self.count(&rendered)?;
         Ok((uid, rendered))
     }
+    /// The height the view's spatial layer is stacked at.
+    fn stacking_base(&self) -> Result<i32, PreviewError> {
+        i64::from(self.view.layer)
+            .checked_mul(i64::from(self.world.profile().layer_height.unwrap_or(0)))
+            .and_then(|v| i32::try_from(v).ok())
+            .ok_or_else(|| failure("stacked layer height outside renderer range"))
+    }
+    /// How far to lift an object whose own tile has `height` and whose
+    /// turned head tile is `head`, in height field `field`.
+    fn lifted(
+        &self,
+        head: [i64; 2],
+        height: i32,
+        base: i32,
+        field: [i64; 4],
+    ) -> Result<Lifted, PreviewError> {
+        // The plane tile under the turned head, whose height the renderer
+        // lifts the art by.
+        let below = self.turn.inverse().tile(head)?;
+        let under = inside(field, below[0], below[1])
+            .then(|| self.plane_height(below))
+            .transpose()?;
+        Ok(Lifted {
+            height,
+            base,
+            under,
+        })
+    }
+    /// `object` as the renderer would draw it on plane tile `tile` of the
+    /// view, culled or not, for a preview of an edit that would place it
+    /// ([`crate::PreparedPreview::object_ghosts`]).
+    pub(crate) fn ghost(
+        &self,
+        object: &tilewright_source::Object,
+        tile: [i64; 2],
+        placeholders: &mut Placeholders,
+    ) -> Result<WorldObject, PreviewError> {
+        let field = self.field()?;
+        if !inside(field, tile[0], tile[1]) {
+            return Err(failure("the tile is outside the view"));
+        }
+        let (art, offset, scale) = self.placed_art(object, tile)?;
+        let (head, _) = self.turn.footprint(tile, art.footprint)?;
+        let height = self.plane_height(tile)?;
+        let lifted = self.lifted(head, height, self.stacking_base()?, field)?;
+        self.placed(
+            object,
+            tile,
+            lifted,
+            (art, offset, scale),
+            placeholders,
+            &mut Placed::default(),
+        )
+        .map(|(_, rendered)| rendered)
+    }
     fn objects(
         &self,
         objects: &mut SceneObjects,
@@ -1168,10 +1279,7 @@ impl Adapter<'_> {
         let plane = &world.planes()[&view.plane];
         let projection = view.camera.projection;
         let ppu = f64::from(crate::bend::preview_stretch().pixels_per_unit);
-        let base = i64::from(view.layer)
-            .checked_mul(i64::from(world.profile().layer_height.unwrap_or(0)))
-            .and_then(|v| i32::try_from(v).ok())
-            .ok_or_else(|| failure("stacked layer height outside renderer range"))?;
+        let base = self.stacking_base()?;
         let field = self.field()?;
         let mut placed = Placed::default();
         let mut drawn = 0usize;
@@ -1226,7 +1334,7 @@ impl Adapter<'_> {
                 {
                     continue;
                 }
-                let (art, offset, scale) = self.placed_art(object)?;
+                let (art, offset, scale) = self.placed_art(object, [x, y])?;
                 // The renderer bends ground against the height field and
                 // counts tiles outside it as height 0, so ground objects
                 // are drawn only on its tiles (ADR 0021).
@@ -1250,12 +1358,7 @@ impl Adapter<'_> {
                 if !reach::reaches(projection, head, &turned_art, raise, culled) {
                     continue;
                 }
-                // The plane tile under the turned head, whose height the
-                // renderer lifts the art by.
-                let below = turn.inverse().tile(head)?;
-                let under = inside(field, below[0], below[1])
-                    .then(|| self.plane_height(below))
-                    .transpose()?;
+                let lifted = self.lifted(head, height, base, field)?;
                 drawn = drawn
                     .checked_add(1)
                     .filter(|n| *n <= limits.maximum_objects)
@@ -1263,11 +1366,7 @@ impl Adapter<'_> {
                 let (uid, rendered) = self.placed(
                     object,
                     [x, y],
-                    Lifted {
-                        height,
-                        base,
-                        under,
-                    },
+                    lifted,
                     (art, offset, scale),
                     placeholders,
                     &mut placed,

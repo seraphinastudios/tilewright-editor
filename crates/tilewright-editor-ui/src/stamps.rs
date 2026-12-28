@@ -329,7 +329,10 @@ mod tests {
     fn the_view_is_the_worlds_projection() {
         use tilewright_source::Projection;
         assert_eq!(
-            StampView::of(&Projection::TopDown { tile_size: 32 }),
+            StampView::of(&Projection::TopDown {
+                tile_size: 32,
+                tile_length: None,
+            }),
             StampView::TopDown
         );
         assert_eq!(

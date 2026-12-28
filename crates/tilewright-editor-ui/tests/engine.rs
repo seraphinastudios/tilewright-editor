@@ -14,6 +14,7 @@ use tilewright_editor_ui::stack_order::StackMove;
 use tilewright_editor_ui::stamp::StampObject;
 use tilewright_editor_ui::uid::SeededUidSource;
 use tilewright_editor_ui::{Action, Actor, PortalTarget, RefusalCode, Session, SessionPhase};
+use tilewright_source::VariantChoice;
 
 const CHUNK: &str = "planes/main/layers/0/0_0.jsonc";
 /// The desktop app's actor.
@@ -54,7 +55,13 @@ fn fixture_with(configure: impl FnOnce(&Path)) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     copy_tree(&fixture_world("prototype-neutral"), dir.path());
     // One scatter palette, a height range and one raised tile (5, 5) to
-    // smooth, and two bushes on tile (7, 5), so every edit kind can be prepared.
+    // smooth, and two bushes with two variants on tile (7, 5), so every edit
+    // kind can be prepared.
+    edit_json(dir.path(), "defs/proto/bush.jsonc", |definition| {
+        definition["variants"] = json!({"round": {}, "wild": {}});
+        definition["mixes"] = json!({"default": {"seed": 1, "of": [
+            {"variant": "round", "weight": 1}, {"variant": "wild", "weight": 1}]}});
+    });
     edit_json(dir.path(), "preview.jsonc", |catalog| {
         catalog["editing"]["palettes"] = json!([{"name": "speckle", "grid": "floor",
             "entries": [{"value": "grass", "weight": 3}, {"value": "sand", "weight": 1}]}]);
@@ -156,6 +163,7 @@ fn edit_kind(action: &Action) -> Option<&'static str> {
         Action::SetPortal { .. } => Some("SetPortal"),
         Action::Reorder { .. } => Some("Reorder"),
         Action::SetSubLayer { .. } => Some("SetSubLayer"),
+        Action::SetLook { .. } => Some("SetLook"),
         Action::Select { .. }
         | Action::ClearSelection
         | Action::Undo
@@ -163,7 +171,7 @@ fn edit_kind(action: &Action) -> Option<&'static str> {
         | Action::Reopen => None,
     }
 }
-const EDIT_KINDS: [&str; 27] = [
+const EDIT_KINDS: [&str; 28] = [
     "Move",
     "SetField",
     "Paint",
@@ -191,6 +199,7 @@ const EDIT_KINDS: [&str; 27] = [
     "SetPortal",
     "Reorder",
     "SetSubLayer",
+    "SetLook",
 ];
 
 /// One action of every edit kind, built only from uids, ids and plane
@@ -334,6 +343,7 @@ fn edits(expected: [u8; 32]) -> Vec<Action> {
             y: 2,
             proto: "marker".into(),
             facing: None,
+            look: None,
             expected,
         },
         Action::PlaceObjects {
@@ -406,6 +416,11 @@ fn edits(expected: [u8; 32]) -> Vec<Action> {
         Action::SetSubLayer {
             uid: "hedge_1".into(),
             sub_layer: 2,
+            expected,
+        },
+        Action::SetLook {
+            uid: "hedge_1".into(),
+            look: Some(VariantChoice::Variant("round".into())),
             expected,
         },
     ]
@@ -489,6 +504,7 @@ fn the_apps_transactions_are_byte_identical_to_the_fixed_actor_text() {
             y: 2,
             proto: "marker".into(),
             facing: None,
+            look: None,
             expected,
         },
         Box::new(|sealed| {
@@ -1068,6 +1084,7 @@ fn granted_refusals(expected: [u8; 32]) -> Vec<(Action, RefusalCode)> {
                 y: 0,
                 proto: "marker".into(),
                 facing: None,
+                look: None,
                 expected,
             },
             RefusalCode::ScopeOutsideView,
@@ -1080,6 +1097,7 @@ fn granted_refusals(expected: [u8; 32]) -> Vec<(Action, RefusalCode)> {
                 y: 1,
                 proto: "grass".into(),
                 facing: None,
+                look: None,
                 expected,
             },
             RefusalCode::GrantMissing,
@@ -1255,6 +1273,22 @@ fn granted_refusals(expected: [u8; 32]) -> Vec<(Action, RefusalCode)> {
             },
             RefusalCode::TargetUnknown,
         ),
+        (
+            Action::SetLook {
+                uid: "missing".into(),
+                look: None,
+                expected,
+            },
+            RefusalCode::TargetUnknown,
+        ),
+        (
+            Action::SetLook {
+                uid: "hedge_1".into(),
+                look: None,
+                expected,
+            },
+            RefusalCode::ChangeNone,
+        ),
     ]
 }
 
@@ -1324,6 +1358,11 @@ fn objects_carried_in_an_inventory_are_unsupported_targets() {
         Action::SetSubLayer {
             uid: "carried_marker".into(),
             sub_layer: 1,
+            expected,
+        },
+        Action::SetLook {
+            uid: "carried_marker".into(),
+            look: None,
             expected,
         },
     ] {
@@ -1602,6 +1641,7 @@ fn notes_stay_through_selections_until_the_next_published_change() {
         y: 2,
         proto: "stone".into(),
         facing: None,
+        look: None,
         expected: revision(&session),
     };
     session.dispatch(place, &mut records).unwrap();

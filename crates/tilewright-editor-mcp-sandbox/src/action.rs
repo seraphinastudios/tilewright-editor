@@ -12,7 +12,7 @@ use tilewright_jsonc::Value;
 
 /// Every action kind and its members besides `kind` and `expected`, in
 /// the decoder's order. Each member's schema is [`member`]'s.
-pub const KINDS: [(&str, &[&str]); 27] = [
+pub const KINDS: [(&str, &[&str]); 28] = [
     ("move", &["uid", "x", "y"]),
     ("set_field", &["uid", "field", "value"]),
     ("paint", &["plane", "layer", "grid", "x", "y", "proto"]),
@@ -70,7 +70,12 @@ pub const KINDS: [(&str, &[&str]); 27] = [
     ("set_portal", &["uid", "target"]),
     ("reorder", &["uid", "to"]),
     ("set_sub_layer", &["uid", "sub_layer"]),
+    ("set_look", &["uid"]),
 ];
+
+/// The action kinds that may also hold `mix` or `variant`: an object's look
+/// (ADR 0025).
+pub const LOOK_KINDS: [&str; 2] = ["place", "set_look"];
 
 /// The action kinds that may also hold `walkable`, which is optional:
 /// the height edits.
@@ -112,6 +117,25 @@ fn skip_layers() -> String {
 fn facing() -> String {
     format!(
         r#"{{"allOf":[{}],"description":"The new object's facing: a value the prototype's catalog facing member offers (the catalog tool's prototypes list each member), written to the member's field in the same insert in place of any default. Refused with input.invalid when the prototype has no facing member or the member does not offer the value. Omit it to write the grant's defaults only."}}"#,
+        text()
+    )
+}
+
+/// The schema of the optional member `name`, `mix` or `variant`, of a
+/// `place` or a `set_look` (ADR 0025).
+fn look(kind: &str, name: &str) -> String {
+    let what = if name == "mix" {
+        "The mix the object's look is picked from: a mix of its prototype. World picks one of the mix's variants from the object's tile, so the look can change when the object moves."
+    } else {
+        "The look the object always has: a variant of its prototype."
+    };
+    let without = if kind == "place" {
+        "Omit both and the prototype's mix default picks, when it has variants."
+    } else {
+        "Omit both to remove what the object says: its prototype's mix default then picks. The object's prototype must have variants and be granted by the catalog's editing.objects (grant.missing). A look the object already has is refused with change.none."
+    };
+    format!(
+        r#"{{"allOf":[{}],"description":"{what} Not together with the other one of mix and variant. The catalog tool's prototypes list both under world_variants. Refused with input.invalid when the prototype does not have it. {without}"}}"#,
         text()
     )
 }
@@ -309,8 +333,8 @@ fn member(kind: &str, name: &str) -> String {
 /// exactly its members, all required (`null` for an absent option) but a
 /// height edit's optional `walkable`, a ramp's or road's optional
 /// `check_walkable`, a stroke's, fill's or road's optional `by_terrain`,
-/// a `remove_objects`'s optional `skip_layers` and a `place`'s optional
-/// `facing`. The
+/// a `remove_objects`'s optional `skip_layers`, a `place`'s optional
+/// `facing`, and its and a `set_look`'s optional `mix` or `variant`. The
 /// choices are an `anyOf`, which more hosts take than `oneOf`; their `kind`
 /// consts already exclude each other. Fixed-length arrays are `items` with
 /// `minItems` and `maxItems`, which draft-07 and 2020-12 read alike.
@@ -354,6 +378,11 @@ pub fn action_schema() -> String {
         }
         if *kind == "place" {
             let _ = write!(properties, r#","facing":{}"#, facing());
+        }
+        if LOOK_KINDS.contains(kind) {
+            for name in ["mix", "variant"] {
+                let _ = write!(properties, r#","{name}":{}"#, look(kind, name));
+            }
         }
         let _ = write!(properties, r#","expected":{revision}"#);
         required.push_str(r#","expected""#);

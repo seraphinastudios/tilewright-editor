@@ -1,0 +1,291 @@
+// Copyright 2026 Seraphina Studios
+// SPDX-License-Identifier: MIT
+
+//! Looks (ADR 0025) through real SDL pointer and key events on the CPU
+//! scene path: the preview of the hovered placement, V and the rows that
+//! choose its look, and the selected object's look in the inspector. The
+//! world is a temporary copy of the MIT neutral sample whose `marker` has
+//! the variants `new` (the marker's own art) and `old` (the stone's).
+// Tints are copied, never computed, so they compare exactly.
+#![allow(clippy::float_cmp)]
+use super::acknowledge_ui;
+use super::fixtures::edit_json;
+use super::stamps::{click, hover, press, press_widget};
+use super::zones::{sidebar_texts, zone_application};
+use crate::prototype::Application;
+use crate::prototype::look_view::{place_mark, place_quads};
+use crate::workspace_render::PLACE_GHOST_TINT;
+use crate::workspace_ui::Control;
+use sdl3::keyboard::Keycode;
+use std::fs;
+use std::path::Path;
+use tilewright_editor_preview::SelectionKey;
+use tilewright_editor_ui::Action;
+use tilewright_editor_ui::uid::SeededUidSource;
+use tilewright_source::VariantChoice;
+
+fn with_looks(root: &Path) {
+    edit_json(root, "defs/proto/marker.jsonc", |definition| {
+        definition["variants"] = serde_json::json!({"new": {}, "old": {}});
+        definition["mixes"] = serde_json::json!({
+            "default": {"seed": 1, "of": [
+                {"variant": "new", "weight": 1}, {"variant": "old", "weight": 1}]},
+            "ruin": {"seed": 1, "of": [{"variant": "old", "weight": 1}]}
+        });
+    });
+    edit_json(root, "preview.jsonc", |catalog| {
+        for entry in catalog["prototypes"].as_array_mut().unwrap() {
+            if entry["proto"] == "marker" {
+                entry["variants"] =
+                    serde_json::json!({"resources": {"new": "marker", "old": "stone"}});
+            }
+        }
+    });
+}
+/// The application in Place mode with `proto` chosen.
+fn placing(proto: &str) -> (tempfile::TempDir, Application) {
+    placing_in(proto, with_looks)
+}
+/// [`placing`], in the sample changed by `prepare`.
+fn placing_in(proto: &str, prepare: impl FnOnce(&Path)) -> (tempfile::TempDir, Application) {
+    let (temporary, mut app) = zone_application(prepare);
+    app.session
+        .set_uid_source(Box::new(SeededUidSource::new(3)));
+    press(&mut app, Keycode::P).unwrap();
+    app.control(Control::PlacePalette(proto.into())).unwrap();
+    acknowledge_ui(&mut app);
+    (temporary, app)
+}
+#[allow(clippy::unnecessary_wraps)] // As every look is given.
+fn always(id: &str) -> Option<VariantChoice> {
+    Some(VariantChoice::Variant(id.into()))
+}
+fn chosen(id: &str) -> Control {
+    Control::Look {
+        proto: "marker".into(),
+        look: always(id),
+    }
+}
+/// The ghosts the composed frame holds.
+fn presented(app: &mut Application) -> usize {
+    app.refresh_ui();
+    let presentation = crate::prototype::workspace_presentation(app).unwrap();
+    presentation
+        .scene
+        .quads()
+        .iter()
+        .filter(|quad| quad.color == PLACE_GHOST_TINT && !quad.pickable)
+        .count()
+}
+/// The object on tile `at` that a click just placed, with its variant.
+fn standing(app: &Application, at: [i64; 2]) -> (String, String) {
+    let world = app.session.world();
+    let chunk = world.planes()["main"].chunks.values();
+    let object = chunk
+        .flat_map(|chunk| chunk.objects.iter())
+        .filter(|object| object.proto == "marker")
+        .find(|object| {
+            tilewright_editor_preview::placed_tile(world, object.uid.as_deref().unwrap())
+                .is_some_and(|(_, _, tile)| tile == at)
+        })
+        .unwrap();
+    let variant = &world.object_variant(object, 0, at).unwrap().id;
+    (object.uid.clone().unwrap(), variant.clone())
+}
+
+#[test]
+fn the_hovered_tile_shows_what_a_click_puts_there() {
+    let (_temporary, mut app) = placing("marker");
+    assert!(place_quads(&app).is_empty());
+    let mut seen = std::collections::BTreeSet::new();
+    for x in 0..6 {
+        let at = [x, 3];
+        hover(&mut app, at);
+        let ghost = app.place_ghost().unwrap();
+        let variant = ghost.variant.clone().unwrap();
+        assert_eq!(place_quads(&app).len(), 1);
+        assert_eq!(place_mark(&app).len(), 1);
+        assert_eq!(presented(&mut app), 1);
+        assert_eq!(
+            app.status_label(),
+            format!(
+                "marker at ({x}, 3) looks like {variant}, picked by mix default; click to place."
+            )
+        );
+        // The pointer resting there makes nothing again.
+        let built = app.place.built.get();
+        hover(&mut app, at);
+        assert_eq!(presented(&mut app), 1);
+        assert_eq!(app.place.built.get(), built);
+        let drawn = place_quads(&app)[0];
+        click(&mut app, at).unwrap();
+        let (uid, placed) = standing(&app, at);
+        assert_eq!(placed, variant);
+        // The placed object is drawn with the same art, in the same place.
+        let key = SelectionKey::Object { uid };
+        let picks = &app.prepared.picks;
+        let id = *picks.iter().find(|(_, other)| **other == key).unwrap().0;
+        let quads = app.prepared.scene.quads();
+        let real = quads.iter().find(|quad| quad.semantic_id == id).unwrap();
+        assert_eq!(real.positions, drawn.positions);
+        assert_eq!(real.resource_id, drawn.resource_id);
+        seen.insert(variant);
+    }
+    assert_eq!(seen.len(), 2);
+}
+
+#[test]
+fn v_and_the_rows_choose_the_next_look() {
+    let (_temporary, mut app) = placing("marker");
+    let texts = sidebar_texts(&mut app);
+    assert!(
+        texts.contains(&"Look: mix default  V".to_owned()),
+        "{texts:?}"
+    );
+    let rows = [
+        "  mix default",
+        "  mix ruin",
+        "  always new",
+        "  always old",
+    ];
+    // Right under the row of the type, which does not move.
+    let start = texts.iter().position(|text| text == rows[0]).unwrap();
+    assert_eq!(texts[start..start + 4], rows);
+    press(&mut app, Keycode::V).unwrap();
+    assert!(sidebar_texts(&mut app).contains(&"Look: mix ruin  V".to_owned()));
+    press_widget(&mut app, &Control::LookNext).unwrap();
+    assert!(sidebar_texts(&mut app).contains(&"Look: always new  V".to_owned()));
+    press_widget(&mut app, &chosen("old")).unwrap();
+    hover(&mut app, [2, 3]);
+    assert_eq!(
+        app.status_label(),
+        "marker at (2, 3) looks like old, fixed; click to place."
+    );
+    click(&mut app, [2, 3]).unwrap();
+    let (uid, variant) = standing(&app, [2, 3]);
+    assert_eq!(variant, "old");
+    assert_eq!(
+        app.session.world().object(&uid).unwrap().variant,
+        always("old")
+    );
+
+    // A type without variants has no look, but shows where it goes.
+    let (_temporary, mut app) = placing("stone");
+    let texts = sidebar_texts(&mut app);
+    assert!(!texts.iter().any(|text| text.starts_with("Look:")));
+    press(&mut app, Keycode::V).unwrap();
+    hover(&mut app, [4, 2]);
+    assert_eq!(place_quads(&app).len(), 1);
+    assert_eq!(app.status_label(), "Ready. Click a tile to place stone.");
+}
+
+/// Every type is previewed, not only those with several looks.
+#[test]
+fn a_type_with_one_look_is_previewed_and_one_without_a_picture_marks_its_tile() {
+    let (_temporary, mut app) = placing_in("lamp", |root| {
+        edit_json(root, "defs/proto/lamp.jsonc", |definition| {
+            definition["variants"] = serde_json::json!({"lit": {}});
+            definition["mixes"] = serde_json::json!({
+                "default": {"seed": 1, "of": [{"variant": "lit", "weight": 1}]}
+            });
+        });
+        fs::write(root.join("preview-assets/bush.atx1"), b"broken").unwrap();
+    });
+    hover(&mut app, [2, 3]);
+    assert_eq!((place_quads(&app).len(), presented(&mut app)), (1, 1));
+    assert_eq!(
+        app.status_label(),
+        "lamp at (2, 3) looks like lit, picked by mix default; click to place."
+    );
+    // Its picture is broken: the tile alone is marked, and a click places it.
+    app.control(Control::PlacePalette("bush".into())).unwrap();
+    acknowledge_ui(&mut app);
+    hover(&mut app, [3, 3]);
+    assert!(app.place_ghost().unwrap().quads.is_err());
+    assert_eq!((place_mark(&app).len(), presented(&mut app)), (1, 0));
+    let depth = app.session.history().depths().0;
+    click(&mut app, [3, 3]).unwrap();
+    assert_eq!(app.session.history().depths().0, depth + 1);
+}
+
+#[test]
+fn nothing_is_previewed_where_a_click_would_place_nothing() {
+    let (_temporary, mut app) = placing("marker");
+    hover(&mut app, [2, 3]);
+    assert_eq!(presented(&mut app), 1);
+    // A hidden layer, Erase objects and another mode.
+    app.control(Control::LayerVisibility("item".into()))
+        .unwrap();
+    hover(&mut app, [3, 3]);
+    assert_eq!(presented(&mut app), 0);
+    app.control(Control::LayerVisibility("item".into()))
+        .unwrap();
+    hover(&mut app, [2, 3]);
+    assert_eq!(presented(&mut app), 1);
+    app.control(Control::EraseObjects).unwrap();
+    hover(&mut app, [3, 3]);
+    assert_eq!(presented(&mut app), 0);
+    app.control(Control::Select).unwrap();
+    hover(&mut app, [2, 3]);
+    assert_eq!(presented(&mut app), 0);
+}
+
+#[test]
+fn the_inspector_says_the_look_and_why_and_changes_it() {
+    let (_temporary, mut app) = zone_application(with_looks);
+    app.action(Action::Select {
+        generation: app.session.generation(),
+        key: SelectionKey::Object {
+            uid: "marker_1".into(),
+        },
+    })
+    .unwrap();
+    let texts = sidebar_texts(&mut app);
+    let row = texts
+        .iter()
+        .position(|text| text.starts_with("Look now: "))
+        .unwrap();
+    assert_eq!(texts[row + 1], "For this tile by mix default");
+    assert_eq!(texts[row + 2], "Change look");
+    assert!(!texts.contains(&"  always old".to_owned()));
+    press_widget(&mut app, &Control::ObjectLooks).unwrap();
+    let texts = sidebar_texts(&mut app);
+    assert_eq!(texts[row + 2], "Change look: hide the list");
+    assert_eq!(
+        texts[row + 3..row + 7],
+        [
+            "  mix default",
+            "  mix ruin",
+            "  always new",
+            "  always old"
+        ]
+    );
+    let depth = app.session.history().depths().0;
+    press_widget(
+        &mut app,
+        &Control::ObjectLook {
+            proto: "marker".into(),
+            look: always("old"),
+        },
+    )
+    .unwrap();
+    assert_eq!(app.session.history().depths().0, depth + 1);
+    let texts = sidebar_texts(&mut app);
+    assert_eq!(texts[row], "Look now: old");
+    assert_eq!(texts[row + 1], "Fixed: stays when moved");
+    // The look it has now is marked, and choosing it again changes nothing.
+    press_widget(
+        &mut app,
+        &Control::ObjectLook {
+            proto: "marker".into(),
+            look: always("old"),
+        },
+    )
+    .unwrap();
+    assert_eq!(app.session.history().depths().0, depth + 1);
+    // The list stays open, to try the next one.
+    assert!(texts.contains(&"  always new".to_owned()));
+    app.action(Action::Undo).unwrap();
+    let texts = sidebar_texts(&mut app);
+    assert_eq!(texts[row + 1], "For this tile by mix default");
+}

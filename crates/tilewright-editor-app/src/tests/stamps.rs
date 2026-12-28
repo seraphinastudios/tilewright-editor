@@ -1115,13 +1115,8 @@ fn without_a_stamps_section_place_mode_is_as_before() {
     assert!(app.control(Control::StampPalette("camp".into())).is_err());
     assert!(app.control(Control::StampTurn).is_err());
     acknowledge_ui(&mut app);
-    let masks = app.hover.masks;
     hover(&mut app, [3, 2]);
     assert!(app.stamp_preview().is_none());
-    assert_eq!(
-        app.hover.masks, masks,
-        "no hover mask is built for a prototype"
-    );
     press(&mut app, Keycode::R).unwrap();
     assert_eq!(app.session.status().message, REOPENED);
     assert_eq!(app.status_label(), "Ready. Click a tile to place bush.");

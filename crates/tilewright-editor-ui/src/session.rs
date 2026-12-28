@@ -3,18 +3,19 @@
 
 //! Pure action routing. World History remains the only document/history owner.
 use serde_json::{Value, json};
-use std::fmt;
+use std::fmt::{self, Write as _};
 use tilewright_editor_commands::{History, RecoveryStore};
 use tilewright_editor_preview::{
     PreviewCatalog, PreviewLimits, ReadyResources, SelectionKey, loader,
 };
-use tilewright_source::World;
+use tilewright_source::{VariantChoice, World};
 
 use crate::Actor;
 use crate::uid::{OsUidSource, UidSource};
 
 mod anchor_edit;
 mod carry;
+pub(crate) mod look;
 mod portal_edit;
 pub(crate) mod refusal;
 mod stack_edit;
@@ -323,7 +324,10 @@ pub enum Action {
     /// stack, with a new uid and the grant's render layer and defaults.
     /// With `facing`, the prototype's catalog `facing` member (ADR 0022)
     /// must offer that value, and the new object's facing field is written
-    /// with it, in the same insert, in place of any default.
+    /// with it, in the same insert, in place of any default. With `look`,
+    /// the prototype must have that mix or variant (ADR 0025), and the new
+    /// object names it; without, a prototype with variants picks from its
+    /// mix `default`.
     Place {
         plane: String,
         layer: i32,
@@ -331,6 +335,7 @@ pub enum Action {
         y: i64,
         proto: String,
         facing: Option<String>,
+        look: Option<VariantChoice>,
         expected: [u8; 32],
     },
     /// Place a stamp: one new object per member of `objects`, each of a
@@ -452,6 +457,19 @@ pub enum Action {
     SetSubLayer {
         uid: String,
         sub_layer: i16,
+        expected: [u8; 32],
+    },
+    /// Set the look of placed object `uid` (ADR 0025): the mix its place
+    /// picks from, the one variant it always has, or with `None` neither,
+    /// which is its prototype's mix `default`. One transaction that removes
+    /// the object's `mix` or `variant` and writes the new one, each testing
+    /// what is there. The prototype must have variants and the mix or
+    /// variant named. Refused with [`RefusalCode::ChangeNone`] when the
+    /// object already says so. Needs the object's `editing.objects` grant,
+    /// as a deletion does.
+    SetLook {
+        uid: String,
+        look: Option<VariantChoice>,
         expected: [u8; 32],
     },
     Undo,
@@ -609,6 +627,7 @@ pub struct AppliedStep<'s> {
 
 /// What a prepared change will do to the undo stack when published.
 #[derive(Clone, Debug)]
+#[allow(clippy::large_enum_variant)] // One at a time, never stored in a list.
 enum Preparing {
     Edit(StepOrigin),
     Undo,
@@ -2430,8 +2449,12 @@ impl Session {
                 y,
                 proto,
                 facing,
+                look,
                 expected,
-            } => self.place(&plane, layer, [x, y], (&proto, facing.as_deref()), expected),
+            } => {
+                let kind = (proto.as_str(), facing.as_deref(), look.as_ref());
+                self.place(&plane, layer, [x, y], kind, expected)
+            }
             Action::PlaceObjects {
                 plane,
                 layer,
@@ -2458,6 +2481,11 @@ impl Session {
                 sub_layer,
                 expected,
             } => self.set_sub_layer(&uid, sub_layer, expected),
+            Action::SetLook {
+                uid,
+                look,
+                expected,
+            } => self.set_look(&uid, look.as_ref(), expected),
             Action::Undo | Action::Redo => {
                 self.verify_revision(self.history.document().revision())?;
                 let result = if matches!(action, Action::Undo) {
@@ -2583,14 +2611,14 @@ impl Session {
     }
     /// One `object.insert` of a granted prototype on a tile of the active
     /// view, appended on top of the tile's stack, with a new unused uid,
-    /// the grant's render layer and its defaults, and the facing when
-    /// given.
+    /// the grant's render layer and its defaults, and the facing and look
+    /// when given.
     fn place(
         &mut self,
         plane: &str,
         layer: i32,
         [x, y]: [i64; 2],
-        (proto, facing): (&str, Option<&str>),
+        (proto, facing, look): (&str, Option<&str>, Option<&VariantChoice>),
         expected: [u8; 32],
     ) -> Result<(), SessionError> {
         let grant = self.catalog.editing().objects.get(proto).ok_or_else(|| {
@@ -2615,6 +2643,9 @@ impl Session {
                 Some((member.field.clone(), value.to_owned()))
             }
         };
+        if let Some(look) = look {
+            look::offered(self.history.document().world(), proto, look)?;
+        }
         if !self.catalog.tile_in_active_view(plane, layer, x, y) {
             return Err(refuse(
                 RefusalCode::ScopeOutsideView,
@@ -2637,6 +2668,7 @@ impl Session {
             facing
                 .as_ref()
                 .map(|(field, value)| (field.as_str(), value.as_str())),
+            look,
         );
         self.prepare_inserts(expected, &[operation])?;
         self.placing = Some(uid);
@@ -2862,7 +2894,8 @@ fn is_edit(action: &Action) -> bool {
         | Action::DeleteAnchor { .. }
         | Action::SetPortal { .. }
         | Action::Reorder { .. }
-        | Action::SetSubLayer { .. } => true,
+        | Action::SetSubLayer { .. }
+        | Action::SetLook { .. } => true,
         Action::Select { .. }
         | Action::ClearSelection
         | Action::Undo
@@ -2883,11 +2916,13 @@ fn insert_operation(
     grant: &tilewright_editor_preview::ObjectGrant,
     uid: &str,
 ) -> String {
-    insert_operation_with(plane, layer, at, proto, grant, uid, None)
+    insert_operation_with(plane, layer, at, proto, grant, uid, None, None)
 }
 /// [`insert_operation`] with `facing`, `(field, value)`: the field is
 /// written with the value, where the grant's defaults give it or else
-/// after them (ADR 0022).
+/// after them (ADR 0022); and with `look`, as the member `mix` or `variant`
+/// after the prototype (ADR 0025).
+#[allow(clippy::too_many_arguments)]
 fn insert_operation_with(
     plane: &str,
     layer: i32,
@@ -2896,14 +2931,15 @@ fn insert_operation_with(
     grant: &tilewright_editor_preview::ObjectGrant,
     uid: &str,
     facing: Option<(&str, &str)>,
+    look: Option<&VariantChoice>,
 ) -> String {
     let encode = |text: &str| Value::String(text.into()).to_string();
-    let mut object = format!(
-        "{{\"uid\":{},\"proto\":{},\"layer\":{}",
-        encode(uid),
-        encode(proto),
-        encode(&grant.layer)
-    );
+    let mut object = format!("{{\"uid\":{},\"proto\":{}", encode(uid), encode(proto));
+    if let Some(look) = look {
+        let (member, id) = look::member(look);
+        let _ = write!(object, ",\"{member}\":{}", encode(id));
+    }
+    let _ = write!(object, ",\"layer\":{}", encode(&grant.layer));
     let mut fields: Vec<(&str, String)> = grant
         .defaults
         .iter()

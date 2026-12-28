@@ -1,0 +1,358 @@
+// Copyright 2026 Seraphina Studios
+// SPDX-License-Identifier: MIT
+
+//! Looks (ADR 0025): the choice of the next placement's look in Place mode,
+//! the placement that writes it, and the edit that changes a placed
+//! object's look. The world is a temporary copy of the MIT neutral sample
+//! whose `marker` has the variants `new` and `old` and the mixes `default`
+//! (both) and `ruin` (`old` alone).
+use serde_json::{Value, json};
+use std::{fs, path::Path};
+use tilewright_editor_commands::{History, RecoveryStore};
+use tilewright_editor_document::WorldDocument;
+use tilewright_editor_preview::{PreviewLimits, loader};
+use tilewright_editor_testkit::fixture_world;
+use tilewright_editor_ui::{
+    Action, SelectionKey, Session,
+    inspector::{Inspector, inspect},
+    look_words, placed_object,
+    tools::{ToolMode, ToolState, looks},
+    uid::SeededUidSource,
+};
+use tilewright_source::{FieldValue, VariantChoice};
+
+fn copy_tree(source: &Path, destination: &Path) {
+    fs::create_dir_all(destination).unwrap();
+    for entry in fs::read_dir(source).unwrap() {
+        let entry = entry.unwrap();
+        let target = destination.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+fn edit_json(root: &Path, path: &str, change: impl FnOnce(&mut Value)) {
+    let path = root.join(path);
+    let mut value: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    change(&mut value);
+    fs::write(path, serde_json::to_vec_pretty(&value).unwrap()).unwrap();
+}
+#[derive(Default)]
+struct Records(Vec<String>);
+impl RecoveryStore for Records {
+    fn retain(&mut self, inverse: &str) -> Result<(), String> {
+        self.0.push(inverse.into());
+        Ok(())
+    }
+}
+
+fn session(root: &Path) -> Session {
+    let document = WorldDocument::open(root).unwrap();
+    let (catalog, resources) = loader::load(
+        document.source(),
+        document.world(),
+        PreviewLimits::default(),
+    )
+    .unwrap();
+    let mut session = Session::new(
+        History::new(document),
+        catalog,
+        resources,
+        tilewright_editor_ui::Actor::new("editor:prototype").unwrap(),
+    );
+    session.set_uid_source(Box::new(SeededUidSource::new(42)));
+    session
+}
+fn fixture() -> (tempfile::TempDir, Session) {
+    let dir = tempfile::tempdir().unwrap();
+    copy_tree(&fixture_world("prototype-neutral"), dir.path());
+    edit_json(dir.path(), "profile/schema/object.jsonc", |schema| {
+        schema["fields"]["size"] = json!({"type": "integer", "min": 0, "max": 9});
+    });
+    edit_json(dir.path(), "defs/proto/marker.jsonc", |definition| {
+        definition["variants"] = json!({"new": {"size": 1}, "old": {"size": 3}});
+        definition["mixes"] = json!({
+            "default": {"seed": 1, "of": [
+                {"variant": "new", "weight": 1}, {"variant": "old", "weight": 1}]},
+            "ruin": {"seed": 1, "of": [{"variant": "old", "weight": 1}]}
+        });
+    });
+    edit_json(dir.path(), "preview.jsonc", |catalog| {
+        for entry in catalog["prototypes"].as_array_mut().unwrap() {
+            if entry["proto"] == "marker" {
+                entry["variants"] = json!({"resources": {"new": "marker", "old": "stone"}});
+            }
+        }
+    });
+    let session = session(dir.path());
+    (dir, session)
+}
+#[allow(clippy::unnecessary_wraps)] // As every look is given.
+fn mix(id: &str) -> Option<VariantChoice> {
+    Some(VariantChoice::Mix(id.into()))
+}
+#[allow(clippy::unnecessary_wraps)] // As every look is given.
+fn always(id: &str) -> Option<VariantChoice> {
+    Some(VariantChoice::Variant(id.into()))
+}
+fn cell(x: i64, y: i64) -> SelectionKey {
+    SelectionKey::Cell {
+        plane: "main".into(),
+        layer: 0,
+        grid: "floor".into(),
+        x,
+        y,
+    }
+}
+/// Dispatches placement `action` and gives the new object's uid.
+fn placed(session: &mut Session, action: Action, records: &mut Records) -> String {
+    let uids = |session: &Session| -> std::collections::BTreeSet<String> {
+        session
+            .world()
+            .planes()
+            .values()
+            .flat_map(|plane| plane.chunks.values())
+            .flat_map(|chunk| chunk.objects.iter())
+            .filter_map(|object| object.uid.clone())
+            .collect()
+    };
+    let before = uids(session);
+    session.dispatch(action, records).unwrap();
+    let mut added: Vec<String> = uids(session).difference(&before).cloned().collect();
+    assert_eq!(added.len(), 1);
+    added.remove(0)
+}
+fn look_of(session: &Session, uid: &str) -> Option<VariantChoice> {
+    session.world().object(uid).unwrap().variant.clone()
+}
+fn set(session: &mut Session, uid: &str, look: Option<VariantChoice>) -> Result<(), String> {
+    let expected = session.history().document().revision();
+    let action = Action::SetLook {
+        uid: uid.into(),
+        look,
+        expected,
+    };
+    session
+        .dispatch(action, &mut Records::default())
+        .map_err(|error| error.to_string())
+}
+/// `uid`'s line in its chunk file.
+fn stored(root: &Path, uid: &str) -> Value {
+    let path = root.join("planes/main/layers/0/0_0.jsonc");
+    let chunk: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    let objects = chunk["objects"].as_array().unwrap();
+    objects.iter().find(|o| o["uid"] == uid).unwrap().clone()
+}
+
+#[test]
+fn the_looks_are_the_mixes_and_then_each_variant_for_good() {
+    let (_dir, session) = fixture();
+    let world = session.world();
+    let all = looks(world, "marker");
+    assert_eq!(all, [None, mix("ruin"), always("new"), always("old")]);
+    let words: Vec<String> = all.iter().map(|look| look_words(look.as_ref())).collect();
+    assert_eq!(
+        words,
+        ["mix default", "mix ruin", "always new", "always old"]
+    );
+    assert!(looks(world, "stone").is_empty());
+}
+
+#[test]
+fn v_goes_through_the_looks_and_a_click_places_the_chosen_one() {
+    let (dir, mut session) = fixture();
+    let catalog = session.catalog().clone();
+    let mut tools = ToolState::default();
+    assert!(tools.look_choice(session.world()).is_none());
+    tools.set_mode(ToolMode::Place);
+    tools.choose_placement(&catalog, "stone").unwrap();
+    // No variants, no look.
+    assert!(tools.look_choice(session.world()).is_none());
+    assert!(tools.next_look(session.world()).is_err());
+    assert!(tools.choose_look(session.world(), always("old")).is_err());
+    tools.choose_placement(&catalog, "marker").unwrap();
+    for expected in [mix("ruin"), always("new"), always("old"), None] {
+        tools.next_look(session.world()).unwrap();
+        assert_eq!(tools.look_choice(session.world()), Some(expected.as_ref()));
+    }
+    assert!(tools.choose_look(session.world(), always("burnt")).is_err());
+    tools.choose_look(session.world(), mix("ruin")).unwrap();
+    // The same prototype again keeps it; another one starts over.
+    tools.choose_placement(&catalog, "marker").unwrap();
+    assert_eq!(
+        tools.look_choice(session.world()),
+        Some(mix("ruin").as_ref())
+    );
+    tools.choose_placement(&catalog, "stone").unwrap();
+    tools.choose_placement(&catalog, "marker").unwrap();
+    assert_eq!(tools.look_choice(session.world()), Some(None));
+    // Publication is checked on Linux only; other platforms refuse it.
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    let mut records = Records::default();
+    for (at, look, member) in [
+        ([2, 3], None, None),
+        ([3, 3], mix("ruin"), Some(("mix", "ruin"))),
+        ([4, 3], always("new"), Some(("variant", "new"))),
+    ] {
+        tools.choose_look(session.world(), look.clone()).unwrap();
+        let revision = session.history().document().revision();
+        let action = tools
+            .place_action(&catalog, &cell(at[0], at[1]), revision, false)
+            .unwrap();
+        // The preview's object has the variant the placed one gets.
+        let (ghost, tile) = placed_object(&catalog, &action).unwrap();
+        assert_eq!(tile, at);
+        let seen = session
+            .world()
+            .object_variant(&ghost, 0, tile)
+            .unwrap()
+            .id
+            .clone();
+        let depth = session.history().depths().0;
+        let uid = placed(&mut session, action, &mut records);
+        assert_eq!(session.history().depths().0, depth + 1);
+        assert_eq!(look_of(&session, &uid), look);
+        let object = session.world().object(&uid).unwrap();
+        assert_eq!(
+            session.world().object_variant(object, 0, at).unwrap().id,
+            seen
+        );
+        let line = stored(dir.path(), &uid);
+        for name in ["mix", "variant"] {
+            let expected = member.filter(|(member, _)| *member == name);
+            assert_eq!(
+                line.get(name).and_then(Value::as_str),
+                expected.map(|m| m.1)
+            );
+        }
+    }
+    // A look the prototype lacks, or on one without variants.
+    for (proto, look) in [("marker", mix("burnt")), ("stone", always("old"))] {
+        let action = Action::Place {
+            plane: "main".into(),
+            layer: 0,
+            x: 5,
+            y: 3,
+            proto: proto.into(),
+            facing: None,
+            look,
+            expected: session.history().document().revision(),
+        };
+        let error = session.dispatch(action, &mut records).unwrap_err();
+        assert!(error.to_string().contains("look refused"), "{error}");
+    }
+}
+
+#[test]
+fn a_placed_objects_look_changes_in_one_step_that_undo_takes_back() {
+    // Publication is checked on Linux only; other platforms refuse it.
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    let (dir, mut session) = fixture();
+    let before = stored(dir.path(), "marker_1");
+    // Every change of member: none, a mix, another member, its value, none.
+    let steps = [
+        mix("ruin"),
+        always("old"),
+        always("new"),
+        mix("default"),
+        None,
+    ];
+    let mut last = None;
+    for look in steps {
+        let depth = session.history().depths().0;
+        set(&mut session, "marker_1", look.clone()).unwrap();
+        assert_eq!(look_of(&session, "marker_1"), look);
+        assert_eq!(session.history().depths().0, depth + 1);
+        session
+            .dispatch(Action::Undo, &mut Records::default())
+            .unwrap();
+        assert_eq!(look_of(&session, "marker_1"), last);
+        session
+            .dispatch(Action::Redo, &mut Records::default())
+            .unwrap();
+        assert_eq!(look_of(&session, "marker_1"), look);
+        last = look;
+    }
+    assert_eq!(stored(dir.path(), "marker_1"), before);
+
+    // Refused, and nothing written: the look it has, one it lacks, a type
+    // without variants and an unknown object.
+    let gate = "gate_east";
+    for (uid, look, words) in [
+        ("marker_1", None, "already mix default"),
+        ("marker_1", always("burnt"), "no variant burnt"),
+        ("marker_1", mix("burnt"), "no mix burnt"),
+        (gate, always("old"), "has no variants"),
+        ("nobody", None, "unknown UID"),
+    ] {
+        let error = set(&mut session, uid, look).unwrap_err();
+        assert!(error.contains(words), "{uid}: {error}");
+        assert!(session.history().pending().is_none());
+    }
+}
+
+fn inspected(session: &Session) -> Inspector<'_> {
+    inspect(
+        session.world(),
+        session.catalog(),
+        session.selection(),
+        session.generation(),
+        session.history().document().revision(),
+    )
+}
+
+#[test]
+fn the_inspector_says_the_look_and_what_it_sets() {
+    let (dir, mut first) = fixture();
+    let select = |session: &mut Session, uid: &str| {
+        let action = Action::Select {
+            generation: session.generation(),
+            key: SelectionKey::Object { uid: uid.into() },
+        };
+        session.dispatch(action, &mut Records::default()).unwrap();
+    };
+    select(&mut first, "marker_1");
+    let shown = inspected(&first);
+    let look = shown.look.unwrap();
+    assert!(look.choice.is_none());
+    let size = shown.rows.iter().find(|row| row.name == "size").unwrap();
+    // The variant sets the size; the object does not.
+    assert!(size.current.is_none());
+    let expected = if look.variant == "old" { 3 } else { 1 };
+    assert_eq!(size.from_variant, Some(&FieldValue::Integer(expected)));
+    let mut tools = ToolState::default();
+    assert!(!tools.look_list_open("marker_1"));
+    tools.toggle_look_list(&shown).unwrap();
+    assert!(tools.look_list_open("marker_1") && !tools.look_list_open("marker_2"));
+    let action = tools.look_action(&shown, always("old"), false).unwrap();
+    assert!(matches!(&action, Action::SetLook { uid, .. } if uid == "marker_1"));
+    assert!(tools.look_action(&shown, None, true).is_err());
+    tools.toggle_look_list(&shown).unwrap();
+    assert!(!tools.look_list_open("marker_1"));
+    // A type without variants has no look.
+    select(&mut first, "gate_east");
+    let shown = inspected(&first);
+    assert!(shown.look.is_none());
+    assert!(tools.toggle_look_list(&shown).is_err());
+    assert!(tools.look_action(&shown, None, false).is_err());
+
+    // Without the grant the look is shown and not changed.
+    edit_json(dir.path(), "preview.jsonc", |catalog| {
+        let grants = catalog["editing"]["objects"].as_array_mut().unwrap();
+        grants.retain(|grant| grant["proto"] != "marker");
+    });
+    let mut second = session(dir.path());
+    select(&mut second, "marker_1");
+    let shown = inspected(&second);
+    assert!(shown.look.is_some());
+    let refused = tools.look_action(&shown, always("old"), false).unwrap_err();
+    assert!(refused.to_string().contains("does not allow"));
+    let error = set(&mut second, "marker_1", always("old")).unwrap_err();
+    assert!(error.contains("look editing refused"), "{error}");
+}

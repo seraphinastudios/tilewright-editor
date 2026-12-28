@@ -37,7 +37,7 @@ pub fn report_paged(observed: &Observed, pager: &dyn Pager) -> Map {
     let summary = observed.document.summary();
     let profile = world.profile();
     let projection = match profile.projection {
-        Projection::TopDown { tile_size } => Map::new()
+        Projection::TopDown { tile_size, .. } => Map::new()
             .with("kind", Node::Text("top_down".into()))
             .with("tile_size", tile_size),
         Projection::Isometric {

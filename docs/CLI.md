@@ -157,6 +157,9 @@ other worlds are unchanged. Every report with a `catalog` member has it:
   not exist), `zone` (id, whether it is the plane
   default, path innermost first, display name), `catalog.in_view`, `objects`
   on the tile in source order (uid, prototype, render layer, sub-layer, z,
+  `look` only for an object whose prototype has variants (`mix`, the mix
+  that picks, or `null` when the object names its variant, and `variant`,
+  the one it has there; [Looks](OFFLINE-PROTOTYPE.md#looks)),
   field overrides with their kind, portal target, direct inventory entries,
   carried objects at any depth, whether it has `custom` data, and `allowed`:
   what the catalog lets the author do in the catalog's view (the edit area's
@@ -170,7 +173,11 @@ other worlds are unchanged. Every report with a `catalog` member has it:
   only when it sets one (`field`, `resources` as `{value, resource}` in
   byte order, a value mapped to an animation with `animation` in place of
   `resource`, and `order` when given;
-  [Facings](OFFLINE-PROTOTYPE.md#facings-and-view-rotation)), `animation`
+  [Facings](OFFLINE-PROTOTYPE.md#facings-and-view-rotation)),
+  `world_variants` only for a prototype with variants (the ids of its
+  `variants` and `mixes`) and then `variants` when the entry maps art for
+  them (`variant` with `resource` or `animation`;
+  [Looks](OFFLINE-PROTOTYPE.md#looks)), `animation`
   only when it sets one (`mode`, `sync`, `frames`, the frame count, and
   `period_millis`, or `null` when it never changes frame;
   [Animation](OFFLINE-PROTOTYPE.md#animation)), whether
@@ -273,9 +280,11 @@ wrong.
 | `catalog.broken_art` | warning | Art files of the catalog are missing, unreadable or do not match their entries, so the editor draws placeholder art wherever they appear ([OFFLINE-PROTOTYPE.md](OFFLINE-PROTOTYPE.md#placeholder-art)). Lint reads and checks every resource the catalog lists, whatever any view draws, and keeps none loaded. The message gives the counts; `location.files` lists the first 8 paths in byte order, each with its `reason`, in fixed words. It replaces `render`'s per-view `preview.broken-art` note in lint. |
 | `catalog.oversized_art` | warning | Standing prototypes whose art's larger side times its `scale` passes the renderer's 8,191-pixel quad span at the largest zoom, 8, so views that draw them cannot be shown at that zoom ([OFFLINE-PROTOTYPE.md](OFFLINE-PROTOTYPE.md#sprite-placement)). `location.prototypes` lists the first 8. |
 | `catalog.facing_unmapped` | warning | Prototypes whose catalog `facing` has an `order` that turns with the view (2, 4 or 8 values) while some value in it has no art, so a turned view draws their default art there ([OFFLINE-PROTOTYPE.md](OFFLINE-PROTOTYPE.md#facings-and-view-rotation)). `location.prototypes` lists the first 8. |
+| `catalog.variant_unmapped` | warning | Prototypes with variants of which some have no art in the entry's `variants` member, so objects of those variants draw the prototype's default art ([OFFLINE-PROTOTYPE.md](OFFLINE-PROTOTYPE.md#looks)). `location.prototypes` lists the first 8. |
 | `catalog.animation_frame_broken` | warning | A catalog animation (a prototype's own, or a facing value's) has a frame whose art cannot be used, so objects that draw it are drawn with placeholder art, unanimated ([OFFLINE-PROTOTYPE.md](OFFLINE-PROTOTYPE.md#animation)). One finding per animation: `location.prototype`, `location.facing` (the facing value, or `null`), `location.frame`, the first such frame from 0, and `location.resource`; `catalog.broken_art` lists the file. |
 | `catalog.animation_still` | warning | A catalog animation lists several frames but none has a duration (`millis`), so only frame 0 ever shows ([OFFLINE-PROTOTYPE.md](OFFLINE-PROTOTYPE.md#animation)). `location.prototype`, `location.facing` and `location.frame` (1, the first frame never shown). A one-frame animation is a still by design and is not reported. |
 | `preview.facing-default` | warning | Placed objects of the view whose prototype has a catalog `facing` have no value in its field, or a value without art, so they are drawn with the prototype's default art ([OFFLINE-PROTOTYPE.md](OFFLINE-PROTOTYPE.md#facings-and-view-rotation)). The message gives the count. |
+| `preview.variant-default` | warning | Placed objects of the view have a variant without art, while their prototype's catalog entry maps art for others, so they are drawn with the prototype's default art ([OFFLINE-PROTOTYPE.md](OFFLINE-PROTOTYPE.md#looks)). The message gives the count. |
 | `preview.ground-z-ignored` | warning | Placed objects of the view whose art is anchored `ground` have a nonzero `z`. The renderer draws ground on its tile, so the preview ignores their `z` ([OFFLINE-PROTOTYPE.md](OFFLINE-PROTOTYPE.md#sprite-placement)). The message gives the count. |
 | `preview.*` (others) | info | A note the preview adds when it prepares the view, such as `preview.effects-neutral`. |
 | `portal.target_own_tile` | warning | A portal leads to the tile its object stands on. |
@@ -558,6 +567,7 @@ followed by `name_clipped: true`. The numbers live in
 | `overview`: spatial layers per plane | 16 |
 | `overview`: render layers, terrains, view zones, entries of each grant list | 64 each |
 | Field names, default names and granted fields per object or prototype; fields per object | 8 |
+| `catalog`: variants, mixes and mapped variants per prototype | 16 each |
 | `tile`: objects | 16 |
 | `tile`: anchors on the tile; arrivals | 8 each |
 | `catalog`: prototypes, terrain choices | 128 each |

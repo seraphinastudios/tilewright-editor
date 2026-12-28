@@ -232,6 +232,7 @@ fn the_facing_replaces_a_default_and_is_refused_where_not_offered() {
                     y: 4,
                     proto: proto.into(),
                     facing: Some(value.into()),
+                    look: None,
                     expected: session.history().document().revision(),
                 },
                 &mut records,

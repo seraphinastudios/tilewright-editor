@@ -7,16 +7,20 @@
 //! the granted height range (`editing.heights`) when it has one, the
 //! grids it grants erasing on (`editing.terrain[].erase`) when there are
 //! any, and the road styles (`editing.road_styles`) when it has any.
-use crate::limits::{MAXIMUM_FIELDS, MAXIMUM_PROTOTYPES, MAXIMUM_TERRAIN_CHOICES, MAXIMUM_ZONES};
+use crate::limits::{
+    MAXIMUM_FIELDS, MAXIMUM_PROTOTYPES, MAXIMUM_TERRAIN_CHOICES, MAXIMUM_VARIANTS, MAXIMUM_ZONES,
+};
 use crate::node::{Bounded, Map, Node, Pager};
 use crate::world::Observed;
 use tilewright_editor_preview::{
-    MAXIMUM_PALETTE_ENTRIES, MAXIMUM_PALETTES, MAXIMUM_ROAD_STYLES, RoadHeights, RoadPaint,
+    MAXIMUM_PALETTE_ENTRIES, MAXIMUM_PALETTES, MAXIMUM_ROAD_STYLES, PreviewCatalog, RoadHeights,
+    RoadPaint,
 };
 use tilewright_editor_ui::{
     tools::{TerrainName, palette_matches, terrain_name},
     zones,
 };
+use tilewright_source::World;
 
 pub const FORMAT: &str = "tilewright.editor-catalog/1";
 
@@ -66,6 +70,7 @@ pub fn report_paged(observed: &Observed, filter: Option<&str>, pager: &dyn Pager
             ),
             catalog.facing(proto),
         );
+        let entry = varied(entry, world, catalog, proto);
         // Only on an entry that sets it, so every other report is unchanged.
         match catalog.animation(proto) {
             Some(animation) => entry.with("animation", animated(animation)),
@@ -195,6 +200,34 @@ fn faced(entry: Map, facing: Option<&tilewright_editor_preview::Facing>) -> Map 
         member.ids("order", facing.order.iter().map(String::as_str))
     };
     entry.with("facing", Node::Map(member))
+}
+
+/// A prototype's looks (ADR 0025), only when it has variants in the World,
+/// so every other report is unchanged: the World's variants and mixes, and
+/// the art the catalog's `variants` member gives some of them.
+fn varied(entry: Map, world: &World, catalog: &PreviewCatalog, proto: &str) -> Map {
+    let Some(variants) = world.variants(proto) else {
+        return entry;
+    };
+    let id = |id: &String| Node::Text(id.clone());
+    let entry = entry.with(
+        "world_variants",
+        Map::new()
+            .bounded("variants", variants.variants().keys(), MAXIMUM_VARIANTS, id)
+            .bounded("mixes", variants.mixes().keys(), MAXIMUM_VARIANTS, id),
+    );
+    let Some(art) = catalog.variant_art(proto) else {
+        return entry;
+    };
+    entry.bounded("variants", art.mapped(), MAXIMUM_VARIANTS, |variant| {
+        let item = Map::new().text("variant", variant);
+        match (art.resources.get(variant), art.animations.get(variant)) {
+            (Some(resource), _) => item.text("resource", resource),
+            (None, Some(animation)) => item.with("animation", animated(animation)),
+            (None, None) => item,
+        }
+        .into()
+    })
 }
 
 /// An `animation` member (ADR 0023), summed up in a few bounded numbers:

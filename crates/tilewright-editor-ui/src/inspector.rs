@@ -3,7 +3,9 @@
 
 //! Bounded, read-only views of the authoritative World schema and selection.
 use tilewright_editor_preview::{PreviewCatalog, SelectionKey};
-use tilewright_source::{FieldSpec, FieldType, FieldValue, Object, World};
+use tilewright_source::{
+    FieldSpec, FieldType, FieldValue, Object, ObjectVariant, VariantChoice, World,
+};
 
 pub const MAX_INSPECTOR_ROWS: usize = 128;
 pub const MAX_DISPLAY_BYTES: usize = 512;
@@ -44,16 +46,30 @@ pub struct FieldRow<'a> {
     pub name: &'a str,
     pub spec: &'a FieldSpec,
     pub current: Option<&'a FieldValue>,
+    /// The value the object's variant gives the field, while the object
+    /// does not set it itself (ADR 0025).
+    pub from_variant: Option<&'a FieldValue>,
     pub editable: bool,
     /// Missing optional scalars can be entered; required missing values are
     /// explicitly reported as inconsistent, never silently defaulted.
     pub reason: Option<&'static str>,
 }
 
+/// The look of a selected object whose prototype has variants (ADR 0025).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Look<'a> {
+    /// What the object says: a mix, one variant, or nothing, which is the
+    /// mix `default`.
+    pub choice: Option<&'a VariantChoice>,
+    /// The variant it has now, where it stands.
+    pub variant: &'a str,
+}
+
 #[derive(Debug)]
 pub struct Inspector<'a> {
     pub stamp: Option<SnapshotStamp>,
     pub selection: Option<SelectionSummary<'a>>,
+    pub look: Option<Look<'a>>,
     pub rows: Vec<FieldRow<'a>>,
     pub truncated: bool,
     pub reason: Option<&'static str>,
@@ -73,6 +89,7 @@ pub fn inspect<'a>(
     let mut result = Inspector {
         stamp: None,
         selection: None,
+        look: None,
         rows: Vec::new(),
         truncated: false,
         reason: None,
@@ -107,7 +124,12 @@ pub fn inspect<'a>(
             });
             let fields = world.profile().object_fields.fields();
             result.truncated = fields.len() > MAX_INSPECTOR_ROWS;
-            result.rows = inspect_fields(world, catalog, uid, object);
+            let variant = at.and_then(|at| world.object_variant(object, location.chunk.0, at));
+            result.look = variant.map(|variant| Look {
+                choice: object.variant.as_ref(),
+                variant: &variant.id,
+            });
+            result.rows = inspect_fields(world, catalog, uid, (object, variant));
         }
         SelectionKey::Cell {
             plane,
@@ -185,7 +207,7 @@ fn inspect_fields<'a>(
     world: &'a World,
     catalog: &PreviewCatalog,
     uid: &str,
-    object: &'a Object,
+    (object, variant): (&'a Object, Option<&'a ObjectVariant>),
 ) -> Vec<FieldRow<'a>> {
     let mut rows = Vec::new();
     for (name, spec) in world
@@ -195,17 +217,20 @@ fn inspect_fields<'a>(
         .iter()
         .take(MAX_INSPECTOR_ROWS)
     {
-        let current = object
-            .fields
-            .iter()
-            .find(|(n, _)| n == name)
-            .map(|(_, v)| v);
+        let of = |fields: &'a [(String, FieldValue)]| {
+            fields.iter().find(|(n, _)| n == name).map(|(_, v)| v)
+        };
+        let current = of(&object.fields);
+        let from_variant = match (current, variant) {
+            (None, Some(variant)) => of(&variant.fields),
+            _ => None,
+        };
         let reason = if matches!(
             spec.field_type,
             FieldType::Json | FieldType::List { .. } | FieldType::Object { .. }
         ) {
             Some("Structured field is read-only")
-        } else if current.is_none() && spec.required {
+        } else if current.is_none() && from_variant.is_none() && spec.required {
             Some("Required field is absent; source must be repaired")
         } else if !catalog.can_edit_field(world, uid, name) {
             Some("Field has no editing capability")
@@ -226,6 +251,7 @@ fn inspect_fields<'a>(
             name,
             spec,
             current,
+            from_variant,
             editable,
             reason,
         });

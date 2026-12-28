@@ -65,6 +65,7 @@ fn object(index: usize) -> Object {
             u16::try_from(index / SIZE).unwrap(),
         ]),
         proto: "thing".into(),
+        variant: None,
         layer: None,
         sub_layer: 0,
         z: 0,

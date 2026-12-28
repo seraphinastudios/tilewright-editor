@@ -1335,6 +1335,7 @@ fn edit(kind: usize, expected: [u8; 32]) -> Action {
             y: 2,
             proto: "marker".into(),
             facing: None,
+            look: None,
             expected,
         },
         7 => Action::RenameZone {
@@ -1631,6 +1632,7 @@ fn an_erase_is_a_null_proto_on_the_three_ground_kinds() {
         y: 1,
         proto: "marker".into(),
         facing: None,
+        look: None,
         expected,
     })
     .unwrap();
@@ -2238,6 +2240,7 @@ fn a_placement_holds_a_facing_only_as_a_string_when_given() {
         y: -2,
         proto: "chair".into(),
         facing: facing.map(str::to_owned),
+        look: None,
         expected: [7; 32],
     };
     let plain = encode_action(&place(None)).unwrap();
@@ -2262,4 +2265,53 @@ fn a_placement_holds_a_facing_only_as_a_string_when_given() {
     let mut other = encode_action(&edit(0, [7; 32])).unwrap();
     other["facing"] = json!("e");
     assert_eq!(read(&other.to_string()), Err(RefusalCode::ActionInvalid));
+}
+
+/// A look (ADR 0025) is written as `mix` or `variant`, as World writes it
+/// on an object, only when given and never both.
+#[test]
+fn a_look_is_a_mix_or_a_variant_and_left_out_without_one() {
+    use tilewright_source::VariantChoice::{Mix, Variant};
+    let set = |look| Action::SetLook {
+        uid: "tree_1".into(),
+        look,
+        expected: [7; 32],
+    };
+    let place = |look| Action::Place {
+        plane: "main".into(),
+        layer: 0,
+        x: 3,
+        y: -2,
+        proto: "pine".into(),
+        facing: None,
+        look,
+        expected: [7; 32],
+    };
+    for (look, member) in [
+        (None, None),
+        (Some(Mix("grove".into())), Some(("mix", "grove"))),
+        (Some(Variant("old".into())), Some(("variant", "old"))),
+    ] {
+        for action in [set(look.clone()), place(look)] {
+            round_trip(&action);
+            let encoded = encode_action(&action).unwrap();
+            for name in ["mix", "variant"] {
+                let expected = member.filter(|(set, _)| *set == name);
+                assert_eq!(
+                    encoded.get(name),
+                    expected.map(|(_, id)| json!(id)).as_ref()
+                );
+            }
+            let mut both = encoded.clone();
+            both["mix"] = json!("grove");
+            both["variant"] = json!("old");
+            assert_eq!(read(&both.to_string()), Err(RefusalCode::ActionInvalid));
+            for value in [Value::Null, json!(3), json!(true)] {
+                let mut wrong = encoded.clone();
+                wrong.as_object_mut().unwrap().remove("variant");
+                wrong["mix"] = value;
+                assert_eq!(read(&wrong.to_string()), Err(RefusalCode::ActionInvalid));
+            }
+        }
+    }
 }

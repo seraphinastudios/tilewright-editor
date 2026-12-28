@@ -382,6 +382,9 @@ pub fn wall_marks(
     marks
 }
 
+/// The preview of the object a click in Place mode would put down, in its
+/// own art.
+pub const PLACE_GHOST_TINT: [f32; 4] = [1.0, 1.0, 1.0, 0.7];
 /// The ghost of a derived tile a terrain edit would draw: the tile's own
 /// art at 70 % opacity, so the tile it replaces still shows through.
 pub const TRANSITION_GHOST_TINT: [f32; 4] = [1.0, 1.0, 1.0, 0.7];

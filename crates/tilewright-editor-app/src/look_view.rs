@@ -1,0 +1,325 @@
+// Copyright 2026 Seraphina Studios
+// SPDX-License-Identifier: MIT
+
+//! Looks (docs/OFFLINE-PROTOTYPE.md#looks, `decisions/0025-looks.md`):
+//! Place mode's preview of the object a click would put down, drawn in its
+//! own art where the pointer is; the choice of its look, for a prototype
+//! with variants; and the selected object's look in the inspector. World
+//! picks every variant ([`tilewright_source::World::object_variant`]), so
+//! the preview shows what the compiler will write.
+use super::{Application, ROW_GAP, Rect, Result, TEXT_ROW_HEIGHT, UiRows};
+use crate::workspace_render::PLACE_GHOST_TINT;
+use crate::workspace_ui::{Control, WorkspaceUi};
+use std::cell::RefCell;
+use std::rc::Rc;
+use tilewright_editor_preview::{PreviewLimits, SelectionKey};
+use tilewright_editor_ui::inspector::{self, Inspector};
+use tilewright_editor_ui::tools::{self, ToolMode};
+use tilewright_editor_ui::{Action, SessionPhase, look_words, placed_object};
+use tilewright_scene::Quad;
+use tilewright_source::VariantChoice;
+
+/// The status line's words when the hovered tile is only marked.
+pub(super) const GHOST_OMITTED: &str = " Tile marked: no room to preview the object.";
+
+/// The last preview of a placement.
+#[derive(Default)]
+pub(super) struct PlaceCache {
+    ghost: RefCell<Option<Rc<PlaceGhost>>>,
+    /// How many were made: a pointer that stays on its tile reuses one.
+    pub(super) built: std::cell::Cell<u64>,
+}
+
+/// What a click would put down, for one hovered tile of one frame.
+pub(super) struct PlaceGhost {
+    action: Action,
+    /// The prepared scene it was made from, and that scene's epoch.
+    scene: (u64, u64),
+    pub(super) tile: SelectionKey,
+    /// The variant the object would have there, for a prototype with some.
+    pub(super) variant: Option<String>,
+    /// The object in its own art and place in the draw order; or why it
+    /// cannot be drawn, when only its tile is marked.
+    pub(super) quads: std::result::Result<Vec<Quad>, String>,
+}
+
+/// Why an object has the variant it has: `picked by mix default`.
+fn reason(look: Option<&VariantChoice>) -> String {
+    match look {
+        Some(VariantChoice::Variant(_)) => "fixed".into(),
+        mix => format!("picked by {}", look_words(mix)),
+    }
+}
+
+impl Application {
+    /// Whether Place mode puts one object down: the hovered tile then shows
+    /// it. As for a stamp ([`Self::stamping`]), not while the click means
+    /// something else.
+    pub(super) fn placing(&self) -> bool {
+        self.tools.mode() == ToolMode::Place
+            && !self.tools.stamp_chosen()
+            && !self.tools.erasing_objects()
+            && !self.tools.portal_picking()
+            && self.tools.capture_gesture().is_none()
+            && self
+                .tools
+                .placement_choice()
+                .is_some_and(|proto| self.placement_hidden(proto).is_none())
+    }
+
+    /// The object a click on the hovered tile would put down; `None`
+    /// without a hovered tile of the current frame, or while nothing can be
+    /// placed. Made once per tile, frame and choice.
+    pub(super) fn place_ghost(&self) -> Option<Rc<PlaceGhost>> {
+        let (frame, cell) = self.hover.cell.as_ref()?;
+        if *frame != self.view.frame_revision
+            || self.prepared.frame_revision != self.view.frame_revision
+            || !self.placing()
+            || self.blocked.is_some()
+            || !self.session.can_edit()
+        {
+            return None;
+        }
+        let document = self.session.history().document();
+        let catalog = self.session.catalog();
+        let action = self
+            .tools
+            .place_action(catalog, cell, document.revision(), false)
+            .ok()?;
+        let scene = (self.prepared_scenes, self.prepared.scene_epoch());
+        if let Some(ghost) = self.place.ghost.borrow().as_ref()
+            && ghost.action == action
+            && ghost.scene == scene
+            && ghost.tile == *cell
+        {
+            return Some(ghost.clone());
+        }
+        let (object, tile) = placed_object(catalog, &action)?;
+        let world = self.session.world();
+        let variant = world
+            .object_variant(&object, self.view.layer, tile)
+            .map(|variant| variant.id.clone());
+        let quads = self
+            .prepared
+            .object_ghosts(
+                document.source(),
+                world,
+                catalog,
+                self.session.resources(),
+                &self.view,
+                &[(object, tile)],
+                PLACE_GHOST_TINT,
+                PreviewLimits::default(),
+            )
+            .map_err(|error| error.to_string());
+        self.place.built.set(self.place.built.get() + 1);
+        let ghost = Rc::new(PlaceGhost {
+            action,
+            scene,
+            tile: cell.clone(),
+            variant,
+            quads,
+        });
+        *self.place.ghost.borrow_mut() = Some(ghost.clone());
+        Some(ghost)
+    }
+
+    /// The status line over a tile, for a prototype with variants: how the
+    /// object would look there, and why.
+    pub(super) fn place_status(&self) -> Option<String> {
+        let ghost = self.place_ghost()?;
+        let Action::Place {
+            x, y, proto, look, ..
+        } = &ghost.action
+        else {
+            return None;
+        };
+        let variant = ghost.variant.as_ref()?;
+        let omitted = ghost.quads.is_err() || self.transitions.ghosts_omitted;
+        Some(format!(
+            "{proto} at ({x}, {y}) looks like {variant}, {}; click to place.{}",
+            reason(look.as_ref()),
+            if omitted { GHOST_OMITTED } else { "" }
+        ))
+    }
+
+    /// With a prototype with variants chosen, under the placing row: the
+    /// look the next placement gets, a button that goes to the next one as
+    /// V does. Like a facing it never touches the World. Returns the next
+    /// free row.
+    pub(super) fn look_row(&self, ui: &mut WorkspaceUi, y: u32) -> u32 {
+        let Some(look) = self.tools.look_choice(self.session.world()) else {
+            return y;
+        };
+        ui.widget(
+            Rect {
+                x: ui.sidebar_x(),
+                y,
+                width: ui.sidebar_width(),
+                height: TEXT_ROW_HEIGHT,
+            },
+            format!("Look: {}  V", look_words(look)),
+            Some(Control::LookNext),
+            self.session.status().phase != SessionPhase::Blocked,
+            false,
+        );
+        y + TEXT_ROW_HEIGHT + ROW_GAP
+    }
+
+    /// The looks of the chosen prototype `proto`, under its row in the
+    /// palette, so no row above the pointer moves when it is chosen.
+    pub(super) fn look_rows(&self, rows: &mut UiRows, proto: &str, ready: bool) {
+        if self.tools.placement_choice() != Some(proto) {
+            return;
+        }
+        let world = self.session.world();
+        let Some(chosen) = self.tools.look_choice(world) else {
+            return;
+        };
+        for look in tools::looks(world, proto) {
+            let active = chosen == look.as_ref();
+            rows.push((
+                format!("  {}", look_words(look.as_ref())),
+                Some(Control::Look {
+                    proto: proto.to_owned(),
+                    look,
+                }),
+                ready,
+                active,
+            ));
+        }
+    }
+
+    /// V, or the Look button: the next look of the chosen prototype.
+    pub(super) fn next_look(&mut self) -> Result<()> {
+        if self.session.status().phase == SessionPhase::Blocked {
+            return Err(LOOK_BLOCKED.into());
+        }
+        self.tools
+            .next_look(self.session.world())
+            .map_err(|error| error.to_string())
+    }
+
+    /// The selected object's look: the variant it has now and why, and,
+    /// opened, each look it can be given.
+    pub(super) fn object_look_rows(
+        &self,
+        rows: &mut UiRows,
+        inspected: &Inspector<'_>,
+        (uid, proto): (&str, &str),
+        changeable: bool,
+    ) {
+        let Some(look) = inspected.look else {
+            return;
+        };
+        rows.push((format!("Look now: {}", look.variant), None, true, false));
+        rows.push((
+            match look.choice {
+                Some(VariantChoice::Variant(_)) => "Fixed: stays when moved".into(),
+                mix => format!("For this tile by {}", look_words(mix)),
+            },
+            None,
+            true,
+            false,
+        ));
+        if !changeable {
+            rows.push((
+                "Change look: not allowed for this type".into(),
+                None,
+                false,
+                false,
+            ));
+            return;
+        }
+        let ready = self.blocked.is_none() && self.session.can_edit();
+        let open = self.tools.look_list_open(uid);
+        rows.push((
+            if open {
+                "Change look: hide the list"
+            } else {
+                "Change look"
+            }
+            .into(),
+            Some(Control::ObjectLooks),
+            true,
+            open,
+        ));
+        if !open {
+            return;
+        }
+        for choice in tools::looks(self.session.world(), proto) {
+            let active = look.choice == choice.as_ref();
+            rows.push((
+                format!("  {}", look_words(choice.as_ref())),
+                Some(Control::ObjectLook {
+                    proto: proto.to_owned(),
+                    look: choice,
+                }),
+                ready,
+                active,
+            ));
+        }
+    }
+
+    /// The controls of both: Place mode's look and the selected object's.
+    pub(super) fn look_control(&mut self, control: Control) -> Result<()> {
+        match control {
+            Control::LookNext => self.next_look(),
+            Control::Look { proto, look } => {
+                if self.tools.placement_choice() != Some(proto.as_str()) {
+                    return Err("Choose the type in the palette first.".into());
+                }
+                self.tools
+                    .choose_look(self.session.world(), look)
+                    .map_err(|error| error.to_string())
+            }
+            Control::ObjectLooks | Control::ObjectLook { .. } => {
+                let inspected = inspector::inspect(
+                    self.session.world(),
+                    self.session.catalog(),
+                    self.session.selection(),
+                    self.session.generation(),
+                    self.session.history().document().revision(),
+                );
+                let Control::ObjectLook { look, .. } = control else {
+                    return self
+                        .tools
+                        .toggle_look_list(&inspected)
+                        .map_err(|error| error.to_string());
+                };
+                // The marked row is the look it has: nothing to change.
+                let same = |now: inspector::Look<'_>| now.choice == look.as_ref();
+                if inspected.look.is_some_and(same) {
+                    return Ok(());
+                }
+                let paused = self.edit_unavailable()?;
+                let action = self
+                    .tools
+                    .look_action(&inspected, look, paused)
+                    .map_err(|error| error.to_string())?;
+                self.action(action)
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+/// The refusal of the Look control in a blocked session.
+const LOOK_BLOCKED: &str = "Editing is blocked: nothing can be placed, so the look stays as it is.";
+
+/// The preview's tile mark: the hovered tile, marked as a stamp's are.
+pub(super) fn place_mark(app: &Application) -> Vec<Quad> {
+    app.place_ghost().map_or_else(Vec::new, |ghost| {
+        crate::workspace_render::stroke_overlay(
+            &app.prepared,
+            &std::iter::once(ghost.tile.clone()).collect(),
+        )
+    })
+}
+
+/// The preview itself; empty when it cannot be drawn.
+pub(super) fn place_quads(app: &Application) -> Vec<Quad> {
+    app.place_ghost()
+        .and_then(|ghost| ghost.quads.clone().ok())
+        .unwrap_or_default()
+}

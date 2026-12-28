@@ -533,6 +533,7 @@ fn an_edit_an_undo_or_a_hidden_layer_brings_the_list_up_to_date() {
         y: 1,
         proto: "stone".into(),
         facing: None,
+        look: None,
         expected: super::fixtures::revision(&app.session),
     })
     .unwrap();

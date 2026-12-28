@@ -34,9 +34,9 @@ use tilewright_render_api::{
 use tilewright_render_testkit::{ReferenceRenderer, offscreen_target};
 use tilewright_render_wgpu::WgpuRenderer;
 use tilewright_scene::SemanticId;
-use tilewright_source::SourceRoot;
+use tilewright_source::{SourceRoot, VariantChoice};
 
-const HELP: &str = "Select / Move / Terrain / Place (P) / Zone (N) / Anchor (K) / Sculpt (U) | / filters the palette | click a tile places | Stamp in Place: R turns, M mirrors | Facing in Place: R turns it | View row turns an isometric view | C copies an area in Place, Esc drops the copy | Erase objects in Place: drag erases | Delete removes selection | PgUp PgDn Home End order it in its stack | drag paints | [ ] brush size | B brush shape | F brush, fill, replace or road | Road: click points, Enter builds it, Backspace removes a point, Esc drops it | L flattens, E smooths the last road | O shows zones and badges | H shows heights | Sculpt: F raise, lower, flatten or smooth, 1 or 8 step (raise and lower) | Zone list: name, parent, new, delete | Anchors: new, move, delete | Object portal: anchor, tile, typed, clear | every edit saves at once | Z undo | Y redo | R reopen (not while stamping or facing) | WASD pan | +/- zoom | Q quit";
+const HELP: &str = "Select / Move / Terrain / Place (P) / Zone (N) / Anchor (K) / Sculpt (U) | / filters the palette | click a tile places | Stamp in Place: R turns, M mirrors | Facing in Place: R turns it | Look in Place: V changes it | View row turns an isometric view | C copies an area in Place, Esc drops the copy | Erase objects in Place: drag erases | Delete removes selection | PgUp PgDn Home End order it in its stack | drag paints | [ ] brush size | B brush shape | F brush, fill, replace or road | Road: click points, Enter builds it, Backspace removes a point, Esc drops it | L flattens, E smooths the last road | O shows zones and badges | H shows heights | Sculpt: F raise, lower, flatten or smooth, 1 or 8 step (raise and lower) | Zone list: name, parent, new, delete | Anchors: new, move, delete | Object portal: anchor, tile, typed, clear | every edit saves at once | Z undo | Y redo | R reopen (not while stamping or facing) | WASD pan | +/- zoom | Q quit";
 /// Status when an overlay is wanted but the cells' places in the World's
 /// draw order could not be computed for this view.
 const OVERLAY_UNAVAILABLE: &str = "Zone overlay and stroke preview unavailable for this view.";
@@ -94,6 +94,8 @@ mod capture_view;
 mod favourites_view;
 #[path = "layers_view.rs"]
 mod layers_view;
+#[path = "look_view.rs"]
+mod look_view;
 #[path = "road_style_view.rs"]
 mod road_style_view;
 #[path = "rotation_view.rs"]
@@ -117,15 +119,20 @@ fn thumbnail_window(scroll: usize, rows: usize, height: u32) -> (usize, usize) {
     (scroll.min(rows.saturating_sub(shown)), shown)
 }
 
-/// The prototype a palette row shows, if it shows one.
-fn row_prototype(control: Option<&Control>) -> Option<&str> {
+/// The prototype a palette row shows, if it shows one, and the variant of
+/// it when the row is that variant's (ADR 0025). A mix has no one picture.
+fn row_prototype(control: Option<&Control>) -> Option<(&str, Option<&str>)> {
     match control {
         Some(
             Control::PlacePalette(proto)
             | Control::Palette {
                 prototype: proto, ..
             },
-        ) => Some(proto),
+        ) => Some((proto, None)),
+        Some(Control::Look { proto, look } | Control::ObjectLook { proto, look }) => match look {
+            Some(VariantChoice::Variant(variant)) => Some((proto, Some(variant))),
+            _ => None,
+        },
         _ => None,
     }
 }
@@ -763,6 +770,8 @@ struct Application {
     /// The result preview of a terrain edit on the transitions' terrain
     /// layer: the derived tiles it changes, cached per plan.
     transitions: transition_view::TransitionCache,
+    /// Place mode's preview of the hovered placement ([`look_view`]).
+    place: look_view::PlaceCache,
     /// The Layers row's own state (the hidden layers themselves are
     /// `view.hidden_layers`).
     layers: layers_view::LayersState,
@@ -869,6 +878,7 @@ pub fn run(arguments: &[String]) -> Result<()> {
         roads: RoadMemory::default(),
         undone: false,
         transitions: transition_view::TransitionCache::default(),
+        place: look_view::PlaceCache::default(),
         layers: layers_view::LayersState::default(),
         stack: stack_view::StackState::default(),
         last_press: None,
@@ -1840,7 +1850,7 @@ impl Application {
     /// than the pick while the pointer stays in the same cell.
     fn hover_at(&mut self, pixel: Option<(u32, u32)>) {
         self.hover.pixel = pixel;
-        let hovering = self.tools.filling() || self.stamping();
+        let hovering = self.tools.filling() || self.stamping() || self.placing();
         if self.blocked.is_some() || !self.session.can_edit() || !hovering {
             self.hover.cell = None;
             self.hover.preview = None;
@@ -3978,6 +3988,7 @@ impl Application {
         }
         for proto in palette {
             self.place_row(rows, proto, ready);
+            self.look_rows(rows, proto, ready);
         }
         self.stamp_rows(rows, ready);
     }
@@ -4381,6 +4392,7 @@ impl Application {
         }
     }
 
+    #[allow(clippy::too_many_lines)] // One block per property of the object.
     fn object_rows(
         &self,
         rows: &mut UiRows,
@@ -4404,6 +4416,7 @@ impl Application {
         let mode = self.tools.mode();
         rows.push((format!("Object: {uid}"), None, true, false));
         rows.push((format!("Type: {prototype}"), None, true, false));
+        self.object_look_rows(rows, inspected, (uid, prototype), *deletable);
         rows.push((
             format!("Plane: {plane} / Layer: {layer}"),
             None,
@@ -4450,7 +4463,7 @@ impl Application {
             self.order_rows(rows, uid, *deletable, ready);
         }
         for row in &inspected.rows {
-            let value = row.current.map_or_else(
+            let value = row.current.or(row.from_variant).map_or_else(
                 || "<absent>".into(),
                 |value| match value {
                     tilewright_source::FieldValue::String(text) => stored_breaks_marked(text),
@@ -4460,7 +4473,15 @@ impl Application {
             );
             let supported = true;
             rows.push((
-                format!("{} = {}", row.name, value),
+                format!(
+                    "{} = {value}{}",
+                    row.name,
+                    if row.from_variant.is_some() {
+                        " (from its look)"
+                    } else {
+                        ""
+                    }
+                ),
                 Some(Control::Field(row.name.into())),
                 ready && row.editable && supported,
                 false,
@@ -4733,17 +4754,21 @@ impl Application {
     /// height. Palette thumbnails load as they are shown (ADR 0021).
     fn load_frame_art(&self, rows: &UiRows, height: u32) {
         let (from, shown) = thumbnail_window(self.sidebar_scroll, rows.len(), height);
-        let protos = self.tools.placement_choice().into_iter().chain(
+        let placing = self
+            .tools
+            .placement_choice()
+            .map(|proto| (proto, self.placing_variant()));
+        let looks = placing.into_iter().chain(
             rows.iter()
                 .skip(from)
                 .take(shown)
                 .filter_map(|row| row_prototype(row.1.as_ref())),
         );
-        loader::ensure_prototypes(
+        loader::ensure_variants(
             self.session.history().document().source(),
             self.session.catalog(),
             self.session.resources(),
-            protos,
+            looks,
             PreviewLimits::default(),
         );
     }
@@ -4771,8 +4796,9 @@ impl Application {
         let rows: Vec<_> = rows
             .into_iter()
             .map(|(text, control, enabled, active)| {
-                let art = row_prototype(control.as_ref())
-                    .is_some_and(|proto| resources.prototype_has_art(catalog, proto));
+                let art = row_prototype(control.as_ref()).is_some_and(|(proto, variant)| {
+                    resources.variant_has_art(catalog, proto, variant)
+                });
                 (text, control, enabled, active, art)
             })
             .collect();
@@ -4807,8 +4833,9 @@ impl Application {
             if y + row_height + ROW_GAP > bottom {
                 break;
             }
-            let thumbnail = row_prototype(row.1.as_ref())
-                .and_then(|proto| self.hold(resources.prototype_texture(catalog, proto)));
+            let thumbnail = row_prototype(row.1.as_ref()).and_then(|(proto, variant)| {
+                self.hold(resources.variant_texture(catalog, proto, variant))
+            });
             let (text, control, enabled, active, _) = row;
             let before = ui.widgets.len();
             ui.widget(
@@ -4989,7 +5016,11 @@ impl Application {
             }
             (None, Some(proto)) => (
                 format!("Placing: {proto}"),
-                self.hold(self.session.resources().prototype_texture(catalog, proto)),
+                self.hold(self.session.resources().variant_texture(
+                    catalog,
+                    proto,
+                    self.placing_variant(),
+                )),
             ),
             (None, None) => ("Placing: choose a type below".into(), None),
         };
@@ -5036,6 +5067,7 @@ impl Application {
     /// World, so they stay enabled while editing is paused. Returns the
     /// next free row.
     fn stamp_turn_row(&self, ui: &mut WorkspaceUi, y: u32) -> u32 {
+        let y = self.look_row(ui, y);
         if let Some(facing) = self.tools.facing_choice(self.session.catalog()) {
             return self.facing_row(ui, y, facing);
         }
@@ -5189,6 +5221,14 @@ impl Application {
         })
     }
 
+    /// The variant the next placement always has, when it has one.
+    fn placing_variant(&self) -> Option<&str> {
+        match self.tools.look_choice(self.session.world())? {
+            Some(VariantChoice::Variant(variant)) => Some(variant),
+            _ => None,
+        }
+    }
+
     #[allow(clippy::too_many_lines)]
     fn status_label(&self) -> String {
         if self.session.status().phase == SessionPhase::Blocked {
@@ -5310,6 +5350,9 @@ impl Application {
             return status;
         }
         if let Some(status) = self.capture_status() {
+            return status;
+        }
+        if let Some(status) = self.place_status() {
             return status;
         }
         if let Some(status) = self.stamp_status() {
@@ -5628,6 +5671,10 @@ impl Application {
             | Control::AnimationStep
             | Control::AnimationScrub => self.playback_control(&control, Instant::now()),
             Control::FacingTurn => self.turn_facing(),
+            Control::LookNext
+            | Control::Look { .. }
+            | Control::ObjectLooks
+            | Control::ObjectLook { .. } => self.look_control(control),
             Control::KeepWalkable => self.toggle_keep_walkable(),
             Control::CliffSide => {
                 if !self.cliff_chosen() {
@@ -8162,6 +8209,7 @@ fn stamp_key(app: &mut Application, key: Keycode) -> Result<()> {
     match key {
         Keycode::R if stamp_keys(app) => app.control(Control::StampTurn),
         Keycode::M if stamp_keys(app) => app.control(Control::StampMirror),
+        Keycode::V if look_key(app) => app.control(Control::LookNext),
         // Copy area: Place mode's own key, free everywhere else.
         Keycode::C if app.tools.mode() == ToolMode::Place => app.control(Control::CopyArea),
         _ => grade_key(app, key),
@@ -8187,6 +8235,12 @@ fn facing_key(app: &Application) -> bool {
     app.tools.mode() == ToolMode::Place
         && app.tools.facing_choice(app.session.catalog()).is_some()
         && app.session.status().phase != SessionPhase::Blocked
+}
+
+/// Whether V goes to the next look (ADR 0025): in Place mode with a
+/// prototype with variants chosen, and no stamp, copy or Erase objects.
+fn look_key(app: &Application) -> bool {
+    app.tools.mode() == ToolMode::Place && app.tools.look_choice(app.session.world()).is_some()
 }
 
 /// Grade road's keys in Terrain mode: L levels (flattens), E evens out
@@ -8978,6 +9032,8 @@ fn workspace_presentation(app: &mut Application) -> Result<crate::workspace_rend
     // A stamp's hover preview is the person's own preview too; it is only
     // in Place mode, where no stroke runs.
     stroke.extend(stamp_overlay(app));
+    // So is the mark under the object a click there would put down.
+    stroke.extend(look_view::place_mark(app));
     // So is Copy area's rectangle, also only in Place mode.
     stroke.extend(capture_view::capture_overlay(app));
     if app.tools.line_stroke().is_some()
@@ -8996,7 +9052,9 @@ fn workspace_presentation(app: &mut Application) -> Result<crate::workspace_rend
     }
     // Road points, like sculpt marks, take the slot above the World; so do
     // a terrain edit's change and override marks, under the badges.
-    let (marks, ghosts) = transition_view::transition_overlays(app);
+    let (marks, mut ghosts) = transition_view::transition_overlays(app);
+    // Only in Place mode, where no terrain edit has ghosts.
+    ghosts.extend(look_view::place_quads(app));
     // A styled road's height marks are Sculpt mode's, under its points.
     person.extend(road_style_view::styled_height_marks(app));
     person.extend(road_point_marks(app));

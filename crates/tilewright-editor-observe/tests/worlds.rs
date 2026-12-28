@@ -1080,6 +1080,83 @@ fn the_catalog_lists_a_facing_member_and_lint_warns_of_facings_without_art() {
     assert!(!plain.to_string().contains("preview.facing-default"));
 }
 
+#[test]
+fn looks_are_reported_for_a_prototype_with_variants_only() {
+    let (_directory, root) = neutral_copy();
+    edit(&root, "defs/proto/marker.jsonc", |definition| {
+        definition["variants"] = json!({"new": {}, "old": {}});
+        definition["mixes"] = json!({
+            "default": {"seed": 1, "of": [{"variant": "new", "weight": 1}]},
+            "ruin": {"seed": 1, "of": [{"variant": "old", "weight": 1}]}
+        });
+    });
+    edit(&root, "preview.jsonc", |catalog| {
+        for entry in catalog["prototypes"].as_array_mut().unwrap() {
+            if entry["proto"] == "marker" {
+                entry["variants"] = json!({"resources": {"new": "marker"}});
+            }
+        }
+    });
+    let (catalog, _) = json_of("catalog", &root, &[], 0);
+    let entry = |proto: &str| {
+        let entries = catalog["prototypes"].as_array().unwrap();
+        entries.iter().find(|e| e["proto"] == proto).unwrap()
+    };
+    let marker = entry("marker");
+    assert_eq!(
+        marker["variants"],
+        json!([{"variant": "new", "resource": "marker"}])
+    );
+    assert_eq!(
+        marker["world_variants"],
+        json!({"variants": ["new", "old"], "variants_more": 0,
+            "mixes": ["default", "ruin"], "mixes_more": 0})
+    );
+    assert!(entry("bush").get("world_variants").is_none());
+
+    // The look on each tile: the mix that picks, or null for a fixed one.
+    let look = |members: Value| {
+        let mut at = Value::Null;
+        edit(&root, MAIN_CHUNK, |chunk| {
+            for object in chunk["objects"].as_array_mut().unwrap() {
+                if object["uid"] == "marker_1" {
+                    at = object["at"].clone();
+                    for name in ["mix", "variant"] {
+                        object.as_object_mut().unwrap().remove(name);
+                    }
+                    for (name, value) in members.as_object().unwrap() {
+                        object[name] = value.clone();
+                    }
+                }
+            }
+        });
+        let (x, y) = (at[0].to_string(), at[1].to_string());
+        let (tile, _) = json_of("tile", &root, &["main", "0", &x, &y], 0);
+        let objects = tile["objects"].as_array().unwrap();
+        let object = objects.iter().find(|o| o["uid"] == "marker_1").unwrap();
+        object["look"].clone()
+    };
+    assert_eq!(look(json!({})), json!({"mix": "default", "variant": "new"}));
+    let ruin = look(json!({"mix": "ruin"}));
+    assert_eq!(ruin, json!({"mix": "ruin", "variant": "old"}));
+    let fixed = look(json!({"variant": "old"}));
+    assert_eq!(fixed, json!({"mix": null, "variant": "old"}));
+
+    // `old` has no art: the prototype, and the object drawn without it.
+    let (lint, _) = json_of("lint", &root, &[], 0);
+    let finding = |code: &str| {
+        let findings = lint["findings"].as_array().unwrap();
+        findings
+            .iter()
+            .find(|finding| finding["code"] == code)
+            .unwrap_or_else(|| panic!("no {code}: {lint}"))
+    };
+    let unmapped = finding("catalog.variant_unmapped");
+    assert_eq!(unmapped["severity"], "warning");
+    assert_eq!(unmapped["location"]["prototypes"], json!(["marker"]));
+    assert_eq!(finding("preview.variant-default")["severity"], "warning");
+}
+
 /// Adds `pole`, 32 x 511 standing art at scale 16 (8,176 pixels tall), to
 /// the neutral copy at `root`, with one object on (0, 250).
 fn with_pole(root: &Path) {

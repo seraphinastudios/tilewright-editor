@@ -12,16 +12,13 @@ use crate::{
     prepare::{rank, texture},
 };
 use std::collections::{BTreeMap, BTreeSet};
-use tilewright_render_world::{WorldObject, WorldView};
+use tilewright_render_world::WorldObject;
 use tilewright_scene::{Layer, Quad, SemanticId};
 use tilewright_source::{CHUNK_SIZE, Grid, Plane, TerrainSource, Transitions, World};
 
 /// A tile of an edit's area: its row, its column and its index in its
 /// chunk, so a set of them is in row-major order.
 type AreaTile = (i64, i64, usize);
-
-/// A place in a scene's draw order: `(depth, painter order)`.
-type Slot = (i16, u32);
 
 /// Tiles along a chunk's side, and in a chunk.
 const SIDE: i64 = CHUNK_SIZE as i64;
@@ -429,52 +426,7 @@ impl PreparedPreview {
             ));
         }
         objects.extend_from_slice(placed);
-        let view = WorldView {
-            objects,
-            ..inputs.cell_view.clone()
-        };
-        let doubled = tilewright_scene::SceneLimits {
-            maximum_quads: inputs.limits.maximum_quads.saturating_mul(2),
-            maximum_raster_samples: inputs.limits.maximum_raster_samples.saturating_mul(2),
-            ..inputs.limits
-        };
-        let combined = tilewright_render_world::compile(&view, doubled)
-            .map_err(|error| failure(error.to_string()))?;
-        // A World quad is the same (identity, part) in both scenes.
-        let in_world: BTreeMap<(SemanticId, u16), Slot> = self
-            .scene
-            .quads()
-            .iter()
-            .map(|quad| {
-                (
-                    (quad.semantic_id, quad.part),
-                    (quad.depth, quad.painter_order),
-                )
-            })
-            .collect();
-        // Scene quads are stored in draw order.
-        let mut last: Option<Slot> = None;
-        let mut quads = Vec::new();
-        for quad in combined.quads() {
-            if quad.semantic_id.0 > offset {
-                let (depth, painter_order) = last.unwrap_or((quad.depth.saturating_sub(1), 0));
-                quads.push(Quad {
-                    color: tint,
-                    grayscale: 0.0,
-                    glow: None,
-                    pickable: false,
-                    layer: Layer::World,
-                    depth,
-                    painter_order,
-                    ..*quad
-                });
-            } else if let Some(slot) = in_world.get(&(quad.semantic_id, quad.part)) {
-                last = Some(*slot);
-            }
-        }
-        if quads.len() > inputs.limits.maximum_quads {
-            return Err(failure("ghost quads exceed the scene limits"));
-        }
+        let quads = self.slotted(objects, offset, tint)?;
         // This preview's resources now hold the ghosts' art, so a frame that
         // draws them never loses it to unloading.
         let mut pins = self

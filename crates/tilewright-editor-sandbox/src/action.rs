@@ -24,6 +24,7 @@ use tilewright_editor_ui::{
     Action, PortalTarget, RefusalCode, stack_order::StackMove, stamp::StampObject,
 };
 use tilewright_jsonc as jsonc;
+use tilewright_source::VariantChoice;
 
 /// A refusal of an action's JSON form: a stable [`RefusalCode`]
 /// (`action.invalid` or `action.budget`) and a message written here. Messages
@@ -378,6 +379,7 @@ pub fn encode_action(action: &Action) -> Result<Value, ActionError> {
             y,
             proto,
             facing,
+            look,
             expected,
         } => {
             let mut value = json!({"kind": "place", "plane": text(plane)?, "layer": layer,
@@ -388,6 +390,7 @@ pub fn encode_action(action: &Action) -> Result<Value, ActionError> {
             if let Some(facing) = facing {
                 value["facing"] = Value::from(text(facing)?);
             }
+            encode_look(&mut value, look.as_ref())?;
             value
         }
         Action::PlaceObjects {
@@ -480,6 +483,16 @@ pub fn encode_action(action: &Action) -> Result<Value, ActionError> {
         } => {
             json!({"kind": "set_sub_layer", "uid": text(uid)?, "sub_layer": sub_layer, "expected": hex(expected)})
         }
+        Action::SetLook {
+            uid,
+            look,
+            expected,
+        } => {
+            let mut value =
+                json!({"kind": "set_look", "uid": text(uid)?, "expected": hex(expected)});
+            encode_look(&mut value, look.as_ref())?;
+            value
+        }
         Action::Select { .. }
         | Action::ClearSelection
         | Action::Undo
@@ -489,6 +502,17 @@ pub fn encode_action(action: &Action) -> Result<Value, ActionError> {
         }
     };
     Ok(value)
+}
+
+/// Writes `look` as the member `mix` or `variant` (ADR 0025), only when
+/// given, so an action without one is as before.
+fn encode_look(value: &mut Value, look: Option<&VariantChoice>) -> Result<(), ActionError> {
+    match look {
+        Some(VariantChoice::Mix(id)) => value["mix"] = Value::from(text(id)?),
+        Some(VariantChoice::Variant(id)) => value["variant"] = Value::from(text(id)?),
+        None => {}
+    }
+    Ok(())
 }
 
 /// Reads the JSON form of an edit action from `value`, as the strict
@@ -530,7 +554,7 @@ pub fn decode_action(value: &jsonc::Value) -> Result<Action, ActionError> {
             "plane", "layer", "points", "heights", "style", "radius", "seed",
         ],
         "paint_zones" => &["plane", "layer", "cells", "zone"],
-        "remove" => &["uid"],
+        "remove" | "set_look" => &["uid"],
         "remove_objects" => &["plane", "layer", "cells", "protos"],
         "place" => &["plane", "layer", "x", "y", "proto"],
         "place_objects" => &["plane", "layer", "x", "y", "objects"],
@@ -548,14 +572,16 @@ pub fn decode_action(value: &jsonc::Value) -> Result<Action, ActionError> {
     // A height edit may also hold `walkable`, a ramp `check_walkable`, a
     // stroke or a fill `by_terrain`, and a road both `check_walkable` and
     // `by_terrain`, each only as `true`; an area removal may hold
-    // `skip_layers`, a list of render layers, only when some are skipped.
+    // `skip_layers`, a list of render layers, only when some are skipped; a
+    // placement `facing`, and it and a look edit `mix` or `variant`.
     let optional_members: &[&str] = match kind {
         "adjust_heights" | "flatten_heights" | "smooth_heights" => &["walkable"],
         "ramp_heights" => &["check_walkable"],
         "paint_stroke" | "fill_terrain" => &["by_terrain"],
         "draw_road" => &["check_walkable", "by_terrain"],
         "remove_objects" => &["skip_layers"],
-        "place" => &["facing"],
+        "place" => &["facing", "mix", "variant"],
+        "set_look" => &["mix", "variant"],
         _ => &[],
     };
     let present: Vec<&str> = optional_members
@@ -568,7 +594,7 @@ pub fn decode_action(value: &jsonc::Value) -> Result<Action, ActionError> {
     let fields = Fields::of(value, members, &common)?;
     for name in present
         .iter()
-        .filter(|name| !matches!(**name, "skip_layers" | "facing"))
+        .filter(|name| !matches!(**name, "skip_layers" | "facing" | "mix" | "variant"))
     {
         if !matches!(fields.get(name), jsonc::Value::Bool { value: true, .. }) {
             return Err(invalid(format!(
@@ -576,6 +602,12 @@ pub fn decode_action(value: &jsonc::Value) -> Result<Action, ActionError> {
             )));
         }
     }
+    let look = match (present.contains(&"mix"), present.contains(&"variant")) {
+        (true, true) => return Err(invalid("an action has mix or variant, not both")),
+        (true, false) => Some(VariantChoice::Mix(fields.text("mix")?)),
+        (false, true) => Some(VariantChoice::Variant(fields.text("variant")?)),
+        (false, false) => None,
+    };
     let walkable = present.contains(&"walkable");
     let check_walkable = present.contains(&"check_walkable");
     let by_terrain = present.contains(&"by_terrain");
@@ -766,6 +798,7 @@ pub fn decode_action(value: &jsonc::Value) -> Result<Action, ActionError> {
             } else {
                 None
             },
+            look,
             expected,
         },
         "place_objects" => Action::PlaceObjects {
@@ -827,6 +860,11 @@ pub fn decode_action(value: &jsonc::Value) -> Result<Action, ActionError> {
         "set_sub_layer" => Action::SetSubLayer {
             uid: fields.text("uid")?,
             sub_layer: sub_layer(fields.integer("sub_layer")?)?,
+            expected,
+        },
+        "set_look" => Action::SetLook {
+            uid: fields.text("uid")?,
+            look,
             expected,
         },
         _ => Action::SetPortal {

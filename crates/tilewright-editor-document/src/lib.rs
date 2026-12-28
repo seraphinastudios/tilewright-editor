@@ -17,11 +17,11 @@ use tilewright_source::{
 };
 
 /// The world format and toolkit release the editor builds against.
-pub const TOOLKIT_COMPATIBILITY: &str = "tilewright.world/1 tilewright-source/0.2.6";
+pub const TOOLKIT_COMPATIBILITY: &str = "tilewright.world/1 tilewright-source/0.3.0";
 
 /// The toolkit release alone, as the prototype's frame evidence records it:
 /// the exact version the workspace pins (tested).
-pub const TOOLKIT_VERSION: &str = "0.2.6";
+pub const TOOLKIT_VERSION: &str = "0.3.0";
 
 /// Most diagnostics opening a world reports. Past one fewer, the toolkit
 /// keeps the last place for a `source.budget` diagnostic about the rest.
@@ -332,7 +332,7 @@ impl fmt::Display for Summary {
                 tile_width,
                 tile_height,
             } => format!("isometric {tile_width}x{tile_height}"),
-            Projection::TopDown { tile_size } => format!("top-down {tile_size}"),
+            Projection::TopDown { tile_size, .. } => format!("top-down {tile_size}"),
         };
         // Each value from the world is one field: its line breaks and
         // formatting characters cannot make lines of their own.
@@ -517,7 +517,13 @@ mod tests {
         let document = WorldDocument::open(&fixture_world("meadow")).unwrap();
         let summary = document.summary();
         assert_eq!(summary.profile, "meadow-example");
-        assert_eq!(summary.projection, Projection::TopDown { tile_size: 32 });
+        assert_eq!(
+            summary.projection,
+            Projection::TopDown {
+                tile_size: 32,
+                tile_length: None,
+            }
+        );
         assert_eq!(summary.ground_layers, ["ground", "detail", "edge"]);
         assert_eq!(summary.terrain_layer.as_deref(), Some("ground"));
         assert_eq!(summary.terrains, ["water", "sand", "grass"]);
@@ -564,7 +570,10 @@ mod tests {
         let summary = Summary {
             profile: "example".to_owned(),
             profile_version: "1.0.0\nterrains: forged\nplane evil \u{202e}gnp.exe".to_owned(),
-            projection: Projection::TopDown { tile_size: 32 },
+            projection: Projection::TopDown {
+                tile_size: 32,
+                tile_length: None,
+            },
             ground_layers: vec!["floor".to_owned()],
             terrain_layer: None,
             terrains: Vec::new(),
@@ -612,7 +621,10 @@ mod tests {
         let summary = Summary {
             profile: "example".to_owned(),
             profile_version: "1.0.0\u{1b}]0;title\u{7}\u{1b}[2J".to_owned(),
-            projection: Projection::TopDown { tile_size: 32 },
+            projection: Projection::TopDown {
+                tile_size: 32,
+                tile_length: None,
+            },
             ground_layers: vec!["floor".to_owned()],
             terrain_layer: None,
             terrains: Vec::new(),

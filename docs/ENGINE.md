@@ -94,7 +94,7 @@ descriptor it reports back with `Session::set_recovery_descriptor`.
 
 Every edit action names its target by uid, plane, layer, grid and plane
 coordinates, never by the frame selection: `Move`, `SetField`, `Remove`,
-`SetPortal`, `Reorder` and `SetSubLayer` by uid; `Paint`, `PaintStroke`, `FillTerrain`,
+`SetPortal`, `Reorder`, `SetSubLayer` and `SetLook` by uid; `Paint`, `PaintStroke`, `FillTerrain`,
 `ScatterTerrain`, `AdjustHeights`, `FlattenHeights`, `RampHeights` and
 `CliffHeights` (their two points), `PaintZones`, `RemoveObjects`, `Place` and
 `PlaceObjects` (its anchor tile and each object's offset) by plane tile; zone and anchor actions by plane and id. `Select` and
@@ -106,13 +106,26 @@ tiles. Nor does animation playback
 ([ADR 0023](../decisions/0023-animation.md)): the view clock is view state
 only, and no action reads or writes it.
 
-`Place { plane, layer, x, y, proto, facing, expected }` places one object.
+`Place { plane, layer, x, y, proto, facing, look, expected }` places one object.
 With `facing`, the prototype's catalog `facing` member must offer the value
 (a value in its `order` or mapped to art; input.invalid otherwise), and the
 member's field is written with it in the same `object.insert`, in place of
 any grant default for the field, so the placement stays one change and one
 undo step ([ADR 0022](../decisions/0022-facings.md)). `None` writes the
-grant's defaults only, as before.
+grant's defaults only, as before. With `look`, a mix or a variant that the
+World's prototype has (input.invalid otherwise), the object's `mix` or
+`variant` is written in the same insert; `None` writes neither, which is
+the mix `default` ([ADR 0025](../decisions/0025-looks.md)).
+
+`SetLook { uid, look, expected }` changes the look of a placed object, and
+with `None` removes its `mix` or `variant`. It is one transaction that
+tests the prototype and the stored member. It checks, in this order:
+target.unknown for an unknown uid; the prototype in `editing.objects`, or
+grant.missing; an object placed (else target.unsupported) in the active
+view (else scope.outside_view), as for `Remove`; input.invalid for a
+prototype without variants or a look it does not have; revision.stale; then
+change.none for the look it has. World picks the variant of a mix by the
+object's layer and tile, so a `Move` can change what an object looks like.
 
 Per-prototype object grants (`editing.objects`: moving, fields, deletion,
 placement, draw order and portals of objects), terrain and zone painting, height
