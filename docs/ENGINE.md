@@ -1001,9 +1001,10 @@ this order:
    one);
 6. prepares one transaction of one `object.insert` per object, in object
    order, each exactly the operation `Place` writes for one object with that
-   look on that tile: on top of the tile's stack, with its uid, the
-   grant's render layer and its defaults. World validates every object; a refusal is
-   world.refused and leaves nothing behind.
+   look on that tile, without the facing a `Place` may add: on top of the
+   tile's stack, with its uid, the grant's render layer and its defaults.
+   World validates every object; a refusal is world.refused and leaves
+   nothing behind.
 
 No refusal code is new. Undo is World's exact inverse of the whole
 transaction: one remove per object, every byte restored, a chunk the

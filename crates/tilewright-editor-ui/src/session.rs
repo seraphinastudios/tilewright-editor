@@ -343,10 +343,11 @@ pub enum Action {
     /// tile `x, y` of the active view, as one transaction of one
     /// `object.insert` per member, in member order, each on top of its
     /// tile's stack with a new uid and its grant's render layer and
-    /// defaults, exactly as [`Action::Place`] writes one with that look. 1
-    /// to [`crate::stamp::MAXIMUM_STAMP_OBJECTS`] members; the whole stamp
-    /// is refused when any member is not granted, names a look its
-    /// prototype does not have or lands outside the view.
+    /// defaults, exactly as [`Action::Place`] writes one with that look,
+    /// without the facing it may add. 1 to
+    /// [`crate::stamp::MAXIMUM_STAMP_OBJECTS`] members; the whole stamp is
+    /// refused when any member is not granted, names a look its prototype
+    /// does not have or lands outside the view.
     /// The members are recorded, not named ([`crate::stamp`], ADR 0009).
     PlaceObjects {
         plane: String,

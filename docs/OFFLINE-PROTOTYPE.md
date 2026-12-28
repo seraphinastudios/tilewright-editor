@@ -2764,7 +2764,8 @@ What a copy holds:
   prototype and offset, and the [look](#looks) it names, never its uid, its
   field values, its render layer, `sub_layer` or `z`, or its portal. Every object a stamped copy puts down
   is new: a new uid, the grant's render `layer` and the grant's `defaults`,
-  exactly what one Place click of that prototype and look writes.
+  exactly what one Place click of that prototype and look writes, without the
+  [facing](#facings-and-view-rotation) a click may add.
 - **1 to 64 objects.** A rectangle with no object, more than 64 (the
   engine's limit), or
   any prototype `editing.objects` does not grant
